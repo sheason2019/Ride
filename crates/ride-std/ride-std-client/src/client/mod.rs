@@ -503,7 +503,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
     let ctx = crate::ride::kernel::bus::Context::new();
     ctx.set_request(&request_bytes);
     if crate::ride::kernel::bus::call(
-        "ride-std::ext::prompt-ingest".to_string(),
+        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest".to_string(),
         &ctx,
         crate::ride::kernel::bus::CallOptions {
             allow_draining: false,

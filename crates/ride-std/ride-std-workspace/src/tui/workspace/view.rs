@@ -278,8 +278,11 @@ pub async fn run_surface(surface: Surface) {
             UiEvent::Mount(m) => {
                 state.mode = m.mode;
                 if state.stream_sub.is_none()
-                    && let Ok(id) =
-                        surface.stream_open(CLIENT_TARGET, "ride-std::client::stream", None)
+                    && let Ok(id) = surface.stream_open(
+                        CLIENT_TARGET,
+                        "ghcr.io/sheason2019/ride-api/client#stream",
+                        None,
+                    )
                 {
                     state.stream_sub = Some(id);
                 }

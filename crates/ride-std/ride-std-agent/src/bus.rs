@@ -22,16 +22,16 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
-const AGENT_EVENT: &str = "ride-std::agent::event";
-const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
-const PROMPT_INGEST: &str = "ride-std::ext::prompt-ingest";
-const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
-const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
-const TOOL_OUTPUT: &str = "ride-std::ext::tool-output";
-const COMPACTION_FACTS: &str = "ride-std::ext::compaction-facts";
-const STREAM_CHANNEL: &str = "ride-std::provider::stream";
-const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
-const DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
+const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
+const MAKE_INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#make-instruction";
+const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
+const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog";
+const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
+const TOOL_OUTPUT: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
+const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts";
+const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
+const CANCEL_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#cancel";
+const DELTA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#provider-delta";
 
 struct StreamSink {
     tx: UnboundedSender<Result<PromptDelta, String>>,

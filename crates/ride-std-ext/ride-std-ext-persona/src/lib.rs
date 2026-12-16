@@ -58,11 +58,11 @@ pub struct AgentSelf {
 }
 
 const PERSONA_CHANNELS: [&str; 5] = [
-    "ride-std::ext::instruction",
-    "ride-std::ext::tool-catalog",
-    "ride-std::ext::tool-execute",
-    "kernel::ext_http",
-    "kernel::module_rpc",
+    "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
+    "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
+    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+    "host/kernel#ext/http",
+    "host/kernel#module/rpc",
 ];
 
 impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
@@ -75,11 +75,17 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                         while let Some(c) = sub.next().await {
                             spawn_local(async move {
                                 let res = match ch {
-                                    "ride-std::ext::instruction" => instruction(&c).await,
-                                    "ride-std::ext::tool-catalog" => catalog(&c).await,
-                                    "ride-std::ext::tool-execute" => execute(&c).await,
-                                    "kernel::ext_http" => http(&c).await,
-                                    "kernel::module_rpc" => rpc(&c).await,
+                                    "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
+                                        instruction(&c).await
+                                    }
+                                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
+                                        catalog(&c).await
+                                    }
+                                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => {
+                                        execute(&c).await
+                                    }
+                                    "host/kernel#ext/http" => http(&c).await,
+                                    "host/kernel#module/rpc" => rpc(&c).await,
                                     other => Err(format!(
                                         "ride-std-ext-persona does not listen on `{other}`"
                                     )),
@@ -172,7 +178,7 @@ const DESCRIPTION: &str = "获取或更新你对自己的定义。`name`/`descri
     字段会更新，未传保持不变；返回当前资料、人设与头像。名字、简介和头像全局；人设随分支。";
 
 /// Controlled core channel this bundle calls.
-const AGENT_API: &str = "ride-std::agent::api";
+const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 
 /// One typed request/response round-trip over a core bus channel.
 async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
@@ -202,7 +208,7 @@ async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
 async fn call_agent(request: &ApiRequest) -> Result<AgentView, String> {
     match call_raw::<_, ApiResponse>(AGENT_API, request).await? {
         ApiResponse::Ok(ApiReply::View(view)) => Ok(view),
-        ApiResponse::Ok(_) => Err("unexpected reply from ride-std::agent::api".into()),
+        ApiResponse::Ok(_) => Err("unexpected reply from agent api".into()),
         ApiResponse::Err(failure) => Err(failure.message),
     }
 }

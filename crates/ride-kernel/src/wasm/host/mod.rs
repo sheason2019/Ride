@@ -627,6 +627,10 @@ impl bindings::ride::kernel::bus::HostContextWithStore<HostState> for HasSelf<Ho
 }
 
 impl bindings::ride::kernel::bus::HostModuleContext for HostState {
+    fn origin(&mut self, _ctx: Resource<HostModuleContext>) -> String {
+        self.caller_key().0
+    }
+
     fn node_info(&mut self, _ctx: Resource<HostModuleContext>) -> sys::NodeInfo {
         let assets_dir = self
             .bundle_ctx
@@ -696,17 +700,22 @@ impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasS
         self_: Resource<HostModuleContext>,
         channel: String,
     ) -> Result<StreamReader<Resource<HostContextEntry>>, String> {
-        let (channels, allowed) = accessor.with(|mut access| {
+        let (channels, resolved) = accessor.with(|mut access| {
             let state = access.get();
-            let allowed = state.module_manifest.allows_listen_channel(&channel);
+            let caller = state.caller_key();
+            let resolved = crate::bundle::resolve_channel(&channel, &caller.0);
+            let allowed = resolved
+                .as_ref()
+                .is_ok_and(|ch| state.module_manifest.allows_listen_channel(ch));
             let channels = state
                 .table
                 .get(&self_)
                 .map(|ctx| Arc::clone(&ctx.channels))
                 .map_err(|_| "module-context is no longer valid".to_string());
-            (channels, allowed)
+            (channels, resolved.map(|ch| (ch, allowed)))
         });
         let channels = channels?;
+        let (channel, allowed) = resolved?;
         if !allowed {
             return Err(format!(
                 "module is not declared to listen on channel `{channel}`"
@@ -821,11 +830,14 @@ fn prepare_bus_dispatch(
     accessor: &Accessor<HostState, HasSelf<HostState>>,
     channel: &str,
     ctx: Resource<HostContextEntry>,
-) -> Result<(Bus, ModuleKey, u64, Option<String>), String> {
-    let (bus, caller, allowed, chain_id, peer) = accessor.with(|mut access| {
+) -> Result<(Bus, ModuleKey, String, u64, Option<String>), String> {
+    let (bus, caller, resolved, chain_id, peer) = accessor.with(|mut access| {
         let state = access.get();
         let caller = state.caller_key();
-        let allowed = state.module_manifest.allows_emit_channel(channel);
+        let resolved = crate::bundle::resolve_channel(channel, &caller.0).map(|ch| {
+            let allowed = state.module_manifest.allows_emit_channel(&ch);
+            (ch, allowed)
+        });
         let entry = state.table.get(&ctx).ok();
         let chain_id = entry.map(HostContextEntry::chain_id);
         let peer = entry
@@ -834,15 +846,16 @@ fn prepare_bus_dispatch(
                     .and_then(|f| state.bus.network.frame_meta(e.chain_id(), f))
             })
             .and_then(|m| m.peer);
-        (state.bus.clone(), caller, allowed, chain_id, peer)
+        (state.bus.clone(), caller, resolved, chain_id, peer)
     });
     let chain_id = chain_id.ok_or_else(|| "invalid network context".to_string())?;
+    let (channel, allowed) = resolved?;
     if !allowed {
         return Err(format!(
             "module `{caller}` is not permitted to emit on channel `{channel}`"
         ));
     }
-    Ok((bus, caller, chain_id, peer))
+    Ok((bus, caller, channel, chain_id, peer))
 }
 
 impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState> {
@@ -852,7 +865,7 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         ctx: Resource<HostContextEntry>,
         opts: bindings::ride::kernel::bus::CallOptions,
     ) -> Result<(), String> {
-        let (bus, caller, chain_id, peer) = prepare_bus_dispatch(accessor, &channel, ctx)?;
+        let (bus, caller, channel, chain_id, peer) = prepare_bus_dispatch(accessor, &channel, ctx)?;
         bus.call_on_chain(
             chain_id,
             caller,
@@ -874,7 +887,7 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         ctx: Resource<HostContextEntry>,
         opts: bindings::ride::kernel::bus::GatherOptions,
     ) -> Result<Vec<bindings::ride::kernel::bus::Contribution>, String> {
-        let (bus, caller, chain_id, peer) = prepare_bus_dispatch(accessor, &channel, ctx)?;
+        let (bus, caller, channel, chain_id, peer) = prepare_bus_dispatch(accessor, &channel, ctx)?;
         let items = bus
             .gather_on_chain(
                 chain_id,
@@ -895,12 +908,16 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         payload: Vec<u8>,
         ordering_key: Option<String>,
     ) -> Result<(), String> {
-        let (bus, caller, allowed) = accessor.with(|mut access| {
+        let (bus, caller, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
-            let allowed = state.module_manifest.allows_emit_channel(&channel);
-            (state.bus.clone(), caller, allowed)
+            let resolved = crate::bundle::resolve_channel(&channel, &caller.0).map(|ch| {
+                let allowed = state.module_manifest.allows_emit_channel(&ch);
+                (ch, allowed)
+            });
+            (state.bus.clone(), caller, resolved)
         });
+        let (channel, allowed) = resolved?;
         if !allowed {
             return Err(format!(
                 "module `{caller}` is not permitted to emit on channel `{channel}`"

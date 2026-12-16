@@ -20,8 +20,8 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-const PROMPT_INGEST: &str = "ride-std::ext::prompt-ingest";
-const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
+const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
+const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
 
 pub struct TimeComponent;
 

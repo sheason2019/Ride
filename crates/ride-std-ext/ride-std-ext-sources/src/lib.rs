@@ -29,6 +29,7 @@ wit_bindgen::generate!({
 pub struct SourcesComponent;
 
 const SOURCES_TOOL: &str = "sources";
+const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 
 use crate::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
@@ -40,11 +41,11 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
             return Ok(());
         }
         let channels = [
-            "ride-std::ext::tool-catalog",
-            "ride-std::ext::tool-execute",
-            "ride-std::ext::instruction",
-            "ride-std::agent::event",
-            "kernel::ext_http",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+            "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
+            "ghcr.io/sheason2019/ride-api/agent#event",
+            "host/kernel#ext/http",
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -59,13 +60,19 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
                 while let Some(c) = sub.next().await {
                     spawn_local(async move {
                         let res = match ch {
-                            "ride-std::ext::tool-catalog" => catalog(&c).await,
-                            "ride-std::ext::tool-execute" => execute(&c).await,
-                            "ride-std::ext::instruction" => instruction(&c).await,
-                            "ride-std::agent::event" => {
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
+                                catalog(&c).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => {
+                                execute(&c).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
+                                instruction(&c).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#event" => {
                                 supervisor::on_agent_event(&c.request()).await
                             }
-                            "kernel::ext_http" => http(&c),
+                            "host/kernel#ext/http" => http(&c),
                             other => {
                                 Err(format!("ride-std-ext-sources does not listen on `{other}`"))
                             }
@@ -87,9 +94,9 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
 
 export!(SourcesComponent);
 
-/// Post one inbound source message to an agent over `ride-std::agent::api`.
+/// Post one inbound source message to an agent over `ghcr.io/sheason2019/ride-api/agent#api`.
 pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
-    let channel = "ride-std::agent::api";
+    let channel = AGENT_API;
     let frame = serde_json::to_vec(&ApiRequest::Post(request)).map_err(|err| err.to_string())?;
     let ctx = Context::new();
     ctx.set_request(&frame);
@@ -115,7 +122,7 @@ pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String
 }
 
 pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
-    let channel = "ride-std::agent::api";
+    let channel = AGENT_API;
     let frame = serde_json::to_vec(&ApiRequest::LastAnswer(agent_id.to_string())).ok()?;
     let ctx = Context::new();
     ctx.set_request(&frame);

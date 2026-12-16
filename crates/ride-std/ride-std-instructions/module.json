@@ -16,11 +16,11 @@
   "emits": [
     "ride:kernel/sys@0.4.0",
     "ride:kernel/bus@0.4.0",
-    "ride-std::ext::instruction"
+    "ghcr.io/sheason2019/ride-api/agent#ext/instruction"
   ],
   "listens": [
-    { "channel": "ride-std::agent::make-instruction", "role": "default" },
-    { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
-    { "channel": "ride-std::ext::tool-execute", "role": "default" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#make-instruction", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "role": "contributor" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "default" }
   ]
 }

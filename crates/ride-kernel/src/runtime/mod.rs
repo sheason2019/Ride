@@ -34,7 +34,7 @@ use crate::module_channel::{
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 
 /// Generic flush channel broadcast to mounted peer and embedded-center modules.
-pub const KERNEL_FLUSH_CHANNEL: &str = "kernel::flush";
+pub const KERNEL_FLUSH_CHANNEL: &str = "host/kernel#flush";
 
 /// Configuration for booting a [`KernelRuntime`].
 ///
@@ -664,13 +664,13 @@ mod tests {
     fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
         let manifest = ModuleManifest::new("local/notes-daemon")
-            .with_emit("proof")
+            .with_emit("local/hello-bundle#proof")
             .with_emit("ride:kernel/bus@0.4.0")
             .with_emit(MODULE_STREAM_CHANNEL)
             .with_listen(MODULE_HTTP_CHANNEL, ListenRole::Default)
             .with_listen(MODULE_RPC_CHANNEL, ListenRole::Default)
-            .with_listen("updates", ListenRole::Default)
-            .with_listen("proof", ListenRole::Default);
+            .with_listen("#updates", ListenRole::Default)
+            .with_listen("local/hello-bundle#proof", ListenRole::Default);
         let ctx = BundleContext::new(
             "local/notes-daemon",
             sandbox.to_path_buf(),
@@ -1024,9 +1024,9 @@ mod tests {
         assert_eq!(rpc_reply["identity"], "daemon-notes-id");
         assert_eq!(rpc_reply["request"]["ping"], 42);
 
-        // Scoped subscribe_module_stream receives event emitted on kernel::module_stream.
+        // Scoped subscribe_module_stream receives event emitted on host/kernel#module/stream.
         let mut sub = peer
-            .subscribe_module_stream(&caller, &daemon_target, "updates", None)
+            .subscribe_module_stream(&caller, &daemon_target, "local/notes-daemon#updates", None)
             .await
             .expect("subscribe_module_stream succeeds");
         let event = tokio::time::timeout(std::time::Duration::from_secs(3), sub.recv())
@@ -1034,7 +1034,7 @@ mod tests {
             .expect("stream event arrives")
             .expect("stream stays open");
         assert_eq!(event.id, "local/notes-daemon");
-        assert_eq!(event.channel, "updates");
+        assert_eq!(event.channel, "local/notes-daemon#updates");
         assert_eq!(event.payload["identity"], "daemon-notes-id");
         sub.unsubscribe().await;
     }

@@ -37,7 +37,12 @@ fn esc(s: &str) -> String {
 async fn prove(key: &str, value: &str) {
     let ctx = Context::new();
     ctx.set_attr(key, value.as_bytes());
-    let _ = bus::call("proof".to_string(), &ctx, call_opts(false)).await;
+    let _ = bus::call(
+        "local/hello-bundle#proof".to_string(),
+        &ctx,
+        call_opts(false),
+    )
+    .await;
 }
 
 impl Guest for Component {
@@ -50,12 +55,12 @@ impl Guest for Component {
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         for ch in [
-            "proof",
-            "hello",
-            "kernel::flush",
-            "kernel::ext_http",
-            "kernel::module_rpc",
-            "updates",
+            "local/hello-bundle#proof",
+            "local/hello-bundle#hello",
+            "host/kernel#flush",
+            "host/kernel#ext/http",
+            "host/kernel#module/rpc",
+            "#updates",
         ] {
             if let Ok(mut stream) = ctx.subscribe(ch.to_string()).await {
                 let tx = tx.clone();
@@ -94,21 +99,21 @@ impl Guest for Component {
 async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
     let id = identity();
     match channel {
-        "proof" => {
+        "local/hello-bundle#proof" => {
             ctx.set_attr("proof-seen", b"yes");
             Ok(())
         }
-        "hello" => {
+        "local/hello-bundle#hello" => {
             ctx.set_attr("who", id.as_bytes());
             ctx.set_attr(&format!("done:{id}"), b"yes");
             Ok(())
         }
-        "kernel::flush" => {
+        "host/kernel#flush" => {
             let _ = std::fs::write("/bundle/flushed", id.as_bytes());
             ctx.set_attr("flushed", id.as_bytes());
             Ok(())
         }
-        "kernel::ext_http" => {
+        "host/kernel#ext/http" => {
             let meta = ctx.meta();
             let req = String::from_utf8(ctx.request()).unwrap_or_default();
             let body = format!(
@@ -123,7 +128,7 @@ async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
             ctx.set_attr("bytes", body.as_bytes());
             Ok(())
         }
-        "kernel::module_rpc" => {
+        "host/kernel#module/rpc" => {
             let meta = ctx.meta();
             let req = String::from_utf8(ctx.request()).unwrap_or_default();
             let resp = format!(
@@ -135,17 +140,19 @@ async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
             ctx.set_response(resp.as_bytes());
             Ok(())
         }
-        "updates" => {
+        "#updates" => {
+            let meta = ctx.meta();
             let req = String::from_utf8(ctx.request()).unwrap_or_default();
             if req.contains("\"subscribe\"") {
                 let event_ctx = Context::new();
                 let event_json = format!(
-                    r#"{{"channel":"updates","payload":{{"identity":"{}","kind":"initial"}}}}"#,
+                    r#"{{"channel":"{}","payload":{{"identity":"{}","kind":"initial"}}}}"#,
+                    esc(&meta.channel),
                     esc(&id)
                 );
                 event_ctx.set_request(event_json.as_bytes());
                 let _ = bus::call(
-                    "kernel::module_stream".to_string(),
+                    "host/kernel#module/stream".to_string(),
                     &event_ctx,
                     call_opts(true),
                 )

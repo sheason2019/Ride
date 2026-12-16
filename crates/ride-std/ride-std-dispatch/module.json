@@ -18,19 +18,19 @@
     "ride:kernel/sys@0.4.0",
     "ride:kernel/process@0.4.0",
     "ride:kernel/bus@0.4.0",
-    "egress",
-    "ride-std::ext::tool-output"
+    "host/kernel#egress",
+    "ghcr.io/sheason2019/ride-api/agent#ext/tool-output"
   ],
   "listens": [
-    { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
-    { "channel": "ride-std::ext::tool-execute", "role": "default" },
-    { "channel": "ride-std::ext::compaction-facts", "role": "contributor" },
-    { "channel": "ride-std::ext::instruction", "role": "contributor" },
-    { "channel": "kernel::ext_http", "role": "default" },
-    { "channel": "kernel::module_rpc", "role": "default" },
-    { "channel": "ride-kernel::machine::join", "role": "projector" },
-    { "channel": "ride-kernel::machine::leave", "role": "projector" },
-    { "channel": "ride-std::ext::prompt-ingest", "role": "aspect" },
-    { "channel": "dispatch", "role": "default" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "role": "contributor" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts", "role": "contributor" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "role": "contributor" },
+    { "channel": "host/kernel#ext/http", "role": "default" },
+    { "channel": "host/kernel#module/rpc", "role": "default" },
+    { "channel": "host/kernel#machine/join", "role": "projector" },
+    { "channel": "host/kernel#machine/leave", "role": "projector" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "role": "aspect" },
+    { "channel": "#wire", "role": "default" }
   ]
 }

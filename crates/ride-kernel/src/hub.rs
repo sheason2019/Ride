@@ -371,6 +371,10 @@ impl ConnectionHub {
         let Some((channel, peer, value)) = Self::parse_frame(text) else {
             return;
         };
+        let Ok(channel) = crate::bundle::canonicalize_channel(&channel) else {
+            eprintln!("warning: dropping frame with invalid channel `{channel}`");
+            return;
+        };
         if let Err(err) = bus.dispatch_ingress(&channel, &peer, value).await {
             eprintln!("warning: `{channel}` did not take a frame: {err}");
         }

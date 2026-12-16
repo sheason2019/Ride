@@ -18,12 +18,12 @@ use std::sync::{Arc, LazyLock, RwLock};
 use tokio::sync::broadcast;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) const MODELS_STREAM: &str = "models";
-pub(crate) const RPC_CHANNEL: &str = "rpc";
-pub(crate) const EXT_HTTP_CHANNEL: &str = "kernel::ext_http";
-pub(crate) const MODULE_RPC_CHANNEL: &str = "kernel::module_rpc";
-pub(crate) const CATALOG_CHANNEL: &str = "ride-std::provider::catalog";
-const MODELS_CHANGED_CHANNEL: &str = "ride-std::provider::models-changed";
+pub(crate) const MODELS_STREAM: &str = "ghcr.io/sheason2019/ride-api/provider#models";
+pub(crate) const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#rpc";
+pub(crate) const EXT_HTTP_CHANNEL: &str = "host/kernel#ext/http";
+pub(crate) const MODULE_RPC_CHANNEL: &str = "host/kernel#module/rpc";
+pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
+const MODELS_CHANGED_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models-changed";
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const API_TYPES: [&str; 3] = [

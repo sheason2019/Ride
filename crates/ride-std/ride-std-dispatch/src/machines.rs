@@ -13,8 +13,8 @@ use std::sync::{LazyLock, Mutex};
 /// The input field that names where a call runs.
 pub const TARGET_FIELD: &str = "machine";
 /// The kernel's built-in events about the machines linked to this hub.
-pub const JOIN: &str = "ride-kernel::machine::join";
-pub const LEAVE: &str = "ride-kernel::machine::leave";
+pub const JOIN: &str = "host/kernel#machine/join";
+pub const LEAVE: &str = "host/kernel#machine/leave";
 
 /// What a machine says of itself: the frame of `machine::join`, and what
 /// `sys::env` says of this one.

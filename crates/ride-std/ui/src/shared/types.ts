@@ -2,7 +2,7 @@ export const CLIENT_RPC_TARGET = {
   target: 'interface:ghcr.io/sheason2019/ride-api/client',
 } as const;
 
-export const CLIENT_STREAM_CHANNEL = 'ride-std::client::stream';
+export const CLIENT_STREAM_CHANNEL = 'ghcr.io/sheason2019/ride-api/client#stream';
 export const ACTIVE_AGENT_TOPIC = 'ride-std.active-agent';
 export const CHAT_ACTION_SLOT_ID = 'ride-std.chat.action';
 

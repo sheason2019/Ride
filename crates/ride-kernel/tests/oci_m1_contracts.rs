@@ -40,8 +40,8 @@ fn wasm_oci_config_records_component_exports_and_imports_via_wasmparser() {
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
             "wasm": "hello.wasm",
-            "emits": ["proof"],
-            "listens": [{ "channel": "proof", "role": "default" }]
+            "emits": ["local/hello-bundle#proof"],
+            "listens": [{ "channel": "local/hello-bundle#proof", "role": "default" }]
         })
         .to_string(),
     )
@@ -173,13 +173,13 @@ fn prepare_greeter_module(
     let runtime = WasmRuntime::new().unwrap();
     let manifest = ModuleManifest::new(id)
         .with_provides(provides)
-        .with_emit("proof")
+        .with_emit("local/hello-bundle#proof")
         .with_emit("ride:kernel/bus@0.4.0")
         .with_emit(MODULE_STREAM_CHANNEL)
         .with_listen(MODULE_HTTP_CHANNEL, ListenRole::Default)
         .with_listen(MODULE_RPC_CHANNEL, ListenRole::Default)
-        .with_listen("updates", ListenRole::Default)
-        .with_listen("proof", ListenRole::Default);
+        .with_listen("#updates", ListenRole::Default)
+        .with_listen("local/hello-bundle#proof", ListenRole::Default);
     let ctx = BundleContext::new(id, sandbox.to_path_buf(), BundlePermissions::default());
     Arc::new(
         runtime
@@ -280,7 +280,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     assert_eq!(rpc_reply["request"]["n"], 7);
 
     let mut sub = peer
-        .subscribe_module_stream(&caller, &iface_target, "updates", None)
+        .subscribe_module_stream(&caller, &iface_target, "local/greeter-one#updates", None)
         .await
         .expect("stream over interface:<url>");
     let ev = tokio::time::timeout(std::time::Duration::from_secs(3), sub.recv())

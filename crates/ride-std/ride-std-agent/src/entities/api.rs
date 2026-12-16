@@ -23,8 +23,8 @@ use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) const AGENT_RPC: &str = "agent-rpc";
-pub(crate) const AGENTS_STREAM: &str = "agents";
+pub(crate) const AGENT_RPC: &str = "ghcr.io/sheason2019/ride-api/agent#rpc";
+pub(crate) const AGENTS_STREAM: &str = "ghcr.io/sheason2019/ride-api/agent#agents";
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
 
 fn ok_response(reply: ApiReply) -> Vec<u8> {

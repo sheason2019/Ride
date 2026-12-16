@@ -73,7 +73,7 @@ struct StreamProducer {
 impl BusModule for StreamProducer {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new(&self.id)
-            .with_listen("custom::stream", ListenRole::Default)
+            .with_listen("#stream", ListenRole::Default)
             .with_emit(MODULE_STREAM_CHANNEL)
     }
 
@@ -240,7 +240,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
 
     // 1. Subscribe and verify swap closes the remote stream cleanly.
     let mut sub = dispatch
-        .subscribe_module_stream(&caller, &target, "custom::stream", None)
+        .subscribe_module_stream(&caller, &target, "local/hot-stream-producer#stream", None)
         .await
         .expect("subscribe succeeds");
     server
@@ -260,7 +260,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
 
     // 2. Resubscribe on the swapped instance, then unmount -> stream closes cleanly too.
     let mut sub2 = dispatch
-        .subscribe_module_stream(&caller, &target, "custom::stream", None)
+        .subscribe_module_stream(&caller, &target, "local/hot-stream-producer#stream", None)
         .await
         .expect("resubscribe succeeds");
     server
@@ -273,7 +273,12 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .expect("stream closes promptly after unmount");
     assert!(closed2.is_none(), "expected StreamClosed EOF after unmount");
     let err = dispatch
-        .module_rpc(&caller, &target, "custom::stream", json!({}))
+        .module_rpc(
+            &caller,
+            &target,
+            "local/hot-stream-producer#stream",
+            json!({}),
+        )
         .await
         .expect_err("unmounted module refuses calls");
     assert!(!matches!(err, KernelError::Timeout(_)));

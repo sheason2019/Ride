@@ -884,11 +884,21 @@ mod tests {
         assert!(parse_approve_specs("").is_err());
         assert!(parse_approve_specs("host_disk").is_err());
 
-        let ch = parse_approve_specs("override:ride-std::provider::stream").expect("override");
-        assert_eq!(ch, vec!["override:ride-std::provider::stream"]);
+        let ch = parse_approve_specs("override:ghcr.io/sheason2019/ride-api/provider#stream")
+            .expect("override");
         assert_eq!(
-            parse_approve_specs("aspect:ride-std::ext::prompt-ingest,host_fs").expect("multi"),
-            vec!["aspect:ride-std::ext::prompt-ingest", "host_fs"]
+            ch,
+            vec!["override:ghcr.io/sheason2019/ride-api/provider#stream"]
+        );
+        assert_eq!(
+            parse_approve_specs(
+                "aspect:ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest,host_fs"
+            )
+            .expect("multi"),
+            vec![
+                "aspect:ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
+                "host_fs"
+            ]
         );
     }
 

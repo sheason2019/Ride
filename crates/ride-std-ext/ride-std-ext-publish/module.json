@@ -11,10 +11,10 @@
   },
   "emits": [
     "ride:kernel/bus@0.4.0",
-    "kernel::bundle_publish"
+    "host/kernel#bundle/publish"
   ],
   "listens": [
-    { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
-    { "channel": "ride-std::ext::tool-execute", "role": "default" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "role": "contributor" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "default" }
   ]
 }

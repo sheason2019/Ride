@@ -10,9 +10,9 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// The channels a link's goodbye ends, and the ones it leaves.
-const LINK_GONE: &str = "link-gone";
-pub(crate) const LINK_UP_CH: &str = "link-up";
-const LINK_ERROR: &str = "link-error";
+pub(crate) const LINK_GONE: &str = "host/kernel#link/gone";
+pub(crate) const LINK_UP_CH: &str = "host/kernel#link/up";
+pub(crate) const LINK_ERROR: &str = "host/kernel#link/error";
 
 pub(crate) fn link_up() -> Arc<Notify> {
     static LINK_UP: LazyLock<Arc<Notify>> = LazyLock::new(|| Arc::new(Notify::new()));
@@ -30,7 +30,7 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
         ctx.set_attr("to", target.as_bytes());
     }
     bus::call(
-        "egress".to_string(),
+        "host/kernel#egress".to_string(),
         &ctx,
         CallOptions {
             allow_draining: false,

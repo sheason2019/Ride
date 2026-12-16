@@ -44,10 +44,10 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
             return Ok(());
         }
         let channels = [
-            "ride-std::ext::tool-catalog",
-            "ride-std::ext::tool-execute",
-            "ride-std::ext::compaction-facts",
-            "ride-std::agent::event",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+            "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
+            "ghcr.io/sheason2019/ride-api/agent#event",
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -58,10 +58,16 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                 while let Some(c) = sub.next().await {
                     spawn_local(async move {
                         let out = match ch {
-                            "ride-std::ext::tool-catalog" => tool_catalog(&c).await,
-                            "ride-std::ext::tool-execute" => tool_execute(&c).await,
-                            "ride-std::ext::compaction-facts" => compaction_facts(&c).await,
-                            "ride-std::agent::event" => {
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
+                                tool_catalog(&c).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => {
+                                tool_execute(&c).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => {
+                                compaction_facts(&c).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#event" => {
                                 let frame = c.request();
                                 on_agent_event(&frame).await;
                                 Ok(())

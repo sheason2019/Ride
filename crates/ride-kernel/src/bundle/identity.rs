@@ -8,6 +8,12 @@ use super::sha256_hex;
 /// Maximum length of a canonical OCI repository URL or `local/<name>` ID.
 pub const MAX_CANONICAL_ID_LEN: usize = 255;
 
+/// Maximum length of the `<path>` portion of a `<origin>#<path>` channel address.
+pub const MAX_CHANNEL_PATH_LEN: usize = 128;
+
+/// Reserved origin for kernel-owned bus and network channels.
+pub const KERNEL_ORIGIN: &str = "host/kernel";
+
 /// Canonical logical identity of a Ride module package or WIT interface.
 ///
 /// Forms:
@@ -369,6 +375,120 @@ impl PackageDependency {
     }
 }
 
+/// Canonicalizes a module or host origin (`<registry>/<repo>`, `local/<name>`, or `host/<name>`).
+pub fn canonicalize_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if valid_host_module_id(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    CanonicalId::parse(trimmed).map(CanonicalId::into_string)
+}
+
+fn validate_channel_path(path: &str, raw: &str) -> Result<(), String> {
+    if path.is_empty()
+        || path.len() > MAX_CHANNEL_PATH_LEN
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "invalid channel path `{path}` in `{raw}` (must be 1..={MAX_CHANNEL_PATH_LEN} chars without leading/trailing `/`)"
+        ));
+    }
+    for seg in path.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            })
+        {
+            return Err(format!(
+                "invalid channel path segment `{seg}` in `{raw}` (allowed: `[a-z0-9._-]`)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parses an absolute `<origin>#<path>` channel address and returns canonical `(origin, path)`.
+pub fn parse_channel(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    let Some((origin_raw, path_raw)) = trimmed.split_once('#') else {
+        return Err(format!(
+            "channel `{raw}` must be `<origin>#<path>` (missing `#`)"
+        ));
+    };
+    let origin = canonicalize_origin(origin_raw)?;
+    validate_channel_path(path_raw, raw)?;
+    Ok((origin, path_raw.to_string()))
+}
+
+/// Validates and canonicalizes an absolute `<origin>#<path>` channel address.
+pub fn canonicalize_channel(raw: &str) -> Result<String, String> {
+    let (origin, path) = parse_channel(raw)?;
+    Ok(format!("{origin}#{path}"))
+}
+
+/// Resolves an absolute `<origin>#<path>` or relative `#<path>` channel against `module_origin`.
+pub fn resolve_channel(raw: &str, module_origin: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(path) = trimmed.strip_prefix('#') {
+        let origin = canonicalize_origin(module_origin)?;
+        validate_channel_path(path, raw)?;
+        return Ok(format!("{origin}#{path}"));
+    }
+    canonicalize_channel(trimmed)
+}
+
+/// Resolves an `emits` channel pattern (`<origin>#<path>`, `<origin>#<prefix>*`, `#<path>`, or `#<prefix>*`).
+pub fn resolve_channel_pattern(raw: &str, module_origin: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return Err(format!("invalid channel pattern `{raw}`"));
+    }
+    let (origin, pat) = if let Some(pat) = trimmed.strip_prefix('#') {
+        (canonicalize_origin(module_origin)?, pat)
+    } else if let Some((orig, pat)) = trimmed.split_once('#') {
+        (canonicalize_origin(orig)?, pat)
+    } else {
+        return Err(format!(
+            "channel pattern `{raw}` must be `<origin>#<path>` or `<origin>#<prefix>*`"
+        ));
+    };
+    if let Some(prefix) = pat.strip_suffix('*') {
+        if prefix.contains('*')
+            || prefix.len() > MAX_CHANNEL_PATH_LEN
+            || prefix.starts_with('/')
+            || prefix.contains("//")
+            || prefix.split('/').any(|seg| seg == "." || seg == "..")
+            || !prefix.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '/')
+            })
+        {
+            return Err(format!("invalid channel wildcard `{raw}`"));
+        }
+        Ok(format!("{origin}#{prefix}*"))
+    } else if pat.contains('*') {
+        Err(format!("invalid channel pattern `{raw}`"))
+    } else {
+        validate_channel_path(pat, raw)?;
+        Ok(format!("{origin}#{pat}"))
+    }
+}
+
+/// Returns `true` when `channel` addresses an extension seam (`<origin>#ext/...`).
+pub fn is_ext_channel(channel: &str) -> bool {
+    channel
+        .split_once('#')
+        .is_some_and(|(_, path)| path.starts_with("ext/"))
+}
+
+/// Returns the `<origin>` portion of `<origin>#<path>`, if `#` is present.
+pub fn channel_origin(channel: &str) -> Option<&str> {
+    channel.split_once('#').map(|(origin, _)| origin)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,5 +577,73 @@ mod tests {
             optional: true,
         };
         assert!(dep_pkg.validate().is_ok());
+    }
+
+    #[test]
+    fn channel_parsing_canonicalizes_origins_and_resolves_relative_paths() {
+        assert_eq!(
+            parse_channel("GHCR.IO/sheason2019/ride-std-agent#events").unwrap(),
+            (
+                "ghcr.io/sheason2019/ride-std-agent".to_string(),
+                "events".to_string()
+            )
+        );
+        assert_eq!(
+            canonicalize_channel("127.0.0.1:5000/org/mod#ext/tool-execute").unwrap(),
+            "127.0.0.1:5000/org/mod#ext/tool-execute"
+        );
+        assert_eq!(
+            canonicalize_channel("host/kernel#link/up").unwrap(),
+            "host/kernel#link/up"
+        );
+        assert_eq!(
+            resolve_channel("#wire", "GHCR.IO/sheason2019/ride-std-dispatch").unwrap(),
+            "ghcr.io/sheason2019/ride-std-dispatch#wire"
+        );
+        assert_eq!(
+            resolve_channel("local/other#ping", "local/self").unwrap(),
+            "local/other#ping"
+        );
+        assert_eq!(
+            resolve_channel_pattern("#*", "local/self").unwrap(),
+            "local/self#*"
+        );
+        assert_eq!(
+            resolve_channel_pattern("ghcr.io/sheason2019/ride-api/agent#ext/*", "local/self")
+                .unwrap(),
+            "ghcr.io/sheason2019/ride-api/agent#ext/*"
+        );
+        assert!(is_ext_channel(
+            "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest"
+        ));
+        assert!(!is_ext_channel("ghcr.io/sheason2019/ride-api/agent#api"));
+        assert_eq!(channel_origin("host/kernel#egress"), Some("host/kernel"));
+
+        for bad in [
+            "",
+            "egress",
+            "ride-std::agent::api",
+            "host/kernel#",
+            "host/kernel#/leading",
+            "host/kernel#trailing/",
+            "host/kernel#a//b",
+            "host/kernel#../escape",
+            "host/kernel#UpperCase",
+            "host/kernel#bad*name",
+            "host/kernel#a#b",
+            "#",
+            "#bad/Upper",
+        ] {
+            assert!(
+                resolve_channel(bad, "local/self").is_err(),
+                "expected channel error for `{bad}`"
+            );
+        }
+        for bad_pat in ["*", "local/self#a*b", "bad#*", "local/self#../x*"] {
+            assert!(
+                resolve_channel_pattern(bad_pat, "local/self").is_err(),
+                "expected pattern error for `{bad_pat}`"
+            );
+        }
     }
 }

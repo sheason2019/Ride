@@ -43,8 +43,9 @@ pub use channel::{
     BundlePublishReply, BundlePublishRequest, KernelBundleModule, PeerBundleModule,
 };
 pub use identity::{
-    CanonicalId, InterfaceId, PackageDependency, ProvidedInterface, SemVer, parse_interface_target,
-    storage_key, valid_host_module_id,
+    CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
+    canonicalize_channel, channel_origin, is_ext_channel, parse_channel, parse_interface_target,
+    resolve_channel, resolve_channel_pattern, storage_key, valid_host_module_id,
 };
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};

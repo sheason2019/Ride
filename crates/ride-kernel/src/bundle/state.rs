@@ -140,7 +140,7 @@ mod tests {
         let mut state = BundleState::new("local/hello-bundle", "0.4.0");
         state.approved_permissions.push(DangerousPermission::HostFs);
         state.approved_channels.push(ChannelApproval::new(
-            "ride-std::provider::stream",
+            "ghcr.io/sheason2019/ride-api/provider#stream",
             ListenRole::Override,
         ));
         state.save(&path).expect("state saves");

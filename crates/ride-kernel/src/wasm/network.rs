@@ -18,13 +18,13 @@ pub const ATTR_CHANNEL: &str = "channel";
 pub const ATTR_TO: &str = "to";
 pub const ATTR_INCLUDE_BYTES: &str = "include_bytes";
 
-pub const EGRESS_CHANNEL: &str = "egress";
-pub const LINK_GONE_CHANNEL: &str = "link-gone";
-pub const LINK_ERROR_CHANNEL: &str = "link-error";
-pub const LINK_UP_CHANNEL: &str = "link-up";
-pub const MACHINE_JOIN_CHANNEL: &str = "ride-kernel::machine::join";
-pub const MACHINE_LEAVE_CHANNEL: &str = "ride-kernel::machine::leave";
-pub const SERVICE_CHANGED_CHANNEL: &str = "kernel::service::changed";
+pub const EGRESS_CHANNEL: &str = "host/kernel#egress";
+pub const LINK_GONE_CHANNEL: &str = "host/kernel#link/gone";
+pub const LINK_ERROR_CHANNEL: &str = "host/kernel#link/error";
+pub const LINK_UP_CHANNEL: &str = "host/kernel#link/up";
+pub const MACHINE_JOIN_CHANNEL: &str = "host/kernel#machine/join";
+pub const MACHINE_LEAVE_CHANNEL: &str = "host/kernel#machine/leave";
+pub const SERVICE_CHANGED_CHANNEL: &str = "host/kernel#service/changed";
 
 pub(crate) const CHAIN_FINISHED: &str = "the chain this context belongs to has already finished";
 

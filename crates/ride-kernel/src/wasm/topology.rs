@@ -550,32 +550,51 @@ mod tests {
         let subs = vec![
             sub(
                 "ghcr.io/sheason2019/ride-std-dispatch",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Default),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Default,
+                ),
             ),
             sub(
                 "ghcr.io/acme/redact",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_after("ghcr.io/sheason2019/ride-std-ext-time"),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Aspect,
+                )
+                .with_after("ghcr.io/sheason2019/ride-std-ext-time"),
             ),
             sub(
                 "ghcr.io/sheason2019/ride-std-ext-time",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_priority(10),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Aspect,
+                )
+                .with_priority(10),
             ),
             sub(
                 "ghcr.io/acme/audit",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_priority(-100),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Aspect,
+                )
+                .with_priority(-100),
             ),
             sub(
                 "ghcr.io/my/safe-bash",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Override),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Override,
+                ),
             ),
         ];
 
-        let route =
-            resolve_channel_route("ride-std::ext::tool-execute", &subs, None, &HashMap::new())
-                .expect("valid topology");
+        let route = resolve_channel_route(
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+            &subs,
+            None,
+            &HashMap::new(),
+        )
+        .expect("valid topology");
         assert_eq!(route.mode, ChannelMode::Call);
         let names: Vec<String> = route.ordered.iter().map(|s| s.key.to_string()).collect();
         assert_eq!(
@@ -597,22 +616,28 @@ mod tests {
             ModuleManifest::new("ghcr.io/community/fast-sqlite-persist")
                 .with_provides("ghcr.io/sheason2019/ride-api/persist@0.1.0")
                 .with_listen_spec(
-                    ListenSpec::new("ride-std::agent::event", ListenRole::Projector)
-                        .with_priority(50),
+                    ListenSpec::new(
+                        "ghcr.io/sheason2019/ride-api/agent#event",
+                        ListenRole::Projector,
+                    )
+                    .with_priority(50),
                 ),
         );
         let workspace = (
             ModuleKey::new("ghcr.io/sheason2019/ride-std-workspace"),
             ModuleManifest::new("ghcr.io/sheason2019/ride-std-workspace").with_listen_spec(
-                ListenSpec::new("ride-std::agent::event", ListenRole::Projector)
-                    .with_priority(-100)
-                    .with_after("interface:ghcr.io/sheason2019/ride-api/persist"),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#event",
+                    ListenRole::Projector,
+                )
+                .with_priority(-100)
+                .with_after("interface:ghcr.io/sheason2019/ride-api/persist"),
             ),
         );
         let resolved =
             validate_table_routes(&[workspace, persist_clean], &BusOrderConfig::default())
                 .expect("interface target resolves");
-        let steps: Vec<&str> = resolved["ride-std::agent::event"]
+        let steps: Vec<&str> = resolved["ghcr.io/sheason2019/ride-api/agent#event"]
             .ordered
             .iter()
             .map(|s| s.key.as_str())
@@ -631,13 +656,19 @@ mod tests {
         let subs = vec![
             sub(
                 "ghcr.io/acme/audit",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_before("ghcr.io/acme/redact"),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Aspect,
+                )
+                .with_before("ghcr.io/acme/redact"),
             ),
             sub(
                 "ghcr.io/acme/redact",
-                ListenSpec::new("ride-std::ext::tool-execute", ListenRole::Aspect)
-                    .with_priority(50),
+                ListenSpec::new(
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    ListenRole::Aspect,
+                )
+                .with_priority(50),
             ),
         ];
         let mut user = BTreeMap::new();
@@ -649,7 +680,7 @@ mod tests {
             ],
         );
         let route = resolve_channel_route(
-            "ride-std::ext::tool-execute",
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
             &subs,
             Some(&user),
             &HashMap::new(),
@@ -664,40 +695,53 @@ mod tests {
         let cyc = vec![
             sub(
                 "local/m1",
-                ListenSpec::new("ch", ListenRole::Aspect).with_before("local/m2"),
+                ListenSpec::new("local/test#ch", ListenRole::Aspect).with_before("local/m2"),
             ),
             sub(
                 "local/m2",
-                ListenSpec::new("ch", ListenRole::Aspect).with_before("local/m1"),
+                ListenSpec::new("local/test#ch", ListenRole::Aspect).with_before("local/m1"),
             ),
         ];
-        let err = resolve_channel_route("ch", &cyc, None, &HashMap::new()).unwrap_err();
+        let err = resolve_channel_route("local/test#ch", &cyc, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("cycle"), "{err}");
 
         let mix = vec![
-            sub("local/m1", ListenSpec::new("ch", ListenRole::Projector)),
-            sub("local/m2", ListenSpec::new("ch", ListenRole::Default)),
+            sub(
+                "local/m1",
+                ListenSpec::new("local/test#ch", ListenRole::Projector),
+            ),
+            sub(
+                "local/m2",
+                ListenSpec::new("local/test#ch", ListenRole::Default),
+            ),
         ];
-        let err = resolve_channel_route("ch", &mix, None, &HashMap::new()).unwrap_err();
+        let err = resolve_channel_route("local/test#ch", &mix, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("mixes publish"), "{err}");
 
         let mix2 = vec![
-            sub("local/m1", ListenSpec::new("ch", ListenRole::Default)),
-            sub("local/m2", ListenSpec::new("ch", ListenRole::Contributor)),
+            sub(
+                "local/m1",
+                ListenSpec::new("local/test#ch", ListenRole::Default),
+            ),
+            sub(
+                "local/m2",
+                ListenSpec::new("local/test#ch", ListenRole::Contributor),
+            ),
         ];
-        let err = resolve_channel_route("ch", &mix2, None, &HashMap::new()).unwrap_err();
+        let err = resolve_channel_route("local/test#ch", &mix2, None, &HashMap::new()).unwrap_err();
         assert!(err.contains("mixes `default` and `contributor`"), "{err}");
     }
 
     #[test]
     fn boot_dag_layers_and_waiting_modules_work() {
         let storage =
-            ModuleManifest::new("local/storage").with_listen("svc::storage", ListenRole::Default);
+            ModuleManifest::new("local/storage").with_listen("#storage", ListenRole::Default);
         let worker = ModuleManifest::new("local/worker")
-            .with_require("svc::storage")
-            .with_listen("svc::worker", ListenRole::Default);
-        let observer = ModuleManifest::new("local/ext-consumer").with_require("svc::worker");
-        let missing = ModuleManifest::new("local/orphan").with_require("nonexistent::svc");
+            .with_require("local/storage#storage")
+            .with_listen("#worker", ListenRole::Default);
+        let observer =
+            ModuleManifest::new("local/ext-consumer").with_require("local/worker#worker");
+        let missing = ModuleManifest::new("local/orphan").with_require("local/missing#svc");
 
         let mods = vec![
             (ModuleKey::new("local/ext-consumer"), &observer),

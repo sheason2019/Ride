@@ -36,9 +36,9 @@ use crate::ride::std_agent::ext::{
 };
 use wit_bindgen::rt::async_support::spawn_local;
 
-const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
-const TOOL_CATALOG: &str = "ride-std::ext::tool-catalog";
-const TOOL_EXECUTE: &str = "ride-std::ext::tool-execute";
+const MAKE_INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#make-instruction";
+const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog";
+const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
 
 pub struct InstructionsComponent;
 
@@ -128,7 +128,7 @@ async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSe
             .as_slice(),
     );
     let contributions = bus::gather(
-        "ride-std::ext::instruction".to_string(),
+        "ghcr.io/sheason2019/ride-api/agent#ext/instruction".to_string(),
         &ctx,
         GatherOptions { timeout_ms: None },
     )

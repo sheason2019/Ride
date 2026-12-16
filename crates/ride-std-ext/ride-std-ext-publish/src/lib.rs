@@ -25,7 +25,7 @@ use ride::std_agent::ext::{ToolCatalogResponse, ToolExecuteRequest, ToolExecuteR
 use ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 
 const TOOL_NAME: &str = "bundle_publish";
-const PUBLISH_CHANNEL: &str = "kernel::bundle_publish";
+const PUBLISH_CHANNEL: &str = "host/kernel#bundle/publish";
 
 const DESCRIPTION: &str = "Publish (install) a Ride module package into the running daemon with no restart. \
 Two input forms: (1) `path` — a module directory on this machine holding module.json plus the ui/ and *.wasm files it names; \
@@ -216,10 +216,10 @@ impl Guest for PublishComponent {
             return Ok(());
         }
         let mut cat_sub = ctx
-            .subscribe("ride-std::ext::tool-catalog".to_string())
+            .subscribe("ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog".to_string())
             .await?;
         let mut exec_sub = ctx
-            .subscribe("ride-std::ext::tool-execute".to_string())
+            .subscribe("ghcr.io/sheason2019/ride-api/agent#ext/tool-execute".to_string())
             .await?;
 
         spawn_local(async move {

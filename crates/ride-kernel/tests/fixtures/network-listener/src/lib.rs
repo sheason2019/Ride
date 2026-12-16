@@ -29,20 +29,37 @@ fn opts() -> CallOptions {
 impl Guest for Listener {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let mut streams = Vec::new();
-        for ch in ["probe", "refuse", "selfemit", "onion", "undeclared", "spoof"] {
+        for ch in [
+            "local/test#probe",
+            "local/test#refuse",
+            "local/test#selfemit",
+            "local/test#onion",
+            "local/test#undeclared",
+            "local/test#spoof",
+            "#origin",
+        ] {
             if let Ok(stream) = ctx.subscribe(ch.to_string()).await {
-                streams.push((ch.to_string(), stream));
+                let is_origin = ch == "#origin";
+                let origin = ctx.origin();
+                streams.push((ch.to_string(), is_origin, origin, stream));
             }
         }
         ctx.ready();
 
         let mut tasks = futures::stream::FuturesUnordered::new();
-        for (channel, mut stream) in streams {
+        for (channel, is_origin, origin, mut stream) in streams {
             tasks.push(async move {
                 while let Some(d) = stream.next().await {
                     let ch = channel.clone();
+                    let orig = origin.clone();
                     drop(spawn_local(async move {
-                        if let Err(err) = handle_delivery(&ch, &d).await {
+                        let res = if is_origin {
+                            d.set_attr("origin", orig.as_bytes());
+                            Ok(())
+                        } else {
+                            handle_delivery(&ch, &d).await
+                        };
+                        if let Err(err) = res {
                             d.fail(&err);
                         }
                     }));
@@ -62,38 +79,38 @@ impl Guest for Listener {
 }
 
 async fn handle_delivery(channel: &str, ctx: &Context) -> Result<(), String> {
-    if channel == "refuse" {
+    if channel == "local/test#refuse" {
         return Err("refused by guest".into());
     }
     let meta = ctx.meta();
     let seed = ctx.get_attr("seed").unwrap_or_default();
     ctx.set_attr("seen", &seed);
     ctx.set_attr("raw", &[0xff, 0x00, 0x80]);
-    if channel == "probe" {
+    if channel == "local/test#probe" {
         ctx.set_attr("observed_caller", meta.caller.as_bytes());
     }
-    if channel == "selfemit" {
+    if channel == "local/test#selfemit" {
         if ctx.get_attr("mark").is_none() {
             ctx.set_attr("mark", b"outer");
-            bus::call("selfemit".to_string(), ctx, opts()).await?;
+            bus::call("local/test#selfemit".to_string(), ctx, opts()).await?;
             ctx.set_attr("after", b"outer-continued");
         } else {
             ctx.set_attr("inner-saw", &ctx.get_attr("mark").unwrap());
         }
         return Ok(());
     }
-    if channel == "onion" {
+    if channel == "local/test#onion" {
         ctx.next().await?;
         ctx.set_attr("post", b"after-next");
     }
-    if channel == "undeclared" {
-        bus::call("forbidden-channel".to_string(), ctx, opts()).await?;
+    if channel == "local/test#undeclared" {
+        bus::call("local/test#forbidden".to_string(), ctx, opts()).await?;
     }
-    if channel == "spoof" {
+    if channel == "local/test#spoof" {
         let inner = Context::new();
         inner.set_attr("caller", b"evil-bundle/evil-mod");
         inner.set_attr("seed", b"from-spoof");
-        bus::call("probe".to_string(), &inner, opts()).await?;
+        bus::call("local/test#probe".to_string(), &inner, opts()).await?;
         if let Some(caller) = inner.get_attr("observed_caller") {
             ctx.set_attr("observed_caller", &caller);
         }

@@ -15,22 +15,22 @@
   ],
   "emits": [
     "ride:kernel/bus@0.4.0",
-    "egress",
-    "kernel::module_stream",
-    "kernel::ext_http",
-    "ride-std::ext::prompt-ingest"
+    "host/kernel#egress",
+    "host/kernel#module/stream",
+    "host/kernel#ext/http",
+    "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest"
   ],
   "listens": [
-    { "channel": "models", "role": "default" },
-    { "channel": "agents", "role": "default" },
-    { "channel": "rpc", "role": "default" },
-    { "channel": "agent-rpc", "role": "default" },
-    { "channel": "agent-events", "role": "default" },
-    { "channel": "link-gone", "role": "projector" },
-    { "channel": "link-error", "role": "projector" },
-    { "channel": "link-up", "role": "projector" },
-    { "channel": "kernel::module_rpc", "role": "default" },
-    { "channel": "kernel::ext_http", "role": "default" },
-    { "channel": "ride-std::client::stream", "role": "default" }
+    { "channel": "ghcr.io/sheason2019/ride-api/provider#models", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#agents", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/provider#rpc", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#rpc", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#events", "role": "default" },
+    { "channel": "host/kernel#link/gone", "role": "projector" },
+    { "channel": "host/kernel#link/error", "role": "projector" },
+    { "channel": "host/kernel#link/up", "role": "projector" },
+    { "channel": "host/kernel#module/rpc", "role": "default" },
+    { "channel": "host/kernel#ext/http", "role": "default" },
+    { "channel": "ghcr.io/sheason2019/ride-api/client#stream", "role": "default" }
   ]
 }

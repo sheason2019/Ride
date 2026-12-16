@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
-const AGENT_API: &str = "ride-std::agent::api";
+const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]

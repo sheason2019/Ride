@@ -2,8 +2,8 @@
 
 use crate::ride::kernel::bus::{self, CallOptions, Context};
 
-pub(crate) const LINK_GONE: &str = "link-gone";
-pub(crate) const LINK_ERROR: &str = "link-error";
+pub(crate) const LINK_GONE: &str = "host/kernel#link/gone";
+pub(crate) const LINK_ERROR: &str = "host/kernel#link/error";
 
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
     let ctx = Context::new();
@@ -13,7 +13,7 @@ pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool
         ctx.set_attr("to", to.as_bytes());
     }
     bus::call(
-        "egress".to_string(),
+        "host/kernel#egress".to_string(),
         &ctx,
         CallOptions {
             allow_draining: false,

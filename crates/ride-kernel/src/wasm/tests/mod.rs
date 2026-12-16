@@ -156,7 +156,7 @@ impl BusModule for TestListenerModule {
                             inner,
                             ModuleKey::host("host"),
                             None,
-                            "inner",
+                            "local/test#inner",
                             CallOptions::default(),
                         )
                         .await;
@@ -173,7 +173,7 @@ impl BusModule for TestListenerModule {
                         inner,
                         ModuleKey::host("host"),
                         None,
-                        "inner",
+                        "local/test#inner",
                         CallOptions::default(),
                     )
                     .await?;
@@ -219,12 +219,12 @@ async fn slice_call_returns_the_listeners_response() {
     let (bus, _) = network_bus(vec![listener(
         "echo-slice",
         ListenRole::Default,
-        &["echo-slice"],
+        &["local/test#echo-slice"],
         NetworkBehavior::ReverseFrame,
         visits,
     )]);
     let reply = bus
-        .slice_call::<_, String>("echo-slice", &"abc".to_string())
+        .slice_call::<_, String>("local/test#echo-slice", &"abc".to_string())
         .await
         .expect("the native listener wrote a response");
     assert_eq!(reply, "cba");
@@ -237,14 +237,14 @@ async fn a_listener_chain_runs_in_stage_order_aspect_before_default() {
         listener(
             "core",
             ListenRole::Default,
-            &["dispatch"],
+            &["local/test#dispatch"],
             NetworkBehavior::WriteAttrThenEnd("core", "1"),
             visits.clone(),
         ),
         listener(
             "intercept",
             ListenRole::Aspect,
-            &["dispatch"],
+            &["local/test#dispatch"],
             NetworkBehavior::WriteAttrThenNext("intercept", "1"),
             visits.clone(),
         ),
@@ -254,7 +254,7 @@ async fn a_listener_chain_runs_in_stage_order_aspect_before_default() {
         chain,
         ModuleKey::host("host"),
         None,
-        "dispatch",
+        "local/test#dispatch",
         CallOptions::default(),
     )
     .await
@@ -262,8 +262,8 @@ async fn a_listener_chain_runs_in_stage_order_aspect_before_default() {
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &[
-            "intercept:dispatch".to_string(),
-            "core:dispatch".to_string()
+            "intercept:local/test#dispatch".to_string(),
+            "core:local/test#dispatch".to_string()
         ]
     );
 }
@@ -339,7 +339,7 @@ async fn an_optional_channel_with_no_listener_is_a_no_op() {
             chain,
             ModuleKey::host("host"),
             None,
-            "no-such-hook",
+            "local/test#no-such-hook",
             CallOptions::default(),
         )
         .await
@@ -356,14 +356,14 @@ async fn a_listener_keeps_working_after_next_returns() {
         listener(
             "outer",
             ListenRole::Aspect,
-            &["rpc"],
+            &["local/test#rpc"],
             NetworkBehavior::CatchThenNext("after"),
             visits,
         ),
         listener(
             "inner",
             ListenRole::Default,
-            &["rpc"],
+            &["local/test#rpc"],
             NetworkBehavior::WriteAttrThenEnd("inner", "seen"),
             Arc::new(Mutex::new(Vec::new())),
         ),
@@ -373,7 +373,7 @@ async fn a_listener_keeps_working_after_next_returns() {
         chain,
         ModuleKey::host("host"),
         None,
-        "rpc",
+        "local/test#rpc",
         CallOptions::default(),
     )
     .await
@@ -392,14 +392,14 @@ async fn a_listener_that_does_not_call_next_ends_the_chain() {
         listener(
             "first",
             ListenRole::Aspect,
-            &["agents"],
+            &["local/test#agents"],
             NetworkBehavior::WriteAttrThenEnd("stop", "here"),
             visits.clone(),
         ),
         listener(
             "second",
             ListenRole::Default,
-            &["agents"],
+            &["local/test#agents"],
             NetworkBehavior::WriteAttrThenEnd("unreachable", "no"),
             visits.clone(),
         ),
@@ -409,7 +409,7 @@ async fn a_listener_that_does_not_call_next_ends_the_chain() {
         chain,
         ModuleKey::host("host"),
         None,
-        "agents",
+        "local/test#agents",
         CallOptions::default(),
     )
     .await
@@ -425,14 +425,14 @@ async fn a_failing_listener_fails_the_chain_and_an_outer_one_can_catch_it() {
         listener(
             "outer",
             ListenRole::Aspect,
-            &["models"],
+            &["local/test#models"],
             NetworkBehavior::CatchThenNext("caught"),
             visits,
         ),
         listener(
             "broken",
             ListenRole::Default,
-            &["models"],
+            &["local/test#models"],
             NetworkBehavior::Fail("nope"),
             Arc::new(Mutex::new(Vec::new())),
         ),
@@ -442,7 +442,7 @@ async fn a_failing_listener_fails_the_chain_and_an_outer_one_can_catch_it() {
         chain,
         ModuleKey::host("host"),
         None,
-        "models",
+        "local/test#models",
         CallOptions::default(),
     )
     .await
@@ -458,7 +458,7 @@ async fn an_uncaught_failure_reaches_the_emitter() {
     let (bus, network) = network_bus(vec![listener(
         "broken",
         ListenRole::Default,
-        &["models"],
+        &["local/test#models"],
         NetworkBehavior::Fail("kaboom"),
         Arc::new(Mutex::new(Vec::new())),
     )]);
@@ -468,7 +468,7 @@ async fn an_uncaught_failure_reaches_the_emitter() {
             chain,
             ModuleKey::host("host"),
             None,
-            "models",
+            "local/test#models",
             CallOptions::default(),
         )
         .await
@@ -483,14 +483,14 @@ async fn a_listener_can_emit_a_chain_of_its_own() {
         listener(
             "outer",
             ListenRole::Default,
-            &["agent-events"],
+            &["local/test#agent-events"],
             NetworkBehavior::CallInnerThenNext("inner-outcome"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "inner",
             ListenRole::Default,
-            &["inner"],
+            &["local/test#inner"],
             NetworkBehavior::WriteAttrThenEnd("inner-wrote", "yes"),
             Arc::new(Mutex::new(Vec::new())),
         ),
@@ -500,7 +500,7 @@ async fn a_listener_can_emit_a_chain_of_its_own() {
         chain,
         ModuleKey::host("host"),
         None,
-        "agent-events",
+        "local/test#agent-events",
         CallOptions::default(),
     )
     .await
@@ -517,7 +517,7 @@ async fn two_chains_never_share_bytes() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
         ListenRole::Default,
-        &["rpc"],
+        &["local/test#rpc"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         visits,
     )]);
@@ -528,14 +528,14 @@ async fn two_chains_never_share_bytes() {
             first,
             ModuleKey::host("host"),
             None,
-            "rpc",
+            "local/test#rpc",
             CallOptions::default(),
         ),
         bus.call_on_chain(
             second,
             ModuleKey::host("host"),
             None,
-            "rpc",
+            "local/test#rpc",
             CallOptions::default(),
         ),
     )
@@ -555,7 +555,7 @@ async fn a_channel_nobody_declares_is_refused() {
     let (bus, network) = network_bus(vec![listener(
         "only",
         ListenRole::Default,
-        &["models"],
+        &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         Arc::new(Mutex::new(Vec::new())),
     )]);
@@ -565,12 +565,12 @@ async fn a_channel_nobody_declares_is_refused() {
             chain,
             ModuleKey::host("host"),
             None,
-            "nobody",
+            "local/test#nobody",
             CallOptions::default(),
         )
         .await
         .unwrap_err(),
-        "no listener subscribes to channel `nobody`".to_string()
+        "no listener subscribes to channel `local/test#nobody`".to_string()
     );
 }
 
@@ -579,7 +579,7 @@ async fn a_retired_chain_keeps_its_bytes_for_the_emitter() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
         ListenRole::Default,
-        &["models"],
+        &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("kept", "value"),
         Arc::new(Mutex::new(Vec::new())),
     )]);
@@ -588,7 +588,7 @@ async fn a_retired_chain_keeps_its_bytes_for_the_emitter() {
         chain,
         ModuleKey::host("host"),
         None,
-        "models",
+        "local/test#models",
         CallOptions::default(),
     )
     .await
@@ -604,7 +604,7 @@ fn open_models_frame() -> (Bus, Arc<NetworkHub>, u64, u64) {
     let (bus, network) = network_bus(vec![listener(
         "writer",
         ListenRole::Default,
-        &["models"],
+        &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         Arc::new(Mutex::new(Vec::new())),
     )]);
@@ -613,7 +613,7 @@ fn open_models_frame() -> (Bus, Arc<NetworkHub>, u64, u64) {
         .begin(
             chain,
             FrameMeta {
-                channel: "models".into(),
+                channel: "local/test#models".into(),
                 caller: ModuleKey::host("host"),
                 peer: None,
                 ordering_key: None,
@@ -649,28 +649,28 @@ async fn a_nested_emit_walks_its_own_chain_and_returns_to_the_outer_one() {
         listener(
             "outer",
             ListenRole::Aspect,
-            &["rpc"],
+            &["local/test#rpc"],
             NetworkBehavior::NestedThenContinue,
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "tail",
             ListenRole::Default,
-            &["rpc"],
+            &["local/test#rpc"],
             NetworkBehavior::WriteAttrThenEnd("outer-tail", "ran"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "inner-hop",
             ListenRole::Aspect,
-            &["inner"],
+            &["local/test#inner"],
             NetworkBehavior::WrapWriteAttr("inner-key", "inner-before", "inner-after"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "inner-tail",
             ListenRole::Default,
-            &["inner"],
+            &["local/test#inner"],
             NetworkBehavior::WriteAttrThenEnd("inner-tail", "ran"),
             Arc::new(Mutex::new(Vec::new())),
         ),
@@ -680,7 +680,7 @@ async fn a_nested_emit_walks_its_own_chain_and_returns_to_the_outer_one() {
         chain,
         ModuleKey::host("host"),
         None,
-        "rpc",
+        "local/test#rpc",
         CallOptions::default(),
     )
     .await
@@ -697,14 +697,14 @@ async fn a_wrapped_listener_writes_before_and_after_next() {
         listener(
             "wrapper",
             ListenRole::Aspect,
-            &["agent-events"],
+            &["local/test#agent-events"],
             NetworkBehavior::WrapWriteAttr("key", "before", "after"),
             Arc::new(Mutex::new(Vec::new())),
         ),
         listener(
             "middle",
             ListenRole::Default,
-            &["agent-events"],
+            &["local/test#agent-events"],
             NetworkBehavior::WriteAttrThenEnd("middle-saw", "ran"),
             Arc::new(Mutex::new(Vec::new())),
         ),
@@ -714,7 +714,7 @@ async fn a_wrapped_listener_writes_before_and_after_next() {
         chain,
         ModuleKey::host("host"),
         None,
-        "agent-events",
+        "local/test#agent-events",
         CallOptions::default(),
     )
     .await
@@ -734,7 +734,7 @@ async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
         ListenRole::Default,
-        &["dispatch"],
+        &["local/test#dispatch"],
         NetworkBehavior::WriteChainId("who"),
         Arc::new(Mutex::new(Vec::new())),
     )]);
@@ -745,14 +745,14 @@ async fn concurrent_chains_on_one_channel_keep_their_own_bytes() {
             first,
             ModuleKey::host("host"),
             None,
-            "dispatch",
+            "local/test#dispatch",
             CallOptions::default(),
         ),
         bus.call_on_chain(
             second,
             ModuleKey::host("host"),
             None,
-            "dispatch",
+            "local/test#dispatch",
             CallOptions::default(),
         ),
     )
@@ -774,7 +774,7 @@ async fn dropping_a_context_closes_its_chain() {
     let (bus, network) = network_bus(vec![listener(
         "writer",
         ListenRole::Default,
-        &["models"],
+        &["local/test#models"],
         NetworkBehavior::WriteAttrThenEnd("k", "v"),
         Arc::new(Mutex::new(Vec::new())),
     )]);
@@ -783,7 +783,7 @@ async fn dropping_a_context_closes_its_chain() {
         chain,
         ModuleKey::host("host"),
         None,
-        "models",
+        "local/test#models",
         CallOptions::default(),
     )
     .await

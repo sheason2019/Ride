@@ -87,7 +87,8 @@ pub(crate) async fn serve(peer: &str, ctx: &Context) -> Result<(), String> {
     let message: DispatchMessage = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     match message {
         DispatchMessage::Output { event } => {
-            wire::emit_tool_output("ride-std::ext::tool-output", &event).await;
+            wire::emit_tool_output("ghcr.io/sheason2019/ride-api/agent#ext/tool-output", &event)
+                .await;
         }
         DispatchMessage::Response { call_id, response } => {
             if let Some(owed) = lock().remove(&call_id) {

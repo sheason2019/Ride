@@ -22,11 +22,11 @@ use crate::wasm::{
     ModuleManifest, wasm_executor,
 };
 
-pub const MODULE_DISPATCH_CHANNEL: &str = "kernel::modules";
-pub const MODULE_HTTP_CHANNEL: &str = "kernel::ext_http";
-pub const MODULE_RPC_CHANNEL: &str = "kernel::module_rpc";
-pub const MODULE_STREAM_CHANNEL: &str = "kernel::module_stream";
-pub(crate) const MODULE_RETIRED_CHANNEL: &str = "kernel::module_retired";
+pub const MODULE_DISPATCH_CHANNEL: &str = "host/kernel#modules";
+pub const MODULE_HTTP_CHANNEL: &str = "host/kernel#ext/http";
+pub const MODULE_RPC_CHANNEL: &str = "host/kernel#module/rpc";
+pub const MODULE_STREAM_CHANNEL: &str = "host/kernel#module/stream";
+pub(crate) const MODULE_RETIRED_CHANNEL: &str = "host/kernel#module/retired";
 
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const LINK_WAIT: Duration = Duration::from_secs(15);

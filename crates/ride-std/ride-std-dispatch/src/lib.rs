@@ -45,18 +45,21 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             NodeRole::Center => {
                 machines::init();
                 &[
-                    "ride-std::ext::tool-catalog",
-                    "ride-std::ext::tool-execute",
-                    "ride-std::ext::compaction-facts",
-                    "ride-std::ext::instruction",
-                    "kernel::ext_http",
-                    "kernel::module_rpc",
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
+                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute",
+                    "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
+                    "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
+                    "host/kernel#ext/http",
+                    "host/kernel#module/rpc",
                     machines::JOIN,
                     machines::LEAVE,
                     wire::CHANNEL,
                 ]
             }
-            NodeRole::Peer => &["ride-std::ext::prompt-ingest", wire::CHANNEL],
+            NodeRole::Peer => &[
+                "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
+                wire::CHANNEL,
+            ],
         };
         for &ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
@@ -90,12 +93,12 @@ async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
     let request = || ctx.request();
     let peer = || ctx.meta().peer.unwrap_or_default();
     match channel {
-        "ride-std::ext::tool-catalog" => server::catalog(ctx).await,
-        "ride-std::ext::tool-execute" => server::execute(ctx).await,
-        "ride-std::ext::compaction-facts" => server::facts(ctx).await,
-        "ride-std::ext::instruction" => listing::instruction(ctx).await,
-        "kernel::ext_http" => listing::http(ctx).await,
-        "kernel::module_rpc" => listing::rpc(ctx),
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(ctx).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute" => server::execute(ctx).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(ctx).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(ctx).await,
+        "host/kernel#ext/http" => listing::http(ctx).await,
+        "host/kernel#module/rpc" => listing::rpc(ctx),
         machines::JOIN => {
             machines::joined(&peer(), &request());
             Ok(())
@@ -105,7 +108,7 @@ async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
             server::fail_owed(&peer(), "the machine left");
             Ok(())
         }
-        "ride-std::ext::prompt-ingest" => client::prompt_ingest(ctx).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => client::prompt_ingest(ctx).await,
         wire::CHANNEL => server::serve(&peer(), ctx).await,
         other => Err(format!("ride-std-dispatch does not listen on `{other}`")),
     }

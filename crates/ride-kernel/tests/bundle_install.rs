@@ -34,7 +34,8 @@ use ride_kernel::{
     WasmRuntime, storage_key,
 };
 
-const HELLO: &str = "hello";
+const HELLO: &str = "local/hello-bundle#hello";
+const PROOF: &str = "local/hello-bundle#proof";
 const HELLO_ID: &str = "local/hello-bundle";
 const NETWORK_HOST: &str = "ride:kernel/bus@0.4.0";
 
@@ -85,10 +86,10 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
         "protocol": "0.4.0",
         "permissions": { "dangerous": extra_permissions },
         "wasm": "hello_bundle.wasm",
-        "emits": [NETWORK_HOST, "proof"],
+        "emits": [NETWORK_HOST, PROOF],
         "listens": [
             { "channel": HELLO, "role": "default" },
-            { "channel": "proof", "role": "default" }
+            { "channel": PROOF, "role": "default" }
         ],
     })
     .to_string()
@@ -202,7 +203,7 @@ struct ProofObserver {
 
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("proof-observer").with_listen("proof", ListenRole::Aspect)
+        ModuleManifest::new("host/proof-observer").with_listen(PROOF, ListenRole::Aspect)
     }
 
     fn deliver(
@@ -328,7 +329,7 @@ async fn re_enabling_mounts_it_back_and_preserves_route_order() {
         .topology()
         .channels
         .into_iter()
-        .find(|c| c.channel == "proof")
+        .find(|c| c.channel == PROOF)
         .expect("proof route before disable");
 
     harness
@@ -349,7 +350,7 @@ async fn re_enabling_mounts_it_back_and_preserves_route_order() {
         .topology()
         .channels
         .into_iter()
-        .find(|c| c.channel == "proof")
+        .find(|c| c.channel == PROOF)
         .expect("proof route after enable");
     assert_eq!(
         topo_before.steps.iter().map(|s| &s.id).collect::<Vec<_>>(),
@@ -642,7 +643,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
         "version": "0.1.0",
         "protocol": "0.4.0",
         "wasm": "hello_bundle.wasm",
-        "emits": [NETWORK_HOST, "proof"],
+        "emits": [NETWORK_HOST, "#proof"],
     })
     .to_string();
     let archive = oci_tar_bytes(&config, &[wasm_layer("hello_bundle.wasm", &fixture_wasm())]);
@@ -884,8 +885,8 @@ mod fix_tests {
                 "version": "0.1.0",
                 "protocol": "0.4.0",
                 "wasm": "hello_bundle.wasm",
-                "emits": [NETWORK_HOST, "proof"],
-                "listens": [{ "channel": "proof", "role": "default" }]
+                "emits": [NETWORK_HOST, PROOF],
+                "listens": [{ "channel": PROOF, "role": "default" }]
             })
             .to_string();
             let archive = oci_tar_bytes(
@@ -905,7 +906,7 @@ mod fix_tests {
             .topology()
             .channels
             .into_iter()
-            .find(|c| c.channel == "proof")
+            .find(|c| c.channel == PROOF)
             .unwrap()
             .steps
             .into_iter()
@@ -924,7 +925,7 @@ mod fix_tests {
             .topology()
             .channels
             .into_iter()
-            .find(|c| c.channel == "proof")
+            .find(|c| c.channel == PROOF)
             .unwrap()
             .steps
             .into_iter()
@@ -945,10 +946,10 @@ mod fix_tests {
                 "wasm": "hello_bundle.wasm",
                 "assets": "ui",
                 "capabilities": ["context.read"],
-                "emits": [NETWORK_HOST, "proof"],
+                "emits": [NETWORK_HOST, PROOF],
                 "listens": [
                     { "channel": HELLO, "role": "default" },
-                    { "channel": "proof", "role": "default" }
+                    { "channel": PROOF, "role": "default" }
                 ],
             })
             .to_string();
@@ -1023,8 +1024,8 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, "proof"],
-            "listens": [{ "channel": "proof", "role": "default" }]
+            "emits": [NETWORK_HOST, PROOF],
+            "listens": [{ "channel": PROOF, "role": "default" }]
         })
         .to_string();
         let safe_tar = oci_tar_bytes(
@@ -1045,10 +1046,10 @@ mod fix_tests {
             "protocol": "0.4.0",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, "proof"],
+            "emits": [NETWORK_HOST, PROOF],
             "listens": [
                 { "channel": HELLO, "role": "default" },
-                { "channel": "proof", "role": "default" }
+                { "channel": PROOF, "role": "default" }
             ]
         })
         .to_string();
@@ -1093,10 +1094,10 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, "proof"],
+            "emits": [NETWORK_HOST, PROOF],
             "listens": [
-                { "channel": "ride-std::ext::prompt-ingest", "role": "aspect" },
-                { "channel": "proof", "role": "default" }
+                { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "role": "aspect" },
+                { "channel": PROOF, "role": "default" }
             ]
         })
         .to_string();
@@ -1117,11 +1118,11 @@ mod fix_tests {
             "version": "0.1.0",
             "protocol": "0.4.0",
             "wasm": "hello_bundle.wasm",
-            "emits": [NETWORK_HOST, "proof"],
+            "emits": [NETWORK_HOST, PROOF],
             "listens": [
-                { "channel": "ride-std::provider::stream", "role": "override" },
-                { "channel": "ride-std::agent::cmd", "role": "aspect" },
-                { "channel": "proof", "role": "default" }
+                { "channel": "ghcr.io/sheason2019/ride-api/provider#stream", "role": "override" },
+                { "channel": "ghcr.io/sheason2019/ride-api/agent#cmd", "role": "aspect" },
+                { "channel": PROOF, "role": "default" }
             ]
         })
         .to_string();

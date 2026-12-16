@@ -28,8 +28,8 @@ use crate::ride::std_provider::types::{ApiType, Effort};
 use crate::view::ModelEntry;
 use crate::view::slash::catalog;
 
-pub const STREAM_CHANNEL: &str = "ride-std::client::stream";
-const KERNEL_STREAM_CHANNEL: &str = "kernel::module_stream";
+pub const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#stream";
+const KERNEL_STREAM_CHANNEL: &str = "host/kernel#module/stream";
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
 
 static SUBSCRIPTIONS: LazyLock<Mutex<HashMap<String, JoinHandle<()>>>> =

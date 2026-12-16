@@ -54,7 +54,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-ok",
-        ListenSpec::new("ext::tools", ListenRole::Contributor),
+        ListenSpec::new("local/test#ext/tools", ListenRole::Contributor),
         |bus, inv| {
             Box::pin(async move {
                 bus.network
@@ -65,12 +65,12 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-err",
-        ListenSpec::new("ext::tools", ListenRole::Contributor),
+        ListenSpec::new("local/test#ext/tools", ListenRole::Contributor),
         |_bus, _inv| Box::pin(async { Err("bad contributor".to_string()) }),
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-slow",
-        ListenSpec::new("ext::tools", ListenRole::Contributor),
+        ListenSpec::new("local/test#ext/tools", ListenRole::Contributor),
         |bus, inv| {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -83,7 +83,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
     // Outer aspect wraps the gather fan-out and stamps metadata or filters results.
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-aspect",
-        ListenSpec::new("ext::tools", ListenRole::Aspect),
+        ListenSpec::new("local/test#ext/tools", ListenRole::Aspect),
         |bus, inv| {
             Box::pin(async move {
                 bus.run_network_frame(inv.chain_id, inv.frame_id, inv.step_index + 1)
@@ -111,7 +111,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts_and_runs_aspe
             chain,
             ModuleKey::host("host"),
             None,
-            "ext::tools",
+            "local/test#ext/tools",
             GatherOptions {
                 timeout_ms: Some(40),
             },
@@ -150,7 +150,7 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
     let log_proj = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/persist",
-        ListenSpec::new("agent::event", ListenRole::Projector),
+        ListenSpec::new("local/test#agent/event", ListenRole::Projector),
         move |bus, inv| {
             let log = Arc::clone(&log_proj);
             Box::pin(async move {
@@ -170,7 +170,7 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
     let log_obs = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/sources",
-        ListenSpec::new("agent::event", ListenRole::Observer),
+        ListenSpec::new("local/test#agent/event", ListenRole::Observer),
         move |bus, inv| {
             let log = Arc::clone(&log_obs);
             Box::pin(async move {
@@ -190,15 +190,25 @@ async fn publish_runs_projectors_synchronously_before_returning_and_preserves_ke
     )));
 
     let bus = orch.bus();
-    bus.publish("agent::event", None, b"1".to_vec(), Some("agent-a"))
-        .await
-        .unwrap();
+    bus.publish(
+        "local/test#agent/event",
+        None,
+        b"1".to_vec(),
+        Some("agent-a"),
+    )
+    .await
+    .unwrap();
     // Immediately upon publish() returning, projector MUST have completed!
     assert_eq!(log.lock().unwrap()[0], "proj:agent-a:1");
 
-    bus.publish("agent::event", None, b"2".to_vec(), Some("agent-a"))
-        .await
-        .unwrap();
+    bus.publish(
+        "local/test#agent/event",
+        None,
+        b"2".to_vec(),
+        Some("agent-a"),
+    )
+    .await
+    .unwrap();
     bus.flush_observers().await;
 
     let recorded = log.lock().unwrap().clone();
@@ -221,7 +231,7 @@ async fn same_short_name_under_distinct_origins_coexists_on_bus() {
     let v1 = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/worker",
-        ListenSpec::new("shared::work", ListenRole::Aspect),
+        ListenSpec::new("local/test#shared/work", ListenRole::Aspect),
         move |bus, inv| {
             let v1 = Arc::clone(&v1);
             Box::pin(async move {
@@ -234,7 +244,7 @@ async fn same_short_name_under_distinct_origins_coexists_on_bus() {
     let v2 = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "ghcr.io/other/worker",
-        ListenSpec::new("shared::work", ListenRole::Default),
+        ListenSpec::new("local/test#shared/work", ListenRole::Default),
         move |bus, inv| {
             let v2 = Arc::clone(&v2);
             Box::pin(async move {
@@ -253,7 +263,7 @@ async fn same_short_name_under_distinct_origins_coexists_on_bus() {
         chain,
         ModuleKey::host("host"),
         None,
-        "shared::work",
+        "local/test#shared/work",
         CallOptions::default(),
     )
     .await
@@ -269,14 +279,14 @@ async fn max_chain_depth_blocks_unbounded_recursion() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/loop",
-        ListenSpec::new("loop::ch", ListenRole::Default),
+        ListenSpec::new("local/test#loop/ch", ListenRole::Default),
         |bus, inv| {
             Box::pin(async move {
                 bus.call_on_chain(
                     inv.chain_id,
                     ModuleKey::new("local/loop"),
                     None,
-                    "loop::ch",
+                    "local/test#loop/ch",
                     CallOptions::default(),
                 )
                 .await
@@ -290,7 +300,7 @@ async fn max_chain_depth_blocks_unbounded_recursion() {
             chain,
             ModuleKey::host("host"),
             None,
-            "loop::ch",
+            "local/test#loop/ch",
             CallOptions::default(),
         )
         .await
@@ -322,14 +332,14 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     let bus = orch.bus();
     let waiting_mod = Arc::new(CustomFnModule::new(
         "local/needs-db",
-        ListenSpec::new("consumer::ping", ListenRole::Default),
+        ListenSpec::new("local/needs-db#ping", ListenRole::Default),
         |_bus, _inv| Box::pin(async { Ok(()) }),
     ));
     let mut plan = resolve_boot_layers(&[(
         ModuleKey::new("local/needs-db"),
         &ModuleManifest::new("local/needs-db")
-            .with_require("db::ready")
-            .with_listen("consumer::ping", ListenRole::Default),
+            .with_require("local/db#ready")
+            .with_listen("#ping", ListenRole::Default),
     )])
     .unwrap();
     assert_eq!(plan.waiting.len(), 1);
@@ -342,10 +352,10 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     );
     assert_eq!(bus.topology().waiting.len(), 1);
 
-    // Mount and start the provider on db::ready.
+    // Mount and start the provider on local/db#ready.
     let provider = Arc::new(CustomFnModule::new(
         "local/db",
-        ListenSpec::new("db::ready", ListenRole::Default),
+        ListenSpec::new("local/db#ready", ListenRole::Default),
         |_bus, _inv| Box::pin(async { Ok(()) }),
     ));
     orch.mount_and_start(provider).await.unwrap();
@@ -354,8 +364,8 @@ async fn waiting_modules_activate_and_emit_service_changed() {
     bus.flush_observers().await;
     let events = service_events.lock().unwrap();
     assert!(
-        events.iter().any(|e| e.contains("\"db::ready\"")),
-        "expected service changed event for db::ready, got {events:?}"
+        events.iter().any(|e| e.contains("\"local/db#ready\"")),
+        "expected service changed event for local/db#ready, got {events:?}"
     );
 }
 
@@ -367,7 +377,7 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
     let v_aspect = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/time-aspect",
-        ListenSpec::new("ext::tool-execute", ListenRole::Aspect),
+        ListenSpec::new("local/test#ext/tool-execute", ListenRole::Aspect),
         move |bus, inv| {
             let v = Arc::clone(&v_aspect);
             Box::pin(async move {
@@ -383,7 +393,7 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
     let v_a = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/tool-a",
-        ListenSpec::new("ext::tool-execute", ListenRole::Default),
+        ListenSpec::new("local/test#ext/tool-execute", ListenRole::Default),
         move |_bus, _inv| {
             let v = Arc::clone(&v_a);
             Box::pin(async move {
@@ -396,7 +406,7 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
     let v_b = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/tool-b",
-        ListenSpec::new("ext::tool-execute", ListenRole::Default),
+        ListenSpec::new("local/test#ext/tool-execute", ListenRole::Default),
         move |bus, inv| {
             let v = Arc::clone(&v_b);
             Box::pin(async move {
@@ -414,7 +424,7 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
         chain,
         ModuleKey::host("host"),
         None,
-        "ext::tool-execute",
+        "local/test#ext/tool-execute",
         CallOptions {
             target: Some(ModuleKey::new("local/tool-b")),
             ..Default::default()
@@ -435,7 +445,7 @@ async fn targeted_call_runs_outer_aspect_skips_sibling_defaults_and_rejects_miss
             err_chain,
             ModuleKey::host("host"),
             None,
-            "ext::tool-execute",
+            "local/test#ext/tool-execute",
             CallOptions {
                 target: Some(ModuleKey::new("local/missing")),
                 ..Default::default()

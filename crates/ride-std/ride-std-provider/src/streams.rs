@@ -26,12 +26,12 @@ use crate::protocol::{Protocol, ToolCalls};
 use crate::ride::kernel::bus::{self, CallOptions, Context};
 
 /// One provider turn: onion, HTTP, and a stream of delta packets.
-pub(crate) const STREAM_CHANNEL: &str = "ride-std::provider::stream";
+pub(crate) const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
 /// A consumer gives a stream up: set its flag, the loop hears it.
-pub(crate) const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
+pub(crate) const CANCEL_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#cancel";
 /// The request onion's default terminus: the pass-through every interceptor
 /// on the bus wraps.
-pub(crate) const ONION_CHANNEL: &str = "ride-std::ext::provider-request";
+pub(crate) const ONION_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#ext/request";
 
 /// A channel's request decoded into its typed record: bare JSON, the same
 /// encoding the bus slice channels use.

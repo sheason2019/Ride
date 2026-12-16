@@ -26,7 +26,7 @@ async fn prove(key: &str, value: &str) {
     let ctx = Context::new();
     ctx.set_attr(key, value.as_bytes());
     let _ = bus::call(
-        "proof".to_string(),
+        "local/test#proof".to_string(),
         &ctx,
         CallOptions {
             allow_draining: false,
@@ -47,7 +47,7 @@ impl Guest for Component {
         }
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        for ch in ["proof", "work", "slow"] {
+        for ch in ["local/test#proof", "local/test#work", "local/test#slow"] {
             if let Ok(mut stream) = ctx.subscribe(ch.to_string()).await {
                 let tx = tx.clone();
                 let ch_name = ch.to_string();
@@ -85,16 +85,16 @@ impl Guest for Component {
 async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
     let id = identity();
     match channel {
-        "proof" => {
+        "local/test#proof" => {
             ctx.set_attr("proof-seen", b"yes");
             Ok(())
         }
-        "work" => {
+        "local/test#work" => {
             ctx.set_attr("who", id.as_bytes());
             ctx.set_attr(&format!("done:{id}"), b"yes");
             Ok(())
         }
-        "slow" => {
+        "local/test#slow" => {
             ctx.set_attr("started", id.as_bytes());
             tokio_sleep(400).await;
             ctx.set_attr(&format!("done:{id}"), b"yes");

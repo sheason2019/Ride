@@ -35,9 +35,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wit_bindgen::rt::async_support::spawn_local;
 
-const API_CHANNEL: &str = "ride-std::agent::api";
-const PROVIDER_DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
-const TOOL_OUTPUT_CHANNEL: &str = "ride-std::ext::tool-output";
+const API_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#api";
+const PROVIDER_DELTA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#provider-delta";
+const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
 
 static RETIRING: AtomicBool = AtomicBool::new(false);
 

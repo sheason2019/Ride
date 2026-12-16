@@ -78,7 +78,7 @@ pub(super) fn listener_module(
         .prepare_module(
             ModuleManifest::new(id)
                 .with_emit("ride:kernel/bus@0.4.0")
-                .with_emit("selfemit")
+                .with_emit("local/test#selfemit")
                 .with_listen(channel, role),
             crate::wasm::BundleContext::new(id, std::env::temp_dir(), BundlePermissions::default()),
             listener_wasm().expect("the listener fixture built"),
@@ -93,9 +93,9 @@ async fn a_real_component_listener_reads_and_writes_the_chain() {
     let orch = Orchestrator::new();
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
-        "listener",
+        "local/listener",
         ListenRole::Default,
-        "probe",
+        "local/test#probe",
     )))
     .await
     .unwrap();
@@ -107,7 +107,7 @@ async fn a_real_component_listener_reads_and_writes_the_chain() {
         chain,
         ModuleKey::host("host"),
         None,
-        "probe",
+        "local/test#probe",
         CallOptions::default(),
     )
     .await
@@ -129,9 +129,9 @@ async fn a_listener_can_reenter_itself_on_one_chain() {
     let orch = Orchestrator::new();
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
-        "solo",
+        "local/solo",
         ListenRole::Default,
-        "selfemit",
+        "local/test#selfemit",
     )))
     .await
     .unwrap();
@@ -143,7 +143,7 @@ async fn a_listener_can_reenter_itself_on_one_chain() {
             chain,
             ModuleKey::host("host"),
             None,
-            "selfemit",
+            "local/test#selfemit",
             CallOptions::default(),
         ),
     )
@@ -167,17 +167,17 @@ async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
     let orch = Orchestrator::new();
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
-        "outer",
+        "local/outer",
         ListenRole::Aspect,
-        "onion",
+        "local/test#onion",
     )))
     .await
     .unwrap();
     orch.mount_and_start(Arc::new(listener_module(
         &runtime,
-        "inner",
+        "local/inner",
         ListenRole::Default,
-        "onion",
+        "local/test#onion",
     )))
     .await
     .unwrap();
@@ -189,7 +189,7 @@ async fn a_real_component_listener_continues_the_chain_and_writes_after_next() {
         chain,
         ModuleKey::host("host"),
         None,
-        "onion",
+        "local/test#onion",
         CallOptions::default(),
     )
     .await
@@ -211,11 +211,11 @@ async fn runtime_subscription_routing_ignores_declared_but_unsubscribed_channels
     let orch = Orchestrator::new();
     let module = runtime
         .prepare_module(
-            ModuleManifest::new("partial-sub")
-                .with_listen("probe", ListenRole::Default)
-                .with_listen("never-subscribed", ListenRole::Default),
+            ModuleManifest::new("local/partial-sub")
+                .with_listen("local/test#probe", ListenRole::Default)
+                .with_listen("local/test#never-subscribed", ListenRole::Default),
             crate::wasm::BundleContext::new(
-                "network-listener",
+                "local/partial-sub",
                 std::env::temp_dir(),
                 BundlePermissions::default(),
             ),
@@ -230,7 +230,7 @@ async fn runtime_subscription_routing_ignores_declared_but_unsubscribed_channels
             chain,
             ModuleKey::host("host"),
             None,
-            "probe",
+            "local/test#probe",
             CallOptions::default()
         )
         .await
@@ -241,11 +241,45 @@ async fn runtime_subscription_routing_ignores_declared_but_unsubscribed_channels
             chain,
             ModuleKey::host("host"),
             None,
-            "never-subscribed",
+            "local/test#never-subscribed",
             CallOptions::default()
         )
         .await
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn real_component_exposes_host_origin_and_resolves_relative_channels() {
+    let Some(bytes) = listener_wasm() else { return };
+    let runtime = WasmRuntime::new().unwrap();
+    let orch = Orchestrator::new();
+    let module = runtime
+        .prepare_module(
+            ModuleManifest::new("local/origin-probe").with_listen("#origin", ListenRole::Default),
+            crate::wasm::BundleContext::new(
+                "local/origin-probe",
+                std::env::temp_dir(),
+                BundlePermissions::default(),
+            ),
+            bytes,
+        )
+        .unwrap();
+    orch.mount_and_start(Arc::new(module)).await.unwrap();
+    let bus = orch.bus();
+    let chain = bus.network.open();
+    bus.call_on_chain(
+        chain,
+        ModuleKey::host("host"),
+        None,
+        "local/origin-probe#origin",
+        CallOptions::default(),
+    )
+    .await
+    .expect("relative #origin channel resolved and delivered");
+    assert_eq!(
+        bus.network.get_attr(chain, "origin").as_deref(),
+        Some(&b"local/origin-probe"[..])
     );
 }
 
@@ -280,7 +314,8 @@ async fn runtime_tracks_registered_host_extensions() {
     let orch = Orchestrator::new();
     let module = runtime
         .prepare_module(
-            ModuleManifest::new("local/ext-mod").with_listen("probe", ListenRole::Default),
+            ModuleManifest::new("local/ext-mod")
+                .with_listen("local/test#probe", ListenRole::Default),
             crate::wasm::BundleContext::new(
                 "local/ext-mod",
                 std::env::temp_dir(),
@@ -290,5 +325,8 @@ async fn runtime_tracks_registered_host_extensions() {
         )
         .unwrap();
     orch.mount_and_start(Arc::new(module)).await.unwrap();
-    assert!(orch.bus().has_module_listener("local/ext-mod", "probe"));
+    assert!(
+        orch.bus()
+            .has_module_listener("local/ext-mod", "local/test#probe")
+    );
 }

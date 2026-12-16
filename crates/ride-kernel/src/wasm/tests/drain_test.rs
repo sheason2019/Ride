@@ -11,14 +11,14 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
     let (bus, network) = network_bus(vec![listener(
         "core",
         ListenRole::Projector,
-        &["turn"],
+        &["local/test#turn"],
         NetworkBehavior::WriteAttrThenEnd("core", "1"),
         visits.clone(),
     )]);
     let retired = Arc::new(listener(
         "core-old",
         ListenRole::Projector,
-        &["turn"],
+        &["local/test#turn"],
         NetworkBehavior::WriteAttrThenEnd("retired", "1"),
         visits.clone(),
     ));
@@ -27,19 +27,22 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .push(retired);
 
-    bus.publish("turn", Some("peer"), b"event".to_vec(), None)
+    bus.publish("local/test#turn", Some("peer"), b"event".to_vec(), None)
         .await
         .unwrap();
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &["core:turn".to_string(), "core-old:turn".to_string()],
+        &[
+            "core:local/test#turn".to_string(),
+            "core-old:local/test#turn".to_string()
+        ],
         "publish events still reach draining stream owners"
     );
 
     let (call_bus, call_net) = network_bus(vec![listener(
         "handler",
         ListenRole::Default,
-        &["work"],
+        &["local/test#work"],
         NetworkBehavior::WriteAttrThenEnd("cur", "1"),
         visits.clone(),
     )]);
@@ -50,7 +53,7 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
         .push(Arc::new(listener(
             "handler-old",
             ListenRole::Default,
-            &["work"],
+            &["local/test#work"],
             NetworkBehavior::WriteAttrThenEnd("old", "1"),
             visits.clone(),
         )));
@@ -62,12 +65,15 @@ async fn a_drain_hears_publishes_and_nothing_else_by_default() {
             chain,
             ModuleKey::host("host"),
             None,
-            "work",
+            "local/test#work",
             CallOptions::default(),
         )
         .await
         .unwrap();
-    assert_eq!(visits.lock().unwrap().as_slice(), &["handler:work"]);
+    assert_eq!(
+        visits.lock().unwrap().as_slice(),
+        &["handler:local/test#work"]
+    );
     call_net.retire(chain);
     call_net.close(chain);
     let _ = network;
@@ -79,14 +85,14 @@ async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
     let (bus, network) = network_bus(vec![listener(
         "workspace",
         ListenRole::Default,
-        &["history"],
+        &["local/test#history"],
         NetworkBehavior::WriteAttrThenNext("passed-on", "1"),
         visits.clone(),
     )]);
     let retired = Arc::new(listener(
         "workspace-old",
         ListenRole::Default,
-        &["history"],
+        &["local/test#history"],
         NetworkBehavior::WriteResponse("\"kept\""),
         visits.clone(),
     ));
@@ -101,14 +107,14 @@ async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
         plain,
         ModuleKey::host("host"),
         None,
-        "history",
+        "local/test#history",
         CallOptions::default(),
     )
     .await
     .unwrap();
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &["workspace:history".to_string()]
+        &["workspace:local/test#history".to_string()]
     );
     assert!(bus.network.response(plain).is_none());
     network.retire(plain);
@@ -120,7 +126,7 @@ async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
         cont,
         ModuleKey::host("host"),
         None,
-        "history",
+        "local/test#history",
         CallOptions {
             allow_draining: true,
             ..CallOptions::default()
@@ -131,8 +137,8 @@ async fn allow_draining_call_reaches_the_draining_instance_and_is_answered() {
     assert_eq!(
         visits.lock().unwrap().as_slice(),
         &[
-            "workspace:history".to_string(),
-            "workspace-old:history".to_string(),
+            "workspace:local/test#history".to_string(),
+            "workspace-old:local/test#history".to_string(),
         ]
     );
     assert_eq!(bus.network.response(cont), Some(b"\"kept\"".to_vec()));

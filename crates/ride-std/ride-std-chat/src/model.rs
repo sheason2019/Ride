@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
-pub const CLIENT_STREAM: &str = "ride-std::client::stream";
+pub const CLIENT_STREAM: &str = "ghcr.io/sheason2019/ride-api/client#stream";
 pub const DISPATCH_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/dispatch";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";

@@ -6,8 +6,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const RPC_CHANNEL: &str = "rpc";
-pub const AGENT_RPC_CHANNEL: &str = "agent-rpc";
+pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#rpc";
+pub const AGENT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#rpc";
 pub const LINK_GONE_FAILURE: &str = "link_gone";
 
 impl Eq for Failure {}

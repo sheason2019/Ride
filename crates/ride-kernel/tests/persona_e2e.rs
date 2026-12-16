@@ -103,14 +103,14 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
             "ride:tauri/host@0.2.0",
             "ride:ratatui/host@0.4.0",
             "ride:ratatui/dom@0.4.0",
-            "ride-std::agent::api"
+            "ghcr.io/sheason2019/ride-api/agent#api"
         ],
         "listens": [
-            { "channel": "ride-std::ext::instruction", "role": "contributor" },
-            { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
-            { "channel": "ride-std::ext::tool-execute", "role": "default" },
-            { "channel": "kernel::ext_http", "role": "default" },
-            { "channel": "kernel::module_rpc", "role": "default" }
+            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "role": "contributor" },
+            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "role": "contributor" },
+            { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute", "role": "default" },
+            { "channel": "host/kernel#ext/http", "role": "default" },
+            { "channel": "host/kernel#module/rpc", "role": "default" }
         ]
     })
     .to_string();
@@ -189,8 +189,10 @@ struct AgentApiStub {
 
 impl BusModule for AgentApiStub {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("agent-api-stub")
-            .with_listen("ride-std::agent::api", ListenRole::Default)
+        ModuleManifest::new("local/agent-api-stub").with_listen(
+            "ghcr.io/sheason2019/ride-api/agent#api",
+            ListenRole::Default,
+        )
     }
 
     fn deliver(
@@ -353,12 +355,12 @@ async fn call_persona_http(
     };
     let kv = bus
         .deliver(
-            "kernel::ext_http",
+            "host/kernel#ext/http",
             "local",
             serde_json::to_string(&req).unwrap(),
         )
         .await
-        .expect("kernel::ext_http call succeeds");
+        .expect("host/kernel#ext/http call succeeds");
     let raw = kv.response.as_deref().expect("response bytes");
     let resp: ExtHttpResponseWire = serde_json::from_slice(raw).expect("valid ExtHttpResponse");
     assert_eq!(resp.content_type, "application/json");

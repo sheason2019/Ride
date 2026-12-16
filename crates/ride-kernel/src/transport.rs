@@ -33,13 +33,28 @@ impl BusModule for SocketTransport {
         bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
+        let caller = bus
+            .network
+            .frame_meta(invocation.chain_id, invocation.frame_id)
+            .map(|m| m.caller.0)
+            .unwrap_or_default();
         let written = match egress_request(bus, invocation.chain_id) {
-            Some((channel, to, request)) => match bus.connections() {
-                Some(hub) => hub.deliver(to.as_deref(), &channel, request),
-                None => Err(KernelError::Unavailable(
-                    "no socket hub on this host".to_string(),
-                )),
-            },
+            Some((channel, to, request)) => {
+                let resolved = if caller.is_empty() {
+                    crate::bundle::canonicalize_channel(&channel)
+                } else {
+                    crate::bundle::resolve_channel(&channel, &caller)
+                };
+                match resolved {
+                    Ok(resolved) => match bus.connections() {
+                        Some(hub) => hub.deliver(to.as_deref(), &resolved, request),
+                        None => Err(KernelError::Unavailable(
+                            "no socket hub on this host".to_string(),
+                        )),
+                    },
+                    Err(err) => Err(KernelError::Invalid(err)),
+                }
+            }
             None => Err(KernelError::internal("an egress chain carries no request")),
         };
         let refusal = match &written {

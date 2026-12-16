@@ -16,8 +16,8 @@ use crate::wasm::{
     ModuleManifest,
 };
 
-pub const BUNDLES_CHANNEL: &str = "kernel::bundles";
-pub const BUNDLE_PUBLISH_CHANNEL: &str = "kernel::bundle_publish";
+pub const BUNDLES_CHANNEL: &str = "host/kernel#bundles";
+pub const BUNDLE_PUBLISH_CHANNEL: &str = "host/kernel#bundle/publish";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -508,7 +508,7 @@ mod tests {
             &[
                 "host_fs".into(),
                 "host_fs".into(),
-                "override:ride-std::provider::stream".into(),
+                "override:ghcr.io/sheason2019/ride-api/provider#stream".into(),
             ],
             &[],
         )
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(
             ch,
             vec![ChannelApproval::new(
-                "ride-std::provider::stream",
+                "ghcr.io/sheason2019/ride-api/provider#stream",
                 ListenRole::Override
             )]
         );

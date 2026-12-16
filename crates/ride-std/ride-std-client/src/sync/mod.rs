@@ -14,7 +14,7 @@ use crate::ride::std_provider::types::Role;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
-pub(crate) const AGENT_EVENTS: &str = "agent-events";
+pub(crate) const AGENT_EVENTS: &str = "ghcr.io/sheason2019/ride-api/agent#events";
 pub(crate) const FETCH_PAGE_SIZE: u32 = 100;
 pub(crate) const STREAM_GONE: &str = "stream_gone";
 

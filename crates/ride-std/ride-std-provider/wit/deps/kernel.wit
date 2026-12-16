@@ -127,6 +127,7 @@ interface bus {
 
     /// Module-scoped execution context passed to `module-guest::start`.
     resource module-context {
+        origin: func() -> string;
         node-info: func() -> node-info;
         has-extension: func(iface: string) -> bool;
         extensions: func() -> list<string>;

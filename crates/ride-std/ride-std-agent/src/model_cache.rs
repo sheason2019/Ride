@@ -8,8 +8,9 @@ use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
 use crate::ride::std_provider::types::Effort;
 use std::sync::{LazyLock, RwLock};
 
-const CATALOG_CHANNEL: &str = "ride-std::provider::catalog";
-pub(crate) const MODELS_CHANGED_CHANNEL: &str = "ride-std::provider::models-changed";
+const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
+pub(crate) const MODELS_CHANGED_CHANNEL: &str =
+    "ghcr.io/sheason2019/ride-api/provider#models-changed";
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 
 #[derive(Clone, Debug)]

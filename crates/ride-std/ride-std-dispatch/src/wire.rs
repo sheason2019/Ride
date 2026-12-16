@@ -9,7 +9,7 @@ use crate::ride::kernel::bus::{self, CallOptions, Context};
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 
 /// The channel a dispatch travels on, in both directions.
-pub const CHANNEL: &str = "dispatch";
+pub const CHANNEL: &str = "#wire";
 
 /// What travels on `dispatch`, tagged by which end of a call it is: the
 /// request a caller sends — with the directory it runs in, which is this
@@ -39,7 +39,7 @@ pub async fn send(to: &str, message: &DispatchMessage) -> bool {
     ctx.set_attr("to", to.as_bytes());
     ctx.set_request(serde_json::to_vec(message).unwrap_or_default().as_slice());
     bus::call(
-        "egress".to_string(),
+        "host/kernel#egress".to_string(),
         &ctx,
         CallOptions {
             allow_draining: false,

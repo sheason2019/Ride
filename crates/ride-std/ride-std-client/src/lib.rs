@@ -44,15 +44,15 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
             return Ok(());
         }
         let channels = [
-            "models",
-            "agents",
-            "rpc",
-            "agent-rpc",
-            "link-gone",
-            "link-error",
-            "link-up",
-            "kernel::module_rpc",
-            "kernel::ext_http",
+            client::domains::MODELS_CHANNEL,
+            client::domains::AGENTS_CHANNEL,
+            protocol::wire::RPC_CHANNEL,
+            protocol::wire::AGENT_RPC_CHANNEL,
+            network::LINK_GONE,
+            network::LINK_ERROR,
+            network::LINK_UP_CH,
+            "host/kernel#module/rpc",
+            "host/kernel#ext/http",
             client::rpc_bridge::STREAM_CHANNEL,
             sync::AGENT_EVENTS,
         ];
@@ -60,7 +60,9 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
             let concurrent = matches!(
                 ch,
-                "kernel::module_rpc" | "kernel::ext_http" | client::rpc_bridge::STREAM_CHANNEL
+                "host/kernel#module/rpc"
+                    | "host/kernel#ext/http"
+                    | client::rpc_bridge::STREAM_CHANNEL
             );
             spawn_local(async move {
                 while let Some(c) = sub.next().await {
@@ -91,8 +93,8 @@ fn finish_channel(res: Result<(), String>, ctx: &Context) {
 
 async fn dispatch_channel(channel: &str, ctx: &Context) -> Result<(), String> {
     match channel {
-        "kernel::module_rpc" => client::rpc_bridge::handle_rpc(ctx).await,
-        "kernel::ext_http" => client::rpc_bridge::handle_ext_http(ctx).await,
+        "host/kernel#module/rpc" => client::rpc_bridge::handle_rpc(ctx).await,
+        "host/kernel#ext/http" => client::rpc_bridge::handle_ext_http(ctx).await,
         client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(ctx).await,
         _ => {
             network::handle(channel, ctx).await;

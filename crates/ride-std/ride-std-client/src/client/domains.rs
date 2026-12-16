@@ -20,6 +20,9 @@ use base64::Engine;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub(crate) const AGENTS_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents";
+pub(crate) const MODELS_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models";
+
 #[derive(Debug, Clone)]
 pub struct Agents {
     session: Arc<Session>,
@@ -79,7 +82,7 @@ impl Agents {
         let ctx = Context::new();
         ctx.set_request(&payload);
         bus::call(
-            "kernel::ext_http".to_string(),
+            "host/kernel#ext/http".to_string(),
             &ctx,
             CallOptions {
                 allow_draining: false,
@@ -203,11 +206,11 @@ impl Agents {
     }
 
     pub fn changes(&self) -> LiveStream<AgentChange> {
-        self.session.live("agents", String::new)
+        self.session.live(AGENTS_CHANNEL, String::new)
     }
 
     pub fn watch_models(&self) -> LiveStream<Vec<ModelEntry>> {
-        self.session.live("models", String::new)
+        self.session.live(MODELS_CHANNEL, String::new)
     }
 
     pub async fn config(&self) -> Result<RideConfig, ApiError> {

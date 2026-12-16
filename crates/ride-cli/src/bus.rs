@@ -28,7 +28,7 @@ enum BusCommand {
     },
     /// Set or clear explicit ordering for a `(channel, role)` stage
     Order {
-        /// Channel name (e.g. `ride-std::ext::prompt-ingest`)
+        /// Channel name (e.g. `ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest`)
         channel: String,
         /// Listen role (`aspect`, `override`, `default`, `contributor`, `projector`, `observer`)
         role: String,
