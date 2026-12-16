@@ -15,14 +15,14 @@ use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 
 use clap::{Args, Subcommand};
-use ride_kernel::RidePaths;
 use ride_kernel::bundle::{
-    BundleCatalogConfig, BundleReport, BundleSource, BundleView, LocalBundlePayload,
-    ModuleApprovalMap, RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog,
-    oci_auth, pack_bundle_dir_to_oci_tar_with_digest, parse_permission, permission_name,
-    prepare_local_install, resolve_bundle_alias,
+    BundleCatalogConfig, BundleReport, BundleSource, BundleView, ChannelApprovalMap,
+    LocalBundlePayload, ModuleApprovalMap, RemoteBundlePreview, describe_permission, is_oci_spec,
+    load_catalog, oci_auth, pack_bundle_dir_to_oci_tar_with_digest, parse_permission,
+    permission_name, prepare_local_install, resolve_bundle_alias,
 };
 use ride_kernel::http_client::KernelHttpClient;
+use ride_kernel::{ChannelApproval, RidePaths};
 use serde_json::Value;
 
 const DEFAULT_CATALOG_JSON: &str = include_str!("../../../config/bundle-catalog.default.json");
@@ -163,7 +163,15 @@ enum MirrorCommand {
     Remove { registry: String },
 }
 
-/// Parse `<module>:<perm[,perm...]>` for bundle-level `--approve`.
+fn parse_approval_token(raw: &str) -> Result<String, String> {
+    if raw.contains(':') {
+        Ok(ChannelApproval::parse_spec(raw)?.format_spec())
+    } else {
+        Ok(permission_name(parse_permission(raw)?).to_string())
+    }
+}
+
+/// Parse `<module>:<perm-or-channel-approval[,...]>` for bundle-level `--approve`.
 fn module_approve_parser(spec: &str) -> Result<(String, Vec<String>), String> {
     let Some((module, raw_perms)) = spec.split_once(':') else {
         return Err(format!(
@@ -183,9 +191,9 @@ fn module_approve_parser(spec: &str) -> Result<(String, Vec<String>), String> {
     }
     let mut perms = Vec::new();
     for part in raw_perms.split(',') {
-        let name = permission_name(parse_permission(part.trim())?).to_string();
-        if !perms.contains(&name) {
-            perms.push(name);
+        let token = parse_approval_token(part.trim())?;
+        if !perms.contains(&token) {
+            perms.push(token);
         }
     }
     Ok((module.to_string(), perms))
@@ -207,7 +215,9 @@ fn collect_module_approvals(specs: Vec<(String, Vec<String>)>) -> BTreeMap<Strin
 fn parse_single_module_approvals(module: &str, specs: &[String]) -> Result<Vec<String>, String> {
     let mut perms = Vec::new();
     for spec in specs {
-        let items = if let Some((target_mod, raw_perms)) = spec.split_once(':') {
+        let items = if let Some((target_mod, raw_perms)) = spec.split_once(':')
+            && !matches!(target_mod.trim(), "override" | "aspect")
+        {
             if target_mod.trim() != module {
                 return Err(format!(
                     "`--approve {spec}` names module `{}` but `--module {module}` was selected",
@@ -216,10 +226,10 @@ fn parse_single_module_approvals(module: &str, specs: &[String]) -> Result<Vec<S
             }
             raw_perms
                 .split(',')
-                .map(|p| Ok(permission_name(parse_permission(p.trim())?).to_string()))
+                .map(|p| parse_approval_token(p.trim()))
                 .collect::<Result<Vec<_>, String>>()?
         } else {
-            vec![permission_name(parse_permission(spec.trim())?).to_string()]
+            vec![parse_approval_token(spec.trim())?]
         };
         for perm in items {
             if !perms.contains(&perm) {
@@ -549,6 +559,7 @@ async fn install(
             let Some(preapproved) = prompt_module_approvals(
                 "Download and grant permissions? [y=all, s=select modules, N=cancel] ",
                 &preview.module_permissions,
+                &ChannelApprovalMap::new(),
             )?
             else {
                 println!("cancelled");
@@ -694,44 +705,45 @@ async fn upgrade(
     finish_approval(client, report, interactive, ask_or_auto, yes).await
 }
 
-fn approval_map_from_permissions(pending: &ModuleApprovalMap) -> CliApprovalMap {
-    pending
-        .iter()
-        .map(|(module, perms)| {
-            (
-                module.clone(),
-                perms
-                    .iter()
-                    .map(|p| permission_name(*p).to_string())
-                    .collect(),
-            )
-        })
-        .collect()
+fn approval_map_from_pending(
+    pending: &ModuleApprovalMap,
+    pending_channels: &ChannelApprovalMap,
+) -> CliApprovalMap {
+    let mut map: CliApprovalMap = BTreeMap::new();
+    for (module, perms) in pending {
+        map.entry(module.clone())
+            .or_default()
+            .extend(perms.iter().map(|p| permission_name(*p).to_string()));
+    }
+    for (module, channels) in pending_channels {
+        map.entry(module.clone())
+            .or_default()
+            .extend(channels.iter().map(ChannelApproval::format_spec));
+    }
+    map
 }
 
 fn prompt_module_approvals(
     prompt: &str,
     pending: &ModuleApprovalMap,
+    pending_channels: &ChannelApprovalMap,
 ) -> Result<Option<CliApprovalMap>, Box<dyn std::error::Error>> {
     print!("{prompt}");
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
+    let all = approval_map_from_pending(pending, pending_channels);
     match answer.trim() {
-        "y" | "Y" | "yes" => Ok(Some(approval_map_from_permissions(pending))),
+        "y" | "Y" | "yes" => Ok(Some(all)),
         "s" | "S" | "select" => {
             let mut selected = BTreeMap::new();
-            for (module, perms) in pending {
-                let list: Vec<&str> = perms.iter().map(|p| permission_name(*p)).collect();
-                print!("  Grant `{module}` ({})? [y/N] ", list.join(", "));
+            for (module, tokens) in all {
+                print!("  Grant `{module}` ({})? [y/N] ", tokens.join(", "));
                 std::io::stdout().flush()?;
                 let mut per_mod = String::new();
                 std::io::stdin().read_line(&mut per_mod)?;
                 if matches!(per_mod.trim(), "y" | "Y" | "yes") {
-                    selected.insert(
-                        module.clone(),
-                        list.into_iter().map(str::to_string).collect(),
-                    );
+                    selected.insert(module, tokens);
                 }
             }
             Ok((!selected.is_empty()).then_some(selected))
@@ -754,6 +766,13 @@ fn print_pending_modules(pending: &ModuleApprovalMap) {
     }
 }
 
+fn print_pending_channels(pending: &ChannelApprovalMap) {
+    for (module, channels) in pending {
+        let specs: Vec<String> = channels.iter().map(ChannelApproval::format_spec).collect();
+        println!("    {module}: {}", specs.join(", "));
+    }
+}
+
 fn ensure_yes_flag(yes: bool, interactive: bool) -> Result<(), Box<dyn std::error::Error>> {
     if yes && interactive {
         return Err(
@@ -771,19 +790,21 @@ async fn finish_approval(
     ask_or_auto: bool,
     yes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if report.pending.is_empty() || !ask_or_auto {
+    if (report.pending.is_empty() && report.pending_channel_approvals.is_empty()) || !ask_or_auto {
         print_report(&report);
         return Ok(());
     }
     if interactive {
         println!(
-            "{} {} has pending module permissions:",
+            "{} {} has pending module approvals:",
             report.name, report.version
         );
         print_pending_modules(&report.pending);
+        print_pending_channels(&report.pending_channel_approvals);
         let Some(selected) = prompt_module_approvals(
             "Grant these? Unapproved modules stay off. [y=all, s=select modules, N=keep off] ",
             &report.pending,
+            &report.pending_channel_approvals,
         )?
         else {
             print_report(&report);
@@ -796,7 +817,7 @@ async fn finish_approval(
         return Ok(());
     }
     if yes {
-        let all = approval_map_from_permissions(&report.pending);
+        let all = approval_map_from_pending(&report.pending, &report.pending_channel_approvals);
         eprintln!(
             "approving without asking: {}",
             all.iter()
@@ -847,19 +868,33 @@ fn print_report(report: &BundleReport) {
             "installed, not running".to_string()
         }
     );
-    if !report.pending.is_empty() {
+    if !report.pending.is_empty() || !report.pending_channel_approvals.is_empty() {
         println!("  waiting for approval:");
         print_pending_modules(&report.pending);
-        if let Some((first_mod, first_perms)) = report.pending.iter().next()
-            && let Some(first_perm) = first_perms.first()
-        {
-            let p = permission_name(*first_perm);
+        print_pending_channels(&report.pending_channel_approvals);
+        let hint = report
+            .pending
+            .iter()
+            .next()
+            .and_then(|(m, perms)| {
+                perms
+                    .first()
+                    .map(|p| (m.as_str(), permission_name(*p).to_string()))
+            })
+            .or_else(|| {
+                report
+                    .pending_channel_approvals
+                    .iter()
+                    .next()
+                    .and_then(|(m, ch)| ch.first().map(|a| (m.as_str(), a.format_spec())))
+            });
+        if let Some((first_mod, token)) = hint {
             println!(
-                "  `ride bundle enable {} --module {first_mod} --approve {p}` grants {first_mod}",
+                "  `ride bundle enable {} --module {first_mod} --approve {token}` grants {first_mod}",
                 report.name
             );
             println!(
-                "  `ride bundle enable {} --approve {first_mod}:{p}` grants across modules",
+                "  `ride bundle enable {} --approve {first_mod}:{token}` grants across modules",
                 report.name
             );
         }
@@ -888,7 +923,7 @@ fn print_bundles(bundles: &[BundleView]) {
         for module in &bundle.module_views {
             let status = if module.enabled {
                 "enabled"
-            } else if !module.pending.is_empty() {
+            } else if !module.pending.is_empty() || !module.pending_channel_approvals.is_empty() {
                 "pending"
             } else {
                 "disabled"
@@ -911,9 +946,10 @@ fn print_bundles(bundles: &[BundleView]) {
                 format_list(&module.pending)
             );
         }
-        if !bundle.pending_modules.is_empty() {
+        if !bundle.pending_modules.is_empty() || !bundle.pending_channel_approvals.is_empty() {
             println!("  waiting for approval:");
             print_pending_modules(&bundle.pending_modules);
+            print_pending_channels(&bundle.pending_channel_approvals);
         }
         match &bundle.source {
             BundleSource::Oci {
@@ -965,6 +1001,23 @@ mod tests {
         assert!(module_approve_parser(":host_fs").is_err());
         assert!(module_approve_parser("mod-a:host_disk").is_err());
         assert!(parse_single_module_approvals("mod-a", &["mod-b:host_fs".into()]).is_err());
+
+        let (m, ch) =
+            module_approve_parser("mod-a:override:ride-std::provider::stream").expect("override");
+        assert_eq!(m, "mod-a");
+        assert_eq!(ch, vec!["override:ride-std::provider::stream"]);
+        assert_eq!(
+            parse_single_module_approvals("mod-a", &["aspect:ride-std::ext::prompt-ingest".into()])
+                .expect("aspect"),
+            vec!["aspect:ride-std::ext::prompt-ingest"]
+        );
+        assert!(
+            parse_single_module_approvals(
+                "mod-a",
+                &["mod-b:override:ride-std::provider::stream".into()]
+            )
+            .is_err()
+        );
     }
 
     #[test]

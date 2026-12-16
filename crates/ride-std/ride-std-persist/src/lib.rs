@@ -108,11 +108,11 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
         channels::SERVER_CHANNEL => {
             let request: channels::ServerRequest =
                 serde_json::from_str(&frame).map_err(|err| err.to_string())?;
-            let include_bytes = ctx.get_value("include_bytes").as_deref() == Some(b"1");
+            let include_bytes = ctx.get_attr("include_bytes").as_deref() == Some(b"1");
             let mut staging_tmp: Option<std::path::PathBuf> = None;
             let request = match request {
                 channels::ServerRequest::ImportSnapshot(mut req) => {
-                    if let Some(bytes) = ctx.get_value("bytes") {
+                    if let Some(bytes) = ctx.get_attr("bytes") {
                         let tmp_dir = std::path::PathBuf::from("/bundle/tmp");
                         std::fs::create_dir_all(&tmp_dir).map_err(|err| err.to_string())?;
                         let tmp_path =
@@ -133,7 +133,7 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
                 Ok(channels::ServerReply::Path(path)) if include_bytes => {
                     match std::fs::read(&path) {
                         Ok(bytes) => {
-                            ctx.set_value("bytes", bytes.as_slice());
+                            ctx.set_attr("bytes", bytes.as_slice());
                             channels::ServerResponse::Ok(channels::ServerReply::Path(path))
                         }
                         Err(err) => channels::ServerResponse::Err(crate::wire::Failure::new(
@@ -145,7 +145,7 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
                 Ok(reply) => channels::ServerResponse::Ok(reply),
                 Err(failure) => channels::ServerResponse::Err(failure),
             };
-            ctx.set_value("response", response(&answer).as_slice());
+            ctx.set_response(response(&answer).as_slice());
             Ok(())
         }
         channels::RESOLVE_CONTEXT_CHANNEL => {
@@ -157,7 +157,7 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
                 .map_err(|err| err.message)?;
             let bytes = serde_json::to_vec(&ResolveContextResponse { messages })
                 .map_err(|err| err.to_string())?;
-            ctx.set_value("response", bytes.as_slice());
+            ctx.set_response(bytes.as_slice());
             Ok(())
         }
         channels::AGENT_EVENT_CHANNEL => {
@@ -191,7 +191,7 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
                 Ok(reply) => channels::ClientResponse::Ok(reply),
                 Err(failure) => channels::ClientResponse::Err(failure),
             };
-            ctx.set_value("response", response(&answer).as_slice());
+            ctx.set_response(response(&answer).as_slice());
             Ok(())
         }
         channels::CORE_EXT_STATE => {
@@ -203,7 +203,7 @@ async fn route(role: NodeRole, channel: &str, ctx: &Context) -> Result<(), Strin
                 .map_err(|err| err.message)?;
             let bytes = serde_json::to_vec(&channels::ExtStateResponse { value_json })
                 .map_err(|err| err.to_string())?;
-            ctx.set_value("response", bytes.as_slice());
+            ctx.set_response(bytes.as_slice());
             Ok(())
         }
         channels::AGENT_EVENTS => {
@@ -251,20 +251,21 @@ fn scope_ext_namespace_parts(
 }
 
 fn scope_ext_request(ctx: &Context, request: &mut channels::ExtStateRequest) -> Result<(), String> {
-    let bundle = ctx
-        .get_value("caller_bundle")
-        .and_then(|bytes| String::from_utf8(bytes).ok());
-    let module = ctx
-        .get_value("caller_module")
-        .and_then(|bytes| String::from_utf8(bytes).ok());
+    let caller = ctx.meta().caller;
     match request {
         channels::ExtStateRequest::Get(key) => {
-            key.namespace =
-                scope_ext_namespace_parts(bundle.as_deref(), module.as_deref(), &key.namespace)?;
+            key.namespace = scope_ext_namespace_parts(
+                Some(&caller.bundle),
+                Some(&caller.module),
+                &key.namespace,
+            )?;
         }
         channels::ExtStateRequest::Set(write) => {
-            write.namespace =
-                scope_ext_namespace_parts(bundle.as_deref(), module.as_deref(), &write.namespace)?;
+            write.namespace = scope_ext_namespace_parts(
+                Some(&caller.bundle),
+                Some(&caller.module),
+                &write.namespace,
+            )?;
         }
     }
     Ok(())

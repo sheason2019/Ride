@@ -88,12 +88,8 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
 }
 
 async fn handle_channel(channel: &str, ctx: &Context) -> Result<(), String> {
-    let request = || ctx.get_value("request").unwrap_or_default();
-    let peer = || {
-        ctx.get_value("peer")
-            .and_then(|value| String::from_utf8(value).ok())
-            .unwrap_or_default()
-    };
+    let request = || ctx.request();
+    let peer = || ctx.meta().peer.unwrap_or_default();
     match channel {
         "ride-std::ext::tool-catalog" => server::catalog(ctx).await,
         "ride-std::ext::tool-execute" => server::execute(ctx).await,

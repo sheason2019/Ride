@@ -28,7 +28,8 @@ pub(crate) fn run_config(record: &AgentRecord, resolved: &ResolvedModel) -> RunC
 
 pub(crate) async fn emit_event(event: &AgentEvent) -> Result<(), RideError> {
     let bytes = serde_json::to_vec(event)?;
-    network::callback(AGENT_EVENT, &bytes)
+    let key = crate::agent_live::event_agent_id(event).map(str::to_string);
+    network::publish(AGENT_EVENT, bytes, key)
         .await
         .map_err(RideError::Bus)
 }

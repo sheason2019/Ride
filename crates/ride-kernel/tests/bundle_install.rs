@@ -31,12 +31,11 @@ use futures::future::BoxFuture;
 use ride_kernel::bundle::{BundleReport, ModuleLoader};
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
 use ride_kernel::{
-    DangerousPermission, ModuleManifest, ModulePhase, NodeRole, Orchestrator, Placement, RidePaths,
-    WasmRuntime,
+    DangerousPermission, ListenRole, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime,
 };
 
 const HELLO: &str = "hello";
-const NETWORK_HOST: &str = "ride:kernel/bus@0.2.0";
+const NETWORK_HOST: &str = "ride:kernel/bus@0.3.0";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
 fn fixture_wasm() -> Vec<u8> {
@@ -82,15 +81,17 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
     serde_json::json!({
         "name": "hello-bundle",
         "version": version,
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "hello-bundle",
             "version": version,
-            "phase": "extension",
             "permissions": { "dangerous": extra_permissions },
             "wasm": "hello_bundle.wasm",
             "emits": [NETWORK_HOST, "proof"],
-            "listens": [HELLO, "proof"],
+            "listens": [
+                { "channel": HELLO, "role": "default" },
+                { "channel": "proof", "role": "default" }
+            ],
         }],
     })
     .to_string()
@@ -183,17 +184,15 @@ impl Harness {
     /// Wait until the name is free again: a retirement that is still draining
     /// refuses the next lifecycle operation on it, which is correct and not
     /// something to sleep through.
-    async fn settled(&self, name: &str) {
+    async fn settled(&self, bundle: &str, name: &str) {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while self.bus.mounted_order(name).is_some() {
+        while self.bus.is_mounted(bundle, name) {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "timed out: {name} still mounted"
+                "timed out: {bundle}/{name} still mounted"
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        // Draining is the retirement's own task; wait until the table stops
-        // reporting it busy by trying the operation that would be refused.
         loop {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -215,9 +214,7 @@ struct ProofObserver {
 
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("proof-observer")
-            .with_phase(ModulePhase::Intercept)
-            .with_listen("proof")
+        ModuleManifest::new("proof-observer").with_listen("proof", ListenRole::Aspect)
     }
 
     fn deliver(
@@ -226,7 +223,7 @@ impl BusModule for ProofObserver {
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
         for key in ["init", "teardown"] {
-            if let Some(bytes) = bus.chain_value(invocation.chain_id, key) {
+            if let Some(bytes) = bus.get_chain_attr(invocation.chain_id, key) {
                 self.sink
                     .lock()
                     .unwrap()
@@ -234,16 +231,6 @@ impl BusModule for ProofObserver {
             }
         }
         Box::pin(async { Ok(()) })
-    }
-}
-
-/// A module with no channels and no exports: it exists to hold an onion
-/// position, so a freed position is not the next one handed out.
-struct QuietModule;
-
-impl BusModule for QuietModule {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("quiet-module").with_phase(ModulePhase::Extension)
     }
 }
 
@@ -256,7 +243,7 @@ fn text(bytes: Option<Vec<u8>>) -> String {
 async fn hello(bus: &Bus) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
     bus.deliver(HELLO, "peer", String::new())
         .await
-        .map_err(|err| err.to_string())
+        .map(|o| o.attrs)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -309,10 +296,7 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
     // The record remembers where the bundle landed, so a later disable/enable
     // can put it back there.
     let state = harness.state("hello-bundle");
-    assert_eq!(
-        state.module_orders.get("hello-bundle").copied(),
-        harness.bus.mounted_order("hello-bundle")
-    );
+    assert!(harness.bus.is_mounted("hello-bundle", "hello-bundle"));
     assert_eq!(
         state.module_approvals.get("hello-bundle"),
         Some(&vec![DangerousPermission::HostFs])
@@ -320,19 +304,13 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
+async fn disabling_unmounts_and_keeps_the_data() {
     let harness = Harness::new();
     let archive = bundle_tar("0.1.0", &[]);
     harness
         .install(&archive, &[])
         .await
         .expect("install succeeds");
-    let order = harness
-        .state("hello-bundle")
-        .module_orders
-        .get("hello-bundle")
-        .copied()
-        .expect("the module's onion position");
     std::fs::write(
         harness
             .module_sandbox("hello-bundle", "hello-bundle")
@@ -347,11 +325,10 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
         .await
         .expect("disable succeeds");
     assert!(!report.enabled);
-    harness.settled("hello-bundle").await;
+    harness.settled("hello-bundle", "hello-bundle").await;
 
     let err = hello(&harness.bus).await.expect_err("nothing listens now");
     assert!(err.contains("no listener subscribes to channel"), "{err}");
-    // Data survives, the position is remembered, and the listing still shows it.
     assert_eq!(
         std::fs::read(
             harness
@@ -363,11 +340,6 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
     );
     let state = harness.state("hello-bundle");
     assert_eq!(state.disabled_modules, vec!["hello-bundle".to_string()]);
-    assert_eq!(
-        state.module_orders.get("hello-bundle").copied(),
-        Some(order),
-        "the onion position is remembered, not reassigned"
-    );
     let listed = harness.loader.list().expect("listing reads");
     assert_eq!(listed.len(), 1);
     assert_eq!(
@@ -378,47 +350,51 @@ async fn disabling_unmounts_and_keeps_the_data_and_the_position() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn re_enabling_puts_it_back_at_the_position_it_had() {
+async fn re_enabling_mounts_it_back_and_preserves_route_order() {
     let harness = Harness::new();
     harness
         .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
-    // The harness's observer already holds position 0, so the bundle is not
-    // first: re-enabling has a position to restore, not one to invent.
-    let before = harness
-        .state("hello-bundle")
-        .module_orders
-        .get("hello-bundle")
-        .copied()
-        .expect("the module's onion position");
-    assert!(
-        before > 0,
-        "the bundle mounted after the observer: {before}"
-    );
+    let topo_before = harness
+        .bus
+        .topology()
+        .channels
+        .into_iter()
+        .find(|c| c.channel == "proof")
+        .expect("proof route before disable");
 
     harness
         .loader
         .set_enabled(&harness.bus, "hello-bundle", false, &BTreeMap::new())
         .await
         .expect("disable succeeds");
-    harness.settled("hello-bundle").await;
-    // A fresh mount in between must not take the freed position.
-    harness
-        .bus
-        .mount(Placement::Fresh, Arc::new(QuietModule))
-        .await
-        .expect("spare mounts");
+    harness.settled("hello-bundle", "hello-bundle").await;
 
     harness
         .loader
         .set_enabled(&harness.bus, "hello-bundle", true, &BTreeMap::new())
         .await
         .expect("enable succeeds");
+    assert!(harness.bus.is_mounted("hello-bundle", "hello-bundle"));
+    let topo_after = harness
+        .bus
+        .topology()
+        .channels
+        .into_iter()
+        .find(|c| c.channel == "proof")
+        .expect("proof route after enable");
     assert_eq!(
-        harness.bus.mounted_order("hello-bundle"),
-        Some(before),
-        "re-enable restores the old position"
+        topo_before
+            .steps
+            .iter()
+            .map(|s| (&s.bundle, &s.module))
+            .collect::<Vec<_>>(),
+        topo_after
+            .steps
+            .iter()
+            .map(|s| (&s.bundle, &s.module))
+            .collect::<Vec<_>>(),
     );
     hello(&harness.bus).await.expect("the bundle answers again");
 }
@@ -430,12 +406,6 @@ async fn disabling_one_kernel_module_unmounts_only_it_until_switched_back() {
         .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
-    let before = harness
-        .state("hello-bundle")
-        .module_orders
-        .get("hello-bundle")
-        .copied()
-        .expect("the module's onion position");
 
     let report = harness
         .loader
@@ -443,39 +413,29 @@ async fn disabling_one_kernel_module_unmounts_only_it_until_switched_back() {
         .await
         .expect("disable the one module");
     assert!(!report.enabled, "all modules are off now: {report:?}");
-    harness.settled("hello-bundle").await;
+    harness.settled("hello-bundle", "hello-bundle").await;
     let err = hello(&harness.bus).await.expect_err("nothing listens now");
     assert!(err.contains("no listener subscribes to channel"), "{err}");
     let state = harness.state("hello-bundle");
     assert_eq!(state.disabled_modules, vec!["hello-bundle".to_string()]);
-    assert_eq!(
-        state.module_orders.get("hello-bundle").copied(),
-        Some(before),
-        "the position is remembered while the module is off"
-    );
 
-    // A restart reads the same record and leaves the module off.
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
         .mount_installed(&orchestrator)
         .expect("restart mount");
-    assert_eq!(
-        orchestrator.bus().mounted_order("hello-bundle"),
-        None,
+    assert!(
+        !orchestrator
+            .bus()
+            .is_mounted("hello-bundle", "hello-bundle"),
         "a disabled module stays disabled across a restart"
     );
 
-    // Switching it back on mounts it in place, with no restart anywhere.
     harness
         .loader
         .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", true, &[])
         .await
         .expect("re-enable the module");
-    assert_eq!(
-        harness.bus.mounted_order("hello-bundle"),
-        Some(before),
-        "re-enable restores the old position"
-    );
+    assert!(harness.bus.is_mounted("hello-bundle", "hello-bundle"));
     hello(&harness.bus).await.expect("the module answers again");
     assert!(harness.state("hello-bundle").disabled_modules.is_empty());
 }
@@ -487,18 +447,12 @@ async fn an_upgrade_keeps_a_disabled_module_disabled() {
         .install(&bundle_tar("0.1.0", &[]), &[])
         .await
         .expect("install succeeds");
-    let before = harness
-        .state("hello-bundle")
-        .module_orders
-        .get("hello-bundle")
-        .copied()
-        .expect("the module's onion position");
     harness
         .loader
         .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", false, &[])
         .await
         .expect("disable the module");
-    harness.settled("hello-bundle").await;
+    harness.settled("hello-bundle", "hello-bundle").await;
 
     harness
         .install(&bundle_tar("0.2.0", &[]), &[])
@@ -511,19 +465,14 @@ async fn an_upgrade_keeps_a_disabled_module_disabled() {
         vec!["hello-bundle".to_string()],
         "the upgrade must not resurrect a module the user turned off"
     );
-    assert_eq!(
-        state.module_orders.get("hello-bundle").copied(),
-        Some(before),
-        "its position survives the upgrade while it is off"
-    );
-    assert_eq!(harness.bus.mounted_order("hello-bundle"), None);
+    assert!(!harness.bus.is_mounted("hello-bundle", "hello-bundle"));
 
     harness
         .loader
         .set_module_enabled(&harness.bus, "hello-bundle", "hello-bundle", true, &[])
         .await
         .expect("re-enable after the upgrade");
-    assert_eq!(harness.bus.mounted_order("hello-bundle"), Some(before));
+    assert!(harness.bus.is_mounted("hello-bundle", "hello-bundle"));
     hello(&harness.bus)
         .await
         .expect("the upgraded module answers");
@@ -608,7 +557,7 @@ async fn removing_deletes_the_code_and_the_record_but_keeps_the_data() {
         .remove(&harness.bus, "hello-bundle", false)
         .await
         .expect("remove succeeds");
-    harness.settled("hello-bundle").await;
+    harness.settled("hello-bundle", "hello-bundle").await;
 
     let dir = harness.bundle_dir("hello-bundle");
     assert!(!dir.join("code").is_dir(), "the code is gone");
@@ -647,7 +596,7 @@ async fn removing_with_purge_takes_the_data_too() {
         .remove(&harness.bus, "hello-bundle", true)
         .await
         .expect("purge succeeds");
-    harness.settled("hello-bundle").await;
+    harness.settled("hello-bundle", "hello-bundle").await;
     assert!(
         !harness
             .module_sandbox("hello-bundle", "hello-bundle")
@@ -705,13 +654,12 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
     let config = serde_json::json!({
         "name": "a/b",
         "version": "0.1.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "hello-bundle",
             "version": "0.1.0",
-            "phase": "extension",
             "wasm": "hello_bundle.wasm",
-            "listens": [HELLO],
+            "listens": [{ "channel": HELLO, "role": "default" }],
         }],
     })
     .to_string();
@@ -737,13 +685,12 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
     let config = serde_json::json!({
         "name": "other-name",
         "version": "0.1.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "hello-bundle",
             "version": "0.1.0",
-            "phase": "extension",
             "wasm": "bundle.json",
-            "listens": [HELLO],
+            "listens": [{ "channel": HELLO, "role": "default" }],
         }],
     })
     .to_string();
@@ -771,11 +718,10 @@ async fn any_bundle_may_be_switched_off_and_removed() {
     let config = serde_json::json!({
         "name": "ride-std",
         "version": "0.1.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "ride-std",
             "version": "0.1.0",
-            "phase": "core",
             "wasm": "hello_bundle.wasm",
             "emits": [NETWORK_HOST, "proof"],
         }],
@@ -886,7 +832,9 @@ async fn a_restart_does_not_mount_a_bundle_nobody_approved() {
         .mount_installed(&orchestrator)
         .expect("skipping an unapproved bundle is not a failure");
     assert!(
-        orchestrator.bus().mounted_order("hello-bundle").is_none(),
+        !orchestrator
+            .bus()
+            .is_mounted("hello-bundle", "hello-bundle"),
         "an unapproved bundle stays off across a restart"
     );
     // And it is still listed, so the user can see it and approve it.
@@ -909,19 +857,11 @@ async fn a_restart_mounts_what_is_enabled_and_approved() {
     loader
         .mount_installed(&orchestrator)
         .expect("nothing is broken");
-    // A fresh orchestrator starts with its own transport at position 0, so the
-    // bundle comes back at the position it was recorded at — which is where the
-    // gate asks for it, not where `next_order` would put it.
-    let remembered = harness
-        .state("hello-bundle")
-        .module_orders
-        .get("hello-bundle")
-        .copied()
-        .expect("the module's onion position");
-    assert_eq!(
-        orchestrator.bus().mounted_order("hello-bundle"),
-        Some(remembered),
-        "the gate restores the remembered position"
+    assert!(
+        orchestrator
+            .bus()
+            .is_mounted("hello-bundle", "hello-bundle"),
+        "enabled approved bundle mounts on reboot"
     );
 }
 
@@ -937,12 +877,16 @@ async fn a_restart_skips_a_bundle_that_is_switched_off() {
         .set_enabled(&harness.bus, "hello-bundle", false, &BTreeMap::new())
         .await
         .expect("disable succeeds");
-    harness.settled("hello-bundle").await;
+    harness.settled("hello-bundle", "hello-bundle").await;
     let (orchestrator, loader) = reboot(harness.home.path());
     loader
         .mount_installed(&orchestrator)
         .expect("a disabled bundle is not a failure");
-    assert!(orchestrator.bus().mounted_order("hello-bundle").is_none());
+    assert!(
+        !orchestrator
+            .bus()
+            .is_mounted("hello-bundle", "hello-bundle")
+    );
     assert_eq!(
         loader.list().expect("listing reads").len(),
         1,
@@ -952,9 +896,6 @@ async fn a_restart_skips_a_bundle_that_is_switched_off() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_survives_a_bundle_whose_code_is_gone() {
-    // A half-finished removal leaves a record with no artifact. The boot used
-    // to fail outright on the first such directory; now it reports and mounts
-    // the rest.
     let harness = Harness::new();
     harness
         .install(&bundle_tar("0.1.0", &[]), &[])
@@ -965,7 +906,11 @@ async fn a_restart_survives_a_bundle_whose_code_is_gone() {
     loader
         .mount_installed(&orchestrator)
         .expect("a bundle with no code is skipped, not fatal");
-    assert!(orchestrator.bus().mounted_order("hello-bundle").is_none());
+    assert!(
+        !orchestrator
+            .bus()
+            .is_mounted("hello-bundle", "hello-bundle")
+    );
 }
 
 #[cfg(test)]
@@ -997,14 +942,12 @@ mod fix_tests {
             .install(&bundle_tar("0.1.0", &[]), &[])
             .await
             .expect("install succeeds");
-        // A second bundle whose manifest cannot be parsed: the boot has to get past
-        // it and still mount the first.
         let broken = harness.home.path().join(".ride/bundles/broken-one");
         std::fs::create_dir_all(broken.join("code")).expect("dirs");
         std::fs::write(broken.join("code/bundle.json"), "{ not json").expect("broken manifest");
         std::fs::write(
             broken.join("state.json"),
-            r#"{"format":2,"name":"broken-one","version":"0.1.0"}"#,
+            r#"{"format":3,"name":"broken-one","version":"0.1.0"}"#,
         )
         .expect("record");
 
@@ -1014,10 +957,11 @@ mod fix_tests {
             .expect_err("the broken bundle is reported");
         assert!(err.contains("broken-one"), "{err}");
         assert!(
-            orchestrator.bus().mounted_order("hello-bundle").is_some(),
+            orchestrator
+                .bus()
+                .is_mounted("hello-bundle", "hello-bundle"),
             "the healthy bundle still mounted: {err}"
         );
-        // And the failure is on the record, where `/api/bundles` will show it.
         let listed = loader.list().expect("listing reads");
         let broken_record = listed
             .iter()
@@ -1027,24 +971,26 @@ mod fix_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_multi_module_bundle_keeps_each_position_across_a_restart() {
+    async fn a_multi_module_bundle_keeps_deterministic_topology_across_a_restart() {
         let harness = Harness::new();
         let manifest = serde_json::json!({
             "name": "multi-bundle",
             "version": "0.1.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [
                 {
                     "name": "multi-first",
                     "version": "0.1.0",
-                    "phase": "extension", "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST, "proof"], "listens": ["proof"]
+                    "wasm": "hello_bundle.wasm",
+                    "emits": [NETWORK_HOST, "proof"],
+                    "listens": [{ "channel": "proof", "role": "default" }]
                 },
                 {
                     "name": "multi-second",
                     "version": "0.1.0",
-                    "phase": "extension", "wasm": "hello_bundle.wasm",
-                    "emits": [NETWORK_HOST, "proof"], "listens": ["proof"]
+                    "wasm": "hello_bundle.wasm",
+                    "emits": [NETWORK_HOST, "proof"],
+                    "listens": [{ "channel": "proof", "role": "default" }]
                 }
             ],
         })
@@ -1057,35 +1003,44 @@ mod fix_tests {
             .await
             .expect("install succeeds");
 
-        let state = harness.state("multi-bundle");
-        let first = *state
-            .module_orders
-            .get("multi-first")
-            .expect("first module's position");
-        let second = *state
-            .module_orders
-            .get("multi-second")
-            .expect("second module's position");
-        assert_ne!(first, second, "each module has its own onion position");
-        assert!(first < second, "manifest order is the onion order");
-        assert_eq!(harness.bus.mounted_order("multi-first"), Some(first));
-        assert_eq!(harness.bus.mounted_order("multi-second"), Some(second));
+        assert!(harness.bus.is_mounted("multi-bundle", "multi-first"));
+        assert!(harness.bus.is_mounted("multi-bundle", "multi-second"));
+        let steps_before: Vec<String> = harness
+            .bus
+            .topology()
+            .channels
+            .into_iter()
+            .find(|c| c.channel == "proof")
+            .unwrap()
+            .steps
+            .into_iter()
+            .filter(|s| s.bundle != "host")
+            .map(|s| format!("{}/{}", s.bundle, s.module))
+            .collect();
 
-        // Reboot from the recorded state: the relative onion order must survive.
         let (orchestrator, loader) = reboot(harness.home.path());
         loader
             .mount_installed(&orchestrator)
             .expect("both modules mount after a restart");
-        assert_eq!(
-            orchestrator.bus().mounted_order("multi-first"),
-            Some(first),
-            "the first module keeps its position"
+        assert!(orchestrator.bus().is_mounted("multi-bundle", "multi-first"));
+        assert!(
+            orchestrator
+                .bus()
+                .is_mounted("multi-bundle", "multi-second")
         );
-        assert_eq!(
-            orchestrator.bus().mounted_order("multi-second"),
-            Some(second),
-            "the second module keeps its position"
-        );
+        let steps_after: Vec<String> = orchestrator
+            .bus()
+            .topology()
+            .channels
+            .into_iter()
+            .find(|c| c.channel == "proof")
+            .unwrap()
+            .steps
+            .into_iter()
+            .filter(|s| s.bundle != "host")
+            .map(|s| format!("{}/{}", s.bundle, s.module))
+            .collect();
+        assert_eq!(steps_before, steps_after);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1095,17 +1050,19 @@ mod fix_tests {
             let manifest = serde_json::json!({
                 "name": "hello-bundle",
                 "version": version,
-                "protocol": "0.2.0",
+                "protocol": "0.3.0",
                 "modules": [
                     {
                         "name": "hello-bundle",
                         "version": version,
-                        "phase": "extension",
                         "wasm": "hello_bundle.wasm",
                         "assets": "ui",
                         "capabilities": ["context.read"],
                         "emits": [NETWORK_HOST, "proof"],
-                        "listens": [HELLO, "proof"],
+                        "listens": [
+                            { "channel": HELLO, "role": "default" },
+                            { "channel": "proof", "role": "default" }
+                        ],
                     }
                 ],
             })
@@ -1138,7 +1095,6 @@ mod fix_tests {
         );
         harness.proofs.lock().unwrap().clear();
 
-        // Update ONLY the assets layer while keeping wasm & module manifest identical.
         harness
             .install(
                 &make_tar("0.1.0", fixture_wasm(), "export const v = 2;"),
@@ -1164,7 +1120,6 @@ mod fix_tests {
             .await
             .expect("kept module keeps serving");
 
-        // Changing the module version swaps it as expected.
         harness
             .install(
                 &make_tar("0.2.0", fixture_wasm(), "export const v = 2;"),
@@ -1185,24 +1140,25 @@ mod fix_tests {
         let manifest = serde_json::json!({
             "name": "split-bundle",
             "version": "0.1.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [
                 {
                     "name": "safe-mod",
                     "version": "0.1.0",
-                    "phase": "extension",
                     "wasm": "hello_bundle.wasm",
                     "emits": [NETWORK_HOST, "proof"],
-                    "listens": ["proof"]
+                    "listens": [{ "channel": "proof", "role": "default" }]
                 },
                 {
                     "name": "risky-mod",
                     "version": "0.1.0",
-                    "phase": "extension",
                     "permissions": { "dangerous": ["host_fs"] },
                     "wasm": "hello_bundle.wasm",
                     "emits": [NETWORK_HOST, "proof"],
-                    "listens": [HELLO, "proof"]
+                    "listens": [
+                        { "channel": HELLO, "role": "default" },
+                        { "channel": "proof", "role": "default" }
+                    ]
                 }
             ],
         })
@@ -1220,8 +1176,8 @@ mod fix_tests {
             report.pending,
             BTreeMap::from([("risky-mod".to_string(), vec![DangerousPermission::HostFs])])
         );
-        assert!(harness.bus.mounted_order("safe-mod").is_some());
-        assert!(harness.bus.mounted_order("risky-mod").is_none());
+        assert!(harness.bus.is_mounted("split-bundle", "safe-mod"));
+        assert!(!harness.bus.is_mounted("split-bundle", "risky-mod"));
 
         let updated = harness
             .loader
@@ -1236,9 +1192,102 @@ mod fix_tests {
             .expect("inline per-module approve + enable succeeds");
         assert!(updated.enabled);
         assert!(updated.pending.is_empty());
-        assert!(harness.bus.mounted_order("risky-mod").is_some());
+        assert!(harness.bus.is_mounted("split-bundle", "risky-mod"));
         hello(&harness.bus)
             .await
             .expect("risky-mod now serves hello");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cross_bundle_override_and_core_aspect_require_channel_approval_while_ext_aspect_auto_enables()
+     {
+        let harness = Harness::new();
+        let ext_manifest = serde_json::json!({
+            "name": "ext-aop",
+            "version": "0.1.0",
+            "protocol": "0.3.0",
+            "modules": [{
+                "name": "ext-aspect",
+                "version": "0.1.0",
+                "wasm": "hello_bundle.wasm",
+                "emits": [NETWORK_HOST, "proof"],
+                "listens": [
+                    { "channel": "ride-std::ext::prompt-ingest", "role": "aspect" },
+                    { "channel": "proof", "role": "default" }
+                ]
+            }]
+        })
+        .to_string();
+        let ext_tar = oci_tar_bytes(
+            &ext_manifest,
+            &[wasm_layer(
+                "hello_bundle.wasm",
+                &fixture_wasm(),
+                "ext-aspect",
+            )],
+        );
+        let ext_report = harness
+            .loader
+            .install(&harness.bus, &ext_tar, &BTreeMap::new())
+            .await
+            .expect("install ext-aop");
+        assert!(ext_report.enabled);
+        assert!(ext_report.pending_channel_approvals.is_empty());
+
+        let core_mod_manifest = serde_json::json!({
+            "name": "core-patch",
+            "version": "0.1.0",
+            "protocol": "0.3.0",
+            "modules": [{
+                "name": "patch-mod",
+                "version": "0.1.0",
+                "wasm": "hello_bundle.wasm",
+                "emits": [NETWORK_HOST, "proof"],
+                "listens": [
+                    { "channel": "ride-std::provider::stream", "role": "override" },
+                    { "channel": "ride-std::agent::cmd", "role": "aspect" },
+                    { "channel": "proof", "role": "default" }
+                ]
+            }]
+        })
+        .to_string();
+        let core_tar = oci_tar_bytes(
+            &core_mod_manifest,
+            &[wasm_layer(
+                "hello_bundle.wasm",
+                &fixture_wasm(),
+                "patch-mod",
+            )],
+        );
+        let pending_report = harness
+            .loader
+            .install(&harness.bus, &core_tar, &BTreeMap::new())
+            .await
+            .expect("install core-patch without channel approvals");
+        assert!(!pending_report.enabled);
+        assert_eq!(
+            pending_report.pending_channel_approvals["patch-mod"].len(),
+            2
+        );
+        assert!(!harness.bus.is_mounted("core-patch", "patch-mod"));
+
+        let approvals = BTreeMap::from([(
+            "patch-mod".to_string(),
+            pending_report.pending_channel_approvals["patch-mod"].clone(),
+        )]);
+        let enabled = harness
+            .loader
+            .set_enabled_with_channels(
+                &harness.bus,
+                "core-patch",
+                true,
+                &BTreeMap::new(),
+                &approvals,
+            )
+            .await
+            .expect("approve channels enables core-patch");
+        assert!(enabled.enabled);
+        assert!(enabled.pending_channel_approvals.is_empty());
+        assert!(harness.bus.is_mounted("core-patch", "patch-mod"));
     }
 }

@@ -12,24 +12,23 @@
 //! answerable — the daemon sends it back to the peer that asked; `Changed` is
 //! fanned out to every live link.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, oneshot, watch};
 
+pub(crate) use super::channel_peer::BundleChannelState;
+pub use super::channel_peer::{BundleChannel, PeerBundleModule};
 use crate::bundle::{
-    BundleReport, BundleView, MAX_BUNDLE_ARTIFACT_BYTES, ModuleApprovalMap, parse_permission,
+    BundleReport, BundleView, ChannelApprovalMap, MAX_BUNDLE_ARTIFACT_BYTES, ModuleApprovalMap,
+    parse_permission,
 };
 use crate::hub::ConnectionHub;
 use crate::wasm::{
-    Bus, BusModule, CHAIN_CALLER_BUNDLE, CHAIN_PEER, CHAIN_REQUEST, DangerousPermission,
-    KernelError, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation,
-    ModuleManifest, ModulePhase,
+    Bus, BusModule, ChannelApproval, DangerousPermission, ListenRole, ListenerInvocation,
+    ModuleManifest,
 };
 
 /// The channel both ends listen on. One name, one protocol: no HTTP endpoint
@@ -125,14 +124,6 @@ pub struct BundlePublishReply(pub BundleReport);
 
 use super::publish::answer_publish;
 
-/// How long one request may wait for its reply. An install unpacks, writes,
-/// and runs a module's `init`, so the ceiling is generous; a daemon that has
-/// not answered by then is not going to.
-const RPC_TIMEOUT: Duration = Duration::from_secs(180);
-
-/// How long a request waits for the daemon link to open on a fresh client.
-const LINK_WAIT: Duration = Duration::from_secs(15);
-
 /// What a daemon answers when its bus has no install surface: a `Bus` built by
 /// hand (a test) has no disk to install onto.
 pub(super) const NO_LOADER: &str = "this bus cannot install bundles: it was built without a loader";
@@ -151,15 +142,28 @@ pub enum BundleOp {
     /// The protocol version, what is mounted, and every installed bundle.
     Version,
     PeerManifest,
+    /// Current resolved routing topology and waiting modules.
+    Topology,
+    /// Set (or clear when `modules` is empty) user override ordering for `(channel, role)`.
+    SetBusOrder {
+        channel: String,
+        role: ListenRole,
+        #[serde(default)]
+        modules: Vec<String>,
+    },
     Install {
         archive_base64: String,
         #[serde(default)]
         approve: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        approve_channels: BTreeMap<String, Vec<String>>,
     },
     InstallPath {
         path: String,
         #[serde(default)]
         approve: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        approve_channels: BTreeMap<String, Vec<String>>,
     },
     InspectRemote {
         spec: String,
@@ -168,11 +172,15 @@ pub enum BundleOp {
         spec: String,
         #[serde(default)]
         approve: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        approve_channels: BTreeMap<String, Vec<String>>,
     },
     Upgrade {
         name: String,
         #[serde(default)]
         approve: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        approve_channels: BTreeMap<String, Vec<String>>,
     },
     Rollback {
         name: String,
@@ -182,18 +190,21 @@ pub enum BundleOp {
         name: String,
         #[serde(default)]
         approve: BTreeMap<String, Vec<String>>,
+        #[serde(default)]
+        approve_channels: BTreeMap<String, Vec<String>>,
     },
     Disable {
         name: String,
     },
-    /// Switch one module of a bundle on or off, optionally granting dangerous
-    /// permissions for that module when enabling it.
+    /// Switch one module of a bundle on or off, optionally granting approvals.
     SetModuleEnabled {
         name: String,
         module: String,
         enabled: bool,
         #[serde(default)]
         approve: Vec<String>,
+        #[serde(default)]
+        approve_channels: Vec<String>,
     },
     Remove {
         name: String,
@@ -208,7 +219,13 @@ impl BundleOp {
     fn mutates(&self) -> bool {
         !matches!(
             self,
-            Self::List | Self::Version | Self::PeerManifest | Self::InspectRemote { .. } | Self::Gc
+            Self::List
+                | Self::Version
+                | Self::PeerManifest
+                | Self::Topology
+                | Self::SetBusOrder { .. }
+                | Self::InspectRemote { .. }
+                | Self::Gc
         )
     }
 
@@ -260,9 +277,8 @@ pub struct KernelBundleModule;
 impl BusModule for KernelBundleModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("kernel-bundles")
-            .with_phase(ModulePhase::Core)
-            .with_listen(BUNDLES_CHANNEL)
-            .with_listen(BUNDLE_PUBLISH_CHANNEL)
+            .with_listen(BUNDLES_CHANNEL, ListenRole::Default)
+            .with_listen(BUNDLE_PUBLISH_CHANNEL, ListenRole::Default)
     }
 
     fn deliver(
@@ -272,35 +288,32 @@ impl BusModule for KernelBundleModule {
     ) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         Box::pin(async move {
+            let request = bus.network.request(invocation.chain_id);
+            let meta = bus
+                .network
+                .frame_meta(invocation.chain_id, invocation.frame_id);
             if invocation.channel == BUNDLE_PUBLISH_CHANNEL {
-                let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
+                if request.is_empty() {
                     return Err("a bundle publish carries no request".into());
-                };
-                // The caller identity is stamped by the host on emit and a
-                // guest cannot write it, so this is the one trustworthy
-                // place to hold the essential-bundle gate.
-                let caller = bus
-                    .chain_value(invocation.chain_id, CHAIN_CALLER_BUNDLE)
-                    .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .unwrap_or_default();
+                }
+                let caller = meta.map(|m| m.caller.bundle).unwrap_or_default();
                 let old_gen = bus.loader().map_or(0, |loader| loader.generation());
                 let report = answer_publish(&bus, &caller, &request).await?;
                 let bytes = serde_json::to_vec(&BundlePublishReply(report.clone()))
                     .map_err(|err| err.to_string())?;
-                bus.set_chain_value(invocation.chain_id, "response", bytes);
+                bus.network.set_response(invocation.chain_id, bytes);
                 if bus.loader().map_or(0, |loader| loader.generation()) > old_gen {
                     notify_bundles_changed(&bus, vec![report.name]);
                 }
                 return Ok(());
             }
-            let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
+            if request.is_empty() {
                 return Err("a bundle chain carries no request".into());
-            };
+            }
             let BundleRequest { id, op } =
                 serde_json::from_slice(&request).map_err(|err| format!("bundle request: {err}"))?;
-            let peer = bus
-                .chain_value(invocation.chain_id, CHAIN_PEER)
-                .and_then(|bytes| String::from_utf8(bytes).ok())
+            let peer = meta
+                .and_then(|m| m.peer)
                 .ok_or_else(|| "a bundle request names no peer".to_string())?;
             let hub = bus
                 .connections()
@@ -351,10 +364,23 @@ impl BusModule for KernelBundleModule {
 /// One op against the loader. Every failure is a sentence a person can act on;
 /// the wire puts it in `Reply::error`.
 async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
+    match op {
+        BundleOp::Topology => return Ok(json!(bus.topology())),
+        BundleOp::SetBusOrder {
+            channel,
+            role,
+            modules,
+        } => {
+            let topo = bus.set_channel_order(&channel, role, modules)?;
+            return Ok(json!(topo));
+        }
+        _ => {}
+    }
     let Some(loader) = bus.loader() else {
         return Err(NO_LOADER.to_string());
     };
     match op {
+        BundleOp::Topology | BundleOp::SetBusOrder { .. } => unreachable!(),
         BundleOp::List => Ok(json!(loader.list_views()?)),
         BundleOp::Version => Ok(json!({
             "version": crate::BUILD_INFO.version,
@@ -368,16 +394,23 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
         BundleOp::Install {
             archive_base64,
             approve,
+            approve_channels,
         } => {
-            let approve = parse_module_approvals(&approve)?;
+            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
             let archive = decode_archive(&archive_base64)?;
-            let report = loader.install(bus, &archive, &approve).await?;
+            let report = loader
+                .install_with_channels(bus, &archive, &approve, &ch)
+                .await?;
             Ok(json!(report))
         }
-        BundleOp::InstallPath { path, approve } => {
-            let approve = parse_module_approvals(&approve)?;
+        BundleOp::InstallPath {
+            path,
+            approve,
+            approve_channels,
+        } => {
+            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
             let report = loader
-                .install_path(bus, std::path::Path::new(&path), &approve)
+                .install_path_with_channels(bus, std::path::Path::new(&path), &approve, &ch)
                 .await?;
             Ok(json!(report))
         }
@@ -385,14 +418,26 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             let preview = loader.inspect_remote(&spec).await?;
             Ok(json!(preview))
         }
-        BundleOp::InstallUrl { spec, approve } => {
-            let approve = parse_module_approvals(&approve)?;
-            let report = loader.install_remote(bus, &spec, &approve).await?;
+        BundleOp::InstallUrl {
+            spec,
+            approve,
+            approve_channels,
+        } => {
+            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
+            let report = loader
+                .install_remote_with_channels(bus, &spec, &approve, &ch)
+                .await?;
             Ok(json!(report))
         }
-        BundleOp::Upgrade { name, approve } => {
-            let approve = parse_module_approvals(&approve)?;
-            let report = loader.upgrade(bus, &name, &approve).await?;
+        BundleOp::Upgrade {
+            name,
+            approve,
+            approve_channels,
+        } => {
+            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
+            let report = loader
+                .upgrade_with_channels(bus, &name, &approve, &ch)
+                .await?;
             Ok(json!(report))
         }
         BundleOp::Rollback { name } => {
@@ -403,9 +448,15 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             let report = loader.gc_blobs().await?;
             Ok(json!(report))
         }
-        BundleOp::Enable { name, approve } => {
-            let approve = parse_module_approvals(&approve)?;
-            let report = loader.set_enabled(bus, &name, true, &approve).await?;
+        BundleOp::Enable {
+            name,
+            approve,
+            approve_channels,
+        } => {
+            let (approve, ch) = parse_mixed_module_approvals(&approve, &approve_channels)?;
+            let report = loader
+                .set_enabled_with_channels(bus, &name, true, &approve, &ch)
+                .await?;
             Ok(json!(report))
         }
         BundleOp::Disable { name } => {
@@ -419,10 +470,11 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             module,
             enabled,
             approve,
+            approve_channels,
         } => {
-            let approve = parse_permission_list(&approve)?;
+            let (perms, ch) = parse_mixed_list(&approve, &approve_channels)?;
             let report = loader
-                .set_module_enabled(bus, &name, &module, enabled, &approve)
+                .set_module_enabled_with_channels(bus, &name, &module, enabled, &perms, &ch)
                 .await?;
             Ok(json!(report))
         }
@@ -431,6 +483,64 @@ async fn answer(bus: &Bus, op: BundleOp) -> Result<Value, String> {
             Ok(json!({ "removed": name }))
         }
     }
+}
+
+/// Broadcasts `Changed` and returns `(permissions, channel_approvals)` parsing helpers.
+fn parse_mixed_list(
+    raw: &[String],
+    raw_channels: &[String],
+) -> Result<(Vec<DangerousPermission>, Vec<ChannelApproval>), String> {
+    let mut perms = Vec::new();
+    let mut channels = Vec::new();
+    for token in raw {
+        if token.contains(':') {
+            let item = ChannelApproval::parse_spec(token)?;
+            if !channels.contains(&item) {
+                channels.push(item);
+            }
+        } else {
+            let p = parse_permission(token)?;
+            if !perms.contains(&p) {
+                perms.push(p);
+            }
+        }
+    }
+    for token in raw_channels {
+        let item = ChannelApproval::parse_spec(token)?;
+        if !channels.contains(&item) {
+            channels.push(item);
+        }
+    }
+    Ok((perms, channels))
+}
+
+fn parse_mixed_module_approvals(
+    raw: &BTreeMap<String, Vec<String>>,
+    raw_channels: &BTreeMap<String, Vec<String>>,
+) -> Result<(ModuleApprovalMap, ChannelApprovalMap), String> {
+    let mut perms = BTreeMap::new();
+    let mut channels = BTreeMap::new();
+    for (module, tokens) in raw {
+        let (p, ch) = parse_mixed_list(tokens, &[])?;
+        if !p.is_empty() {
+            perms.insert(module.clone(), p);
+        }
+        if !ch.is_empty() {
+            channels.insert(module.clone(), ch);
+        }
+    }
+    for (module, tokens) in raw_channels {
+        let (_, ch) = parse_mixed_list(&[], tokens)?;
+        if !ch.is_empty() {
+            let entry = channels.entry(module.clone()).or_default();
+            for item in ch {
+                if !entry.contains(&item) {
+                    entry.push(item);
+                }
+            }
+        }
+    }
+    Ok((perms, channels))
 }
 
 /// Fan the fresh listing out to every live link. No client connected is not an
@@ -457,29 +567,6 @@ pub fn notify_bundles_changed(bus: &Bus, changed_bundles: Vec<String>) {
         return;
     };
     broadcast(bus, &hub, loader.generation(), changed_bundles);
-}
-
-/// The approvals a request carries, by the spelling a manifest uses. An
-/// unknown name is refused rather than ignored.
-fn parse_permission_list(names: &[String]) -> Result<Vec<DangerousPermission>, String> {
-    let mut out = Vec::with_capacity(names.len());
-    for name in names {
-        let permission = parse_permission(name)?;
-        if !out.contains(&permission) {
-            out.push(permission);
-        }
-    }
-    Ok(out)
-}
-
-fn parse_module_approvals(
-    raw: &BTreeMap<String, Vec<String>>,
-) -> Result<ModuleApprovalMap, String> {
-    let mut out = BTreeMap::new();
-    for (module, names) in raw {
-        out.insert(module.clone(), parse_permission_list(names)?);
-    }
-    Ok(out)
 }
 
 /// Whether `bytes` starts like a tar (the `ustar` magic at offset 257) or a
@@ -513,411 +600,11 @@ fn decode_archive(encoded: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// What both ends keep: the requests waiting for an answer, the latest listing,
-/// and whether the daemon link is open.
-pub(crate) struct BundleChannelState {
-    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, KernelError>>>>,
-    bundles: watch::Sender<Option<Vec<BundleView>>>,
-    changes: broadcast::Sender<BundleChangeNotice>,
-    linked: watch::Sender<bool>,
-    link_error: watch::Sender<Option<String>>,
-}
-
-impl BundleChannelState {
-    pub(crate) fn new() -> Self {
-        let (bundles, _) = watch::channel(None);
-        let (changes, _) = broadcast::channel(64);
-        let (linked, _) = watch::channel(false);
-        let (link_error, _) = watch::channel(None);
-        Self {
-            pending: Mutex::new(HashMap::new()),
-            bundles,
-            changes,
-            linked,
-            link_error,
-        }
-    }
-}
-
-/// The client's end: turns replies into the answers pending calls wait on,
-/// folds `Changed` into the watch a screen draws, and seeds that watch with one
-/// `List` whenever the link opens.
-pub struct PeerBundleModule {
-    state: Arc<BundleChannelState>,
-}
-
-impl PeerBundleModule {
-    pub(crate) fn new(state: Arc<BundleChannelState>) -> Self {
-        Self { state }
-    }
-}
-
-impl BusModule for PeerBundleModule {
-    fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("peer-bundles")
-            .with_phase(ModulePhase::Core)
-            .with_listen(BUNDLES_CHANNEL)
-            .with_listen(LINK_UP_CHANNEL)
-            .with_listen(LINK_GONE_CHANNEL)
-            .with_listen(LINK_ERROR_CHANNEL)
-    }
-
-    fn deliver(
-        &self,
-        bus: &Bus,
-        invocation: ListenerInvocation,
-    ) -> BoxFuture<'_, Result<(), String>> {
-        let bus = bus.clone();
-        let state = Arc::clone(&self.state);
-        Box::pin(async move {
-            match invocation.channel.as_str() {
-                LINK_UP_CHANNEL => {
-                    state.link_error.send_replace(None);
-                    state.linked.send_replace(true);
-                    // The ask runs off this chain: waiting for its reply here
-                    // would hold the very loop that delivers the reply.
-                    crate::wasm::wasm_executor().spawn(async move {
-                        let _ = BundleChannel { bus, state }.list().await;
-                    });
-                }
-                LINK_ERROR_CHANNEL => {
-                    let msg = bus
-                        .chain_value(invocation.chain_id, CHAIN_REQUEST)
-                        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                        .and_then(|val| {
-                            let status = val["failure"]["status"].as_u64();
-                            let text = val["failure"]["message"]
-                                .as_str()
-                                .or_else(|| val["message"].as_str())
-                                .unwrap_or_default()
-                                .trim();
-                            match (status, text.is_empty()) {
-                                (Some(code), false) => Some(format!("HTTP {code}: {text}")),
-                                (Some(code), true) => Some(format!("HTTP {code}")),
-                                (None, false) => Some(text.to_string()),
-                                (None, true) => None,
-                            }
-                        })
-                        .or_else(|| {
-                            bus.connections()
-                                .and_then(|hub| hub.last_error())
-                                .map(|err| err.to_string())
-                        });
-                    state.link_error.send_replace(msg);
-                }
-                LINK_GONE_CHANNEL => {
-                    state.linked.send_replace(false);
-                    // A request cannot be answered on a link that is gone:
-                    // drop every waiter so each caller wakes with "the link
-                    // closed" instead of waiting out the RPC timeout.
-                    state
-                        .pending
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .clear();
-                }
-                _ => {
-                    let Some(request) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
-                        return Ok(());
-                    };
-                    let Ok(message) = serde_json::from_slice::<BundleMessage>(&request) else {
-                        return Ok(());
-                    };
-                    match message {
-                        BundleMessage::Reply {
-                            id,
-                            ok,
-                            data,
-                            error,
-                        } => {
-                            let waiter = state
-                                .pending
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .remove(&id);
-                            let Some(waiter) = waiter else {
-                                return Ok(());
-                            };
-                            let result = if ok {
-                                Ok(data.unwrap_or(Value::Null))
-                            } else {
-                                Err(KernelError::Refused(
-                                    error
-                                        .unwrap_or_else(|| {
-                                            "the daemon refused the request".to_string()
-                                        })
-                                        .to_string(),
-                                ))
-                            };
-                            let _ = waiter.send(result);
-                        }
-                        BundleMessage::Changed {
-                            generation,
-                            changed_bundles,
-                            bundles,
-                        } => {
-                            let _ = state.changes.send(BundleChangeNotice {
-                                generation,
-                                changed_bundles,
-                                bundles: bundles.clone(),
-                            });
-                            state.bundles.send_replace(Some(bundles));
-                        }
-                    }
-                }
-            }
-            Ok(())
-        })
-    }
-}
-
-/// The handle a client keeps: one type for every shell, so the TUI, the GUI,
-/// and the CLI-shaped client cannot drift apart.
-#[derive(Clone)]
-pub struct BundleChannel {
-    bus: Bus,
-    state: Arc<BundleChannelState>,
-}
-
-impl BundleChannel {
-    pub(crate) fn new(bus: Bus, state: Arc<BundleChannelState>) -> Self {
-        Self { bus, state }
-    }
-
-    /// The latest listing, pushed whenever the daemon broadcasts a change.
-    pub fn watch(&self) -> watch::Receiver<Option<Vec<BundleView>>> {
-        self.state.bundles.subscribe()
-    }
-
-    pub fn changes(&self) -> broadcast::Receiver<BundleChangeNotice> {
-        self.state.changes.subscribe()
-    }
-
-    pub fn linked_watch(&self) -> watch::Receiver<bool> {
-        self.state.linked.subscribe()
-    }
-
-    pub fn link_error_watch(&self) -> watch::Receiver<Option<String>> {
-        self.state.link_error.subscribe()
-    }
-
-    pub async fn peer_manifest(&self) -> Result<crate::bundle::PeerBundleManifest, KernelError> {
-        let value = self.rpc(BundleOp::PeerManifest).await?;
-        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
-    }
-
-    pub async fn list(&self) -> Result<Vec<BundleView>, KernelError> {
-        let value = self.rpc(BundleOp::List).await?;
-        let bundles: Vec<BundleView> =
-            serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))?;
-        self.state.bundles.send_replace(Some(bundles.clone()));
-        Ok(bundles)
-    }
-
-    pub async fn version(&self) -> Result<Value, KernelError> {
-        self.rpc(BundleOp::Version).await
-    }
-
-    pub async fn install(
-        &self,
-        archive: Vec<u8>,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
-        let archive_base64 = base64::engine::general_purpose::STANDARD.encode(archive);
-        let value = self
-            .rpc(BundleOp::Install {
-                archive_base64,
-                approve: approve.clone(),
-            })
-            .await?;
-        report_of(value)
-    }
-
-    pub async fn inspect_remote(
-        &self,
-        spec: &str,
-    ) -> Result<crate::bundle::RemoteBundlePreview, KernelError> {
-        let value = self
-            .rpc(BundleOp::InspectRemote {
-                spec: spec.to_string(),
-            })
-            .await?;
-        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
-    }
-
-    pub async fn install_url(
-        &self,
-        spec: &str,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
-        let value = self
-            .rpc(BundleOp::InstallUrl {
-                spec: spec.to_string(),
-                approve: approve.clone(),
-            })
-            .await?;
-        report_of(value)
-    }
-
-    pub async fn install_path(
-        &self,
-        path: &str,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
-        let value = self
-            .rpc(BundleOp::InstallPath {
-                path: path.to_string(),
-                approve: approve.clone(),
-            })
-            .await?;
-        report_of(value)
-    }
-
-    pub async fn upgrade(
-        &self,
-        name: &str,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
-        let value = self
-            .rpc(BundleOp::Upgrade {
-                name: name.to_string(),
-                approve: approve.clone(),
-            })
-            .await?;
-        report_of(value)
-    }
-
-    pub async fn rollback(&self, name: &str) -> Result<BundleReport, KernelError> {
-        let value = self
-            .rpc(BundleOp::Rollback {
-                name: name.to_string(),
-            })
-            .await?;
-        report_of(value)
-    }
-
-    pub async fn gc(&self) -> Result<crate::bundle::GcReport, KernelError> {
-        let value = self.rpc(BundleOp::Gc).await?;
-        serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
-    }
-
-    pub async fn set_enabled(
-        &self,
-        name: &str,
-        enabled: bool,
-        approve: &BTreeMap<String, Vec<String>>,
-    ) -> Result<BundleReport, KernelError> {
-        let op = if enabled {
-            BundleOp::Enable {
-                name: name.to_string(),
-                approve: approve.clone(),
-            }
-        } else {
-            BundleOp::Disable {
-                name: name.to_string(),
-            }
-        };
-        report_of(self.rpc(op).await?)
-    }
-
-    pub async fn set_module_enabled(
-        &self,
-        name: &str,
-        module: &str,
-        enabled: bool,
-        approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
-        report_of(
-            self.rpc(BundleOp::SetModuleEnabled {
-                name: name.to_string(),
-                module: module.to_string(),
-                enabled,
-                approve: approve.to_vec(),
-            })
-            .await?,
-        )
-    }
-
-    pub async fn remove(&self, name: &str, purge: bool) -> Result<Value, KernelError> {
-        self.rpc(BundleOp::Remove {
-            name: name.to_string(),
-            purge,
-        })
-        .await
-    }
-
-    async fn rpc(&self, op: BundleOp) -> Result<Value, KernelError> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let request = BundleRequest { id: id.clone(), op };
-        let request = serde_json::to_string(&request)
-            .map_err(|err| KernelError::internal(err.to_string()))?;
-        let (tx, rx) = oneshot::channel();
-        self.state
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id.clone(), tx);
-        let outcome = self.exchange(&request, rx).await;
-        self.state
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&id);
-        outcome
-    }
-
-    async fn exchange(
-        &self,
-        request: &str,
-        rx: oneshot::Receiver<Result<Value, KernelError>>,
-    ) -> Result<Value, KernelError> {
-        self.wait_linked().await?;
-        let hub = self
-            .bus
-            .connections()
-            .ok_or_else(|| KernelError::Unavailable("no socket hub on this client".to_string()))?;
-        hub.deliver(None, BUNDLES_CHANNEL, request.to_string())?;
-        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(KernelError::Unavailable(
-                "the daemon link closed before it answered".to_string(),
-            )),
-            Err(_) => Err(KernelError::Timeout(format!(
-                "the daemon did not answer in {}s",
-                RPC_TIMEOUT.as_secs()
-            ))),
-        }
-    }
-
-    async fn wait_linked(&self) -> Result<(), KernelError> {
-        let mut linked = self.state.linked.subscribe();
-        if *linked.borrow() {
-            return Ok(());
-        }
-        match tokio::time::timeout(LINK_WAIT, linked.wait_for(|open| *open)).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(_)) => Err(KernelError::Unavailable(
-                "the bundle channel closed".to_string(),
-            )),
-            Err(_) => Err(self
-                .bus
-                .connections()
-                .and_then(|hub| hub.last_error())
-                .unwrap_or_else(|| {
-                    KernelError::Unavailable("the daemon link is not open yet".to_string())
-                })),
-        }
-    }
-}
-
-fn report_of(value: Value) -> Result<BundleReport, KernelError> {
-    serde_json::from_value(value).map_err(|err| KernelError::internal(err.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bundle::BundleDirs;
+    use std::sync::Arc;
 
     #[test]
     fn a_request_round_trips_through_the_wire_shape() {
@@ -926,6 +613,7 @@ mod tests {
             op: BundleOp::Enable {
                 name: "hello".into(),
                 approve: BTreeMap::from([("hello-mod".into(), vec!["host_fs".into()])]),
+                approve_channels: BTreeMap::new(),
             },
         };
         let text = serde_json::to_string(&request).expect("serializes");
@@ -939,6 +627,7 @@ mod tests {
             op: BundleOp::InstallUrl {
                 spec: "owner/repo".into(),
                 approve: BTreeMap::new(),
+                approve_channels: BTreeMap::new(),
             },
         };
         let url_text = serde_json::to_string(&url_req).expect("serializes");
@@ -953,21 +642,40 @@ mod tests {
 
     #[test]
     fn an_unknown_permission_is_refused_rather_than_ignored() {
-        let err = parse_permission_list(&["host_disk".into()]).expect_err("unknown");
+        let err = parse_mixed_list(&["host_disk".into()], &[]).expect_err("unknown");
         assert!(err.contains("host_disk"), "{err}");
         assert_eq!(
-            parse_permission_list(&["host_fs".into(), "host_fs".into()]).expect("known"),
+            parse_mixed_list(&["host_fs".into(), "host_fs".into()], &[])
+                .expect("known")
+                .0,
             vec![DangerousPermission::HostFs],
             "a repeated approval is one approval"
         );
-        let parsed = parse_module_approvals(&BTreeMap::from([(
-            "mod-a".into(),
-            vec!["host_fs".into(), "host_fs".into()],
-        )]))
+        let (parsed, ch) = parse_mixed_module_approvals(
+            &BTreeMap::from([(
+                "mod-a".into(),
+                vec![
+                    "host_fs".into(),
+                    "host_fs".into(),
+                    "override:ride-std::provider::stream".into(),
+                ],
+            )]),
+            &BTreeMap::new(),
+        )
         .expect("module approvals parse");
         assert_eq!(
             parsed,
             BTreeMap::from([("mod-a".into(), vec![DangerousPermission::HostFs])])
+        );
+        assert_eq!(
+            ch,
+            BTreeMap::from([(
+                "mod-a".into(),
+                vec![ChannelApproval::new(
+                    "ride-std::provider::stream",
+                    ListenRole::Override,
+                )]
+            )])
         );
     }
 
@@ -989,10 +697,12 @@ mod tests {
     fn only_a_mutating_op_asks_for_a_broadcast() {
         assert!(!BundleOp::List.mutates());
         assert!(!BundleOp::Version.mutates());
+        assert!(!BundleOp::Topology.mutates());
         assert!(
             BundleOp::InstallUrl {
                 spec: "owner/repo".into(),
                 approve: BTreeMap::new(),
+                approve_channels: BTreeMap::new(),
             }
             .mutates()
         );
@@ -1000,6 +710,7 @@ mod tests {
             BundleOp::Upgrade {
                 name: "x".into(),
                 approve: BTreeMap::new(),
+                approve_channels: BTreeMap::new(),
             }
             .mutates()
         );
@@ -1016,6 +727,7 @@ mod tests {
                 module: "y".into(),
                 enabled: false,
                 approve: vec![],
+                approve_channels: vec![],
             }
             .mutates()
         );
@@ -1031,13 +743,12 @@ mod tests {
             dangerous.iter().map(|d| serde_json::json!(d)).collect();
         serde_json::json!({
             "name": name,
-            "version": "0.2.0",
+            "version": "0.3.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "essential": essential,
             "modules": [{
                 "name": module,
-                "version": "0.2.0",
-                "phase": "extension",
+                "version": "0.3.0",
                 "wasm": "mod.wasm",
                 "assets": "assets",
                 "permissions": { "dangerous": dangerous },
@@ -1063,11 +774,15 @@ mod tests {
         dir
     }
 
-    struct FakeModule(String);
+    struct FakeModule(&'static str, String);
 
     impl BusModule for FakeModule {
         fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new(self.0.clone())
+            ModuleManifest::new(self.1.clone())
+        }
+
+        fn bundle_name(&self) -> Option<&str> {
+            Some(self.0)
         }
     }
 
@@ -1150,12 +865,11 @@ mod tests {
     fn wasm_publish_request(name: &str, module: &str) -> BundlePublishRequest {
         let manifest = serde_json::json!({
             "name": name,
-            "version": "0.2.0",
+            "version": "0.3.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "modules": [{
                 "name": module,
-                "version": "0.2.0",
-                "phase": "extension",
+                "version": "0.3.0",
                 "wasm": "mod.wasm",
                 "assets": "assets",
             }],
@@ -1315,7 +1029,7 @@ mod tests {
             "foo is an ordinary bundle"
         );
         let dirs = seed_enabled_bundle(home.path(), "foo", "foo-mod");
-        orchestrator.mount_module(Arc::new(FakeModule("foo-mod".into())));
+        orchestrator.mount_module(Arc::new(FakeModule("foo", "foo-mod".into())));
         assert!(bus.mounted_modules().contains(&"foo-mod".to_string()));
 
         let new = publish_manifest("foo", "foo-mod", &["host_fs"], false);
@@ -1408,7 +1122,10 @@ mod tests {
             !loader.is_essential_bundle("evil"),
             "evil is no platform bundle"
         );
-        orchestrator.mount_module(Arc::new(FakeModule("ride-std-workspace".into())));
+        orchestrator.mount_module(Arc::new(FakeModule(
+            "ride-std",
+            "ride-std-workspace".into(),
+        )));
         assert!(
             bus.mounted_modules()
                 .contains(&"ride-std-workspace".to_string())
@@ -1436,7 +1153,10 @@ mod tests {
     #[tokio::test]
     async fn a_publish_cannot_hijack_a_mounted_module_name_but_its_owner_can_upgrade() {
         let (home, loader, orchestrator, bus) = publish_harness();
-        orchestrator.mount_module(Arc::new(FakeModule("ride-std-workspace".into())));
+        orchestrator.mount_module(Arc::new(FakeModule(
+            "ride-std",
+            "ride-std-workspace".into(),
+        )));
 
         // Zero-danger, so no approval stands in the way: only the
         // module-ownership gate can stop this hot-swap hijack.
@@ -1466,7 +1186,7 @@ mod tests {
         // enabled: the publish gets past the ownership gate (and then
         // fails later, on the deliberately bogus wasm bytes).
         seed_enabled_bundle(home.path(), "foo", "foo-mod");
-        orchestrator.mount_module(Arc::new(FakeModule("foo-mod".into())));
+        orchestrator.mount_module(Arc::new(FakeModule("foo", "foo-mod".into())));
         let err = bus
             .publish_bundle_as("ride-std", &wasm_publish_request("foo", "foo-mod"))
             .await
@@ -1484,12 +1204,11 @@ mod tests {
         std::fs::create_dir_all(&src).expect("seed dir");
         let manifest = serde_json::json!({
             "name": "platform-client",
-            "version": "0.2.0",
+            "version": "0.3.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "modules": [{
                 "name": "ride-std-client",
-                "version": "0.2.0",
-                "phase": "extension",
+                "version": "0.3.0",
                 "wasm": "c.wasm",
             }],
         });

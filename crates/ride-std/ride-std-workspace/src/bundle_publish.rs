@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ride::kernel::bus::{self, Context};
+use crate::ride::kernel::bus::{self, CallOptions, Context};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::std_workspace::ext::{
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
@@ -184,26 +184,17 @@ fn spec() -> ToolSpec {
 }
 
 pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
-    // The catalog request names the agent but not the tool, and this tool
-    // is offered to every agent alike, so there is nothing to parse.
-    ctx.next().await?;
-    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => ToolCatalogResponse { specs: Vec::new() },
+    let response = ToolCatalogResponse {
+        specs: vec![spec()],
     };
-    let spec = spec();
-    if !response.specs.iter().any(|held| held.name == spec.name) {
-        response.specs.push(spec);
-    }
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name != TOOL_NAME {
         return ctx.next().await;
     }
@@ -218,7 +209,7 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
         is_error,
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -228,12 +219,21 @@ async fn publish(arguments_json: &str) -> Result<String, String> {
     let request = to_request(&input)?;
     let frame = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
-    ctx.set_value("request", frame.as_slice());
-    bus::emit(PUBLISH_CHANNEL.to_string(), &ctx)
-        .await
-        .map_err(|err| format!("the kernel refused the publish: {err}"))?;
+    ctx.set_request(frame.as_slice());
+    bus::call(
+        PUBLISH_CHANNEL.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .map_err(|err| format!("the kernel refused the publish: {err}"))?;
     let raw = ctx
-        .get_value("response")
+        .response()
         .ok_or_else(|| "the kernel returned no publish report".to_string())?;
     let reply: PublishReply =
         serde_json::from_slice(&raw).map_err(|err| format!("unreadable publish report: {err}"))?;

@@ -9,7 +9,7 @@
 //! * [`archive`] holds the size caps and the path whitelist every unpack path
 //!   obeys; [`layout`] reads and verifies the OCI layout.
 //! * [`state`] is the host-side record — `module_approvals`,
-//!   `disabled_modules`, `module_orders`, `source` — in
+//!   `channel_approvals`, `disabled_modules`, `source` — in
 //!   `bundles/<name>/state.json`, above the guest's sandbox so a bundle can
 //!   neither read nor rewrite what its modules were allowed to do.
 //! * [`install`] is the choreography: staging directory, atomic rename,
@@ -30,18 +30,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
 use crate::wasm::{
-    BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime,
+    BundleManifest, BundlePermissions, ChannelApproval, DangerousPermission, ModuleManifest,
+    NodeRole, WasmRuntime,
 };
 
 /// Per-module dangerous permissions keyed by module name.
 pub type ModuleApprovalMap = BTreeMap<String, Vec<DangerousPermission>>;
 
+/// Per-module cross-bundle channel approvals keyed by module name.
+pub type ChannelApprovalMap = BTreeMap<String, Vec<ChannelApproval>>;
+
 mod archive;
 pub mod cas;
 pub mod catalog;
 pub mod channel;
+mod channel_peer;
 mod distribute;
 mod install;
+mod install_helpers;
 mod layout;
 mod lifecycle;
 pub mod oci;
@@ -114,7 +120,7 @@ pub fn is_valid_sha256_hex(raw: &str) -> bool {
 }
 
 /// One installed bundle as every client reads it: the record on disk
-/// (`module_approvals`, `disabled_modules`, `module_orders`, `source`,
+/// (`module_approvals`, `channel_approvals`, `disabled_modules`, `source`,
 /// `installed_at`) joined with the manifest inside `code/`.
 ///
 /// This is the listing shape the bundle channel sends and every shell draws —
@@ -130,6 +136,10 @@ pub struct BundleView {
     /// `pending` while zero-permission or already-approved sibling modules run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_modules: ModuleApprovalMap,
+    /// Per-module unapproved cross-bundle `override` or core `aspect` channel
+    /// subscriptions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_channel_approvals: ChannelApprovalMap,
     /// The module names the manifest declares.
     pub modules: Vec<String>,
     /// The modules the user switched off one by one.
@@ -150,9 +160,8 @@ pub struct BundleView {
 }
 
 /// One declared module as a listing draws it. `enabled` is true iff the
-/// module is not explicitly `disabled` AND its `pending` permissions are empty.
-/// No module carries an exemption flag: every module of every bundle can be
-/// toggled and approved independently.
+/// module is not explicitly `disabled`, its `pending` permissions are empty,
+/// and its `pending_channel_approvals` are empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleModuleView {
     pub name: String,
@@ -165,6 +174,12 @@ pub struct BundleModuleView {
     pub approved: Vec<DangerousPermission>,
     #[serde(default)]
     pub pending: Vec<DangerousPermission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_channel_approvals: Vec<ChannelApproval>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_channel_approvals: Vec<ChannelApproval>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_channel_approvals: Vec<ChannelApproval>,
     pub has_assets: bool,
 }
 
@@ -278,6 +293,7 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
     let mut state = BundleState::new(manifest.name.clone(), manifest.version.clone());
     state.module_approvals = manifest.declared_module_permissions();
+    state.channel_approvals = manifest.declared_module_channel_approvals();
     state.save(&dirs.join("state.json"))
 }
 
@@ -436,12 +452,45 @@ pub fn module_pending_permissions(
     pending_permissions(&module.permissions, &approved)
 }
 
-/// Whether `module` is effectively active: not explicitly disabled and every
-/// dangerous permission it declares is approved. The single spelling of the
-/// boot gate every surface — mounting, client distribution, listings — reads.
+/// Cross-bundle channel approvals recorded for `module`, intersected with what
+/// `module` currently declares in `state.name`.
+pub fn module_approved_channel_approvals(
+    module: &ModuleManifest,
+    state: &BundleState,
+) -> Vec<ChannelApproval> {
+    let required = module.required_channel_approvals(&state.name);
+    state
+        .channel_approvals
+        .get(&module.name)
+        .map(|approved| {
+            required
+                .into_iter()
+                .filter(|item| approved.contains(item))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Cross-bundle channel approvals declared by `module` that remain unapproved.
+pub fn module_pending_channel_approvals(
+    module: &ModuleManifest,
+    state: &BundleState,
+) -> Vec<ChannelApproval> {
+    let approved = module_approved_channel_approvals(module, state);
+    module
+        .required_channel_approvals(&state.name)
+        .into_iter()
+        .filter(|item| !approved.contains(item))
+        .collect()
+}
+
+/// Whether `module` is effectively active: not explicitly disabled, every
+/// dangerous permission it declares is approved, and every cross-bundle
+/// `override`/core `aspect` channel approval it requires is granted.
 pub fn module_effectively_enabled(module: &ModuleManifest, state: &BundleState) -> bool {
     !state.disabled_modules.contains(&module.name)
         && module_pending_permissions(module, state).is_empty()
+        && module_pending_channel_approvals(module, state).is_empty()
 }
 
 /// All modules in `manifest` that still have unapproved dangerous permissions.
@@ -452,6 +501,22 @@ pub fn bundle_pending_permissions(
     let mut out = BTreeMap::new();
     for module in &manifest.modules {
         let pending = module_pending_permissions(module, state);
+        if !pending.is_empty() {
+            out.insert(module.name.clone(), pending);
+        }
+    }
+    out
+}
+
+/// All modules in `manifest` that still have unapproved cross-bundle channel
+/// interceptions/overrides.
+pub fn bundle_pending_channel_approvals(
+    manifest: &BundleManifest,
+    state: &BundleState,
+) -> ChannelApprovalMap {
+    let mut out = BTreeMap::new();
+    for module in &manifest.modules {
+        let pending = module_pending_channel_approvals(module, state);
         if !pending.is_empty() {
             out.insert(module.name.clone(), pending);
         }

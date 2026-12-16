@@ -459,15 +459,27 @@ impl KernelRuntime {
 
     /// Broadcasts a generic flush signal to mounted modules and any embedded center.
     pub async fn flush(&self) {
-        self.inner
+        let _ = self
+            .inner
             .bus
-            .broadcast(KERNEL_FLUSH_CHANNEL, "host", "\"Flush\"".to_string())
+            .publish(
+                KERNEL_FLUSH_CHANNEL,
+                Some("host"),
+                b"\"Flush\"".to_vec(),
+                None,
+            )
             .await;
         if self.role() == NodeRole::Peer
             && let Some(orch) = Self::embedded_orchestrator()
         {
-            orch.bus()
-                .broadcast(KERNEL_FLUSH_CHANNEL, "host", "\"Flush\"".to_string())
+            let _ = orch
+                .bus()
+                .publish(
+                    KERNEL_FLUSH_CHANNEL,
+                    Some("host"),
+                    b"\"Flush\"".to_vec(),
+                    None,
+                )
                 .await;
         }
     }
@@ -620,6 +632,21 @@ impl KernelRuntime {
         let _ = self.sync_bundles().await;
         Ok(value)
     }
+
+    pub async fn bus_topology(&self) -> Result<crate::wasm::BusTopology, KernelError> {
+        self.bundle_channel()?.topology().await
+    }
+
+    pub async fn set_bus_order(
+        &self,
+        channel: &str,
+        role: crate::wasm::ListenRole,
+        modules: Vec<String>,
+    ) -> Result<crate::wasm::BusTopology, KernelError> {
+        self.bundle_channel()?
+            .set_bus_order(channel, role, modules)
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -627,7 +654,7 @@ mod tests {
     use super::*;
     use crate::module_channel::{MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL};
     use crate::wasm::{
-        BundleContext, BundlePermissions, ModuleManifest, ModulePhase, WasmModule, WasmRuntime,
+        BundleContext, BundlePermissions, ListenRole, ModuleManifest, WasmModule, WasmRuntime,
     };
     use std::path::Path;
 
@@ -653,14 +680,13 @@ mod tests {
     fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
         let manifest = ModuleManifest::new("notes-daemon")
-            .with_phase(ModulePhase::Extension)
             .with_emit("proof")
-            .with_emit("ride:kernel/bus@0.2.0")
+            .with_emit("ride:kernel/bus@0.3.0")
             .with_emit(MODULE_STREAM_CHANNEL)
-            .with_listen(MODULE_HTTP_CHANNEL)
-            .with_listen(MODULE_RPC_CHANNEL)
-            .with_listen("updates")
-            .with_listen("proof");
+            .with_listen(MODULE_HTTP_CHANNEL, ListenRole::Default)
+            .with_listen(MODULE_RPC_CHANNEL, ListenRole::Default)
+            .with_listen("updates", ListenRole::Default)
+            .with_listen("proof", ListenRole::Default);
         let ctx = BundleContext::new(
             "custom-notes",
             sandbox.to_path_buf(),
@@ -827,12 +853,11 @@ mod tests {
         let env = seed_and_serve_bundle(
             serde_json::json!({
                 "name": "assets-bundle",
-                "version": "0.2.0",
-                "protocol": "0.2.0",
+                "version": "0.3.0",
+                "protocol": "0.3.0",
                 "modules": [{
                     "name": "assets-mod",
-                    "version": "0.2.0",
-                    "phase": "extension",
+                    "version": "0.3.0",
                     "wasm": "mod.wasm",
                     "assets": "ui",
                     "capabilities": ["agent.read"]
@@ -881,12 +906,11 @@ mod tests {
         let env = seed_and_serve_bundle(
             serde_json::json!({
                 "name": "custom-notes",
-                "version": "0.2.0",
-                "protocol": "0.2.0",
+                "version": "0.3.0",
+                "protocol": "0.3.0",
                 "modules": [{
                     "name": "notes-client",
-                    "version": "0.2.0",
-                    "phase": "extension",
+                    "version": "0.3.0",
                     "wasm": "notes_client.wasm",
                     "assets": "ui",
                     "capabilities": [
@@ -894,7 +918,10 @@ mod tests {
                         "module_rpc:notes-daemon",
                         "module_stream:notes-daemon"
                     ],
-                    "listens": [MODULE_HTTP_CHANNEL, KERNEL_FLUSH_CHANNEL]
+                    "listens": [
+                        { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
+                        { "channel": KERNEL_FLUSH_CHANNEL, "role": "projector" }
+                    ]
                 }]
             }),
             &[

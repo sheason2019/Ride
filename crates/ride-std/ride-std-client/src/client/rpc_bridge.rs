@@ -23,7 +23,7 @@ use crate::exports::ride::std_client::view::{
 };
 use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::wire::decode_bytes;
-use crate::ride::kernel::bus::{self, Context};
+use crate::ride::kernel::bus::{self, CallOptions, Context};
 use crate::ride::std_provider::types::{ApiType, Effort};
 use crate::view::ModelEntry;
 use crate::view::slash::catalog;
@@ -656,11 +656,10 @@ async fn run_media_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
 }
 
 pub(crate) async fn handle_rpc(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
-    let req: ClientRpc = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let req: ClientRpc = serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     let val = run_rpc(req).await?;
     let bytes = serde_json::to_vec(&val).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -672,7 +671,7 @@ pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
         #[serde(default)]
         body: Vec<u8>,
     }
-    let raw = ctx.get_value("request").unwrap_or_default();
+    let raw = ctx.request();
     let req: HttpReq = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let method = req.method.to_ascii_uppercase();
     let (status, payload) = match (method.as_str(), req.path.as_str()) {
@@ -709,7 +708,7 @@ pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
         "body": body,
     });
     let bytes = serde_json::to_vec(&reply).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -728,9 +727,18 @@ async fn emit_stream_event(subscription_id: &str, payload: Value) {
         "payload": payload,
     });
     if let Ok(bytes) = serde_json::to_vec(&body) {
-        ctx.set_value("request", bytes.as_slice());
-        ctx.set_value("callback", b"1".as_slice());
-        let _ = bus::emit(KERNEL_STREAM_CHANNEL.to_string(), &ctx).await;
+        ctx.set_request(bytes.as_slice());
+        let _ = bus::call(
+            KERNEL_STREAM_CHANNEL.to_string(),
+            &ctx,
+            CallOptions {
+                allow_draining: true,
+                optional: true,
+                target: None,
+                timeout_ms: None,
+            },
+        )
+        .await;
     }
 }
 
@@ -917,8 +925,8 @@ pub(crate) fn cancel_all_subscriptions() {
 }
 
 pub(crate) async fn handle_stream(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
-    let ctrl: StreamControl = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let ctrl: StreamControl =
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     match ctrl {
         StreamControl::Subscribe { subscription_id } => {
             let handle = spawn_subscription(subscription_id.clone());
@@ -937,7 +945,7 @@ pub(crate) async fn handle_stream(ctx: &Context) -> Result<(), String> {
             }
         }
     }
-    ctx.set_value("response", br#"{"ok":true}"#.as_slice());
+    ctx.set_response(br#"{"ok":true}"#.as_slice());
     Ok(())
 }
 

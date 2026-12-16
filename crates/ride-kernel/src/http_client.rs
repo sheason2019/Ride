@@ -159,6 +159,7 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::Install {
             archive_base64: base64::engine::general_purpose::STANDARD.encode(archive),
             approve: approve.clone(),
+            approve_channels: BTreeMap::new(),
         })
         .await
     }
@@ -181,6 +182,7 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::InstallUrl {
             spec: spec.to_string(),
             approve: approve.clone(),
+            approve_channels: BTreeMap::new(),
         })
         .await
     }
@@ -193,6 +195,7 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::InstallPath {
             path: path.to_string(),
             approve: approve.clone(),
+            approve_channels: BTreeMap::new(),
         })
         .await
     }
@@ -206,6 +209,7 @@ impl KernelHttpClient {
         self.rpc_typed(BundleOp::Upgrade {
             name: name.to_string(),
             approve: approve.clone(),
+            approve_channels: BTreeMap::new(),
         })
         .await
     }
@@ -233,6 +237,7 @@ impl KernelHttpClient {
             BundleOp::Enable {
                 name: name.to_string(),
                 approve: approve.clone(),
+                approve_channels: BTreeMap::new(),
             }
         } else {
             BundleOp::Disable {
@@ -255,6 +260,7 @@ impl KernelHttpClient {
             module: module.to_string(),
             enabled,
             approve: approve.to_vec(),
+            approve_channels: Vec::new(),
         })
         .await
     }
@@ -264,6 +270,24 @@ impl KernelHttpClient {
         self.rpc(BundleOp::Remove {
             name: name.to_string(),
             purge,
+        })
+        .await
+    }
+
+    pub async fn bundles_topology(&self) -> Result<crate::BusTopology, KernelError> {
+        self.rpc_typed(BundleOp::Topology).await
+    }
+
+    pub async fn bundles_set_bus_order(
+        &self,
+        channel: &str,
+        role: crate::ListenRole,
+        modules: &[String],
+    ) -> Result<crate::BusTopology, KernelError> {
+        self.rpc_typed(BundleOp::SetBusOrder {
+            channel: channel.to_string(),
+            role,
+            modules: modules.to_vec(),
         })
         .await
     }

@@ -20,10 +20,11 @@ use server::{attach_signature_tag_fallback, new_harness, publish_bundle, start_m
 #[tokio::test(flavor = "multi_thread")]
 async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let (state, reg_addr, reg_handle, cdn_handle) = start_mock_servers().await;
+    let default_tag = format!("protocol-{}", ride_kernel::wasm::PROTOCOL_VERSION);
     let rev1 = publish_bundle(
         &state,
         "org/hello-oci",
-        "protocol-0.2.0",
+        &default_tag,
         "0.1.0",
         ride_kernel::wasm::PROTOCOL_VERSION,
         b"export function mount() { return () => {}; }",
@@ -88,7 +89,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     let rev2 = publish_bundle(
         &state,
         "org/hello-oci",
-        "protocol-0.2.0",
+        &default_tag,
         "0.1.1",
         ride_kernel::wasm::PROTOCOL_VERSION,
         b"export function mount() { console.log('v2'); return () => {}; }",

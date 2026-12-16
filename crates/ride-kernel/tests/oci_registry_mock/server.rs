@@ -90,12 +90,14 @@ pub fn publish_bundle(
         "modules": [{
             "name": "hello-oci-mod",
             "version": version,
-            "phase": "extension",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello.wasm",
             "assets": "ui/hello",
             "emits": ["proof"],
-            "listens": ["hello", "proof"]
+            "listens": [
+                { "channel": "hello", "role": "default" },
+                { "channel": "proof", "role": "default" }
+            ]
         }]
     });
     let cfg_bytes = serde_json::to_vec(&config).unwrap();

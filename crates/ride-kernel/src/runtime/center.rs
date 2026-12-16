@@ -16,7 +16,9 @@ use crate::auth::AuthGate;
 use crate::host::http::serve_orchestrator_http;
 use crate::host::lock::{acquire_exclusive_lock, is_file_locked};
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
-use crate::wasm::{NodeRole, Orchestrator, WasmRuntime};
+use crate::wasm::lifecycle::emit_service_changed;
+use crate::wasm::topology::resolve_boot_layers;
+use crate::wasm::{ModuleKey, ModuleManifest, NodeRole, Orchestrator, WasmRuntime};
 
 #[derive(Serialize, Deserialize)]
 struct Holder {
@@ -42,11 +44,12 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
-/// Runs each cold-booted module's `init` hook in onion order. An error in a
-/// native module aborts the boot; an error in an installed disk bundle isolates
-/// only that bundle (unmounts its modules and records `last_error` when
-/// `persist_errors` is true) so the host stays reachable for bundle
-/// upgrades/removal.
+/// Runs each cold-booted module's `start(ctx)` in cross-bundle `requires` DAG
+/// layer order (parallel within each layer). An error in a native module
+/// aborts the boot; an error in an installed disk bundle isolates only that
+/// bundle (unmounts its modules and records `last_error` when `persist_errors`
+/// is true). Modules whose `requires` cannot be satisfied enter `waiting`
+/// without crashing the daemon.
 pub(crate) async fn init_boot_modules(
     orchestrator: &Orchestrator,
     persist_errors: bool,
@@ -56,40 +59,113 @@ pub(crate) async fn init_boot_modules(
     let mut failed_bundles: HashSet<String> = HashSet::new();
     let mut ok_bundles: HashSet<String> = HashSet::new();
 
-    for module in bus.running_modules() {
-        let bundle = module.bundle_name().map(str::to_string);
-        if let Some(b) = bundle.as_deref()
-            && failed_bundles.contains(b)
-        {
-            continue;
+    let plan = loop {
+        let running = bus.running_module_keys();
+        let manifests: Vec<(ModuleKey, ModuleManifest)> = running
+            .iter()
+            .map(|(k, m)| (k.clone(), m.manifest()))
+            .collect();
+        let refs: Vec<(ModuleKey, &ModuleManifest)> =
+            manifests.iter().map(|(k, m)| (k.clone(), m)).collect();
+        match resolve_boot_layers(&refs) {
+            Ok(plan) => break plan,
+            Err(cycle_err) => {
+                // Find the first non-native bundle referenced in the cycle and isolate it.
+                let offender = manifests.iter().find_map(|(key, _)| {
+                    (key.bundle != "host" && cycle_err.contains(&key.to_string()))
+                        .then(|| key.bundle.clone())
+                });
+                let Some(b) = offender else {
+                    return Err(cycle_err);
+                };
+                if !persist_errors {
+                    return Err(cycle_err);
+                }
+                eprintln!("bundle `{b}` isolated during boot: {cycle_err}");
+                failed_bundles.insert(b.clone());
+                let siblings: Vec<String> = running
+                    .iter()
+                    .filter(|(k, _)| k.bundle == b)
+                    .map(|(k, _)| k.module.clone())
+                    .collect();
+                for sibling in siblings {
+                    let _ = bus.unmount_key(&b, &sibling).await;
+                }
+                if let Some(loader) = &loader {
+                    loader.record_bundle_error(&b, Some(cycle_err));
+                }
+            }
         }
-        if let Err(err) = module.start(&bus).await {
-            let name = module.manifest().name;
-            let msg = format!("module `{name}` start failed: {err}");
-            let Some(b) = bundle else {
-                return Err(msg);
-            };
-            eprintln!("bundle `{b}` isolated during boot: {msg}");
-            failed_bundles.insert(b.clone());
-            ok_bundles.remove(&b);
-            let siblings: Vec<String> = bus
-                .running_modules()
+    };
+
+    for waiting in plan.waiting {
+        let key = ModuleKey::new(&waiting.bundle, &waiting.module);
+        bus.move_to_waiting(&key, waiting.missing_requires);
+    }
+
+    for layer in plan.layers {
+        let mut to_start = Vec::new();
+        for key in layer {
+            if key.bundle != "host" && failed_bundles.contains(&key.bundle) {
+                continue;
+            }
+            let Some((_, module)) = bus
+                .running_module_keys()
                 .into_iter()
-                .filter(|m| m.bundle_name() == Some(b.as_str()))
-                .map(|m| m.manifest().name)
-                .collect();
-            for sibling in siblings {
-                let _ = bus.unmount(&sibling).await;
+                .find(|(k, _)| k == &key)
+            else {
+                continue;
+            };
+            let manifest = module.manifest();
+            let missing = bus.missing_requires_for(&key, &manifest.requires);
+            if !missing.is_empty() {
+                bus.move_to_waiting(&key, missing);
+                continue;
             }
-            if let Some(loader) = &loader {
-                loader.record_bundle_error(&b, Some(msg));
-            }
-            continue;
+            to_start.push((key, manifest, module));
         }
-        if let Some(b) = bundle
-            && !failed_bundles.contains(&b)
-        {
-            ok_bundles.insert(b);
+
+        let results =
+            futures::future::join_all(to_start.into_iter().map(|(key, manifest, module)| {
+                let bus_ref = &bus;
+                async move {
+                    let res = module.start(bus_ref).await;
+                    (key, manifest, res)
+                }
+            }))
+            .await;
+
+        for (key, manifest, res) in results {
+            match res {
+                Ok(()) => {
+                    bus.mark_started(&key);
+                    emit_service_changed(&bus, &key, &manifest, "ready").await;
+                    if key.bundle != "host" && !failed_bundles.contains(&key.bundle) {
+                        ok_bundles.insert(key.bundle);
+                    }
+                }
+                Err(err) => {
+                    let msg = format!("module `{}` start failed: {err}", key.module);
+                    if key.bundle == "host" || !persist_errors {
+                        return Err(msg);
+                    }
+                    eprintln!("bundle `{}` isolated during boot: {msg}", key.bundle);
+                    failed_bundles.insert(key.bundle.clone());
+                    ok_bundles.remove(&key.bundle);
+                    let siblings: Vec<String> = bus
+                        .running_module_keys()
+                        .into_iter()
+                        .filter(|(k, _)| k.bundle == key.bundle)
+                        .map(|(k, _)| k.module)
+                        .collect();
+                    for sibling in siblings {
+                        let _ = bus.unmount_key(&key.bundle, &sibling).await;
+                    }
+                    if let Some(loader) = &loader {
+                        loader.record_bundle_error(&key.bundle, Some(msg));
+                    }
+                }
+            }
         }
     }
 
@@ -362,12 +438,11 @@ mod tests {
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "name": "demo-ui",
-            "version": "0.2.0",
-            "protocol": "0.2.0",
+            "version": "0.3.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "demo-ui-peer",
-                "version": "0.2.0",
-                "phase": "extension",
+                "version": "0.3.0",
                 "wasm": "demo_ui.wasm",
                 "emits": [],
                 "listens": [],
@@ -428,12 +503,11 @@ mod tests {
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "name": "demo-assets-http",
-            "version": "0.2.0",
-            "protocol": "0.2.0",
+            "version": "0.3.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "assets-view-mod",
-                "version": "0.2.0",
-                "phase": "extension",
+                "version": "0.3.0",
                 "wasm": "view.wasm",
                 "assets": "assets",
                 "capabilities": ["storage:self"]
@@ -556,41 +630,32 @@ mod tests {
         let orchestrator = Orchestrator::new().with_loader(loader);
         let bus = orchestrator.bus();
 
-        bus.mount_local(
-            crate::wasm::Placement::Fresh,
-            Arc::new(MockInitModule {
-                name: "healthy-mod",
-                bundle: Some("healthy-bundle"),
-                fail: None,
-            }),
-        )
+        bus.stage_boot_local(Arc::new(MockInitModule {
+            name: "healthy-mod",
+            bundle: Some("healthy-bundle"),
+            fail: None,
+        }))
         .expect("mount healthy");
-        bus.mount_local(
-            crate::wasm::Placement::Fresh,
-            Arc::new(MockInitModule {
-                name: "broken-sibling",
-                bundle: Some("broken-bundle"),
-                fail: None,
-            }),
-        )
+        bus.stage_boot_local(Arc::new(MockInitModule {
+            name: "broken-sibling",
+            bundle: Some("broken-bundle"),
+            fail: None,
+        }))
         .expect("mount broken sibling");
-        bus.mount_local(
-            crate::wasm::Placement::Fresh,
-            Arc::new(MockInitModule {
-                name: "broken-fail",
-                bundle: Some("broken-bundle"),
-                fail: Some("acl denied"),
-            }),
-        )
+        bus.stage_boot_local(Arc::new(MockInitModule {
+            name: "broken-fail",
+            bundle: Some("broken-bundle"),
+            fail: Some("acl denied"),
+        }))
         .expect("mount broken fail");
 
         init_boot_modules(&orchestrator, true)
             .await
             .expect("failing installed bundle is isolated rather than aborting boot");
 
-        assert!(bus.mounted_order("healthy-mod").is_some());
-        assert!(bus.mounted_order("broken-sibling").is_none());
-        assert!(bus.mounted_order("broken-fail").is_none());
+        assert!(bus.is_mounted("healthy-bundle", "healthy-mod"));
+        assert!(!bus.is_mounted("broken-bundle", "broken-sibling"));
+        assert!(!bus.is_mounted("broken-bundle", "broken-fail"));
 
         let healthy_after = crate::bundle::BundleState::load(&healthy_dirs.state())
             .expect("load healthy")

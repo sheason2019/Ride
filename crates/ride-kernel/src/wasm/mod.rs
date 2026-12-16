@@ -1,8 +1,9 @@
-//! Declarative WASIp3 protocol `ride:kernel@0.2.0`: WIT-generated typed
+//! Declarative WASIp3 protocol `ride:kernel@0.3.0`: WIT-generated typed
 //! records, together with the host-side `bundle.json` model ([`BundleManifest`],
-//! [`ModuleManifest`], [`NodeRole`], [`ModulePhase`], [`DangerousPermission`]),
-//! [`Bus`], [`BusModule`], [`Orchestrator`], [`HostExtension`], and the
-//! Wasmtime 51 Component Model runtime ([`WasmRuntime`]).
+//! [`ModuleManifest`], [`NodeRole`], [`ListenRole`], [`ListenSpec`],
+//! [`ChannelApproval`], [`DangerousPermission`]), [`Bus`], [`Orchestrator`],
+//! [`BusModule`], [`HostExtension`], and the Wasmtime 51 Component Model
+//! runtime ([`WasmRuntime`]).
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -45,9 +46,9 @@ pub trait HostExtension: Send + Sync + 'static {
 }
 
 /// The WIT protocol version of `ride:kernel`.
-pub const PROTOCOL_VERSION: &str = "0.2.0";
+pub const PROTOCOL_VERSION: &str = "0.3.0";
 
-/// The raw WIT source defining `ride:kernel@0.2.0` (WASIp3).
+/// The raw WIT source defining `ride:kernel@0.3.0` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../../wit/kernel.wit");
 
 fn default_protocol() -> String {
@@ -55,7 +56,7 @@ fn default_protocol() -> String {
 }
 
 /// The WIT interface every isomorphic module implements as its entry point.
-pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.2.0";
+pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.3.0";
 
 /// Unified declarative module interface for strongly-typed WIT components
 /// and kernel-native modules.
@@ -135,29 +136,34 @@ pub trait BusModule: Send + Sync + 'static {
 }
 
 pub(crate) mod bus;
+pub(crate) mod dispatch;
 mod host;
 pub(crate) mod lifecycle;
 pub mod manifest;
 pub mod network;
 pub mod routing;
+pub mod topology;
 
 pub(crate) use bus::Lifecycle;
 pub(crate) use bus::place;
-pub use bus::{Bus, Orchestrator, Placement};
+pub use bus::{Bus, Orchestrator};
+pub use dispatch::{CallOptions, ChainOutcome, GatherOptions};
 pub(crate) use manifest::validate_module_patterns;
 pub use manifest::{
-    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest,
-    ModulePhase, NodeRole, wit_interface_matches,
+    BundleContext, BundleManifest, BundlePermissions, ChannelApproval, DangerousPermission,
+    ListenRole, ListenSpec, ModuleManifest, NodeRole, wit_interface_matches,
 };
 pub(crate) use network::NetworkHub;
 pub use network::{
-    CHAIN_BYTES, CHAIN_CALLBACK, CHAIN_CALLER_BUNDLE, CHAIN_CALLER_MODULE, CHAIN_CHANNEL,
-    CHAIN_CONTINUE, CHAIN_OPTIONAL, CHAIN_PEER, CHAIN_REQUEST, CHAIN_TARGET_BUNDLE,
-    CHAIN_TARGET_MODULE, CHAIN_TO, DRAIN_TIMEOUT, EGRESS_CHANNEL, LINK_ERROR_CHANNEL,
-    LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation, MACHINE_JOIN_CHANNEL,
-    MACHINE_LEAVE_CHANNEL, NetworkContext, TEARDOWN_TIMEOUT,
+    ATTR_BYTES, ATTR_CHANNEL, ATTR_INCLUDE_BYTES, ATTR_TO, ContributionData, DRAIN_TIMEOUT,
+    EGRESS_CHANNEL, LINK_ERROR_CHANNEL, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenerInvocation,
+    MACHINE_JOIN_CHANNEL, MACHINE_LEAVE_CHANNEL, MAX_CHAIN_DEPTH, SERVICE_CHANGED_CHANNEL,
+    TEARDOWN_TIMEOUT,
 };
-pub use routing::Route;
+pub use topology::{
+    BusOrderConfig, BusTopology, ChannelMode, ChannelTopology, ModuleKey, TopologyEntry,
+    WaitingModule,
+};
 
 #[cfg(test)]
 mod tests;

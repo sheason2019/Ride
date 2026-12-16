@@ -30,8 +30,6 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 const CMD_CHANNEL: &str = "ride-std::agent::cmd";
 const PROVIDER_DELTA_CHANNEL: &str = "ride-std::agent::provider-delta";
-const REQUEST: &str = "request";
-const RESPONSE: &str = "response";
 
 static RETIRING: AtomicBool = AtomicBool::new(false);
 
@@ -126,10 +124,10 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         spawn_local(async move {
             while let Some(c) = cmd_sub.next().await {
                 spawn_local(async move {
-                    let request = c.get_value(REQUEST).unwrap_or_default();
+                    let request = c.request();
                     match runtime::handle_cmd(&request).await {
                         Ok(answer) => {
-                            c.set_value(RESPONSE, answer.as_slice());
+                            c.set_response(answer.as_slice());
                             c.finish();
                         }
                         Err(err) => c.fail(&err),
@@ -140,7 +138,7 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
 
         spawn_local(async move {
             while let Some(c) = delta_sub.next().await {
-                let request = c.get_value(REQUEST).unwrap_or_default();
+                let request = c.request();
                 bus::provider_delta(&request);
                 c.finish();
             }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use futures::future::BoxFuture;
 use ride_kernel::bundle::ModuleLoader;
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
-use ride_kernel::{ModuleManifest, ModulePhase, NodeRole, Orchestrator, RidePaths, WasmRuntime};
+use ride_kernel::{ListenRole, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime};
 use serde::{Deserialize, Serialize};
 
 fn workspace_root() -> PathBuf {
@@ -83,17 +83,18 @@ fn persona_bundle_tar(version_override: Option<&str>) -> Vec<u8> {
     let raw_manifest =
         std::fs::read_to_string(ext_dir.join("bundle.json")).expect("ride-std-ext bundle.json");
     let mut json: serde_json::Value = serde_json::from_str(&raw_manifest).unwrap();
-    let persona_mod = json["modules"]
+    let mut persona_mod = json["modules"]
         .as_array()
         .expect("modules array")
         .iter()
         .find(|m| m["name"] == "ride-std-ext-persona")
         .cloned()
         .expect("ride-std-ext-persona entry in ride-std-ext/bundle.json");
-    json["modules"] = serde_json::Value::Array(vec![persona_mod]);
     if let Some(version) = version_override {
         json["version"] = serde_json::Value::String(version.to_string());
+        persona_mod["version"] = serde_json::Value::String(version.to_string());
     }
+    json["modules"] = serde_json::Value::Array(vec![persona_mod]);
     let manifest_str = serde_json::to_string_pretty(&json).unwrap();
     let entry_js = std::fs::read(pkg_dir.join("ui/entry.js")).expect("persona ui/entry.js");
     let wasm = persona_wasm();
@@ -180,8 +181,7 @@ struct AgentApiStub {
 impl BusModule for AgentApiStub {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("agent-api-stub")
-            .with_phase(ModulePhase::Core)
-            .with_listen("ride-std::agent::api")
+            .with_listen("ride-std::agent::api", ListenRole::Default)
     }
 
     fn deliver(
@@ -190,12 +190,14 @@ impl BusModule for AgentApiStub {
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
         let store = Arc::clone(&self.store);
-        let raw = bus
-            .chain_value(invocation.chain_id, "request")
-            .ok_or_else(|| "missing request".to_string());
-        let reply_res = raw.and_then(|bytes| {
-            let req: StubApiRequest =
-                serde_json::from_slice(&bytes).map_err(|e| format!("bad api request: {e}"))?;
+        let bytes = bus.chain_request(invocation.chain_id);
+        let reply_res = if bytes.is_empty() {
+            Err("missing request".to_string())
+        } else {
+            serde_json::from_slice::<StubApiRequest>(&bytes)
+                .map_err(|e| format!("bad api request: {e}"))
+        }
+        .map(|req| {
             let mut guard = store.lock().unwrap();
             let record = match req {
                 StubApiRequest::Get(get) => guard
@@ -239,7 +241,7 @@ impl BusModule for AgentApiStub {
                     entry.clone()
                 }
             };
-            Ok(serde_json::json!({
+            serde_json::json!({
                 "Ok": {
                     "View": {
                         "meta": {
@@ -274,14 +276,10 @@ impl BusModule for AgentApiStub {
                         "is_open": false
                     }
                 }
-            }))
+            })
         });
         if let Ok(reply) = &reply_res {
-            bus.set_chain_value(
-                invocation.chain_id,
-                "response",
-                serde_json::to_vec(reply).unwrap(),
-            );
+            bus.set_chain_response(invocation.chain_id, serde_json::to_vec(reply).unwrap());
         }
         Box::pin(async move { reply_res.map(|_| ()) })
     }
@@ -294,8 +292,7 @@ struct ExtStateStub {
 impl BusModule for ExtStateStub {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("ext-state-stub")
-            .with_phase(ModulePhase::Core)
-            .with_listen("ride-std::core::ext-state")
+            .with_listen("ride-std::core::ext-state", ListenRole::Default)
     }
 
     fn deliver(
@@ -304,12 +301,14 @@ impl BusModule for ExtStateStub {
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
         let store = Arc::clone(&self.store);
-        let raw = bus
-            .chain_value(invocation.chain_id, "request")
-            .ok_or_else(|| "missing ext-state request".to_string());
-        let reply_res = raw.and_then(|bytes| {
-            let req: StubExtStateRequest = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("bad ext-state request: {e}"))?;
+        let bytes = bus.chain_request(invocation.chain_id);
+        let reply_res = if bytes.is_empty() {
+            Err("missing ext-state request".to_string())
+        } else {
+            serde_json::from_slice::<StubExtStateRequest>(&bytes)
+                .map_err(|e| format!("bad ext-state request: {e}"))
+        }
+        .map(|req| {
             let mut guard = store.lock().unwrap();
             let value_json = match req {
                 StubExtStateRequest::Get(key) => {
@@ -322,22 +321,18 @@ impl BusModule for ExtStateStub {
                     Some(write.value_json)
                 }
             };
-            Ok(serde_json::json!({ "value_json": value_json }))
+            serde_json::json!({ "value_json": value_json })
         });
         if let Ok(reply) = &reply_res {
-            bus.set_chain_value(
-                invocation.chain_id,
-                "response",
-                serde_json::to_vec(reply).unwrap(),
-            );
+            bus.set_chain_response(invocation.chain_id, serde_json::to_vec(reply).unwrap());
         }
         Box::pin(async move { reply_res.map(|_| ()) })
     }
 }
 
-async fn settled(bus: &Bus, name: &str) {
+async fn settled(bus: &Bus, bundle: &str, name: &str) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    while bus.mounted_order(name).is_some() || bus.lifecycle_busy(name) {
+    while bus.is_mounted(bundle, name) || bus.lifecycle_busy(name) {
         assert!(
             tokio::time::Instant::now() < deadline,
             "timed out waiting for {name} to settle"
@@ -383,7 +378,7 @@ async fn call_persona_http(
         )
         .await
         .expect("ext::http call succeeds");
-    let raw = kv.get("response").expect("response bytes");
+    let raw = kv.response.as_deref().expect("response bytes");
     let resp: ExtHttpResponseWire = serde_json::from_slice(raw).expect("valid ExtHttpResponse");
     assert_eq!(resp.content_type, "application/json");
     let json = serde_json::from_slice(&resp.body).expect("json body");
@@ -516,7 +511,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         .await
         .expect("disable ride-std-ext");
     assert!(!disabled.enabled);
-    settled(&bus, "ride-std-ext-persona").await;
+    settled(&bus, "ride-std-ext", "ride-std-ext-persona").await;
     assert!(loader.peer_manifest().unwrap().modules.is_empty());
 
     let reenabled = loader
@@ -533,7 +528,7 @@ async fn persona_wasm_and_ui_bundle_end_to_end_lifecycle() {
         .remove(&bus, "ride-std-ext", true)
         .await
         .expect("uninstall ride-std-ext");
-    settled(&bus, "ride-std-ext-persona").await;
+    settled(&bus, "ride-std-ext", "ride-std-ext-persona").await;
     assert!(loader.list().unwrap().is_empty());
     assert!(loader.peer_manifest().unwrap().modules.is_empty());
     let bundle_dir = paths.root().join("bundles/ride-std-ext");

@@ -1,12 +1,11 @@
 {
   "name": "ride-std",
   "version": "0.1.0",
-  "protocol": "0.2.0",
+  "protocol": "0.3.0",
   "essential": true,
   "modules": [
     {
       "name": "ride-std-instructions",
-      "phase": "core",
       "wasm": "ride_std_instructions.wasm",
       "permissions": {
         "dangerous": [
@@ -15,46 +14,44 @@
         ]
       },
       "emits": [
-        "ride:kernel/sys@0.2.0",
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/sys@0.3.0",
+        "ride:kernel/bus@0.3.0",
         "ride-std::ext::instruction"
       ],
       "listens": [
-        "ride-std::agent::make-instruction",
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute"
+        { "channel": "ride-std::agent::make-instruction", "role": "default" },
+        { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
+        { "channel": "ride-std::ext::tool-execute", "role": "default" }
       ]
     },
     {
       "name": "ride-std-persist",
-      "phase": "core",
       "wasm": "ride_std_persist.wasm",
       "permissions": {
         "dangerous": []
       },
       "emits": [
-        "ride:kernel/bus@0.2.0",
-        "ride:kernel/sqlite@0.2.0",
+        "ride:kernel/bus@0.3.0",
+        "ride:kernel/sqlite@0.3.0",
         "egress",
         "ride-std::agent::api",
         "ride-std::persist::event"
       ],
       "listens": [
-        "ride-std::persist::server",
-        "ride-std::persist::client",
-        "ride-std::agent::resolve-context",
-        "ride-std::agent::event",
-        "ride-std::ext::tool-output",
-        "ride-std::core::ext-state",
-        "agent-events",
-        "link-up",
-        "link-gone",
-        "link-error"
+        { "channel": "ride-std::persist::server", "role": "default" },
+        { "channel": "ride-std::persist::client", "role": "default" },
+        { "channel": "ride-std::agent::resolve-context", "role": "default" },
+        { "channel": "ride-std::agent::event", "role": "projector" },
+        { "channel": "ride-std::ext::tool-output", "role": "projector" },
+        { "channel": "ride-std::core::ext-state", "role": "default" },
+        { "channel": "agent-events", "role": "default" },
+        { "channel": "link-up", "role": "projector" },
+        { "channel": "link-gone", "role": "projector" },
+        { "channel": "link-error", "role": "projector" }
       ]
     },
     {
       "name": "ride-std-workspace",
-      "phase": "core",
       "wasm": "ride_std_workspace.wasm",
       "assets": "ui/workspace",
       "permissions": {
@@ -79,9 +76,12 @@
         "navigation",
         "layout.topbar"
       ],
+      "requires": [
+        "ride-std::persist::server"
+      ],
       "emits": [
-        "ride:kernel/sys@0.2.0",
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/sys@0.3.0",
+        "ride:kernel/bus@0.3.0",
         "ride:tauri/host@0.2.0",
         "ride:ratatui/host@0.3.0",
         "ride:ratatui/dom@0.3.0",
@@ -98,32 +98,37 @@
         "ride-std::ext::http"
       ],
       "listens": [
-        "models",
-        "rpc",
-        "agent-rpc",
-        "agents",
-        "link-gone",
-        "link-error",
-        "kernel::ext_http",
-        "kernel::module_rpc",
-        "ride-std::core::ext-config",
-        "ride-std::agent::api",
-        "ride-std::agent::resolve-media",
-        "ride-std::agent::externalize-media",
-        "ride-std::agent::event",
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute"
+        { "channel": "models", "role": "default" },
+        { "channel": "rpc", "role": "default" },
+        { "channel": "agent-rpc", "role": "default" },
+        { "channel": "agents", "role": "default" },
+        { "channel": "link-gone", "role": "projector" },
+        { "channel": "link-error", "role": "projector" },
+        { "channel": "kernel::ext_http", "role": "default" },
+        { "channel": "kernel::module_rpc", "role": "default" },
+        { "channel": "kernel::service::changed", "role": "observer" },
+        { "channel": "ride-std::core::ext-config", "role": "default" },
+        { "channel": "ride-std::agent::api", "role": "default" },
+        { "channel": "ride-std::agent::resolve-media", "role": "default" },
+        { "channel": "ride-std::agent::externalize-media", "role": "default" },
+        { "channel": "ride-std::agent::event", "role": "projector", "after": ["ride-std/ride-std-persist"] },
+        { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
+        { "channel": "ride-std::ext::tool-execute", "role": "default" }
       ]
     },
     {
       "name": "ride-std-agent",
-      "phase": "core",
       "wasm": "ride_std_agent.wasm",
       "permissions": {
         "dangerous": []
       },
+      "requires": [
+        "ride-std::persist::server",
+        "ride-std::provider::stream",
+        "ride-std::agent::make-instruction"
+      ],
       "emits": [
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/bus@0.3.0",
         "ride-std::agent::event",
         "ride-std::agent::make-instruction",
         "ride-std::agent::resolve-context",
@@ -137,13 +142,12 @@
         "ride-std::provider::cancel"
       ],
       "listens": [
-        "ride-std::agent::cmd",
-        "ride-std::agent::provider-delta"
+        { "channel": "ride-std::agent::cmd", "role": "default" },
+        { "channel": "ride-std::agent::provider-delta", "role": "default" }
       ]
     },
     {
       "name": "ride-std-client",
-      "phase": "core",
       "wasm": "ride_std_client.wasm",
       "permissions": {
         "dangerous": []
@@ -152,29 +156,28 @@
         "media:serve"
       ],
       "emits": [
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/bus@0.3.0",
         "egress",
         "kernel::module_stream",
         "ride-std::persist::client",
         "ride-std::ext::prompt-ingest"
       ],
       "listens": [
-        "models",
-        "agents",
-        "rpc",
-        "agent-rpc",
-        "link-gone",
-        "link-error",
-        "link-up",
-        "kernel::module_rpc",
-        "kernel::ext_http",
-        "ride-std::client::stream",
-        "ride-std::persist::event"
+        { "channel": "models", "role": "default" },
+        { "channel": "agents", "role": "default" },
+        { "channel": "rpc", "role": "default" },
+        { "channel": "agent-rpc", "role": "default" },
+        { "channel": "link-gone", "role": "projector" },
+        { "channel": "link-error", "role": "projector" },
+        { "channel": "link-up", "role": "projector" },
+        { "channel": "kernel::module_rpc", "role": "default" },
+        { "channel": "kernel::ext_http", "role": "default" },
+        { "channel": "ride-std::client::stream", "role": "default" },
+        { "channel": "ride-std::persist::event", "role": "projector" }
       ]
     },
     {
       "name": "ride-std-chat",
-      "phase": "extension",
       "wasm": "ride_std_chat.wasm",
       "assets": "ui/chat",
       "permissions": {
@@ -198,7 +201,7 @@
         "layout.topbar"
       ],
       "emits": [
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/bus@0.3.0",
         "ride:tauri/host@0.2.0",
         "ride:ratatui/host@0.3.0",
         "ride:ratatui/dom@0.3.0"
@@ -207,7 +210,6 @@
     },
     {
       "name": "ride-std-provider",
-      "phase": "core",
       "wasm": "ride_std_provider.wasm",
       "permissions": {
         "dangerous": [
@@ -215,19 +217,18 @@
         ]
       },
       "emits": [
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/bus@0.3.0",
         "ride-std::ext::provider-request",
         "ride-std::agent::provider-delta"
       ],
       "listens": [
-        "ride-std::provider::stream",
-        "ride-std::provider::cancel",
-        "ride-std::ext::provider-request"
+        { "channel": "ride-std::provider::stream", "role": "default" },
+        { "channel": "ride-std::provider::cancel", "role": "default" },
+        { "channel": "ride-std::ext::provider-request", "role": "default" }
       ]
     },
     {
       "name": "ride-std-dispatch",
-      "phase": "extension",
       "wasm": "ride_std_dispatch.wasm",
       "permissions": {
         "dangerous": [
@@ -237,24 +238,24 @@
         ]
       },
       "emits": [
-        "ride:kernel/sys@0.2.0",
-        "ride:kernel/process@0.2.0",
-        "ride:kernel/bus@0.2.0",
+        "ride:kernel/sys@0.3.0",
+        "ride:kernel/process@0.3.0",
+        "ride:kernel/bus@0.3.0",
         "egress",
         "ride-std::ext::tool-output"
       ],
       "listens": [
-        "ride-std::ext::tool-catalog",
-        "ride-std::ext::tool-execute",
-        "ride-std::ext::compaction-facts",
-        "ride-std::ext::instruction",
-        "ride-std::ext::http",
-        "kernel::ext_http",
-        "kernel::module_rpc",
-        "ride-kernel::machine::join",
-        "ride-kernel::machine::leave",
-        "ride-std::ext::prompt-ingest",
-        "dispatch"
+        { "channel": "ride-std::ext::tool-catalog", "role": "contributor" },
+        { "channel": "ride-std::ext::tool-execute", "role": "default" },
+        { "channel": "ride-std::ext::compaction-facts", "role": "contributor" },
+        { "channel": "ride-std::ext::instruction", "role": "contributor" },
+        { "channel": "ride-std::ext::http", "role": "default" },
+        { "channel": "kernel::ext_http", "role": "default" },
+        { "channel": "kernel::module_rpc", "role": "default" },
+        { "channel": "ride-kernel::machine::join", "role": "projector" },
+        { "channel": "ride-kernel::machine::leave", "role": "projector" },
+        { "channel": "ride-std::ext::prompt-ingest", "role": "aspect" },
+        { "channel": "dispatch", "role": "default" }
       ]
     }
   ]

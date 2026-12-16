@@ -46,6 +46,7 @@ pub struct PendingDelivery {
     pub(super) chain_id: u64,
     pub(super) frame_id: u64,
     pub(super) next_index: usize,
+    pub(super) allow_next: bool,
     pub(super) reply: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
@@ -93,6 +94,7 @@ impl StreamProducer<HostState> for ContextStreamProducer {
             chain_id: delivery.chain_id,
             frame_id: delivery.frame_id,
             next_index: delivery.next_index,
+            allow_next: delivery.allow_next,
             _active: Some(guard),
             reply: Some(delivery.reply),
         };

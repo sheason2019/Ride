@@ -75,16 +75,17 @@ fn annotate_tool_response(
 
 async fn handle_ingest(ctx: &Context) -> Result<(), String> {
     ctx.next().await?;
-    let content = match ctx.get_value("response") {
+    let content = match ctx.response() {
         Some(raw) => {
             serde_json::from_slice::<PromptIngestResponse>(&raw)
                 .map_err(|err| err.to_string())?
                 .content
         }
         None => {
-            let Some(req_raw) = ctx.get_value("request") else {
+            let req_raw = ctx.request();
+            if req_raw.is_empty() {
                 return Ok(());
-            };
+            }
             serde_json::from_slice::<PromptIngestRequest>(&req_raw)
                 .map_err(|err| err.to_string())?
                 .content
@@ -94,14 +95,14 @@ async fn handle_ingest(ctx: &Context) -> Result<(), String> {
         content: annotate_ingest(content, Utc::now()),
     };
     let encoded = serde_json::to_vec(&updated).map_err(|err| err.to_string())?;
-    ctx.set_value("response", &encoded);
+    ctx.set_response(&encoded);
     Ok(())
 }
 
 async fn handle_tool_execute(ctx: &Context) -> Result<(), String> {
     let started = Utc::now();
     ctx.next().await?;
-    let Some(raw) = ctx.get_value("response") else {
+    let Some(raw) = ctx.response() else {
         return Ok(());
     };
     let ended = Utc::now();
@@ -110,7 +111,7 @@ async fn handle_tool_execute(ctx: &Context) -> Result<(), String> {
     };
     let updated = annotate_tool_response(response, started, ended);
     let encoded = serde_json::to_vec(&updated).map_err(|err| err.to_string())?;
-    ctx.set_value("response", &encoded);
+    ctx.set_response(&encoded);
     Ok(())
 }
 

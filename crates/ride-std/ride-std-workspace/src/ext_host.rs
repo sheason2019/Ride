@@ -1,7 +1,7 @@
 //! The extension host: channels optional bundles subscribe to (`config-validate`,
 //! `http`) and the controlled config API (`ride-std::core::ext-config`).
 
-use crate::ride::kernel::bus::Context;
+use crate::ride::kernel::bus::{self, CallOptions, Context, GatherOptions};
 use crate::ride::std_provider::types::ContentBlock;
 use crate::ride::std_workspace::ext::{
     ConfigValidateRequest, ConfigValidateResponse, ExtConfigRequest, ExtConfigResponse,
@@ -20,10 +20,19 @@ where
 {
     let request = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     let ctx = Context::new();
-    ctx.set_value("request", &request);
-    ctx.set_value("optional", b"1".as_slice());
-    crate::ride::kernel::bus::emit(channel.to_string(), &ctx).await?;
-    match ctx.get_value("response") {
+    ctx.set_request(&request);
+    bus::call(
+        channel.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: true,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await?;
+    match ctx.response() {
         Some(raw) => serde_json::from_slice(&raw)
             .map(Some)
             .map_err(|e| e.to_string()),
@@ -55,15 +64,38 @@ pub async fn prompt_ingest(
 
 /// Let config-owning extensions validate `config.extensions` before saving.
 pub async fn config_issues(request: &ConfigValidateRequest) -> Vec<String> {
-    emit_optional::<ConfigValidateRequest, ConfigValidateResponse>(
-        "ride-std::ext::config-validate",
-        request,
+    let Ok(wire) = serde_json::to_vec(request) else {
+        return Vec::new();
+    };
+    let ctx = Context::new();
+    ctx.set_request(&wire);
+    let Ok(contributions) = bus::gather(
+        "ride-std::ext::config-validate".to_string(),
+        &ctx,
+        GatherOptions { timeout_ms: None },
     )
     .await
-    .ok()
-    .flatten()
-    .map(|response| response.issues)
-    .unwrap_or_default()
+    else {
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    for c in contributions {
+        match c.outcome {
+            Ok(raw) if raw.is_empty() => {}
+            Ok(raw) => match serde_json::from_slice::<ConfigValidateResponse>(&raw) {
+                Ok(resp) => issues.extend(resp.issues),
+                Err(err) => eprintln!(
+                    "warning: failed to parse config-validate from `{}/{}`: {err}",
+                    c.source.bundle, c.source.module
+                ),
+            },
+            Err(err) => eprintln!(
+                "warning: config-validate contributor `{}/{}` failed: {err}",
+                c.source.bundle, c.source.module
+            ),
+        }
+    }
+    issues
 }
 
 /// `ride-std::core::ext-config`: read or patch one namespace of
@@ -98,11 +130,9 @@ pub async fn config_reloaded(extensions: &BTreeMap<String, Value>) {
     let request = ConfigValidateRequest {
         extensions_json: serde_json::to_string(extensions).unwrap_or_default(),
     };
-    let _ = emit_optional::<ConfigValidateRequest, serde_json::Value>(
-        "ride-std::ext::config-reloaded",
-        &request,
-    )
-    .await;
+    if let Ok(bytes) = serde_json::to_vec(&request) {
+        let _ = bus::publish("ride-std::ext::config-reloaded".to_string(), bytes, None).await;
+    }
 }
 
 /// Forward an extension HTTP request over `ride-std::ext::http`; returns 404

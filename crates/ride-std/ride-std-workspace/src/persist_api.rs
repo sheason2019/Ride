@@ -30,13 +30,22 @@ async fn call_server_with_ctx(
 ) -> Result<(ServerReply, crate::ride::kernel::bus::Context), RideError> {
     let frame = serde_json::to_vec(request)?;
     let ctx = crate::ride::kernel::bus::Context::new();
-    ctx.set_value("request", &frame);
+    ctx.set_request(&frame);
     configure(&ctx);
-    crate::ride::kernel::bus::emit(SERVER.to_string(), &ctx)
-        .await
-        .map_err(RideError::Bus)?;
+    crate::ride::kernel::bus::call(
+        SERVER.to_string(),
+        &ctx,
+        crate::ride::kernel::bus::CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .map_err(RideError::Bus)?;
     let answer = ctx
-        .get_value("response")
+        .response()
         .ok_or_else(|| RideError::Bus(format!("nothing answered on `{SERVER}`")))?;
     match serde_json::from_slice::<ServerResponse>(&answer)? {
         ServerResponse::Ok(reply) => Ok((reply, ctx)),
@@ -91,11 +100,11 @@ pub(crate) async fn interrupt(agent_id: &str, at: &str) -> Result<(), RideError>
 pub(crate) async fn snapshot_bytes(agent_id: &str) -> Result<Vec<u8>, RideError> {
     let (reply, ctx) =
         call_server_with_ctx(&ServerRequest::SnapshotFile(agent_id.to_string()), |ctx| {
-            ctx.set_value("include_bytes", b"1".as_slice())
+            ctx.set_attr("include_bytes", b"1".as_slice())
         })
         .await?;
     match reply {
-        ServerReply::Path(_) => ctx.get_value("bytes").ok_or_else(|| {
+        ServerReply::Path(_) => ctx.get_attr("bytes").ok_or_else(|| {
             RideError::Bus("the persistence module returned no snapshot bytes".into())
         }),
         _ => Err(RideError::Bus(
@@ -110,7 +119,7 @@ pub(crate) async fn import_snapshot_bytes(agent_id: &str, bytes: &[u8]) -> Resul
             agent_id: agent_id.to_string(),
             path: String::new(),
         }),
-        |ctx| ctx.set_value("bytes", bytes),
+        |ctx| ctx.set_attr("bytes", bytes),
     )
     .await
     .map(|_| ())

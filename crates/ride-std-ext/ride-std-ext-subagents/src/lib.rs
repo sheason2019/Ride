@@ -62,7 +62,7 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                             "ride-std::ext::tool-execute" => tool_execute(&c).await,
                             "ride-std::ext::compaction-facts" => compaction_facts(&c).await,
                             "ride-std::agent::event" => {
-                                let frame = c.get_value("request").unwrap_or_default();
+                                let frame = c.request();
                                 on_agent_event(&frame).await;
                                 Ok(())
                             }
@@ -88,33 +88,24 @@ export!(SubagentsComponent);
 
 async fn tool_catalog(ctx: &Context) -> Result<(), String> {
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
-    ctx.next().await?;
-    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => ToolCatalogResponse { specs: Vec::new() },
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+    let response = ToolCatalogResponse {
+        specs: tools::specs(request.subagent),
     };
-    for spec in tools::specs(request.subagent) {
-        if !response.specs.iter().any(|held| held.name == spec.name) {
-            response.specs.push(spec);
-        }
-    }
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
 async fn tool_execute(ctx: &Context) -> Result<(), String> {
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if !tools::owns(&request.tool_name) {
         return ctx.next().await;
     }
     let response: ToolExecuteResponse = tools::execute(&request).await?;
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -264,27 +255,21 @@ fn collect_subagent_facts(entries: &[Prompt]) -> (Vec<String>, usize) {
 
 async fn compaction_facts(ctx: &Context) -> Result<(), String> {
     let request: CompactionFactsRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
-    ctx.next().await?;
-    let mut response: CompactionFactsResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => CompactionFactsResponse { facts: Vec::new() },
-    };
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+    let mut facts = Vec::new();
     let (agents, delegations) = collect_subagent_facts(&request.entries);
     if !agents.is_empty() {
         let quoted: Vec<String> = agents.iter().map(|a| format!("`{a}`")).collect();
-        response
-            .facts
-            .push(format!("- **关联子 agent**：{}", quoted.join("、")));
+        facts.push(format!("- **关联子 agent**：{}", quoted.join("、")));
     }
     if delegations > 0 {
-        response
-            .facts
-            .push(format!("本次对话委派了 {delegations} 次子 agent 任务。"));
+        facts.push(format!("本次对话委派了 {delegations} 次子 agent 任务。"));
     }
-    let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    if !facts.is_empty() {
+        let bytes = serde_json::to_vec(&CompactionFactsResponse { facts })
+            .map_err(|err| err.to_string())?;
+        ctx.set_response(bytes.as_slice());
+    }
     Ok(())
 }
 

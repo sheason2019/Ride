@@ -11,28 +11,23 @@ use serde_json::json;
 
 /// `ride-std::ext::instruction`: how the model names a machine.
 pub(crate) async fn instruction(ctx: &Context) -> Result<(), String> {
-    ctx.next().await?;
-    let mut response: InstructionResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => InstructionResponse {
-            sections: Vec::new(),
-        },
+    let response = InstructionResponse {
+        sections: vec![InstructionSection {
+            id: "machines".into(),
+            priority: 60,
+            content: "每次调用 bash、read、write、edit、grep、glob 都用 `machine` 写明在哪台机器的哪个目录执行；用 `machines` 查看可用机器。".into(),
+        }],
     };
-    response.sections.push(InstructionSection {
-        id: "machines".into(),
-        priority: 60,
-        content: "每次调用 bash、read、write、edit、grep、glob 都用 `machine` 写明在哪台机器的哪个目录执行；用 `machines` 查看可用机器。".into(),
-    });
     let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", encoded.as_slice());
+    ctx.set_response(encoded.as_slice());
     Ok(())
 }
 
 /// `ride-std::ext::http` / `kernel::ext_http`: the listing as the `machines` /
 /// `ride-std-dispatch` endpoint.
 pub(crate) async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
-    let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let request: ExtHttpRequest =
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if !point_to_point && request.module != "machines" {
         return ctx.next().await;
     }
@@ -54,13 +49,13 @@ pub(crate) async fn http(ctx: &Context, point_to_point: bool) -> Result<(), Stri
         }
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
 pub(crate) fn rpc(ctx: &Context) -> Result<(), String> {
     let bytes = serde_json::to_vec(&json!({ "machines": machines::list() }))
         .map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }

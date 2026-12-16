@@ -70,12 +70,11 @@ fn build_hot_bundle_tar(
     let manifest = json!({
         "name": "hot-client-bundle",
         "version": version,
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [
             {
                 "name": "hot-client-mod",
                 "version": version,
-                "phase": "extension",
                 "wasm": "hot_client_mod.wasm",
                 "assets": "ui",
                 "capabilities": capabilities

@@ -136,7 +136,7 @@ fn write_http_json(ctx: &Context, status: u16, value: Value) -> Result<(), Strin
         body,
     };
     let bytes = serde_json::to_vec(&reply).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -151,7 +151,7 @@ async fn apply_http_config(cfg: RideConfig) -> (u16, Value) {
 }
 
 pub(crate) async fn handle_ext_http(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
+    let raw = ctx.request();
     let req: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let method = req.method.to_ascii_uppercase();
     let (status, payload) = match (method.as_str(), req.path.as_str()) {
@@ -259,7 +259,7 @@ enum WorkspaceRpc {
 }
 
 pub(crate) async fn handle_module_rpc(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
+    let raw = ctx.request();
     let req: WorkspaceRpc = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     let result: Result<Value, String> = match req {
         WorkspaceRpc::Meta => Ok(meta_json()),
@@ -314,7 +314,7 @@ pub(crate) async fn handle_module_rpc(ctx: &Context) -> Result<(), String> {
         Err(err) => return Err(err),
     };
     let bytes = serde_json::to_vec(&value).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 

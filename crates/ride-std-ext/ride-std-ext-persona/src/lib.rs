@@ -5,7 +5,7 @@
 
 mod tui;
 
-use crate::ride::kernel::bus::{self, Context, ModuleContext};
+use crate::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, FieldPatch, GetRequest, PutRequest,
@@ -186,10 +186,20 @@ async fn call_raw<Req: serde::Serialize, Resp: DeserializeOwned>(
 ) -> Result<Resp, String> {
     let ctx = Context::new();
     let frame = serde_json::to_vec(request).map_err(|err| err.to_string())?;
-    ctx.set_value("request", frame.as_slice());
-    bus::emit(channel.to_string(), &ctx).await?;
+    ctx.set_request(frame.as_slice());
+    bus::call(
+        channel.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await?;
     let answer = ctx
-        .get_value("response")
+        .response()
         .ok_or_else(|| format!("nothing answered on `{channel}`"))?;
     serde_json::from_slice(&answer).map_err(|err| err.to_string())
 }
@@ -383,64 +393,43 @@ fn persona_spec() -> ToolSpec {
 }
 
 async fn instruction(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: InstructionRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.subagent {
-        return ctx.next().await;
+        return Ok(());
     }
-    let text = persona_of(&request.agent_id).await.map(|state| state.text);
-    ctx.next().await?;
-    let mut response: InstructionResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => InstructionResponse {
-            sections: Vec::new(),
-        },
+    let Some(text) = persona_of(&request.agent_id).await.map(|state| state.text) else {
+        return Ok(());
     };
-    if let Some(text) = text {
-        response.sections.push(InstructionSection {
+    let response = InstructionResponse {
+        sections: vec![InstructionSection {
             id: "persona".into(),
             priority: 10,
             content: format!("## 你的自我定义\n{text}"),
-        });
-    }
+        }],
+    };
     let wire_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", wire_bytes.as_slice());
+    ctx.set_response(wire_bytes.as_slice());
     Ok(())
 }
 
 async fn catalog(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.subagent {
-        // A subagent designs no self, so it gets no persona tool: the catalog
-        // passes through untouched.
-        return ctx.next().await;
+        return Ok(());
     }
-    ctx.next().await?;
-    contribute(ctx, persona_spec()).await
-}
-
-/// Add `spec` to the catalog the listeners after this one left, and write it
-/// back: a tool already in it is not added twice.
-async fn contribute(ctx: &Context, spec: ToolSpec) -> Result<(), String> {
-    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => ToolCatalogResponse { specs: Vec::new() },
+    let response = ToolCatalogResponse {
+        specs: vec![persona_spec()],
     };
-    if !response.specs.iter().any(|held| held.name == spec.name) {
-        response.specs.push(spec);
-    }
     let wire_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", wire_bytes.as_slice());
+    ctx.set_response(wire_bytes.as_slice());
     Ok(())
 }
 
 async fn execute(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name != PERSONA_TOOL {
         // Not ours: the next listener owns it.
         return ctx.next().await;
@@ -501,7 +490,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
         is_error,
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -557,8 +546,8 @@ async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<Agent
 }
 
 async fn http(ctx: &Context, point_to_point: bool) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
-    let request: ExtHttpRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let request: ExtHttpRequest =
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     let is_get = request.method.eq_ignore_ascii_case("GET");
     let is_put = request.method.eq_ignore_ascii_case("PUT");
     let module_ok = if point_to_point {
@@ -614,7 +603,7 @@ fn write_json_http<T: serde::Serialize>(
         body,
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -632,8 +621,7 @@ enum PersonaRpc {
 }
 
 async fn rpc(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
-    let req: PersonaRpc = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let req: PersonaRpc = serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     let out = match req {
         PersonaRpc::GetSelf { agent_id } => agent_self(&agent_id)
             .await
@@ -648,7 +636,7 @@ async fn rpc(ctx: &Context) -> Result<(), String> {
             serde_json::to_vec(&serde_json::json!({ "error": err })).map_err(|e| e.to_string())?
         }
     };
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 

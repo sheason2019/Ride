@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::wasm::{
-    Bus, BusModule, CHAIN_REQUEST, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL,
-    ListenerInvocation, ModuleManifest, ModulePhase, wasm_executor,
+    Bus, BusModule, KernelError, LINK_GONE_CHANNEL, LINK_UP_CHANNEL, ListenRole,
+    ListenerInvocation, ModuleManifest, wasm_executor,
 };
 
 use super::{
@@ -52,8 +52,9 @@ impl ClientModuleDispatch {
         Self { state }
     }
 
-    fn handle_local_stream(&self, bus: &Bus, chain_id: u64) {
-        let Some((bundle, module, channel, sub_id, payload)) = parse_stream_emit(bus, chain_id)
+    fn handle_local_stream(&self, bus: &Bus, chain_id: u64, frame_id: u64) {
+        let Some((bundle, module, channel, sub_id, payload)) =
+            parse_stream_emit(bus, chain_id, frame_id)
         else {
             return;
         };
@@ -86,11 +87,10 @@ impl ClientModuleDispatch {
 impl BusModule for ClientModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("client-modules")
-            .with_phase(ModulePhase::Core)
-            .with_listen(MODULE_DISPATCH_CHANNEL)
-            .with_listen(MODULE_STREAM_CHANNEL)
-            .with_listen(LINK_UP_CHANNEL)
-            .with_listen(LINK_GONE_CHANNEL)
+            .with_listen(MODULE_DISPATCH_CHANNEL, ListenRole::Default)
+            .with_listen(MODULE_STREAM_CHANNEL, ListenRole::Default)
+            .with_listen(LINK_UP_CHANNEL, ListenRole::Projector)
+            .with_listen(LINK_GONE_CHANNEL, ListenRole::Projector)
     }
 
     fn deliver(
@@ -119,12 +119,10 @@ impl BusModule for ClientModuleDispatch {
                         .retain(|_, entry| entry.local);
                 }
                 MODULE_STREAM_CHANNEL => {
-                    self.handle_local_stream(&bus, invocation.chain_id);
+                    self.handle_local_stream(&bus, invocation.chain_id, invocation.frame_id);
                 }
                 _ => {
-                    let Some(raw) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
-                        return Ok(());
-                    };
+                    let raw = bus.network.request(invocation.chain_id);
                     let Ok(msg) = serde_json::from_slice::<ModuleDispatchMessage>(&raw) else {
                         return Ok(());
                     };

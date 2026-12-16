@@ -501,15 +501,23 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
         return content;
     };
     let ctx = crate::ride::kernel::bus::Context::new();
-    ctx.set_value("request", &request_bytes);
-    ctx.set_value("optional", b"1".as_slice());
-    if crate::ride::kernel::bus::emit("ride-std::ext::prompt-ingest".to_string(), &ctx)
-        .await
-        .is_err()
+    ctx.set_request(&request_bytes);
+    if crate::ride::kernel::bus::call(
+        "ride-std::ext::prompt-ingest".to_string(),
+        &ctx,
+        crate::ride::kernel::bus::CallOptions {
+            allow_draining: false,
+            optional: true,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .is_err()
     {
         return content;
     }
-    ctx.get_value("response")
+    ctx.response()
         .and_then(|raw| {
             serde_json::from_slice::<crate::ride::std_workspace::ext::PromptIngestResponse>(&raw)
                 .ok()

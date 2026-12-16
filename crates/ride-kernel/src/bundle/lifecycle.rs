@@ -7,27 +7,26 @@ use serde::{Deserialize, Serialize};
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
-use super::install::{BundleReport, CommitOptions, ModuleLoader, names, validate_approval_targets};
+use super::install::{
+    BundleReport, CommitOptions, ModuleLoader, names, partition_runnable_and_waiting,
+    validate_approval_targets,
+};
 use super::layout::stage_from_cas;
 use super::oci_contract::{
     parse_and_validate_manifest, parse_sha256_digest, validate_config_and_layers,
 };
 use super::state::{BundleSource, BundleState};
 use super::{
-    BundleDirs, BundleModuleView, BundleView, ModuleApprovalMap, bundle_has_active_modules,
-    bundle_pending_permissions, module_approved_permissions, module_effectively_enabled,
-    module_pending_permissions, valid_bundle_name,
+    BundleDirs, BundleModuleView, BundleView, ChannelApprovalMap, ModuleApprovalMap,
+    bundle_has_active_modules, bundle_pending_channel_approvals, bundle_pending_permissions,
+    module_approved_channel_approvals, module_approved_permissions, module_effectively_enabled,
+    module_pending_channel_approvals, module_pending_permissions, valid_bundle_name,
 };
-use crate::wasm::{BundleManifest, DangerousPermission, ModuleManifest, Placement};
+use crate::wasm::topology::ModuleKey;
+use crate::wasm::{BundleManifest, ChannelApproval, DangerousPermission, ModuleManifest};
 
 type PreparedModule = (Arc<dyn crate::wasm::BusModule>, String);
-type PendingMount = (
-    usize,
-    String,
-    usize,
-    Arc<dyn crate::wasm::BusModule>,
-    String,
-);
+type PendingMount = (String, Arc<dyn crate::wasm::BusModule>, String);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcReport {
@@ -53,6 +52,18 @@ impl ModuleLoader {
         enabled: bool,
         approve: &ModuleApprovalMap,
     ) -> Result<BundleReport, String> {
+        self.set_enabled_with_channels(bus, name, enabled, approve, &ChannelApprovalMap::new())
+            .await
+    }
+
+    pub async fn set_enabled_with_channels(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+        enabled: bool,
+        approve: &ModuleApprovalMap,
+        approve_channels: &ChannelApprovalMap,
+    ) -> Result<BundleReport, String> {
         let _serialized = self.lock.lock().await;
         valid_bundle_name(name)?;
         let dirs = BundleDirs::new(&self.context.paths, name);
@@ -75,12 +86,14 @@ impl ModuleLoader {
                     installed: true,
                     enabled: true,
                     pending: BTreeMap::new(),
+                    pending_channel_approvals: BTreeMap::new(),
                     warnings: Vec::new(),
                     last_error: Some(err),
                 });
             }
         };
         validate_approval_targets(&manifest, approve)?;
+        validate_approval_targets(&manifest, approve_channels)?;
         let mut state_changed = false;
         for (module_name, perms) in approve {
             if let Some(module) = manifest.modules.iter().find(|m| &m.name == module_name)
@@ -89,17 +102,25 @@ impl ModuleLoader {
                 state_changed = true;
             }
         }
+        for (module_name, channels) in approve_channels {
+            if let Some(module) = manifest.modules.iter().find(|m| &m.name == module_name)
+                && grant_channel_approvals(&mut state, &manifest.name, module, channels)
+            {
+                state_changed = true;
+            }
+        }
         let pending = bundle_pending_permissions(&manifest, &state);
-        let would_have_active = manifest
-            .modules
-            .iter()
-            .any(|module| module_pending_permissions(module, &state).is_empty());
-        if !would_have_active && !pending.is_empty() {
+        let pending_ch = bundle_pending_channel_approvals(&manifest, &state);
+        let would_have_active = manifest.modules.iter().any(|module| {
+            module_pending_permissions(module, &state).is_empty()
+                && module_pending_channel_approvals(module, &state).is_empty()
+        });
+        if !would_have_active && (!pending.is_empty() || !pending_ch.is_empty()) {
             if state_changed {
                 state.save(&dirs.state())?;
                 self.bump_generation();
             }
-            return Err(format_pending_modules_error(name, &pending));
+            return Err(format_pending_bundle_error(name, &pending, &pending_ch));
         }
         if !state.disabled_modules.is_empty() {
             state.disabled_modules.clear();
@@ -114,15 +135,15 @@ impl ModuleLoader {
             .filter(|module| module.wasm.is_some() && module_effectively_enabled(module, &state))
             .collect();
         let mut to_mount = Vec::new();
-        let mut kept_fps = Vec::new();
         let activation = (|| -> Result<Vec<PreparedModule>, String> {
             for module in &active_modules {
                 let approved = module_approved_permissions(module, &state);
-                let fp = Self::module_fingerprint(&dirs.code(), module, &approved)?;
+                let ch_approved = module_approved_channel_approvals(module, &state);
+                let fp =
+                    Self::module_fingerprint_full(&dirs.code(), module, &approved, &ch_approved)?;
                 if self.has_matching_fingerprint(name, &module.name, &fp)
-                    && bus.mounted_order(&module.name).is_some()
+                    && bus.is_mounted(name, &module.name)
                 {
-                    kept_fps.push((module.name.clone(), fp));
                     continue;
                 }
                 if let Some(prepared) =
@@ -136,11 +157,17 @@ impl ModuleLoader {
         let activation = match activation {
             Ok(with_fps) => {
                 let modules: Vec<_> = with_fps.iter().map(|(m, _)| Arc::clone(m)).collect();
-                match self.probe_batch(bus, modules).await {
-                    Ok(probed) => self
-                        .mount_probed_from(bus, probed, &state.module_orders)
-                        .await
-                        .map(|res| (res, with_fps)),
+                let (runnable, waiting) = partition_runnable_and_waiting(bus, &modules);
+                match self.probe_batch(bus, runnable).await {
+                    Ok(probed) => {
+                        bus.clear_bundle_waiting(name);
+                        for (key, module, missing) in waiting {
+                            bus.register_waiting(key, module, missing);
+                        }
+                        self.mount_probed_batch(bus, name, probed)
+                            .await
+                            .map(|warnings| (warnings, with_fps))
+                    }
                     Err(err) => Err(err),
                 }
             }
@@ -148,25 +175,17 @@ impl ModuleLoader {
         };
         let bundle_active = bundle_has_active_modules(&manifest, &state);
         match activation {
-            Ok(((orders, warnings), with_fps)) => {
+            Ok((warnings, with_fps)) => {
                 let fps: Vec<(String, String)> = with_fps
                     .into_iter()
+                    .filter(|(m, _)| bus.is_mounted(name, &m.manifest().name))
                     .map(|(m, fp)| (m.manifest().name, fp))
                     .collect();
                 self.record_mounted_fingerprints(name, &fps);
-                let mut merged =
-                    retained_disabled_orders(&state.module_orders, &state.disabled_modules);
-                for (mod_name, _) in &kept_fps {
-                    if let Some(at) = bus.mounted_order(mod_name) {
-                        merged.insert(mod_name.clone(), at);
-                    }
-                }
-                merged.extend(orders);
-                state.module_orders = merged;
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 self.bump_generation();
-                Ok(self.report(&manifest, bundle_active, pending, warnings))
+                Ok(self.report(&manifest, bundle_active, pending, pending_ch, warnings))
             }
             Err(err) => {
                 let all_wasm: Vec<String> = manifest
@@ -175,12 +194,14 @@ impl ModuleLoader {
                     .filter(|module| module.wasm.is_some())
                     .map(|module| module.name.clone())
                     .collect();
-                let _ = unmount_named_modules(bus, &all_wasm).await;
+                let _ = unmount_named_modules(bus, name, &all_wasm).await;
+                bus.clear_bundle_waiting(name);
                 self.clear_bundle_fingerprints(name);
                 state.last_error = Some(err.clone());
                 state.save(&dirs.state())?;
                 self.bump_generation();
-                let mut report = self.report(&manifest, bundle_active, pending, Vec::new());
+                let mut report =
+                    self.report(&manifest, bundle_active, pending, pending_ch, Vec::new());
                 report.last_error = Some(err);
                 Ok(report)
             }
@@ -204,7 +225,8 @@ impl ModuleLoader {
                 .collect(),
             Err(_) => vec![name.to_string()],
         };
-        unmount_named_modules(bus, &names).await?;
+        unmount_named_modules(bus, name, &names).await?;
+        bus.clear_bundle_waiting(name);
         self.clear_bundle_fingerprints(name);
         if let Ok(manifest) = &manifest {
             state.disabled_modules = manifest
@@ -223,6 +245,7 @@ impl ModuleLoader {
                 manifest,
                 false,
                 bundle_pending_permissions(manifest, &state),
+                bundle_pending_channel_approvals(manifest, &state),
                 Vec::new(),
             ),
             Err(_) => BundleReport {
@@ -231,6 +254,7 @@ impl ModuleLoader {
                 installed: true,
                 enabled: false,
                 pending: BTreeMap::new(),
+                pending_channel_approvals: BTreeMap::new(),
                 warnings: Vec::new(),
                 last_error: None,
             },
@@ -239,10 +263,6 @@ impl ModuleLoader {
 
     /// Switch one module of an installed bundle on or off, optionally granting
     /// dangerous permissions specifically for this module when enabling it.
-    ///
-    /// Every module of every bundle is independent: enabling a zero-permission
-    /// or newly-approved module succeeds even while sibling modules in the same
-    /// bundle remain disabled or pending approval.
     pub async fn set_module_enabled(
         &self,
         bus: &crate::wasm::Bus,
@@ -250,6 +270,19 @@ impl ModuleLoader {
         module_name: &str,
         enabled: bool,
         approve: &[DangerousPermission],
+    ) -> Result<BundleReport, String> {
+        self.set_module_enabled_with_channels(bus, name, module_name, enabled, approve, &[])
+            .await
+    }
+
+    pub async fn set_module_enabled_with_channels(
+        &self,
+        bus: &crate::wasm::Bus,
+        name: &str,
+        module_name: &str,
+        enabled: bool,
+        approve: &[DangerousPermission],
+        approve_channels: &[ChannelApproval],
     ) -> Result<BundleReport, String> {
         let _serialized = self.lock.lock().await;
         valid_bundle_name(name)?;
@@ -264,25 +297,46 @@ impl ModuleLoader {
             .ok_or_else(|| format!("bundle `{name}` has no module `{module_name}`"))?
             .clone();
         if enabled {
-            let approved_now = grant_module_approvals(&mut state, &module, approve);
+            let perm_granted = grant_module_approvals(&mut state, &module, approve);
+            let ch_granted =
+                grant_channel_approvals(&mut state, &manifest.name, &module, approve_channels);
+            let approved_now = perm_granted || ch_granted;
             let mod_pending = module_pending_permissions(&module, &state);
-            if !mod_pending.is_empty() {
+            let ch_pending = module_pending_channel_approvals(&module, &state);
+            if !mod_pending.is_empty() || !ch_pending.is_empty() {
                 if approved_now {
                     state.save(&dirs.state())?;
                     self.bump_generation();
                 }
+                let mut err_parts = Vec::new();
+                if !mod_pending.is_empty() {
+                    err_parts.push(format!("permissions: {}", names(&mod_pending).join(", ")));
+                }
+                if !ch_pending.is_empty() {
+                    let ch_names: Vec<String> = ch_pending
+                        .iter()
+                        .map(ChannelApproval::format_spec)
+                        .collect();
+                    err_parts.push(format!("channels: {}", ch_names.join(", ")));
+                }
                 return Err(format!(
-                    "module `{module_name}` of bundle `{name}` declares dangerous permissions nobody approved: {}",
-                    names(&mod_pending).join(", ")
+                    "module `{module_name}` of bundle `{name}` declares approvals nobody approved: {}",
+                    err_parts.join("; ")
                 ));
             }
             let was_disabled = state.disabled_modules.iter().any(|d| d == module_name);
             let mod_approved = module_approved_permissions(&module, &state);
+            let mod_ch_approved = module_approved_channel_approvals(&module, &state);
             let mut warnings = Vec::new();
             if module.wasm.is_some() {
-                let fp = Self::module_fingerprint(&dirs.code(), &module, &mod_approved)?;
+                let fp = Self::module_fingerprint_full(
+                    &dirs.code(),
+                    &module,
+                    &mod_approved,
+                    &mod_ch_approved,
+                )?;
                 if !(self.has_matching_fingerprint(name, module_name, &fp)
-                    && bus.mounted_order(module_name).is_some())
+                    && bus.is_mounted(name, module_name))
                 {
                     let Some(prepared) =
                         self.prepare_one_module(&dirs.code(), &manifest, &module, &mod_approved)?
@@ -291,15 +345,15 @@ impl ModuleLoader {
                             "module `{module_name}` of bundle `{name}` has no wasm to mount"
                         ));
                     };
-                    let probed = self.probe_batch(bus, vec![prepared]).await?;
-                    let (orders, repositioned) = self
-                        .mount_probed_from(bus, probed, &state.module_orders)
-                        .await?;
-                    warnings.extend(repositioned);
-                    if let Some(at) = orders.get(module_name).copied() {
-                        state.module_orders.insert(module_name.to_string(), at);
+                    let missing = bus
+                        .missing_requires_for(&ModuleKey::new(name, module_name), &module.requires);
+                    if !missing.is_empty() {
+                        bus.register_waiting(ModuleKey::new(name, module_name), prepared, missing);
+                    } else {
+                        let probed = self.probe_batch(bus, vec![prepared]).await?;
+                        warnings.extend(self.mount_probed_batch(bus, name, probed).await?);
+                        self.record_mounted_fingerprints(name, &[(module_name.to_string(), fp)]);
                     }
-                    self.record_mounted_fingerprints(name, &[(module_name.to_string(), fp)]);
                 }
             }
             if was_disabled || approved_now {
@@ -311,8 +365,9 @@ impl ModuleLoader {
                 self.bump_generation();
             }
             let pending = bundle_pending_permissions(&manifest, &state);
+            let pending_ch = bundle_pending_channel_approvals(&manifest, &state);
             let bundle_on = bundle_has_active_modules(&manifest, &state);
-            return Ok(self.report(&manifest, bundle_on, pending, warnings));
+            return Ok(self.report(&manifest, bundle_on, pending, pending_ch, warnings));
         }
         if state
             .disabled_modules
@@ -320,11 +375,12 @@ impl ModuleLoader {
             .any(|disabled| disabled == module_name)
         {
             let pending = bundle_pending_permissions(&manifest, &state);
+            let pending_ch = bundle_pending_channel_approvals(&manifest, &state);
             let bundle_on = bundle_has_active_modules(&manifest, &state);
-            return Ok(self.report(&manifest, bundle_on, pending, Vec::new()));
+            return Ok(self.report(&manifest, bundle_on, pending, pending_ch, Vec::new()));
         }
         if module.wasm.is_some() {
-            unmount_named_modules(bus, &[module_name.to_string()]).await?;
+            unmount_named_modules(bus, name, &[module_name.to_string()]).await?;
             self.clear_module_fingerprint(name, module_name);
         }
         state.disabled_modules.push(module_name.to_string());
@@ -333,8 +389,9 @@ impl ModuleLoader {
         state.save(&dirs.state())?;
         self.bump_generation();
         let pending = bundle_pending_permissions(&manifest, &state);
+        let pending_ch = bundle_pending_channel_approvals(&manifest, &state);
         let bundle_on = bundle_has_active_modules(&manifest, &state);
-        Ok(self.report(&manifest, bundle_on, pending, Vec::new()))
+        Ok(self.report(&manifest, bundle_on, pending, pending_ch, Vec::new()))
     }
 
     /// Unmount a bundle and delete its code and record. Its `data/` survives
@@ -359,7 +416,8 @@ impl ModuleLoader {
                 .collect(),
             Err(_) => vec![name.to_string()],
         };
-        unmount_named_modules(bus, &module_names).await?;
+        unmount_named_modules(bus, name, &module_names).await?;
+        bus.clear_bundle_waiting(name);
         self.clear_bundle_fingerprints(name);
         let _ = std::fs::remove_file(dirs.state());
         let _ = std::fs::remove_dir_all(dirs.code());
@@ -414,16 +472,8 @@ impl ModuleLoader {
             };
             match self.mountable_modules_with_fps(&state) {
                 Ok(modules) => {
-                    for (index, (module, fp)) in modules.into_iter().enumerate() {
-                        let name = module.manifest().name;
-                        let saved = state.module_orders.get(&name).copied();
-                        pending.push((
-                            saved.unwrap_or(usize::MAX),
-                            state.name.clone(),
-                            index,
-                            module,
-                            fp,
-                        ));
+                    for (module, fp) in modules {
+                        pending.push((state.name.clone(), module, fp));
                     }
                 }
                 Err(err) => {
@@ -433,26 +483,11 @@ impl ModuleLoader {
                 }
             }
         }
-        pending.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         let mut failed_mount_bundles = HashSet::new();
         let mut mounted_fps: Vec<(String, String, String)> = Vec::new();
-        for (saved, bundle, _index, module, fp) in pending {
+        for (bundle, module, fp) in pending {
             let name = module.manifest().name;
-            let placement = if saved == usize::MAX {
-                Placement::Fresh
-            } else {
-                Placement::At(saved)
-            };
-            let result = bus
-                .mount_local(placement, Arc::clone(&module))
-                .or_else(|err| {
-                    if err.contains("is held by module") {
-                        bus.mount_local(Placement::Fresh, Arc::clone(&module))
-                    } else {
-                        Err(err)
-                    }
-                });
-            if let Err(err) = result {
+            if let Err(err) = bus.stage_boot_local(Arc::clone(&module)) {
                 self.record_bundle_error(&bundle, Some(err.clone()));
                 failed_mount_bundles.insert(bundle);
                 broken.push(format!("{name}: {err}"));
@@ -493,8 +528,9 @@ impl ModuleLoader {
             .filter(|m| module_effectively_enabled(m, state))
         {
             let approved = module_approved_permissions(module, state);
+            let ch_approved = module_approved_channel_approvals(module, state);
             if let Some(prepared) = self.prepare_one_module(code, manifest, module, &approved)? {
-                let fp = Self::module_fingerprint(code, module, &approved)?;
+                let fp = Self::module_fingerprint_full(code, module, &approved, &ch_approved)?;
                 out.push((prepared, fp));
             }
         }
@@ -605,6 +641,7 @@ impl ModuleLoader {
             version,
             enabled: false,
             pending_modules: BTreeMap::new(),
+            pending_channel_approvals: BTreeMap::new(),
             modules: Vec::new(),
             disabled_modules: Vec::new(),
             module_views: Vec::new(),
@@ -621,6 +658,7 @@ impl ModuleLoader {
         match self.installed_manifest(&dirs) {
             Ok(manifest) => {
                 let pending_modules = bundle_pending_permissions(&manifest, &state);
+                let pending_channel_approvals = bundle_pending_channel_approvals(&manifest, &state);
                 let disabled_modules: Vec<String> = state
                     .disabled_modules
                     .iter()
@@ -637,6 +675,12 @@ impl ModuleLoader {
                         declared: module.permissions.dangerous.clone(),
                         approved: module_approved_permissions(module, &state),
                         pending: module_pending_permissions(module, &state),
+                        declared_channel_approvals: module
+                            .required_channel_approvals(&manifest.name),
+                        approved_channel_approvals: module_approved_channel_approvals(
+                            module, &state,
+                        ),
+                        pending_channel_approvals: module_pending_channel_approvals(module, &state),
                         has_assets: module.assets.is_some(),
                     })
                     .collect();
@@ -645,6 +689,7 @@ impl ModuleLoader {
                     version: manifest.version.clone(),
                     enabled: bundle_has_active_modules(&manifest, &state),
                     pending_modules,
+                    pending_channel_approvals,
                     modules: manifest
                         .modules
                         .iter()
@@ -653,7 +698,7 @@ impl ModuleLoader {
                     disabled_modules,
                     module_views,
                     essential: manifest.essential,
-                    order: state.module_orders.values().copied().min().unwrap_or(0),
+                    order: 0,
                     source: state.source.clone(),
                     installed_at: state.installed_at.clone(),
                     last_error: state.last_error.clone(),
@@ -664,11 +709,12 @@ impl ModuleLoader {
                 version: state.version.clone(),
                 enabled: false,
                 pending_modules: BTreeMap::new(),
+                pending_channel_approvals: BTreeMap::new(),
                 modules: Vec::new(),
                 disabled_modules: state.disabled_modules.clone(),
                 module_views: Vec::new(),
                 essential: false,
-                order: state.module_orders.values().copied().min().unwrap_or(0),
+                order: 0,
                 source: state.source.clone(),
                 installed_at: state.installed_at.clone(),
                 last_error: Some(state.last_error.unwrap_or(err)),
@@ -741,6 +787,7 @@ impl ModuleLoader {
             &bundle_manifest,
             &staging,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             CommitOptions {
                 source,
                 expected_name: Some(name),
@@ -797,34 +844,17 @@ impl ModuleLoader {
     }
 }
 
-/// Unmount every named module that is currently on the table. Naming a
-/// module that is not mounted is a no-op, so callers can pass a manifest's
-/// whole module list without re-checking the table themselves.
 pub(super) async fn unmount_named_modules(
     bus: &crate::wasm::Bus,
+    bundle: &str,
     names: &[String],
 ) -> Result<(), String> {
-    let mounted = bus.mounted_modules();
     for name in names {
-        if mounted.iter().any(|mounted| mounted == name) {
-            bus.unmount(name).await?;
+        if bus.is_mounted(bundle, name) {
+            bus.unmount_key(bundle, name).await?;
         }
     }
     Ok(())
-}
-
-/// The saved onion positions of the modules the user switched off, kept
-/// across a whole-bundle enable or upgrade so each one returns to its own
-/// place when it is switched back on.
-fn retained_disabled_orders(
-    orders: &BTreeMap<String, usize>,
-    disabled_modules: &[String],
-) -> BTreeMap<String, usize> {
-    orders
-        .iter()
-        .filter(|(name, _)| disabled_modules.contains(name))
-        .map(|(name, at)| (name.clone(), *at))
-        .collect()
 }
 
 fn grant_module_approvals(
@@ -852,13 +882,48 @@ fn grant_module_approvals(
     changed
 }
 
-fn format_pending_modules_error(bundle_name: &str, pending: &ModuleApprovalMap) -> String {
-    let parts: Vec<String> = pending
+fn grant_channel_approvals(
+    state: &mut BundleState,
+    bundle_name: &str,
+    module: &ModuleManifest,
+    approvals: &[ChannelApproval],
+) -> bool {
+    if approvals.is_empty() {
+        return false;
+    }
+    let required = module.required_channel_approvals(bundle_name);
+    let mut changed = false;
+    let entry = state
+        .channel_approvals
+        .entry(module.name.clone())
+        .or_default();
+    for item in approvals {
+        if required.contains(item) && !entry.contains(item) {
+            entry.push(item.clone());
+            changed = true;
+        }
+    }
+    if entry.is_empty() {
+        state.channel_approvals.remove(&module.name);
+    }
+    changed
+}
+
+fn format_pending_bundle_error(
+    bundle_name: &str,
+    pending: &ModuleApprovalMap,
+    pending_ch: &ChannelApprovalMap,
+) -> String {
+    let mut parts: Vec<String> = pending
         .iter()
         .map(|(module, perms)| format!("{module}: {}", names(perms).join(", ")))
         .collect();
+    for (module, channels) in pending_ch {
+        let ch: Vec<String> = channels.iter().map(ChannelApproval::format_spec).collect();
+        parts.push(format!("{module}: {}", ch.join(", ")));
+    }
     format!(
-        "bundle `{bundle_name}` declares dangerous permissions nobody approved ({})",
+        "bundle `{bundle_name}` declares permissions or cross-bundle hooks nobody approved ({})",
         parts.join("; ")
     )
 }
@@ -895,11 +960,10 @@ mod tests {
     use crate::host::RidePaths;
     use crate::wasm::{Bus, NodeRole, Orchestrator, WasmRuntime};
 
-    fn test_module(name: &str, phase: &str) -> serde_json::Value {
+    fn test_module(name: &str) -> serde_json::Value {
         serde_json::json!({
             "name": name,
-            "version": "0.2.0",
-            "phase": phase,
+            "version": "0.3.0",
             "wasm": "mod.wasm",
             "assets": "assets",
         })
@@ -917,7 +981,7 @@ mod tests {
         std::fs::write(dirs.code().join("bundle.json"), manifest.to_string()).expect("manifest");
         std::fs::write(dirs.code().join("mod.wasm"), test_network_listener_wasm()).expect("wasm");
         std::fs::write(dirs.code().join("assets/entry.js"), "export {};").expect("asset");
-        let mut state = BundleState::new(name, "0.2.0");
+        let mut state = BundleState::new(name, "0.3.0");
         tune(&mut state);
         state.save(&dirs.state()).expect("state");
         dirs
@@ -937,27 +1001,24 @@ mod tests {
         (home, loader, orchestrator, bus)
     }
 
-    fn two_module_manifest(essential: bool, phase: &str) -> serde_json::Value {
+    fn two_module_manifest(essential: bool) -> serde_json::Value {
         serde_json::json!({
             "name": "toggle-demo",
-            "version": "0.2.0",
+            "version": "0.3.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "essential": essential,
-            "modules": [test_module("ui-a", phase), test_module("ui-b", "extension")],
+            "modules": [test_module("ui-a"), test_module("ui-b")],
         })
     }
 
     #[tokio::test]
-    async fn disabling_one_module_records_it_and_keeps_its_order() {
+    async fn disabling_one_module_records_it_cleanly() {
         let (home, loader, _orchestrator, bus) = harness();
         let dirs = seed_bundle(
             home.path(),
             "toggle-demo",
-            two_module_manifest(false, "extension"),
-            |state| {
-                state.module_orders.insert("ui-a".to_string(), 5);
-                state.module_orders.insert("ui-b".to_string(), 6);
-            },
+            two_module_manifest(false),
+            |_| {},
         );
 
         let report = loader
@@ -969,7 +1030,6 @@ mod tests {
             .expect("state loads")
             .expect("state exists");
         assert_eq!(saved.disabled_modules, vec!["ui-a".to_string()]);
-        assert_eq!(saved.module_orders.get("ui-a"), Some(&5));
 
         let view = loader
             .list_views()
@@ -1012,7 +1072,7 @@ mod tests {
         let dirs = seed_bundle(
             home.path(),
             "toggle-demo",
-            two_module_manifest(true, "core"),
+            two_module_manifest(true),
             |_| {},
         );
 
@@ -1038,7 +1098,7 @@ mod tests {
     #[tokio::test]
     async fn enabling_a_module_works_independently_when_siblings_are_disabled_or_pending() {
         let (home, loader, _orchestrator, bus) = harness();
-        let mut manifest = two_module_manifest(false, "extension");
+        let mut manifest = two_module_manifest(false);
         manifest["modules"][0]["permissions"] = serde_json::json!({ "dangerous": ["host_fs"] });
         let dirs = seed_bundle(home.path(), "toggle-demo", manifest, |state| {
             state.disabled_modules = vec!["ui-a".to_string(), "ui-b".to_string()];
@@ -1086,7 +1146,7 @@ mod tests {
     #[tokio::test]
     async fn enabling_a_module_with_pending_permissions_is_refused() {
         let (home, loader, _orchestrator, bus) = harness();
-        let mut manifest = two_module_manifest(false, "extension");
+        let mut manifest = two_module_manifest(false);
         manifest["modules"][0]["permissions"] = serde_json::json!({ "dangerous": ["host_fs"] });
         let dirs = seed_bundle(home.path(), "toggle-demo", manifest, |state| {
             state.disabled_modules = vec!["ui-a".to_string()];
@@ -1113,7 +1173,7 @@ mod tests {
         seed_bundle(
             home.path(),
             "toggle-demo",
-            two_module_manifest(false, "extension"),
+            two_module_manifest(false),
             |_| {},
         );
         let err = loader
@@ -1132,8 +1192,7 @@ mod tests {
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "modules": [{
                 "name": "broken-mod",
-                "version": "0.2.0",
-                "phase": "extension",
+                "version": "0.3.0",
                 "wasm": "missing.wasm",
             }],
         });
@@ -1204,7 +1263,7 @@ mod tests {
         seed_bundle(
             home.path(),
             "toggle-demo",
-            two_module_manifest(false, "extension"),
+            two_module_manifest(false),
             |_| {},
         );
         let legacy_dirs = BundleDirs::new(&RidePaths::new(home.path()), "legacy-demo");

@@ -101,7 +101,6 @@ static PENDING: LazyLock<Mutex<PendingTable>> =
     LazyLock::new(|| Mutex::new(PendingTable::default()));
 static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
-static BOOT: LazyLock<Mutex<Option<JoinHandle<()>>>> = LazyLock::new(|| Mutex::new(None));
 
 const PENDING_MAX: usize = 8192;
 const FINISHED_CAP: usize = 128;
@@ -152,39 +151,7 @@ pub(crate) fn reconcile(sources: BTreeMap<String, SourceConfig>) {
     }
 }
 
-pub(crate) fn defer_reconcile() {
-    let handle = spawn_local(async move {
-        let mut last_err = None;
-        for _ in 0..20 {
-            sleep(Duration::from_millis(50)).await;
-            match crate::config::try_load().await {
-                Ok(Some(sources)) => {
-                    reconcile(sources);
-                    return;
-                }
-                Ok(None) => continue,
-                Err(err) => {
-                    last_err = Some(err);
-                }
-            }
-        }
-        if let Some(err) = last_err {
-            eprintln!("sources: deferred config load failed: {err}");
-        }
-    });
-    if let Some(mut previous) = BOOT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .replace(handle)
-    {
-        previous.cancel();
-    }
-}
-
 pub(crate) fn stop_all() {
-    if let Some(mut handle) = BOOT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        handle.cancel();
-    }
     for (_, (_, mut guard)) in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain() {
         guard.cancel();
     }

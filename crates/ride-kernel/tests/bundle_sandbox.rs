@@ -18,7 +18,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         .iter()
         .map(|(module, listens)| {
             format!(
-                r#"{{"name":"{module}","wasm":"ride_std_workspace.wasm","phase":"core","permissions":{{"dangerous":[{permissions}]}},"emits":["ride:kernel/sys@0.2.0","ride:kernel/process@0.2.0","ride:kernel/bus@0.2.0","ride:std/turn-prepare@0.2.0","ride:std/provider-request@0.2.0","ride:std/tool-catalog@0.2.0","ride:std/tool-execute@0.2.0","ride:std/prompt-ingest@0.2.0","ride:std/slash@0.2.0","ride:std/chat@0.2.0","ride:std/agents@0.2.0"],"listens":{listens}}}"#
+                r#"{{"name":"{module}","wasm":"ride_std_workspace.wasm","permissions":{{"dangerous":[{permissions}]}},"emits":["ride:kernel/sys@0.3.0","ride:kernel/process@0.3.0","ride:kernel/bus@0.3.0","ride:std/turn-prepare@0.2.0","ride:std/provider-request@0.2.0","ride:std/tool-catalog@0.2.0","ride:std/tool-execute@0.2.0","ride:std/prompt-ingest@0.2.0","ride:std/slash@0.2.0","ride:std/chat@0.2.0","ride:std/agents@0.2.0"],"listens":{listens}}}"#
             )
         })
         .collect();
@@ -26,7 +26,7 @@ fn write_bundle(dir: &Path, name: &str, permissions: &str, modules: &[(&str, &st
         r#"{{
   "name": "{name}",
   "version": "0.2.0",
-  "protocol": "0.2.0",
+  "protocol": "0.3.0",
   "modules": [{}]
 }}"#,
         modules.join(",")
@@ -102,16 +102,25 @@ async fn bundle_manifest_shares_one_sandbox_and_grants_only_declared_permissions
         "sandbox-a",
         "",
         &[
-            ("alpha", r#"["ride-std::workspace::open"]"#),
+            (
+                "alpha",
+                r#"[{"channel":"ride-std::workspace::open","role":"default"}]"#,
+            ),
             // One core per iface+func: beta answers a different slice.
-            ("beta", r#"["ride-std::ext::prompt-ingest"]"#),
+            (
+                "beta",
+                r#"[{"channel":"ride-std::ext::prompt-ingest","role":"aspect"}]"#,
+            ),
         ],
     );
     write_bundle(
         &dir_b,
         "sandbox-b",
         r#""host_fs", "host_exec", "host_env", "host_net""#,
-        &[("gamma", r#"["ride-std::workspace::open"]"#)],
+        &[(
+            "gamma",
+            r#"[{"channel":"ride-std::workspace::open","role":"default"}]"#,
+        )],
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime 50 runtime initializes");

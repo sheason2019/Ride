@@ -84,6 +84,13 @@ export type BundleSyncState =
 
 export type ModuleApprovalMap = Record<string, string[]>;
 
+export type ChannelApprovalRole = 'override' | 'aspect';
+
+export interface ChannelApprovalView {
+  channel: string;
+  role: ChannelApprovalRole;
+}
+
 export interface BundleModuleView {
   name: string;
   /** Whether the module is currently running (not disabled and no pending approvals). */
@@ -93,6 +100,9 @@ export interface BundleModuleView {
   declared?: string[];
   approved?: string[];
   pending?: string[];
+  declared_channel_approvals?: ChannelApprovalView[];
+  approved_channel_approvals?: ChannelApprovalView[];
+  pending_channel_approvals?: ChannelApprovalView[];
   has_wasm: boolean;
   has_assets: boolean;
 }
@@ -102,6 +112,7 @@ export interface BundleView {
   version: string;
   enabled: boolean;
   pending_modules: ModuleApprovalMap;
+  pending_channel_approvals?: Record<string, ChannelApprovalView[]>;
   modules: string[];
   /** Modules the user switched off one by one. */
   disabled_modules?: string[];

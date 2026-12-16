@@ -5,7 +5,7 @@
 //! response completes. Who owes what — the server's table of calls out to a
 //! machine — is the server's; what travels is here.
 
-use crate::ride::kernel::bus::{self, Context};
+use crate::ride::kernel::bus::{self, CallOptions, Context};
 use crate::ride::std_workspace::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 
 /// The channel a dispatch travels on, in both directions.
@@ -35,13 +35,21 @@ pub enum DispatchMessage {
 /// Send `message` to `to` on the dispatch channel; whether a wire took it.
 pub async fn send(to: &str, message: &DispatchMessage) -> bool {
     let ctx = Context::new();
-    ctx.set_value("channel", CHANNEL.as_bytes());
-    ctx.set_value("to", to.as_bytes());
-    ctx.set_value(
-        "request",
-        serde_json::to_vec(message).unwrap_or_default().as_slice(),
-    );
-    bus::emit("egress".to_string(), &ctx).await.is_ok()
+    ctx.set_attr("channel", CHANNEL.as_bytes());
+    ctx.set_attr("to", to.as_bytes());
+    ctx.set_request(serde_json::to_vec(message).unwrap_or_default().as_slice());
+    bus::call(
+        "egress".to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .is_ok()
 }
 
 /// Emits one streamed `ToolOutputEvent` onto a local `tool-output` sink.
@@ -49,10 +57,7 @@ pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
     let Ok(bytes) = serde_json::to_vec(event) else {
         return;
     };
-    let out = Context::new();
-    out.set_value("request", &bytes);
-    out.set_value("callback", b"1".as_slice());
-    let _ = bus::emit(sink.to_string(), &out).await;
+    let _ = bus::publish(sink.to_string(), bytes, Some(event.agent_id.clone())).await;
 }
 
 /// A call that reached this machine: run it here, with the tools a local call

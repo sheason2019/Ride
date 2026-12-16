@@ -172,7 +172,7 @@ impl Agents {
     }
 }
 
-fn event_agent_id(event: &AgentEvent) -> Option<&str> {
+pub(crate) fn event_agent_id(event: &AgentEvent) -> Option<&str> {
     Some(match event {
         AgentEvent::UserPrompt(e) => &e.agent_id,
         AgentEvent::AssistantStarted(e) => &e.agent_id,

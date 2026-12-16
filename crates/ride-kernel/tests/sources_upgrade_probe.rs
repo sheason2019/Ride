@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use ride_kernel::wasm::SERVICE_CHANGED_CHANNEL;
 use ride_kernel::wasm::{Bus, BusModule, ListenerInvocation};
 use ride_kernel::{
-    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ModuleManifest,
-    ModulePhase, Orchestrator, WasmRuntime,
+    BundleContext, BundleManifest, BundlePermissions, DangerousPermission, ListenRole,
+    ModuleManifest, Orchestrator, WasmRuntime,
 };
 
 const EXT_CONFIG_CHANNEL: &str = "ride-std::core::ext-config";
@@ -25,9 +26,7 @@ struct MockWorkspaceExtConfig {
 
 impl BusModule for MockWorkspaceExtConfig {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("mock-workspace")
-            .with_phase(ModulePhase::Core)
-            .with_listen(EXT_CONFIG_CHANNEL)
+        ModuleManifest::new("mock-workspace").with_listen(EXT_CONFIG_CHANNEL, ListenRole::Default)
     }
 
     fn deliver(
@@ -41,14 +40,10 @@ impl BusModule for MockWorkspaceExtConfig {
             });
         }
         assert!(
-            bus.chain_value(invocation.chain_id, "request").is_some(),
-            "upgraded workspace listener expects `request` chain value"
+            !bus.chain_request(invocation.chain_id).is_empty(),
+            "upgraded workspace listener expects non-empty `request` bytes"
         );
-        bus.set_chain_value(
-            invocation.chain_id,
-            "response",
-            br#"{"value_json":null}"#.to_vec(),
-        );
+        bus.set_chain_response(invocation.chain_id, br#"{"value_json":null}"#.to_vec());
         self.upgraded_hits.fetch_add(1, Ordering::AcqRel);
         Box::pin(async { Ok(()) })
     }
@@ -104,8 +99,22 @@ async fn sources_init_defers_and_recovers_when_ext_config_probe_errors() {
         "ride-std-ext-sources start must succeed when old workspace errors on ext-config probe",
     );
 
-    // Simulate the new `ride-std-workspace` taking over after `probe_batch`.
+    // Simulate the new `ride-std-workspace` taking over and notifying service readiness.
     upgraded.store(true, Ordering::Release);
+    bus.publish(
+        SERVICE_CHANGED_CHANNEL,
+        None,
+        serde_json::to_vec(&serde_json::json!({
+            "channel": EXT_CONFIG_CHANNEL,
+            "bundle": "host",
+            "module": "mock-workspace",
+            "status": "ready"
+        }))
+        .unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while upgraded_hits.load(Ordering::Acquire) == 0 {

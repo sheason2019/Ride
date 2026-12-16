@@ -28,7 +28,7 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-use crate::ride::kernel::bus::{self, Context, ModuleContext};
+use crate::ride::kernel::bus::{self, Context, GatherOptions, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::agent::{MakeInstructionRequest, MakeInstructionResponse};
 use crate::ride::std_workspace::ext::{
@@ -94,9 +94,8 @@ export!(InstructionsComponent);
 /// The one listener: gather what the bundles say, add the host's part,
 /// order, and answer. It does not call `next`: nothing is after it.
 async fn make_instruction(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: MakeInstructionRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     let sections = contributed(&request.agent_id, request.subagent).await?;
     // A host that cannot be read does not fail a turn: the agent goes
     // without its rules, and the log says why.
@@ -108,8 +107,7 @@ async fn make_instruction(ctx: &Context) -> Result<(), String> {
         }
     };
     let (_, prompt) = assemble::finish(sections, host.as_ref(), request.context_window);
-    ctx.set_value(
-        "response",
+    ctx.set_response(
         serde_json::to_vec(&MakeInstructionResponse { prompt })
             .map_err(|err| err.to_string())?
             .as_slice(),
@@ -117,29 +115,42 @@ async fn make_instruction(ctx: &Context) -> Result<(), String> {
     Ok(())
 }
 
-/// What the bundles want to say, on the hook they add their paragraphs to.
-/// Nobody mounted is nobody's say: the host completes an optional emit
-/// without a response.
+/// What the bundles contribute to the system prompt on `ride-std::ext::instruction`.
 async fn contributed(agent_id: &str, subagent: bool) -> Result<Vec<InstructionSection>, String> {
     let request = InstructionRequest {
         agent_id: agent_id.to_string(),
         subagent,
     };
     let ctx = Context::new();
-    ctx.set_value(
-        "request",
+    ctx.set_request(
         serde_json::to_vec(&request)
             .map_err(|err| err.to_string())?
             .as_slice(),
     );
-    ctx.set_value("optional", b"1".as_slice());
-    bus::emit("ride-std::ext::instruction".to_string(), &ctx).await?;
-    let Some(raw) = ctx.get_value("response") else {
-        return Ok(Vec::new());
-    };
-    Ok(serde_json::from_slice::<InstructionResponse>(&raw)
-        .map_err(|err| err.to_string())?
-        .sections)
+    let contributions = bus::gather(
+        "ride-std::ext::instruction".to_string(),
+        &ctx,
+        GatherOptions { timeout_ms: None },
+    )
+    .await?;
+    let mut sections = Vec::new();
+    for c in contributions {
+        match c.outcome {
+            Ok(raw) if raw.is_empty() => {}
+            Ok(raw) => match serde_json::from_slice::<InstructionResponse>(&raw) {
+                Ok(resp) => sections.extend(resp.sections),
+                Err(err) => eprintln!(
+                    "warning: failed to parse instruction contribution from `{}/{}`: {err}",
+                    c.source.bundle, c.source.module
+                ),
+            },
+            Err(err) => eprintln!(
+                "warning: instruction contributor `{}/{}` failed: {err}",
+                c.source.bundle, c.source.module
+            ),
+        }
+    }
+    Ok(sections)
 }
 
 /// The host as an agent working in `cwd` sees it — the daemon's own

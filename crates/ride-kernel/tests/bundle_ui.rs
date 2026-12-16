@@ -36,11 +36,10 @@ fn assets_manifest_validation_enforces_relative_confinement() {
     let valid = serde_json::json!({
         "name": "persona-bundle",
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "persona",
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "persona.wasm",
             "assets": "assets/persona",
             "capabilities": ["agent.read", "ext.http:persona"]
@@ -59,11 +58,10 @@ fn assets_manifest_validation_enforces_relative_confinement() {
         serde_json::json!({
             "name": "bad",
             "version": "0.2.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "m",
                 "version": "0.2.0",
-                "phase": "extension",
                 "wasm": "m.wasm",
                 "assets": "../ui"
             }]
@@ -72,11 +70,10 @@ fn assets_manifest_validation_enforces_relative_confinement() {
         serde_json::json!({
             "name": "bad",
             "version": "0.2.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "m",
                 "version": "0.2.0",
-                "phase": "extension",
                 "wasm": "m.wasm",
                 "assets": "/etc/passwd"
             }]
@@ -85,11 +82,10 @@ fn assets_manifest_validation_enforces_relative_confinement() {
         serde_json::json!({
             "name": "bad",
             "version": "0.2.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "m",
                 "version": "0.2.0",
-                "phase": "extension",
                 "wasm": "m.wasm",
                 "assets": ""
             }]
@@ -118,11 +114,10 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
     let missing_assets_manifest = serde_json::json!({
         "name": "assets-bundle",
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "ui-mod",
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "hello_bundle.wasm",
             "assets": "ui"
         }]
@@ -142,18 +137,16 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
     let good_manifest = serde_json::json!({
         "name": "assets-bundle",
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "ui-mod",
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "hello_bundle.wasm",
             "assets": "ui",
             "capabilities": ["agent.read"]
         }, {
             "name": "headless-mod",
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "headless.wasm"
         }]
     })
@@ -229,11 +222,10 @@ fn seed_bundle_from_dir_copies_assets_and_rejects_symlinks() {
         serde_json::json!({
             "name": "seeded-ui",
             "version": "0.2.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "seeded-mod",
                 "version": "0.2.0",
-                "phase": "extension",
                 "wasm": "mod.wasm",
                 "assets": "ui"
             }]
@@ -269,11 +261,10 @@ fn seed_bundle_from_dir_copies_assets_and_rejects_symlinks() {
         serde_json::json!({
             "name": "bad-ui",
             "version": "0.2.0",
-            "protocol": "0.2.0",
+            "protocol": "0.3.0",
             "modules": [{
                 "name": "bad-mod",
                 "version": "0.2.0",
-                "phase": "extension",
                 "wasm": "mod.wasm",
                 "assets": "ui"
             }]

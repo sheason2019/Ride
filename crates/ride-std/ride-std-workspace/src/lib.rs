@@ -44,7 +44,7 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 const MODULE_NAME: &str = "ride-std-workspace";
 
-const CENTER_CHANNELS: [&str; 15] = [
+const CENTER_CHANNELS: [&str; 16] = [
     "models",
     "rpc",
     "agent-rpc",
@@ -53,6 +53,7 @@ const CENTER_CHANNELS: [&str; 15] = [
     "link-error",
     "kernel::ext_http",
     "kernel::module_rpc",
+    "kernel::service::changed",
     "ride-std::core::ext-config",
     "ride-std::agent::api",
     "ride-std::agent::resolve-media",
@@ -165,11 +166,26 @@ async fn dispatch_center(channel: &str, ctx: &Context) -> Result<(), String> {
     match channel {
         "ride-std::ext::tool-catalog" => bundle_publish::catalog(ctx).await,
         "ride-std::ext::tool-execute" => bundle_publish::execute(ctx).await,
+        "kernel::service::changed" => {
+            on_service_changed(&ctx.request()).await;
+            Ok(())
+        }
         _ if network::is_slice(channel) => network::dispatch(channel, ctx).await,
         _ => {
             network::handle(channel, ctx).await;
             Ok(())
         }
+    }
+}
+
+async fn on_service_changed(raw: &[u8]) {
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return;
+    };
+    if payload.get("channel").and_then(|v| v.as_str()) == Some("ride-std::agent::cmd")
+        && payload.get("status").and_then(|v| v.as_str()) == Some("ready")
+    {
+        server::recover_on_agent_ready().await;
     }
 }
 

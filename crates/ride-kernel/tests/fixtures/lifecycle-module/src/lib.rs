@@ -1,4 +1,4 @@
-//! A real WASIp3 module using `ride:kernel@0.2.0` (`start(ctx)`,
+//! A real WASIp3 module using `ride:kernel@0.3.0` (`start(ctx)`,
 //! `subscribe`, `ready`, `wait-teardown`), used by lifecycle tests.
 
 #[allow(warnings, clippy::all)]
@@ -11,7 +11,7 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, Context, ModuleContext};
+use bindings::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
@@ -24,8 +24,18 @@ fn identity() -> String {
 
 async fn prove(key: &str, value: &str) {
     let ctx = Context::new();
-    ctx.set_value(key, value.as_bytes());
-    let _ = bus::emit("proof".to_string(), &ctx).await;
+    ctx.set_attr(key, value.as_bytes());
+    let _ = bus::call(
+        "proof".to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await;
 }
 
 impl Guest for Component {
@@ -76,18 +86,18 @@ async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
     let id = identity();
     match channel {
         "proof" => {
-            ctx.set_value("proof-seen", b"yes");
+            ctx.set_attr("proof-seen", b"yes");
             Ok(())
         }
         "work" => {
-            ctx.set_value("who", id.as_bytes());
-            ctx.set_value(&format!("done:{id}"), b"yes");
+            ctx.set_attr("who", id.as_bytes());
+            ctx.set_attr(&format!("done:{id}"), b"yes");
             Ok(())
         }
         "slow" => {
-            ctx.set_value("started", id.as_bytes());
+            ctx.set_attr("started", id.as_bytes());
             tokio_sleep(400).await;
-            ctx.set_value(&format!("done:{id}"), b"yes");
+            ctx.set_attr(&format!("done:{id}"), b"yes");
             Ok(())
         }
         other => Err(format!("unknown channel {other}")),

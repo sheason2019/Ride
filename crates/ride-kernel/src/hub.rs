@@ -371,7 +371,7 @@ impl ConnectionHub {
         let Some((channel, peer, value)) = Self::parse_frame(text) else {
             return;
         };
-        if let Err(err) = bus.deliver(&channel, &peer, value).await {
+        if let Err(err) = bus.dispatch_ingress(&channel, &peer, value).await {
             eprintln!("warning: `{channel}` did not take a frame: {err}");
         }
     }
@@ -479,7 +479,13 @@ impl ConnectionHub {
             // exactly this: subscriptions it dropped when the last one died
             // re-open now, not at the end of a backoff. The daemon hears
             // nothing of it — the frame rides the client's own bus.
-            bus.broadcast(crate::wasm::LINK_UP_CHANNEL, &hub.uid, String::new())
+            let _ = bus
+                .publish(
+                    crate::wasm::LINK_UP_CHANNEL,
+                    Some(&hub.uid),
+                    Vec::new(),
+                    Some(&hub.uid),
+                )
                 .await;
             let mut cut = std::pin::pin!(cut_rx);
             let mut kick = std::pin::pin!(kick_rx);
@@ -510,7 +516,13 @@ impl ConnectionHub {
             // is gone — a link that suspended itself ends the same way, and
             // the guest's LINK_GONE handling keeps the session-wide `rpc`
             // reader.
-            bus.broadcast(crate::wasm::LINK_GONE_CHANNEL, &hub.uid, String::new())
+            let _ = bus
+                .publish(
+                    crate::wasm::LINK_GONE_CHANNEL,
+                    Some(&hub.uid),
+                    Vec::new(),
+                    Some(&hub.uid),
+                )
                 .await;
             let _ = drop_tx.send(());
         });
@@ -604,7 +616,13 @@ impl ConnectionHub {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .last_error = Some(err);
-                        bus.broadcast(crate::wasm::LINK_ERROR_CHANNEL, &hub.uid, frame)
+                        let _ = bus
+                            .publish(
+                                crate::wasm::LINK_ERROR_CHANNEL,
+                                Some(&hub.uid),
+                                frame.into_bytes(),
+                                Some(&hub.uid),
+                            )
                             .await;
                         if refused {
                             wake.notified().await;
@@ -684,7 +702,13 @@ pub(crate) async fn accept(
                 let joined = uid.clone();
                 tokio::spawn(async move {
                     let frame = serde_json::to_string(&identity).unwrap_or_default();
-                    bus.broadcast(crate::wasm::MACHINE_JOIN_CHANNEL, &joined, frame)
+                    let _ = bus
+                        .publish(
+                            crate::wasm::MACHINE_JOIN_CHANNEL,
+                            Some(&joined),
+                            frame.into_bytes(),
+                            Some(&joined),
+                        )
                         .await;
                 });
             }
@@ -749,12 +773,22 @@ pub(crate) async fn accept(
             // newer socket replaced has peers of its own no more, and its
             // goodbye would land on the newcomer's subscriptions.
             if let Some(gone) = hub.unregister(&uid, conn_id) {
-                inbound_bus
-                    .broadcast(crate::wasm::LINK_GONE_CHANNEL, &uid, String::new())
+                let _ = inbound_bus
+                    .publish(
+                        crate::wasm::LINK_GONE_CHANNEL,
+                        Some(&uid),
+                        Vec::new(),
+                        Some(&uid),
+                    )
                     .await;
                 if gone.identity.is_some() {
-                    inbound_bus
-                        .broadcast(crate::wasm::MACHINE_LEAVE_CHANNEL, &uid, String::new())
+                    let _ = inbound_bus
+                        .publish(
+                            crate::wasm::MACHINE_LEAVE_CHANNEL,
+                            Some(&uid),
+                            Vec::new(),
+                            Some(&uid),
+                        )
                         .await;
                 }
             }

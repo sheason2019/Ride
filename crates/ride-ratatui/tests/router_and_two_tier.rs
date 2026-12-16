@@ -174,9 +174,10 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut layer1_view = String::new();
     while std::time::Instant::now() < deadline {
+        host.sync_from_client();
         let (frame, _) = render_wide_text(&mut host, 100, 26).await;
         layer1_view = frame;
-        if layer1_view.contains("test-bundle") {
+        if layer1_view.contains("test-bundle") && layer1_view.contains("2 模块 · 2 视图") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

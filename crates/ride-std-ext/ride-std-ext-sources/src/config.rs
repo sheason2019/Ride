@@ -33,12 +33,19 @@ async fn call(
     let channel = "ride-std::core::ext-config";
     let wire = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let chain = crate::ride::kernel::bus::Context::new();
-    chain.set_value("request", &wire);
-    if optional {
-        chain.set_value("optional", b"1".as_slice());
-    }
-    crate::ride::kernel::bus::emit(channel.to_string(), &chain).await?;
-    let Some(answer_bytes) = chain.get_value("response") else {
+    chain.set_request(&wire);
+    crate::ride::kernel::bus::call(
+        channel.to_string(),
+        &chain,
+        crate::ride::kernel::bus::CallOptions {
+            allow_draining: false,
+            optional,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await?;
+    let Some(answer_bytes) = chain.response() else {
         if optional {
             return Ok(None);
         }

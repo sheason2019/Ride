@@ -39,24 +39,16 @@ fn spec() -> ToolSpec {
 }
 
 pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.subagent {
-        return ctx.next().await;
+        return Ok(());
     }
-    ctx.next().await?;
-    let mut response = match ctx.get_value("response") {
-        Some(raw) => {
-            serde_json::from_slice::<ToolCatalogResponse>(&raw).map_err(|err| err.to_string())?
-        }
-        None => ToolCatalogResponse { specs: Vec::new() },
+    let response = ToolCatalogResponse {
+        specs: vec![spec()],
     };
-    if !response.specs.iter().any(|spec| spec.name == NAME) {
-        response.specs.push(spec());
-    }
     let encoded = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", encoded.as_slice());
+    ctx.set_response(encoded.as_slice());
     Ok(())
 }
 
@@ -73,9 +65,8 @@ fn tool_response(result: Result<String, String>) -> Result<ToolExecuteResponse, 
 }
 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name != NAME {
         // Not ours: the next listener owns it. Never claim the whole chain.
         return ctx.next().await;
@@ -86,7 +77,7 @@ pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
     };
     let response = tool_response(result)?;
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 

@@ -43,11 +43,10 @@ fn write_plain_bundle(
     let manifest = serde_json::json!({
         "name": bundle,
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": module,
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "mod.wasm",
             "assets": "ui",
             "permissions": { "dangerous": dangerous },
@@ -267,11 +266,10 @@ fn publish_files_request(
     let manifest = serde_json::json!({
         "name": name,
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": module,
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "mod.wasm",
             "assets": "ui",
             "permissions": { "dangerous": dangerous },
@@ -309,12 +307,11 @@ fn seed_essential_ride_std(daemon_home: &Path) {
     let manifest = serde_json::json!({
         "name": "ride-std",
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "essential": true,
         "modules": [{
             "name": "ride-std-workspace",
             "version": "0.2.0",
-            "phase": "core",
             "wasm": "ws.wasm",
             "permissions": { "dangerous": ["host_fs", "host_exec", "host_env", "host_net"] },
         }],
@@ -498,7 +495,6 @@ fn write_two_module_bundle(dir: &Path, bundle: &str) {
         serde_json::json!({
             "name": name,
             "version": "0.2.0",
-            "phase": "extension",
             "wasm": "mod.wasm",
             "assets": format!("ui/{part}"),
         })
@@ -506,7 +502,7 @@ fn write_two_module_bundle(dir: &Path, bundle: &str) {
     let manifest = serde_json::json!({
         "name": bundle,
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [
             module("mod-a", "a", "export function mount() { return 'a'; }"),
             module("mod-b", "b", "export function mount() { return 'b'; }"),
@@ -722,19 +718,17 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
     let split_manifest = serde_json::json!({
         "name": "split-bundle",
         "version": "0.2.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [
             {
                 "name": "safe-mod",
                 "version": "0.2.0",
-                "phase": "extension",
                 "wasm": "mod.wasm",
                 "assets": "ui/safe",
             },
             {
                 "name": "risky-mod",
                 "version": "0.2.0",
-                "phase": "extension",
                 "permissions": { "dangerous": ["host_fs"] },
                 "wasm": "mod.wasm",
                 "assets": "ui/risky",

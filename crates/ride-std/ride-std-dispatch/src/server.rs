@@ -83,7 +83,7 @@ pub(crate) async fn dispatch(
 /// here completes it; a request is a call for this machine's tools, run here
 /// and sent back to `peer`.
 pub(crate) async fn serve(peer: &str, ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
+    let raw = ctx.request();
     let message: DispatchMessage = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
     match message {
         DispatchMessage::Output { event } => {
@@ -129,38 +129,30 @@ pub(crate) fn retire_every_caller() {
 
 fn write(ctx: &Context, value: impl serde::Serialize) -> Result<(), String> {
     let bytes = serde_json::to_vec(&value).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
 pub(crate) async fn catalog(ctx: &Context) -> Result<(), String> {
     let _: ToolCatalogRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
-    ctx.next().await?;
-    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => ToolCatalogResponse { specs: Vec::new() },
-    };
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+    let mut specs = Vec::new();
     for mut spec in crate::specs() {
         // The tool table carries schemas only; presentation is owned here
         // so no shell has to guess a verb from a tool name.
         spec.display = Some(crate::display_for(&spec.name));
-        if !response.specs.iter().any(|held| held.name == spec.name) {
-            response.specs.push(spec);
-        }
+        specs.push(spec);
     }
-    crate::machines::offered(&mut response.specs);
-    if !response.specs.iter().any(|spec| spec.name == "machines") {
-        response.specs.push(crate::machines::machines_spec());
+    crate::machines::offered(&mut specs);
+    if !specs.iter().any(|spec| spec.name == "machines") {
+        specs.push(crate::machines::machines_spec());
     }
-    write(ctx, &response)
+    write(ctx, &ToolCatalogResponse { specs })
 }
 
 pub(crate) async fn execute(ctx: &Context) -> Result<(), String> {
     let mut request: ToolExecuteRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name == "machines" {
         let listed =
             serde_json::to_vec_pretty(&serde_json::json!({ "machines": crate::machines::list() }))
@@ -261,27 +253,23 @@ fn collect_dispatch_facts(
 
 pub(crate) async fn facts(ctx: &Context) -> Result<(), String> {
     let request: CompactionFactsRequest =
-        serde_json::from_slice(&ctx.get_value("request").unwrap_or_default())
-            .map_err(|err| err.to_string())?;
-    ctx.next().await?;
-    let mut response: CompactionFactsResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => CompactionFactsResponse { facts: Vec::new() },
-    };
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+    let mut facts = Vec::new();
     let (machines, writes) = collect_dispatch_facts(&request.entries);
     if !machines.is_empty() {
         let quoted: Vec<String> = machines.iter().map(|m| format!("`{m}`")).collect();
-        response.facts.push(format!(
+        facts.push(format!(
             "- **最近使用的 machine URL**：{}",
             quoted.join("、")
         ));
     }
     if !writes.is_empty() {
-        response
-            .facts
-            .push(format!("本次对话修改过文件：{}", writes.join("、")));
+        facts.push(format!("本次对话修改过文件：{}", writes.join("、")));
     }
-    write(ctx, &response)
+    if !facts.is_empty() {
+        write(ctx, &CompactionFactsResponse { facts })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

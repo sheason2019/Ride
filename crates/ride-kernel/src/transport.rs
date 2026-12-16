@@ -8,8 +8,8 @@
 //! on.
 
 use crate::wasm::{
-    Bus, BusModule, CHAIN_CHANNEL, CHAIN_REQUEST, CHAIN_TO, EGRESS_CHANNEL, KernelError,
-    LINK_ERROR_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase,
+    ATTR_CHANNEL, ATTR_TO, Bus, BusModule, EGRESS_CHANNEL, KernelError, LINK_ERROR_CHANNEL,
+    ListenRole, ListenerInvocation, ModuleManifest,
 };
 use futures::future::BoxFuture;
 
@@ -25,9 +25,7 @@ impl SocketTransport {
 
 impl BusModule for SocketTransport {
     fn manifest(&self) -> ModuleManifest {
-        ModuleManifest::new("socket-transport")
-            .with_phase(ModulePhase::Core)
-            .with_listen(EGRESS_CHANNEL)
+        ModuleManifest::new("socket-transport").with_listen(EGRESS_CHANNEL, ListenRole::Default)
     }
 
     fn deliver(
@@ -54,7 +52,14 @@ impl BusModule for SocketTransport {
         let bus = bus.clone();
         Box::pin(async move {
             if let Some((peer, frame)) = refusal {
-                bus.broadcast(LINK_ERROR_CHANNEL, &peer, frame).await;
+                let _ = bus
+                    .publish(
+                        LINK_ERROR_CHANNEL,
+                        Some(&peer),
+                        frame.into_bytes(),
+                        Some(&peer),
+                    )
+                    .await;
             }
             written.map_err(|err| err.reason())
         })
@@ -78,13 +83,14 @@ pub(crate) fn link_error_frame(err: &KernelError) -> String {
 
 /// The channel, receiver, and text an egress chain carries, as text.
 fn egress_request(bus: &Bus, chain: u64) -> Option<(String, Option<String>, String)> {
-    let text = |key: &str| {
-        bus.chain_value(chain, key)
+    let attr = |key: &str| {
+        bus.network
+            .get_attr(chain, key)
             .and_then(|value| String::from_utf8(value).ok())
     };
-    let channel = text(CHAIN_CHANNEL)?;
-    let request = text(CHAIN_REQUEST)?;
-    Some((channel, text(CHAIN_TO), request))
+    let channel = attr(ATTR_CHANNEL)?;
+    let request = String::from_utf8(bus.network.request(chain)).ok()?;
+    Some((channel, attr(ATTR_TO), request))
 }
 
 #[cfg(test)]

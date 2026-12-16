@@ -78,13 +78,20 @@ pub async fn open_workspace() -> Result<(), Failure> {
     let agents = crate::agents::Agents::new(bundle_root.clone(), ride);
     crate::agents::install(Arc::clone(&agents));
     migrate_legacy_agents(&home, &bundle_root).await;
+    Ok(())
+}
+
+pub(crate) async fn recover_on_agent_ready() {
     let connect_id = crate::ride::kernel::sys::env().connect_id;
     let previous = std::fs::read_to_string(Path::new(BOOT_ID_FILE)).ok();
-    if previous.as_deref() != Some(connect_id.as_str()) {
-        agents.recover_interrupted().await;
-        let _ = std::fs::write(BOOT_ID_FILE, &connect_id);
+    if previous.as_deref() == Some(connect_id.as_str()) {
+        return;
     }
-    Ok(())
+    let Ok(agents) = crate::agents::get() else {
+        return;
+    };
+    agents.recover_interrupted().await;
+    let _ = std::fs::write(BOOT_ID_FILE, &connect_id);
 }
 
 fn copy_dir_if_missing(src: &Path, dst: &Path) -> std::io::Result<()> {

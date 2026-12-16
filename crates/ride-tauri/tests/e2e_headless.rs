@@ -200,14 +200,17 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     let manifest = serde_json::json!({
         "name": "custom-notes",
         "version": "0.1.0",
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [{
             "name": "notes-mod",
             "version": "0.1.0",
             "wasm": "notes.wasm",
             "assets": "ui",
             "capabilities": ["ext_http:self", "rpc:self"],
-            "listens": [MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL]
+            "listens": [
+                { "channel": MODULE_HTTP_CHANNEL, "role": "default" },
+                { "channel": MODULE_RPC_CHANNEL, "role": "default" }
+            ]
         }]
     });
     std::fs::write(seed_src.join("bundle.json"), manifest.to_string()).unwrap();

@@ -12,11 +12,11 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusModule, KernelError, ListenerInvocation};
 use ride_kernel::{
-    BundleContext, BundlePermissions, ModuleManifest, ModulePhase, Orchestrator, WasmModule,
+    BundleContext, BundlePermissions, ListenRole, ModuleManifest, Orchestrator, WasmModule,
     WasmRuntime,
 };
 
-const EMIT: &str = "ride:kernel/bus@0.2.0";
+const EMIT: &str = "ride:kernel/bus@0.3.0";
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lifecycle-module")
@@ -70,16 +70,15 @@ struct Instance {
     _sandbox: tempfile::TempDir,
 }
 
-fn instance(runtime: &WasmRuntime, name: &str, identity: &str, phase: ModulePhase) -> Instance {
+fn instance(runtime: &WasmRuntime, name: &str, identity: &str, role: ListenRole) -> Instance {
     let sandbox = tempfile::tempdir().expect("sandbox dir");
     std::fs::write(sandbox.path().join("identity"), identity).expect("identity file");
     let manifest = ModuleManifest::new(name)
-        .with_phase(phase)
         .with_emit(EMIT)
         .with_emit("proof")
-        .with_listen("work")
-        .with_listen("slow")
-        .with_listen("proof");
+        .with_listen("work", role)
+        .with_listen("slow", role)
+        .with_listen("proof", role);
     let ctx = BundleContext::new(
         "lifecycle-fixture",
         sandbox.path().to_path_buf(),
@@ -103,11 +102,7 @@ struct ProofObserver {
 
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
-        // Intercept, so the observer runs BEFORE the emitting module's own
-        // no-op `proof` listener (core, mounted first).
-        ModuleManifest::new("proof-observer")
-            .with_phase(ModulePhase::Intercept)
-            .with_listen("proof")
+        ModuleManifest::new("proof-observer").with_listen("proof", ListenRole::Aspect)
     }
 
     fn deliver(
@@ -115,9 +110,8 @@ impl BusModule for ProofObserver {
         bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
-        // The hook wrote its keys before `emit`; read them through the bus.
         for key in ["init", "teardown"] {
-            if let Some(bytes) = bus.chain_value(invocation.chain_id, key) {
+            if let Some(bytes) = bus.get_chain_attr(invocation.chain_id, key) {
                 self.sink
                     .lock()
                     .unwrap()
@@ -145,34 +139,34 @@ fn text(bytes: Option<Vec<u8>>) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_swap_routes_new_calls_to_the_new_instance() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "worker", "old", ModulePhase::Core);
+    let old = instance(&runtime, "worker", "old", ListenRole::Default);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
     let kv = bus.deliver("work", "peer", String::new()).await.unwrap();
-    assert_eq!(text(kv.get("who").cloned()), "old");
+    assert_eq!(text(kv.attrs.get("who").cloned()), "old");
 
-    let new = instance(&runtime, "worker", "new", ModulePhase::Core);
+    let new = instance(&runtime, "worker", "new", ListenRole::Default);
     orch.swap_module("worker", new.module.clone())
         .await
         .expect("swap succeeds");
 
     let kv = bus.deliver("work", "peer", String::new()).await.unwrap();
-    assert_eq!(text(kv.get("who").cloned()), "new");
-    assert!(kv.contains_key("done:new"));
+    assert_eq!(text(kv.attrs.get("who").cloned()), "new");
+    assert!(kv.attrs.contains_key("done:new"));
     eventually("old instance retired", || old.module.is_finished()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_init_keeps_the_old_instance_serving() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "worker", "old", ModulePhase::Core);
+    let old = instance(&runtime, "worker", "old", ListenRole::Default);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
-    let bad = instance(&runtime, "worker", "fail-init", ModulePhase::Core);
+    let bad = instance(&runtime, "worker", "fail-init", ListenRole::Default);
     let err = orch
         .swap_module("worker", bad.module.clone())
         .await
@@ -183,13 +177,13 @@ async fn a_failed_init_keeps_the_old_instance_serving() {
     );
 
     let kv = bus.deliver("work", "peer", String::new()).await.unwrap();
-    assert_eq!(text(kv.get("who").cloned()), "old");
+    assert_eq!(text(kv.attrs.get("who").cloned()), "old");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_chain_finishes_before_the_old_instance_retires() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "worker", "old", ModulePhase::Core);
+    let old = instance(&runtime, "worker", "old", ListenRole::Default);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
@@ -201,19 +195,22 @@ async fn a_running_chain_finishes_before_the_old_instance_retires() {
     };
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    let new = instance(&runtime, "worker", "new", ModulePhase::Core);
+    let new = instance(&runtime, "worker", "new", ListenRole::Default);
     orch.swap_module("worker", new.module.clone())
         .await
         .expect("swap succeeds while the old chain runs");
 
     // New calls go to the new instance immediately.
     let kv = bus.deliver("work", "peer", String::new()).await.unwrap();
-    assert_eq!(text(kv.get("who").cloned()), "new");
+    assert_eq!(text(kv.attrs.get("who").cloned()), "new");
 
     // The in-flight chain completes on the OLD instance, unharmed.
     let kv = inflight.await.unwrap().expect("the slow chain finishes");
-    assert_eq!(text(kv.get("started").cloned()), "old");
-    assert!(kv.contains_key("done:old"), "the old chain ran to its end");
+    assert_eq!(text(kv.attrs.get("started").cloned()), "old");
+    assert!(
+        kv.attrs.contains_key("done:old"),
+        "the old chain ran to its end"
+    );
 
     // Only after that does the old instance retire.
     eventually("old actor ends after its chain", || {
@@ -225,7 +222,7 @@ async fn a_running_chain_finishes_before_the_old_instance_retires() {
 #[tokio::test(flavor = "multi_thread")]
 async fn init_and_teardown_run_and_leave_proof() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "worker", "old", ModulePhase::Core);
+    let old = instance(&runtime, "worker", "old", ListenRole::Default);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
 
@@ -236,7 +233,7 @@ async fn init_and_teardown_run_and_leave_proof() {
         .await
         .unwrap();
 
-    let new = instance(&runtime, "worker", "new", ModulePhase::Core);
+    let new = instance(&runtime, "worker", "new", ListenRole::Default);
     orch.swap_module("worker", new.module.clone())
         .await
         .expect("swap succeeds");
@@ -256,7 +253,7 @@ async fn init_and_teardown_run_and_leave_proof() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unmounted_module_answers_not_found() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "worker", "old", ModulePhase::Core);
+    let old = instance(&runtime, "worker", "old", ListenRole::Default);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
     let bus = orch.bus();
@@ -280,6 +277,9 @@ struct InitBlocker {
 }
 
 impl BusModule for InitBlocker {
+    fn bundle_name(&self) -> Option<&str> {
+        self.inner.bundle_name()
+    }
     fn manifest(&self) -> ModuleManifest {
         self.inner.manifest()
     }
@@ -323,14 +323,14 @@ impl BusModule for InitBlocker {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_swap_during_init_is_refused() {
     let runtime = WasmRuntime::new().unwrap();
-    let old = instance(&runtime, "worker", "old", ModulePhase::Core);
+    let old = instance(&runtime, "worker", "old", ListenRole::Default);
     let orch = Orchestrator::new();
     orch.mount_and_start(old.module.clone()).await.unwrap();
 
     let gate = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(Mutex::new(false));
     let blocker = Arc::new(InitBlocker {
-        inner: instance(&runtime, "worker", "blocked", ModulePhase::Core).module,
+        inner: instance(&runtime, "worker", "blocked", ListenRole::Default).module,
         gate: gate.clone(),
         entered: entered.clone(),
     });
@@ -338,7 +338,7 @@ async fn a_swap_during_init_is_refused() {
     let first = tokio::spawn(async move { orch2.swap_module("worker", blocker).await });
     eventually("first swap reached its init", || *entered.lock().unwrap()).await;
 
-    let probe = instance(&runtime, "worker", "probe", ModulePhase::Core);
+    let probe = instance(&runtime, "worker", "probe", ListenRole::Default);
     let err = orch
         .swap_module("worker", probe.module.clone())
         .await
@@ -387,9 +387,8 @@ async fn a_module_without_hooks_swaps_as_before() {
             runtime
                 .prepare_module(
                     ModuleManifest::new(name)
-                        .with_phase(ModulePhase::Core)
                         .with_emit(EMIT)
-                        .with_listen("onion"),
+                        .with_listen("onion", ListenRole::Default),
                     BundleContext::new(
                         "hookless",
                         std::env::temp_dir(),
@@ -406,7 +405,7 @@ async fn a_module_without_hooks_swaps_as_before() {
     let bus = orch.bus();
     let kv = bus.deliver("onion", "peer", "seed".into()).await.unwrap();
     assert_eq!(
-        kv.get("raw").map(Vec::as_slice),
+        kv.attrs.get("raw").map(Vec::as_slice),
         Some(&[0xff, 0x00, 0x80][..])
     );
 
@@ -416,7 +415,7 @@ async fn a_module_without_hooks_swaps_as_before() {
         .expect("hookless swap");
     let kv = bus.deliver("onion", "peer", "again".into()).await.unwrap();
     assert_eq!(
-        kv.get("raw").map(Vec::as_slice),
+        kv.attrs.get("raw").map(Vec::as_slice),
         Some(&[0xff, 0x00, 0x80][..])
     );
     eventually("hookless old retired", || old.is_finished()).await;

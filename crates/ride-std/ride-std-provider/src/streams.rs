@@ -23,7 +23,7 @@ use std::task::Poll;
 
 use crate::http::HttpSseRequest;
 use crate::protocol::{Protocol, ToolCalls};
-use crate::ride::kernel::bus::{self, Context};
+use crate::ride::kernel::bus::{self, CallOptions, Context};
 
 /// One provider turn: onion, HTTP, and a stream of delta packets.
 pub(crate) const STREAM_CHANNEL: &str = "ride-std::provider::stream";
@@ -33,14 +33,10 @@ pub(crate) const CANCEL_CHANNEL: &str = "ride-std::provider::cancel";
 /// on the bus wraps.
 pub(crate) const ONION_CHANNEL: &str = "ride-std::ext::provider-request";
 
-/// The context keys, the host's own, spelled once here.
-const REQUEST: &str = "request";
-const RESPONSE: &str = "response";
-
 /// A channel's request decoded into its typed record: bare JSON, the same
 /// encoding the bus slice channels use.
 fn typed_request<T: DeserializeOwned>(ctx: &Context) -> Result<T, String> {
-    let request = ctx.get_value(REQUEST).unwrap_or_default();
+    let request = ctx.request();
     serde_json::from_slice(&request).map_err(|err| err.to_string())
 }
 
@@ -101,8 +97,8 @@ pub(crate) async fn handle(channel: &str, ctx: &Context) -> Result<(), String> {
 /// interceptor that called `next` now has something to wrap; one that
 /// short-circuited never gets here.
 fn terminus(ctx: &Context) -> Result<(), String> {
-    let request = ctx.get_value(REQUEST).unwrap_or_default();
-    ctx.set_value(RESPONSE, request.as_slice());
+    let request = ctx.request();
+    ctx.set_response(request.as_slice());
     Ok(())
 }
 
@@ -155,8 +151,7 @@ async fn stream(ctx: &Context) -> Result<(), String> {
     // The stream is over — completed, failed, or cancelled: the reader has
     // heard every packet there is. The marker is the end of the ride, not a
     // claim that nothing went wrong; failures traveled on the sink.
-    ctx.set_value(
-        RESPONSE,
+    ctx.set_response(
         serde_json::to_vec(&serde_json::json!({ "ok": true }))
             .map_err(|err| err.to_string())?
             .as_slice(),
@@ -308,15 +303,23 @@ async fn onion_pass(
         body_json,
     };
     let ctx = Context::new();
-    ctx.set_value(
-        REQUEST,
-        serde_json::to_vec(&http).unwrap_or_default().as_slice(),
-    );
-    if let Err(message) = bus::emit(ONION_CHANNEL.to_string(), &ctx).await {
+    ctx.set_request(serde_json::to_vec(&http).unwrap_or_default().as_slice());
+    if let Err(message) = bus::call(
+        ONION_CHANNEL.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    {
         refused(request, ProviderError::Refused(message)).await;
         return None;
     }
-    let Some(patched) = ctx.get_value(RESPONSE) else {
+    let Some(patched) = ctx.response() else {
         refused(
             request,
             ProviderError::Internal("provider-request interceptor produced no response".into()),
@@ -386,7 +389,17 @@ async fn emit_event(event: &ProviderStreamEvent, sink: &str) -> bool {
         Err(_) => return false,
     };
     let ctx = Context::new();
-    ctx.set_value(REQUEST, &request);
-    ctx.set_value("callback", b"1".as_slice());
-    bus::emit(sink.to_string(), &ctx).await.is_ok()
+    ctx.set_request(&request);
+    bus::call(
+        sink.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: true,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .is_ok()
 }

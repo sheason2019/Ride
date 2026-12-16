@@ -127,7 +127,7 @@ pub fn build_tui_bundle_tar(
     let manifest = serde_json::json!({
         "name": bundle_name,
         "version": version,
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": modules_json,
     })
     .to_string();

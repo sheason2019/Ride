@@ -80,12 +80,21 @@ async fn ready() -> Result<(), ApiError> {
 async fn ask(request: &ClientRequest) -> Result<ClientReply, ApiError> {
     let frame = serde_json::to_vec(request)?;
     let ctx = crate::ride::kernel::bus::Context::new();
-    ctx.set_value("request", &frame);
-    crate::ride::kernel::bus::emit(CLIENT_CHANNEL.to_string(), &ctx)
-        .await
-        .map_err(ApiError::Other)?;
+    ctx.set_request(&frame);
+    crate::ride::kernel::bus::call(
+        CLIENT_CHANNEL.to_string(),
+        &ctx,
+        crate::ride::kernel::bus::CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .map_err(ApiError::Other)?;
     let raw = ctx
-        .get_value("response")
+        .response()
         .ok_or_else(|| ApiError::Other("nothing answered on the persistence channel".into()))?;
     match serde_json::from_slice::<ClientResponse>(&raw)? {
         ClientResponse::Ok(reply) => Ok(reply),

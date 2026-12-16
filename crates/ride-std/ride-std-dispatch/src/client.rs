@@ -19,20 +19,18 @@ fn has_info_prefix(content: &[ContentBlock], prefix: &str) -> bool {
 /// `Info` block when a client sends a prompt.
 pub(crate) async fn prompt_ingest(ctx: &Context) -> Result<(), String> {
     ctx.next().await?;
-    let mut content = match ctx.get_value("response") {
-        Some(raw) => {
-            serde_json::from_slice::<PromptIngestResponse>(&raw)
-                .map_err(|err| err.to_string())?
-                .content
+    let mut content = if let Some(raw) = ctx.response() {
+        serde_json::from_slice::<PromptIngestResponse>(&raw)
+            .map_err(|err| err.to_string())?
+            .content
+    } else {
+        let req_raw = ctx.request();
+        if req_raw.is_empty() {
+            return Ok(());
         }
-        None => {
-            let Some(req_raw) = ctx.get_value("request") else {
-                return Ok(());
-            };
-            serde_json::from_slice::<PromptIngestRequest>(&req_raw)
-                .map_err(|err| err.to_string())?
-                .content
-        }
+        serde_json::from_slice::<PromptIngestRequest>(&req_raw)
+            .map_err(|err| err.to_string())?
+            .content
     };
     let own = machines::own();
     if !own.identity.machine_code.is_empty() && !has_info_prefix(&content, "[machine:") {
@@ -40,6 +38,6 @@ pub(crate) async fn prompt_ingest(ctx: &Context) -> Result<(), String> {
     }
     let encoded =
         serde_json::to_vec(&PromptIngestResponse { content }).map_err(|err| err.to_string())?;
-    ctx.set_value("response", encoded.as_slice());
+    ctx.set_response(encoded.as_slice());
     Ok(())
 }

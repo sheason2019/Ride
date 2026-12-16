@@ -327,10 +327,9 @@ impl BusModule for WasmModule {
 
     fn deliver(
         &self,
-        bus: &Bus,
+        _bus: &Bus,
         invocation: ListenerInvocation,
     ) -> BoxFuture<'_, Result<(), String>> {
-        let reaches_draining = bus.route_of(invocation.chain_id).reaches_draining();
         let draining = self.draining.load(Ordering::Acquire);
         let module_name = self.manifest.name.clone();
         let sub_tx = self
@@ -340,7 +339,7 @@ impl BusModule for WasmModule {
             .get(&invocation.channel)
             .cloned();
         Box::pin(async move {
-            if !reaches_draining && draining {
+            if !invocation.allow_draining && draining {
                 return Err("wasm module is draining".to_string());
             }
             let Some(tx) = sub_tx else {
@@ -354,6 +353,7 @@ impl BusModule for WasmModule {
                 chain_id: invocation.chain_id,
                 frame_id: invocation.frame_id,
                 next_index: invocation.step_index + 1,
+                allow_next: invocation.allow_next,
                 reply,
             };
             tx.send(msg).map_err(|_| {

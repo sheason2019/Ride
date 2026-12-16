@@ -15,7 +15,7 @@ use super::{
 use crate::auth::ClientCredential;
 use crate::bundle::{ModuleLoader, PeerBundleModuleEntry};
 use crate::host::RidePaths;
-use crate::wasm::{Bus, DangerousPermission, KernelError, NodeRole, Placement};
+use crate::wasm::{Bus, DangerousPermission, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MountedModule {
@@ -120,14 +120,12 @@ impl PeerState {
                 bytes,
             )
             .map_err(KernelError::Transport)?;
-        if bus.mounted_order(module_name).is_some() {
+        if bus.is_mounted(&entry.bundle, module_name) {
             bus.swap(module_name, prepared)
                 .await
                 .map_err(KernelError::Transport)?;
         } else {
-            bus.mount(Placement::Fresh, prepared)
-                .await
-                .map_err(KernelError::Transport)?;
+            bus.mount(prepared).await.map_err(KernelError::Transport)?;
         }
         let resolved_sandbox = bus
             .module_sandbox_for(&entry.bundle, module_name)
@@ -161,8 +159,10 @@ impl PeerState {
         bundle: &str,
         module: &str,
     ) -> Result<(), KernelError> {
-        if bus.mounted_order(module).is_some() {
-            bus.unmount(module).await.map_err(KernelError::Transport)?;
+        if bus.is_mounted(bundle, module) {
+            bus.unmount_key(bundle, module)
+                .await
+                .map_err(KernelError::Transport)?;
         }
         self.mounted
             .lock()

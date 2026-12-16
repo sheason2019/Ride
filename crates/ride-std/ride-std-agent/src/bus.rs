@@ -1,6 +1,6 @@
 //! `ride-network` bus helpers and provider delta routing for `ride-std-agent`.
 
-use crate::ride::kernel::bus::{self, Context};
+use crate::ride::kernel::bus::{self, CallOptions, Context, GatherOptions};
 use crate::ride::std_agent::agent::{
     MakeInstructionRequest, MakeInstructionResponse, MediaExternalizeRequest,
     MediaExternalizeResponse, MediaResolveRequest, MediaResolveResponse, ResolveContextRequest,
@@ -23,12 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
-
-const REQUEST: &str = "request";
-const RESPONSE: &str = "response";
-const CONTINUE: &str = "continue";
-const OPTIONAL: &str = "optional";
-const CALLBACK: &str = "callback";
 
 const AGENT_EVENT: &str = "ride-std::agent::event";
 const MAKE_INSTRUCTION: &str = "ride-std::agent::make-instruction";
@@ -76,10 +70,18 @@ impl Drop for CancelOnDrop {
         };
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
             let ctx = Context::new();
-            ctx.set_value(REQUEST, frame.as_slice());
-            ctx.set_value(CALLBACK, b"1".as_slice());
-            let _ = bus::emit(CANCEL_CHANNEL.to_string(), &ctx).await;
+            ctx.set_request(frame.as_slice());
+            let _ = bus::call(CANCEL_CHANNEL.to_string(), &ctx, call_opts(true)).await;
         }));
+    }
+}
+
+fn call_opts(optional: bool) -> CallOptions {
+    CallOptions {
+        allow_draining: false,
+        optional,
+        target: None,
+        timeout_ms: None,
     }
 }
 
@@ -128,8 +130,8 @@ pub(crate) fn stream_provider(
             let opened = stream_id.clone();
             drop(wit_bindgen::rt::async_support::spawn_local(async move {
                 let ctx = Context::new();
-                ctx.set_value(REQUEST, frame.as_slice());
-                let _ = bus::emit(STREAM_CHANNEL.to_string(), &ctx).await;
+                ctx.set_request(frame.as_slice());
+                let _ = bus::call(STREAM_CHANNEL.to_string(), &ctx, call_opts(false)).await;
                 let sink = STREAMS
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -205,14 +207,42 @@ fn provider_error_message(error: ProviderError) -> String {
     }
 }
 
+fn event_agent_id(event: &AgentEvent) -> &str {
+    macro_rules! field_agent_id {
+        ($ev:expr, $($variant:ident),+ $(,)?) => {
+            match $ev {
+                $(AgentEvent::$variant(inner) => &inner.agent_id,)+
+                AgentEvent::AgentDeleted(id) | AgentEvent::TurnDetached(id) => id,
+            }
+        };
+    }
+    field_agent_id!(
+        event,
+        UserPrompt,
+        AssistantStarted,
+        DraftDelta,
+        ThinkingMarked,
+        AssistantFinished,
+        ToolStarted,
+        ToolOutput,
+        ToolFinished,
+        Compacted,
+        NoticeAppended,
+        RecordCut,
+        OwedToolResults,
+        RecoveryPrompted,
+        StatusChanged,
+        InboxQueued,
+        InboxRemoved,
+    )
+}
+
 pub(crate) async fn emit_event(event: &AgentEvent) {
     let Ok(bytes) = serde_json::to_vec(event) else {
         return;
     };
-    let ctx = Context::new();
-    ctx.set_value(REQUEST, &bytes);
-    ctx.set_value(CALLBACK, b"1".as_slice());
-    let _ = bus::emit(AGENT_EVENT.to_string(), &ctx).await;
+    let key = event_agent_id(event).to_string();
+    let _ = bus::publish(AGENT_EVENT.to_string(), bytes, Some(key)).await;
 }
 
 async fn call_optional<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
@@ -221,10 +251,9 @@ async fn call_optional<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>
 ) -> Result<Option<Resp>, String> {
     let bytes = serde_json::to_vec(request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
-    ctx.set_value(REQUEST, &bytes);
-    ctx.set_value(OPTIONAL, b"1".as_slice());
-    bus::emit(channel.to_string(), &ctx).await?;
-    match ctx.get_value(RESPONSE) {
+    ctx.set_request(&bytes);
+    bus::call(channel.to_string(), &ctx, call_opts(true)).await?;
+    match ctx.response() {
         Some(raw) => serde_json::from_slice(&raw)
             .map(Some)
             .map_err(|err| err.to_string()),
@@ -315,10 +344,10 @@ pub(crate) async fn system_prompt(
     };
     let bytes = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
     let ctx = Context::new();
-    ctx.set_value(REQUEST, &bytes);
-    bus::emit(MAKE_INSTRUCTION.to_string(), &ctx).await?;
+    ctx.set_request(&bytes);
+    bus::call(MAKE_INSTRUCTION.to_string(), &ctx, call_opts(false)).await?;
     let reply = ctx
-        .get_value(RESPONSE)
+        .response()
         .ok_or_else(|| "the instructions module wrote no response".to_string())?;
     let response: MakeInstructionResponse = serde_json::from_slice(&reply)
         .map_err(|err| format!("the instructions did not parse: {err}"))?;
@@ -331,35 +360,74 @@ pub(crate) async fn system_prompt(
     ))
 }
 
-pub(crate) async fn extend_catalog(agent_id: &str, vision: bool, subagent: bool) -> Vec<ToolSpec> {
-    match call_optional::<_, ToolCatalogResponse>(
-        TOOL_CATALOG,
-        &ToolCatalogRequest {
-            agent_id: agent_id.to_string(),
-            vision,
-            subagent,
-        },
+async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+    channel: &str,
+    request: &Req,
+) -> Vec<Resp> {
+    let Ok(bytes) = serde_json::to_vec(request) else {
+        return Vec::new();
+    };
+    let ctx = Context::new();
+    ctx.set_request(&bytes);
+    let Ok(contributions) = bus::gather(
+        channel.to_string(),
+        &ctx,
+        GatherOptions { timeout_ms: None },
     )
     .await
-    {
-        Ok(Some(response)) => response.specs,
-        _ => Vec::new(),
+    else {
+        return Vec::new();
+    };
+    contributions
+        .into_iter()
+        .filter_map(|c| match c.outcome {
+            Ok(raw) if raw.is_empty() => None,
+            Ok(raw) => serde_json::from_slice::<Resp>(&raw)
+                .map_err(|err| {
+                    eprintln!(
+                        "warning: failed to parse `{channel}` from `{}/{}`: {err}",
+                        c.source.bundle, c.source.module
+                    );
+                })
+                .ok(),
+            Err(err) => {
+                eprintln!(
+                    "warning: `{channel}` contributor `{}/{}` failed: {err}",
+                    c.source.bundle, c.source.module
+                );
+                None
+            }
+        })
+        .collect()
+}
+
+pub(crate) async fn extend_catalog(agent_id: &str, vision: bool, subagent: bool) -> Vec<ToolSpec> {
+    let request = ToolCatalogRequest {
+        agent_id: agent_id.to_string(),
+        vision,
+        subagent,
+    };
+    let mut specs: Vec<ToolSpec> = Vec::new();
+    for resp in gather_typed::<_, ToolCatalogResponse>(TOOL_CATALOG, &request).await {
+        for spec in resp.specs {
+            if !specs.iter().any(|held| held.name == spec.name) {
+                specs.push(spec);
+            }
+        }
     }
+    specs
 }
 
 pub(crate) async fn compaction_facts(agent_id: &str, entries: Vec<Prompt>) -> Vec<String> {
-    match call_optional::<_, CompactionFactsResponse>(
-        COMPACTION_FACTS,
-        &CompactionFactsRequest {
-            agent_id: agent_id.to_string(),
-            entries,
-        },
-    )
-    .await
-    {
-        Ok(Some(response)) => response.facts,
-        _ => Vec::new(),
-    }
+    let request = CompactionFactsRequest {
+        agent_id: agent_id.to_string(),
+        entries,
+    };
+    gather_typed::<_, CompactionFactsResponse>(COMPACTION_FACTS, &request)
+        .await
+        .into_iter()
+        .flat_map(|resp| resp.facts)
+        .collect()
 }
 
 fn tool_error(message: impl std::fmt::Display) -> ToolExecuteResponse {
@@ -388,10 +456,9 @@ pub(crate) async fn call_tool(
     let outcome = match serde_json::to_vec(&request) {
         Ok(bytes) => {
             let ctx = Context::new();
-            ctx.set_value(REQUEST, &bytes);
-            ctx.set_value(CONTINUE, b"1".as_slice());
-            match bus::emit(TOOL_EXECUTE.to_string(), &ctx).await {
-                Ok(()) => match ctx.get_value(RESPONSE) {
+            ctx.set_request(&bytes);
+            match bus::call(TOOL_EXECUTE.to_string(), &ctx, call_opts(true)).await {
+                Ok(()) => match ctx.response() {
                     Some(reply) => serde_json::from_slice::<ToolExecuteResponse>(&reply)
                         .unwrap_or_else(|err| {
                             tool_error(format!("the tool's outcome did not parse: {err}"))

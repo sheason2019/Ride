@@ -160,15 +160,23 @@ async fn agent_exists_via_api(agent_id: &str) -> bool {
         return false;
     };
     let ctx = crate::ride::kernel::bus::Context::new();
-    ctx.set_value("request", &bytes);
-    ctx.set_value("optional", b"1".as_slice());
-    if crate::ride::kernel::bus::emit("ride-std::agent::api".to_string(), &ctx)
-        .await
-        .is_err()
+    ctx.set_request(&bytes);
+    if crate::ride::kernel::bus::call(
+        "ride-std::agent::api".to_string(),
+        &ctx,
+        crate::ride::kernel::bus::CallOptions {
+            allow_draining: false,
+            optional: true,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .is_err()
     {
         return false;
     }
-    ctx.get_value("response")
+    ctx.response()
         .and_then(|raw| serde_json::from_slice::<ApiResponse>(&raw).ok())
         .is_some_and(|resp| matches!(resp, ApiResponse::Ok(ApiReply::View(_))))
 }

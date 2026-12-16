@@ -1,7 +1,7 @@
 //! This module's end of `ride-network`: the frames it writes to a link, and
 //! the single client-side reader slot for `agent-events`.
 
-use crate::ride::kernel::bus::{self, Context};
+use crate::ride::kernel::bus::{self, CallOptions, Context};
 use std::sync::{LazyLock, Mutex};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -25,14 +25,23 @@ pub(crate) fn link_up() -> std::sync::Arc<Notify> {
 /// answers whether a wire took it.
 pub(crate) async fn emit(channel: &str, to: Option<&str>, frame: String) -> bool {
     let ctx = Context::new();
-    ctx.set_value("channel", channel.as_bytes());
-    ctx.set_value("request", frame.as_bytes());
+    ctx.set_attr("channel", channel.as_bytes());
+    ctx.set_request(frame.as_bytes());
     if let Some(to) = to {
-        ctx.set_value("to", to.as_bytes());
+        ctx.set_attr("to", to.as_bytes());
     }
-    bus::emit(crate::channels::EGRESS.to_string(), &ctx)
-        .await
-        .is_ok()
+    bus::call(
+        crate::channels::EGRESS.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .is_ok()
 }
 
 static READER: LazyLock<Mutex<Option<UnboundedSender<String>>>> =
@@ -60,15 +69,11 @@ pub(crate) fn drop_events() {
 
 /// The request a chain carries, read off its context.
 pub(crate) fn frame_of(ctx: &Context) -> String {
-    ctx.get_value("request")
-        .and_then(|value| String::from_utf8(value).ok())
-        .unwrap_or_default()
+    String::from_utf8(ctx.request()).unwrap_or_default()
 }
 
 pub(crate) fn peer_of(ctx: &Context) -> String {
-    ctx.get_value("peer")
-        .and_then(|value| String::from_utf8(value).ok())
-        .unwrap_or_default()
+    ctx.meta().peer.unwrap_or_default()
 }
 
 /// Wait on this component's monotonic clock; a zero wait returns at once.

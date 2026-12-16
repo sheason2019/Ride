@@ -17,11 +17,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::wasm::DangerousPermission;
+use crate::wasm::{ChannelApproval, DangerousPermission};
 
 /// The `format` this module reads and writes. A file with another number is
 /// from a future or legacy daemon: refused rather than guessed at.
-pub const STATE_FORMAT: u32 = 2;
+pub const STATE_FORMAT: u32 = 3;
 
 /// Where a bundle came from, for the listing and for a later upgrade to know
 /// what it is upgrading from.
@@ -47,33 +47,25 @@ pub enum BundleSource {
 
 /// The host's record of one installed bundle.
 ///
-/// A bundle is a distribution unit; activation and dangerous permissions are
-/// tracked per module. Each module runs iff its name is not in
-/// `disabled_modules` *and* every dangerous permission it declares is approved
-/// in `module_approvals`.
+/// A bundle is a distribution unit; activation, dangerous permissions, and
+/// cross-bundle channel interception/override approvals are tracked per module.
+/// Each module runs iff its name is not in `disabled_modules`, every dangerous
+/// permission it declares is approved in `module_approvals`, and every
+/// cross-bundle `override` or core `aspect` it declares is approved in
+/// `channel_approvals`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleState {
     pub format: u32,
     pub name: String,
     pub version: String,
     /// Per-module dangerous permissions a user approved, keyed by module name.
-    /// Each entry is a subset of what that module's manifest declares, never a
-    /// superset, and cannot be widened without explicit approval.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub module_approvals: BTreeMap<String, Vec<DangerousPermission>>,
-    /// The onion position of each module this bundle mounted, keyed by module
-    /// name. Kept across disable/enable so re-enabling — and a restart that
-    /// mounts every bundle — puts each module back where it was rather than at
-    /// the end of the chain. One bundle can bring several modules, so a single
-    /// order cannot preserve their relative onion position.
-    #[serde(default)]
-    pub module_orders: BTreeMap<String, usize>,
-    /// Modules of this bundle the user switched off one by one. Orthogonal
-    /// to per-module approvals: a module is active only when all of its
-    /// declared dangerous permissions are approved *and* its name is not
-    /// listed here. No module is exempt from this list on the host's say-so:
-    /// the user may disable any single module of any bundle, essential ones
-    /// included.
+    /// Per-module approved cross-bundle `override` or non-`::ext::` `aspect`
+    /// subscriptions, keyed by module name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channel_approvals: BTreeMap<String, Vec<ChannelApproval>>,
+    /// Modules of this bundle the user switched off one by one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_modules: Vec<String>,
     #[serde(default)]
@@ -81,7 +73,6 @@ pub struct BundleState {
     #[serde(default)]
     pub installed_at: String,
     /// Why this bundle's activation failed when it last tried to start a module.
-    /// Cleared on a successful mount or batch disable.
     #[serde(default)]
     pub last_error: Option<String>,
 }
@@ -93,7 +84,7 @@ impl BundleState {
             name: name.into(),
             version: version.into(),
             module_approvals: BTreeMap::new(),
-            module_orders: BTreeMap::new(),
+            channel_approvals: BTreeMap::new(),
             disabled_modules: Vec::new(),
             source: BundleSource::default(),
             installed_at: timestamp(),
@@ -146,6 +137,7 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wasm::ListenRole;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -164,36 +156,23 @@ mod tests {
                 .expect("missing reads as none")
                 .is_none()
         );
-        let mut state = BundleState::new("hello-bundle", "0.2.0");
+        let mut state = BundleState::new("hello-bundle", "0.3.0");
         state
             .module_approvals
             .insert("a-module".to_string(), vec![DangerousPermission::HostFs]);
-        state.module_orders.insert("a-module".to_string(), 7);
+        state.channel_approvals.insert(
+            "a-module".to_string(),
+            vec![ChannelApproval::new(
+                "ride-std::provider::stream",
+                ListenRole::Override,
+            )],
+        );
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)
             .expect("state loads")
             .expect("state exists");
         assert_eq!(read, state);
-        // The temporary file is gone: a rename, not a copy.
         assert!(!path.with_extension("json.tmp").exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn module_orders_keep_each_module_position_across_a_restart() {
-        let dir = scratch("module-orders");
-        let path = dir.join("state.json");
-        let mut state = BundleState::new("multi", "0.1.0");
-        state.module_orders.insert("first".to_string(), 3);
-        state.module_orders.insert("second".to_string(), 7);
-        state.save(&path).expect("state saves");
-        let read = BundleState::load(&path)
-            .expect("state loads")
-            .expect("state exists");
-        assert_eq!(read.module_orders.get("first"), Some(&3));
-        assert_eq!(read.module_orders.get("second"), Some(&7));
-        // The reported bundle order is the outermost of its modules.
-        assert_eq!(read.module_orders.values().copied().min(), Some(3));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -201,16 +180,18 @@ mod tests {
     fn empty_module_approvals_and_disabled_modules_omit_optional_fields() {
         let dir = scratch("omit-empty");
         let path = dir.join("state.json");
-        let state = BundleState::new("hello-bundle", "0.2.0");
+        let state = BundleState::new("hello-bundle", "0.3.0");
         state.save(&path).expect("state saves");
         let raw = std::fs::read_to_string(&path).expect("state reads");
         assert!(!raw.contains("disabled_modules"), "{raw}");
         assert!(!raw.contains("module_approvals"), "{raw}");
+        assert!(!raw.contains("channel_approvals"), "{raw}");
         let read = BundleState::load(&path)
             .expect("state loads")
             .expect("state exists");
         assert!(read.disabled_modules.is_empty());
         assert!(read.module_approvals.is_empty());
+        assert!(read.channel_approvals.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -218,7 +199,7 @@ mod tests {
     fn disabled_modules_round_trip_through_state() {
         let dir = scratch("disabled-round-trip");
         let path = dir.join("state.json");
-        let mut state = BundleState::new("hello-bundle", "0.2.0");
+        let mut state = BundleState::new("hello-bundle", "0.3.0");
         state.disabled_modules = vec!["persona".to_string()];
         state.save(&path).expect("state saves");
         let read = BundleState::load(&path)

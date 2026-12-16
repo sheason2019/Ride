@@ -30,7 +30,7 @@ pub struct SourcesComponent;
 
 const SOURCES_TOOL: &str = "sources";
 
-use crate::ride::kernel::bus::{self, Context, ModuleContext};
+use crate::ride::kernel::bus::{self, CallOptions, Context, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -46,6 +46,7 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
             "ride-std::ext::config-reloaded",
             "ride-std::ext::instruction",
             "ride-std::agent::event",
+            "kernel::service::changed",
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -53,11 +54,8 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
         }
         match config::try_load().await {
             Ok(Some(sources)) => supervisor::reconcile(sources),
-            Ok(None) => supervisor::defer_reconcile(),
-            Err(err) => {
-                eprintln!("sources: init config load failed, deferring reconcile: {err}");
-                supervisor::defer_reconcile();
-            }
+            Ok(None) => {}
+            Err(err) => eprintln!("sources: init config load failed: {err}"),
         }
         for (ch, mut sub) in subs {
             spawn_local(async move {
@@ -68,16 +66,14 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
                             "ride-std::ext::tool-execute" => execute(&c).await,
                             "ride-std::ext::config-validate" => validate(&c).await,
                             "ride-std::ext::config-reloaded" => {
-                                reconcile_reloaded(&c.get_value("request").unwrap_or_default());
+                                reconcile_reloaded(&c.request());
                                 Ok(())
                             }
                             "ride-std::ext::instruction" => instruction(&c).await,
                             "ride-std::agent::event" => {
-                                supervisor::on_agent_event(
-                                    &c.get_value("request").unwrap_or_default(),
-                                )
-                                .await
+                                supervisor::on_agent_event(&c.request()).await
                             }
+                            "kernel::service::changed" => on_service_changed(&c.request()).await,
                             other => {
                                 Err(format!("ride-std-ext-sources does not listen on `{other}`"))
                             }
@@ -99,15 +95,38 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
 
 export!(SourcesComponent);
 
+async fn on_service_changed(raw: &[u8]) -> Result<(), String> {
+    let Ok(payload) = serde_json::from_slice::<Value>(raw) else {
+        return Ok(());
+    };
+    if payload.get("channel").and_then(|v| v.as_str()) == Some("ride-std::core::ext-config")
+        && payload.get("status").and_then(|v| v.as_str()) == Some("ready")
+        && let Ok(Some(sources)) = config::try_load().await
+    {
+        supervisor::reconcile(sources);
+    }
+    Ok(())
+}
+
 /// Post one inbound source message to an agent over `ride-std::agent::api`.
 pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
     let channel = "ride-std::agent::api";
     let frame = serde_json::to_vec(&ApiRequest::Post(request)).map_err(|err| err.to_string())?;
     let ctx = Context::new();
-    ctx.set_value("request", &frame);
-    bus::emit(channel.to_string(), &ctx).await?;
+    ctx.set_request(&frame);
+    bus::call(
+        channel.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await?;
     let raw_frame = ctx
-        .get_value("response")
+        .response()
         .ok_or_else(|| format!("channel `{channel}` wrote no response"))?;
     match serde_json::from_slice::<ApiResponse>(&raw_frame).map_err(|err| err.to_string())? {
         ApiResponse::Ok(ApiReply::ItemId(id)) => Ok(id),
@@ -120,9 +139,20 @@ pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
     let channel = "ride-std::persist::server";
     let frame = serde_json::to_vec(&ServerRequest::LastAnswer(agent_id.to_string())).ok()?;
     let ctx = Context::new();
-    ctx.set_value("request", &frame);
-    bus::emit(channel.to_string(), &ctx).await.ok()?;
-    let raw_frame = ctx.get_value("response")?;
+    ctx.set_request(&frame);
+    bus::call(
+        channel.to_string(),
+        &ctx,
+        CallOptions {
+            allow_draining: false,
+            optional: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .ok()?;
+    let raw_frame = ctx.response()?;
     match serde_json::from_slice::<ServerResponse>(&raw_frame).ok()? {
         ServerResponse::Ok(ServerReply::Text(text)) => text,
         ServerResponse::Ok(_) | ServerResponse::Err(_) => None,
@@ -184,30 +214,22 @@ fn sources_spec() -> ToolSpec {
 }
 
 async fn catalog(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolCatalogRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.subagent {
-        // No sources tool for a subagent: pass the catalog on untouched.
-        return ctx.next().await;
+        return Ok(());
     }
-    ctx.next().await?;
-    let mut response: ToolCatalogResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => ToolCatalogResponse { specs: Vec::new() },
+    let response = ToolCatalogResponse {
+        specs: vec![sources_spec()],
     };
-    if !response.specs.iter().any(|spec| spec.name == SOURCES_TOOL) {
-        response.specs.push(sources_spec());
-    }
     let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", response_bytes.as_slice());
+    ctx.set_response(response_bytes.as_slice());
     Ok(())
 }
 
 async fn execute(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ToolExecuteRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
     if request.tool_name != SOURCES_TOOL {
         return ctx.next().await;
     }
@@ -224,7 +246,7 @@ async fn execute(ctx: &Context) -> Result<(), String> {
         is_error,
     };
     let bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", bytes.as_slice());
+    ctx.set_response(bytes.as_slice());
     Ok(())
 }
 
@@ -312,14 +334,9 @@ fn reconcile_reloaded(frame: &[u8]) {
 }
 
 async fn validate(ctx: &Context) -> Result<(), String> {
-    let raw = ctx.get_value("request").unwrap_or_default();
     let request: ConfigValidateRequest =
-        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    ctx.next().await?;
-    let mut response: ConfigValidateResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => ConfigValidateResponse { issues: Vec::new() },
-    };
+        serde_json::from_slice(&ctx.request()).map_err(|err| err.to_string())?;
+    let mut issues = Vec::new();
     let extensions: BTreeMap<String, Value> =
         serde_json::from_str(&request.extensions_json).unwrap_or_default();
     if let Some(sources) = extensions.get("sources").and_then(|v| v.as_object()) {
@@ -331,40 +348,34 @@ async fn validate(ctx: &Context) -> Result<(), String> {
                 .trim()
                 .is_empty()
             {
-                response
-                    .issues
-                    .push(format!("source `{name}` needs a command"));
+                issues.push(format!("source `{name}` needs a command"));
             }
             if !value
                 .get("subscribers")
                 .and_then(|v| v.as_array())
                 .is_some_and(|list| !list.is_empty())
             {
-                response
-                    .issues
-                    .push(format!("source `{name}` needs at least one subscriber"));
+                issues.push(format!("source `{name}` needs at least one subscriber"));
             }
         }
     }
-    let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", response_bytes.as_slice());
+    if !issues.is_empty() {
+        let response_bytes = serde_json::to_vec(&ConfigValidateResponse { issues })
+            .map_err(|err| err.to_string())?;
+        ctx.set_response(response_bytes.as_slice());
+    }
     Ok(())
 }
 
 async fn instruction(ctx: &Context) -> Result<(), String> {
-    ctx.next().await?;
-    let mut response: InstructionResponse = match ctx.get_value("response") {
-        Some(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string())?,
-        None => InstructionResponse {
-            sections: Vec::new(),
-        },
+    let response = InstructionResponse {
+        sections: vec![InstructionSection {
+            id: "sources".into(),
+            priority: 70,
+            content: "外部消息来源由 `sources` 配置；来自来源的消息会带有 `source` 元数据。".into(),
+        }],
     };
-    response.sections.push(InstructionSection {
-        id: "sources".into(),
-        priority: 70,
-        content: "外部消息来源由 `sources` 配置；来自来源的消息会带有 `source` 元数据。".into(),
-    });
     let response_bytes = serde_json::to_vec(&response).map_err(|err| err.to_string())?;
-    ctx.set_value("response", response_bytes.as_slice());
+    ctx.set_response(response_bytes.as_slice());
     Ok(())
 }

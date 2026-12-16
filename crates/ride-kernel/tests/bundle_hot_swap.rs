@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use ride_kernel::bundle::channel::BundleChangeNotice;
 use ride_kernel::module_channel::{MODULE_STREAM_CHANNEL, ModuleAddress};
 use ride_kernel::wasm::{
-    Bus, BusModule, KernelError, ListenerInvocation, ModuleManifest, ModulePhase,
+    Bus, BusModule, KernelError, ListenRole, ListenerInvocation, ModuleManifest,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use serde_json::json;
@@ -49,12 +49,11 @@ fn build_peer_bundle_tar(
     let manifest = json!({
         "name": name,
         "version": version,
-        "protocol": "0.2.0",
+        "protocol": "0.3.0",
         "modules": [
             {
                 "name": format!("{name}-ui"),
                 "version": version,
-                "phase": "extension",
                 "permissions": {
                     "dangerous": permissions
                 },
@@ -86,8 +85,7 @@ struct StreamProducer {
 impl BusModule for StreamProducer {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new(&self.module)
-            .with_phase(ModulePhase::Extension)
-            .with_listen("custom::stream")
+            .with_listen("custom::stream", ListenRole::Default)
             .with_emit(MODULE_STREAM_CHANNEL)
     }
 
@@ -102,9 +100,8 @@ impl BusModule for StreamProducer {
     ) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         Box::pin(async move {
-            bus.set_chain_value(
+            bus.set_chain_response(
                 invocation.chain_id,
-                "response",
                 serde_json::to_vec(&json!({ "subscribed": true })).unwrap(),
             );
             Ok(())
@@ -176,7 +173,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         .set_enabled("hot-test", true, &BTreeMap::new())
         .await
         .expect_err("unapproved enable refused");
-    assert!(err.to_string().contains("dangerous"));
+    assert!(err.to_string().contains("nobody approved"), "{err}");
     assert_eq!(loader.generation(), 2);
     assert!(
         tokio::time::timeout(Duration::from_millis(120), changes.recv())

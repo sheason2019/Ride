@@ -1,148 +1,199 @@
-//! Which listeners a chain walks, using live runtime subscriptions (`is_subscribed`)
-//! and draining isolation (`Request` vs `Callback` / `Continue`).
+//! Step selection for `call`, `gather`, and `publish` from cached
+//! deterministic channel topology, plus draining-instance inclusion.
 
-use super::bus::phase_rank;
-use super::*;
+use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    /// New business: mounted subscribers only, never draining ones.
-    Request,
-    /// Fan-out event for active streams: mounted + draining subscribers, no reply.
-    Callback,
-    /// Continued request for an active conversation owned by a draining instance.
-    Continue,
-}
-
-impl Route {
-    pub fn reaches_draining(self) -> bool {
-        matches!(self, Self::Callback | Self::Continue)
-    }
-}
+use super::topology::{ChannelMode, ModuleKey};
+use super::{Bus, BusModule, ListenRole};
 
 impl Bus {
-    /// The modules with a live runtime subscription to `channel`, in onion
-    /// phase-then-mount order.
-    pub(crate) fn network_steps_for(
+    pub fn channel_mode(&self, channel: &str) -> Option<ChannelMode> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .resolved
+            .get(channel)
+            .map(|r| r.mode)
+    }
+
+    pub(crate) fn call_steps(
         &self,
         channel: &str,
-        callback: bool,
-        target: Option<(&str, &str)>,
-    ) -> Result<Vec<Arc<dyn BusModule>>, KernelError> {
-        let matches_target = |module: &dyn BusModule, name: &str| -> bool {
-            match target {
-                Some((target_bundle, target_module)) => {
-                    name == target_module
-                        && module
-                            .bundle_name()
-                            .is_some_and(|bundle| bundle == target_bundle)
+        allow_draining: bool,
+        target: Option<&ModuleKey>,
+    ) -> Result<Vec<Arc<dyn BusModule>>, String> {
+        let mut steps: Vec<Arc<dyn BusModule>> = {
+            let table = self.table.read().expect("orchestrator lock");
+            let mut active = Vec::new();
+            if let Some(route) = table.resolved.get(channel) {
+                match route.mode {
+                    ChannelMode::Call => {}
+                    ChannelMode::Gather => {
+                        return Err(format!(
+                            "channel `{channel}` is a `gather` hook and cannot be called with `call`"
+                        ));
+                    }
+                    ChannelMode::Publish => {
+                        return Err(format!(
+                            "channel `{channel}` is a `publish` topic and cannot be called with `call`"
+                        ));
+                    }
                 }
-                None => true,
+                for sub in &route.ordered {
+                    if target.is_some_and(|t| t != &sub.key) {
+                        continue;
+                    }
+                    if let Some(entry) = table.modules.iter().find(|e| e.key == sub.key)
+                        && entry.module.is_subscribed(channel)
+                    {
+                        active.push(Arc::clone(&entry.module));
+                    }
+                }
             }
+            active
         };
-        let table = self.table.read().expect("orchestrator lock");
-        let mut steps: Vec<(u8, usize, Arc<dyn BusModule>)> = table
-            .modules
-            .iter()
-            .filter(|entry| {
-                entry.module.is_subscribed(channel)
-                    && matches_target(entry.module.as_ref(), &entry.manifest.name)
-            })
-            .map(|entry| {
-                (
-                    phase_rank(entry.manifest.phase),
-                    entry.order,
-                    entry.module.clone(),
-                )
-            })
-            .collect();
-        if callback {
+
+        if allow_draining {
+            let mut draining_steps: Vec<(u8, i32, ModuleKey, Arc<dyn BusModule>)> = Vec::new();
             let draining = self
                 .draining
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            steps.extend(
-                draining
-                    .iter()
-                    .filter(|module| {
-                        let manifest = module.manifest();
-                        module.is_subscribed(channel)
-                            && matches_target(module.as_ref(), &manifest.name)
-                    })
-                    .map(|module| {
-                        (
-                            phase_rank(module.manifest().phase),
-                            usize::MAX,
-                            module.clone(),
-                        )
-                    }),
-            );
+            for module in draining.iter() {
+                if !module.is_subscribed(channel) {
+                    continue;
+                }
+                let manifest = module.manifest();
+                let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), &manifest.name);
+                if target.is_some_and(|t| t != &key) {
+                    continue;
+                }
+                let Some(spec) = manifest.listen_spec(channel) else {
+                    continue;
+                };
+                if spec.role.is_publish() || spec.role == ListenRole::Contributor {
+                    continue;
+                }
+                draining_steps.push((
+                    spec.role.stage_rank(),
+                    spec.priority,
+                    key,
+                    Arc::clone(module),
+                ));
+            }
+            draining_steps.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+            steps.extend(draining_steps.into_iter().map(|(_, _, _, m)| m));
         }
-        steps.sort_by_key(|(rank, order, _)| (*rank, *order));
-        Ok(steps.into_iter().map(|(_, _, module)| module).collect())
+
+        Ok(steps)
     }
 
-    pub(crate) fn network_steps(
-        &self,
-        channel: &str,
-        callback: bool,
-    ) -> Result<Vec<Arc<dyn BusModule>>, KernelError> {
-        self.network_steps_for(channel, callback, None)
-    }
-
-    pub fn route_of(&self, chain_id: u64) -> Route {
-        let marked = |key: &str| {
-            self.network
-                .get(chain_id, key)
-                .is_some_and(|mark| mark == b"1")
+    pub(crate) fn gather_steps(&self, channel: &str) -> Result<GatherSteps, String> {
+        let table = self.table.read().expect("orchestrator lock");
+        let Some(route) = table.resolved.get(channel) else {
+            return Ok(GatherSteps::default());
         };
-        if marked(CHAIN_CALLBACK) {
-            Route::Callback
-        } else if marked(CHAIN_CONTINUE) {
-            Route::Continue
-        } else {
-            Route::Request
+        if route.mode == ChannelMode::Publish {
+            return Err(format!(
+                "channel `{channel}` is a `publish` topic and cannot be invoked with `gather`"
+            ));
         }
-    }
+        if route.mode == ChannelMode::Call && route.has_default {
+            return Err(format!(
+                "channel `{channel}` is a `call` service (`default`) and cannot be invoked with `gather`"
+            ));
+        }
 
-    pub(crate) fn target_of(&self, chain_id: u64) -> Option<(String, String)> {
-        let bundle = self
-            .network
-            .get(chain_id, CHAIN_TARGET_BUNDLE)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|value| !value.is_empty())?;
-        let module = self
-            .network
-            .get(chain_id, CHAIN_TARGET_MODULE)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|value| !value.is_empty())?;
-        Some((bundle, module))
-    }
-
-    /// Arm a chain frame over all active (and optionally draining) subscribers of `channel`.
-    pub fn open_network_frame(
-        &self,
-        chain_id: u64,
-        channel: &str,
-        callback: bool,
-    ) -> Result<u64, String> {
-        let target = self.target_of(chain_id);
-        let target_ref = target
-            .as_ref()
-            .map(|(bundle, module)| (bundle.as_str(), module.as_str()));
-        let steps = self
-            .network_steps_for(channel, callback, target_ref)
-            .map_err(|err| err.reason())?;
-        if steps.is_empty() {
-            return match target_ref {
-                Some((bundle, module)) => Err(format!(
-                    "target module `{bundle}::{module}` does not listen on `{channel}`"
-                )),
-                None => Err(format!("no listener subscribes to channel `{channel}`")),
+        let mut wrappers = Vec::new();
+        let mut contributors = Vec::new();
+        for sub in &route.ordered {
+            let Some(entry) = table.modules.iter().find(|e| e.key == sub.key) else {
+                continue;
             };
+            if !entry.module.is_subscribed(channel) {
+                continue;
+            }
+            match sub.spec.role {
+                ListenRole::Aspect | ListenRole::Override => {
+                    wrappers.push(Arc::clone(&entry.module));
+                }
+                ListenRole::Contributor => {
+                    contributors.push((sub.key.clone(), Arc::clone(&entry.module)));
+                }
+                _ => {}
+            }
         }
-        self.network
-            .begin(chain_id, channel, steps)
-            .map_err(|err| err.reason())
+        Ok(GatherSteps {
+            wrappers,
+            contributors,
+        })
     }
+
+    pub(crate) fn publish_steps(&self, channel: &str) -> Result<PublishSteps, String> {
+        let mut out = PublishSteps::default();
+        {
+            let table = self.table.read().expect("orchestrator lock");
+            if let Some(route) = table.resolved.get(channel) {
+                if route.mode != ChannelMode::Publish {
+                    return Err(format!(
+                        "channel `{channel}` is a `{}` channel and cannot be invoked with `publish`",
+                        route.mode.as_str()
+                    ));
+                }
+                for sub in &route.ordered {
+                    let Some(entry) = table.modules.iter().find(|e| e.key == sub.key) else {
+                        continue;
+                    };
+                    if !entry.module.is_subscribed(channel) {
+                        continue;
+                    }
+                    match sub.spec.role {
+                        ListenRole::Projector => {
+                            out.projectors
+                                .push((sub.key.clone(), Arc::clone(&entry.module)));
+                        }
+                        ListenRole::Observer => {
+                            out.observers
+                                .push((sub.key.clone(), Arc::clone(&entry.module)));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let draining = self
+            .draining
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for module in draining.iter() {
+            if !module.is_subscribed(channel) {
+                continue;
+            }
+            let manifest = module.manifest();
+            let key = ModuleKey::new(module.bundle_name().unwrap_or("host"), &manifest.name);
+            let Some(spec) = manifest.listen_spec(channel) else {
+                continue;
+            };
+            match spec.role {
+                ListenRole::Projector => out.projectors.push((key, Arc::clone(module))),
+                ListenRole::Observer => out.observers.push((key, Arc::clone(module))),
+                _ => {}
+            }
+        }
+
+        Ok(out)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GatherSteps {
+    pub(crate) wrappers: Vec<Arc<dyn BusModule>>,
+    pub(crate) contributors: Vec<(ModuleKey, Arc<dyn BusModule>)>,
+}
+
+#[derive(Default)]
+pub(crate) struct PublishSteps {
+    pub(crate) projectors: Vec<(ModuleKey, Arc<dyn BusModule>)>,
+    pub(crate) observers: Vec<(ModuleKey, Arc<dyn BusModule>)>,
 }

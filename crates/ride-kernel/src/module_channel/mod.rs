@@ -18,9 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::wasm::{
-    Bus, BusModule, CHAIN_BYTES, CHAIN_CALLER_BUNDLE, CHAIN_CALLER_MODULE, CHAIN_PEER,
-    CHAIN_REQUEST, KernelError, LINK_GONE_CHANNEL, ListenerInvocation, ModuleManifest, ModulePhase,
-    wasm_executor,
+    ATTR_BYTES, Bus, BusModule, KernelError, LINK_GONE_CHANNEL, ListenRole, ListenerInvocation,
+    ModuleManifest, wasm_executor,
 };
 
 pub const MODULE_DISPATCH_CHANNEL: &str = "kernel::modules";
@@ -173,7 +172,7 @@ async fn execute_scoped_http(
         "body": request.body,
     }))
     .map_err(|err| KernelError::internal(err.to_string()))?;
-    let mut kv = bus
+    let mut outcome = bus
         .deliver_scoped(
             &caller.bundle,
             &caller.module,
@@ -186,13 +185,13 @@ async fn execute_scoped_http(
         )
         .await
         .map_err(KernelError::Refused)?;
-    let raw = kv
-        .remove("response")
+    let raw = outcome
+        .response
         .ok_or_else(|| KernelError::internal("target module wrote no HTTP response"))?;
     let mut reply: ScopedHttpReply =
         serde_json::from_slice(&raw).map_err(|err| KernelError::internal(err.to_string()))?;
     if reply.body.is_empty()
-        && let Some(bytes) = kv.remove(CHAIN_BYTES)
+        && let Some(bytes) = outcome.attrs.remove(ATTR_BYTES)
     {
         reply.body = bytes;
     }
@@ -210,7 +209,7 @@ async fn execute_scoped_rpc(
     ensure_listener(bus, target, channel)?;
     let encoded =
         serde_json::to_string(&request).map_err(|err| KernelError::internal(err.to_string()))?;
-    let mut kv = bus
+    let outcome = bus
         .deliver_scoped(
             &caller.bundle,
             &caller.module,
@@ -223,7 +222,7 @@ async fn execute_scoped_rpc(
         )
         .await
         .map_err(KernelError::Refused)?;
-    let Some(raw) = kv.remove("response") else {
+    let Some(raw) = outcome.response else {
         return Ok(Value::Null);
     };
     Ok(serde_json::from_slice(&raw)
@@ -391,8 +390,9 @@ impl KernelModuleDispatch {
         Self::send_to_peer(&bus, &peer, &reply);
     }
 
-    fn handle_stream_emit(&self, bus: &Bus, chain_id: u64) {
-        let Some((bundle, module, channel, sub_id, payload)) = parse_stream_emit(bus, chain_id)
+    fn handle_stream_emit(&self, bus: &Bus, chain_id: u64, frame_id: u64) {
+        let Some((bundle, module, channel, sub_id, payload)) =
+            parse_stream_emit(bus, chain_id, frame_id)
         else {
             return;
         };
@@ -427,9 +427,7 @@ impl KernelModuleDispatch {
     }
 
     fn handle_module_retired(&self, bus: &Bus, chain_id: u64) {
-        let Some(raw) = bus.chain_value(chain_id, CHAIN_REQUEST) else {
-            return;
-        };
+        let raw = bus.network.request(chain_id);
         let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
             return;
         };
@@ -472,11 +470,10 @@ impl KernelModuleDispatch {
 impl BusModule for KernelModuleDispatch {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("kernel-modules")
-            .with_phase(ModulePhase::Core)
-            .with_listen(MODULE_DISPATCH_CHANNEL)
-            .with_listen(MODULE_STREAM_CHANNEL)
-            .with_listen(MODULE_RETIRED_CHANNEL)
-            .with_listen(LINK_GONE_CHANNEL)
+            .with_listen(MODULE_DISPATCH_CHANNEL, ListenRole::Default)
+            .with_listen(MODULE_STREAM_CHANNEL, ListenRole::Default)
+            .with_listen(MODULE_RETIRED_CHANNEL, ListenRole::Projector)
+            .with_listen(LINK_GONE_CHANNEL, ListenRole::Projector)
     }
 
     fn deliver(
@@ -490,37 +487,31 @@ impl BusModule for KernelModuleDispatch {
             match invocation.channel.as_str() {
                 LINK_GONE_CHANNEL => {
                     if let Some(peer) = bus
-                        .chain_value(invocation.chain_id, CHAIN_PEER)
-                        .and_then(|b| String::from_utf8(b).ok())
+                        .network
+                        .frame_meta(invocation.chain_id, invocation.frame_id)
+                        .and_then(|meta| meta.peer)
                     {
                         subscriptions
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .retain(|sub| sub.peer != peer);
                     }
-                    bus.run_network_frame(
-                        invocation.chain_id,
-                        invocation.frame_id,
-                        invocation.step_index + 1,
-                    )
-                    .await?;
                 }
                 MODULE_STREAM_CHANNEL => {
-                    self.handle_stream_emit(&bus, invocation.chain_id);
+                    self.handle_stream_emit(&bus, invocation.chain_id, invocation.frame_id);
                 }
                 MODULE_RETIRED_CHANNEL => {
                     self.handle_module_retired(&bus, invocation.chain_id);
                 }
                 _ => {
                     let Some(peer) = bus
-                        .chain_value(invocation.chain_id, CHAIN_PEER)
-                        .and_then(|b| String::from_utf8(b).ok())
+                        .network
+                        .frame_meta(invocation.chain_id, invocation.frame_id)
+                        .and_then(|meta| meta.peer)
                     else {
                         return Ok(());
                     };
-                    let Some(raw) = bus.chain_value(invocation.chain_id, CHAIN_REQUEST) else {
-                        return Ok(());
-                    };
+                    let raw = bus.network.request(invocation.chain_id);
                     let Ok(req) = serde_json::from_slice::<ModuleDispatchRequest>(&raw) else {
                         return Ok(());
                     };
@@ -559,14 +550,10 @@ pub(crate) fn error_from_reply(status: Option<u16>, error: Option<String>) -> Ke
 pub(crate) fn parse_stream_emit(
     bus: &Bus,
     chain_id: u64,
+    frame_id: u64,
 ) -> Option<(String, String, String, Option<String>, Value)> {
-    let bundle = bus
-        .chain_value(chain_id, CHAIN_CALLER_BUNDLE)
-        .and_then(|b| String::from_utf8(b).ok())?;
-    let module = bus
-        .chain_value(chain_id, CHAIN_CALLER_MODULE)
-        .and_then(|b| String::from_utf8(b).ok())?;
-    let raw = bus.chain_value(chain_id, CHAIN_REQUEST)?;
+    let meta = bus.network.frame_meta(chain_id, frame_id)?;
+    let raw = bus.network.request(chain_id);
     let val: Value = serde_json::from_slice(&raw).ok()?;
     let channel = val
         .get("channel")
@@ -578,7 +565,13 @@ pub(crate) fn parse_stream_emit(
         .and_then(Value::as_str)
         .map(str::to_string);
     let payload = val.get("payload").cloned().unwrap_or(val);
-    Some((bundle, module, channel, sub_id, payload))
+    Some((
+        meta.caller.bundle,
+        meta.caller.module,
+        channel,
+        sub_id,
+        payload,
+    ))
 }
 
 pub fn capability_matches(

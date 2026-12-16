@@ -62,12 +62,14 @@ fn write_oci_layout(
         "modules": [{
             "name": "hello-oci-mod",
             "version": "0.2.0",
-            "phase": "extension",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello.wasm",
             "assets": "ui/hello",
             "emits": ["proof"],
-            "listens": ["hello", "proof"]
+            "listens": [
+                { "channel": "hello", "role": "default" },
+                { "channel": "proof", "role": "default" }
+            ]
         }]
     });
     let config_bytes = serde_json::to_vec_pretty(&config_json).unwrap();
