@@ -48,12 +48,13 @@ fn matched_routes<'a>(
 
 fn check_visibility(
     caller: &ModuleKey,
+    caller_owns: bool,
     listener_key: &ModuleKey,
     spec: &ListenSpec,
     channel: &str,
     approved: &[ChannelApproval],
 ) -> Result<(), String> {
-    if caller.is_host() || caller == listener_key {
+    if caller_owns || caller == listener_key {
         return Ok(());
     }
     match spec.visibility {
@@ -74,17 +75,20 @@ fn check_visibility(
 }
 
 impl Bus {
-    fn caller_approved_channels(&self, caller: &ModuleKey) -> Vec<ChannelApproval> {
+    fn caller_access(&self, caller: &ModuleKey, channel: &str) -> (Vec<ChannelApproval>, bool) {
         if caller.is_host() {
-            return Vec::new();
+            return (Vec::new(), true);
         }
+        let origin = crate::bundle::channel_origin(channel);
         let table = self.table.read().expect("orchestrator lock");
-        table
-            .modules
-            .iter()
-            .find(|e| &e.key == caller)
+        let entry = table.modules.iter().find(|e| &e.key == caller);
+        let approved = entry
             .map(|e| e.module.approved_channels())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let owns = origin.is_some_and(|orig| {
+            caller.0 == orig || entry.is_some_and(|e| e.manifest.owns_channel_origin(orig))
+        });
+        (approved, owns)
     }
 
     pub(crate) fn call_steps(
@@ -94,7 +98,7 @@ impl Bus {
         allow_draining: bool,
         target: Option<&ModuleKey>,
     ) -> Result<Vec<ModuleStep>, String> {
-        let approved = self.caller_approved_channels(caller);
+        let (approved, caller_owns) = self.caller_access(caller, channel);
         let mut matched_target = false;
         let mut steps: Vec<ModuleStep> = Vec::new();
         {
@@ -111,7 +115,7 @@ impl Bus {
                     if !entry.module.is_subscribed(pattern) {
                         continue;
                     }
-                    check_visibility(caller, &sub.key, &sub.spec, channel, &approved)?;
+                    check_visibility(caller, caller_owns, &sub.key, &sub.spec, channel, &approved)?;
                     if !is_wild && target.is_some_and(|t| t == &sub.key) {
                         matched_target = true;
                     }
@@ -130,7 +134,7 @@ impl Bus {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for module in draining.iter() {
-                let manifest = module.manifest();
+                let manifest = super::bus::effective_manifest(module.as_ref());
                 let key = ModuleKey::new(&manifest.id);
                 for spec in &manifest.listens {
                     if !channel_pattern_matches(&spec.channel, channel) {
@@ -143,7 +147,7 @@ impl Bus {
                     if !is_wild && target.is_some_and(|t| t != &key) {
                         continue;
                     }
-                    check_visibility(caller, &key, spec, channel, &approved)?;
+                    check_visibility(caller, caller_owns, &key, spec, channel, &approved)?;
                     if !is_wild && target.is_some_and(|t| t == &key) {
                         matched_target = true;
                     }
@@ -182,7 +186,7 @@ impl Bus {
         channel: &str,
         caller: &ModuleKey,
     ) -> Result<GatherSteps, String> {
-        let approved = self.caller_approved_channels(caller);
+        let (approved, caller_owns) = self.caller_access(caller, channel);
         let table = self.table.read().expect("orchestrator lock");
         let mut wrappers = Vec::new();
         let mut contributors = Vec::new();
@@ -195,7 +199,7 @@ impl Bus {
                 if !entry.module.is_subscribed(pattern) {
                     continue;
                 }
-                check_visibility(caller, &sub.key, &sub.spec, channel, &approved)?;
+                check_visibility(caller, caller_owns, &sub.key, &sub.spec, channel, &approved)?;
                 if is_wild {
                     wrappers.push(ModuleStep {
                         module: Arc::clone(&entry.module),
@@ -221,7 +225,7 @@ impl Bus {
         channel: &str,
         caller: &ModuleKey,
     ) -> Result<Vec<BoundStep>, String> {
-        let approved = self.caller_approved_channels(caller);
+        let (approved, caller_owns) = self.caller_access(caller, channel);
         let mut allowed = Vec::new();
         let mut denied_err: Option<String> = None;
 
@@ -235,7 +239,14 @@ impl Bus {
                     if !entry.module.is_subscribed(pattern) {
                         continue;
                     }
-                    match check_visibility(caller, &sub.key, &sub.spec, channel, &approved) {
+                    match check_visibility(
+                        caller,
+                        caller_owns,
+                        &sub.key,
+                        &sub.spec,
+                        channel,
+                        &approved,
+                    ) {
                         Ok(()) => allowed.push(BoundStep {
                             key: sub.key.clone(),
                             module: Arc::clone(&entry.module),
@@ -253,7 +264,7 @@ impl Bus {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for module in draining.iter() {
-            let manifest = module.manifest();
+            let manifest = super::bus::effective_manifest(module.as_ref());
             let key = ModuleKey::new(&manifest.id);
             for spec in &manifest.listens {
                 if !channel_pattern_matches(&spec.channel, channel)
@@ -261,7 +272,7 @@ impl Bus {
                 {
                     continue;
                 }
-                match check_visibility(caller, &key, spec, channel, &approved) {
+                match check_visibility(caller, caller_owns, &key, spec, channel, &approved) {
                     Ok(()) => allowed.push(BoundStep {
                         key: key.clone(),
                         module: Arc::clone(module),

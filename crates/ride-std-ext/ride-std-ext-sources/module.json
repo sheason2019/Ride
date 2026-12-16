@@ -11,11 +11,5 @@
       "host_exec"
     ]
   },
-  "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#event", "visibility": "public" },
-    "host/kernel#ext/http"
-  ]
+  "listens": []
 }

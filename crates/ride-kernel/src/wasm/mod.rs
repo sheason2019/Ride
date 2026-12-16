@@ -89,7 +89,12 @@ pub trait BusModule: Send + Sync + 'static {
     /// Whether this module currently holds an active runtime subscription on `channel`.
     /// Native modules statically follow `manifest().listens`.
     fn is_subscribed(&self, channel: &str) -> bool {
-        self.manifest().allows_listen_channel(channel)
+        self.manifest().listen_spec(channel).is_some()
+    }
+
+    /// Active runtime subscription channels held by this module.
+    fn active_subscriptions(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Start the module instance and await its readiness barrier (`ready()` or

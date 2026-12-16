@@ -15,15 +15,6 @@
     ]
   },
   "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/instruction", "visibility": "public" },
-    "host/kernel#ext/http",
-    "host/kernel#module/rpc",
-    "host/kernel#machine/join",
-    "host/kernel#machine/leave",
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "visibility": "public" },
-    "#wire"
+    { "channel": "host/kernel#ext/http", "visibility": "public" }
   ]
 }

@@ -9,8 +9,5 @@
   "permissions": {
     "dangerous": []
   },
-  "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*", "visibility": "public" }
-  ]
+  "listens": []
 }

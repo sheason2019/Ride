@@ -9,10 +9,5 @@
   "permissions": {
     "dangerous": []
   },
-  "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#event", "visibility": "public" }
-  ]
+  "listens": []
 }

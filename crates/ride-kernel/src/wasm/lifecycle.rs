@@ -3,8 +3,7 @@
 
 use std::sync::Arc;
 
-use super::bus::{module_key_of, recompute_table_routes};
-use super::topology::validate_table_routes;
+use super::bus::{effective_manifest, module_key_of};
 use super::{
     Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModuleKey, ModuleManifest, SERVICE_CHANGED_CHANNEL,
     TEARDOWN_TIMEOUT, place, validate_module_patterns,
@@ -114,23 +113,12 @@ fn check_replacement(
     }
     validate_module_patterns(&manifest)?;
     let table = bus.table.read().expect("orchestrator lock");
-    let Some(pos) = table.modules.iter().position(|entry| entry.key == *key) else {
+    if !table.modules.iter().any(|entry| entry.key == *key) {
         return Err(format!("module `{key}` is not mounted"));
-    };
-    let mut pairs: Vec<(ModuleKey, ModuleManifest)> = table
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            if i == pos {
-                (key.clone(), manifest.clone())
-            } else {
-                (entry.key.clone(), entry.manifest.clone())
-            }
-        })
-        .collect();
-    pairs.shrink_to_fit();
-    validate_table_routes(&pairs, &table.bus_orders).map(drop)
+    }
+    table
+        .resolve_routes(Some((key.clone(), manifest)), &table.bus_orders)
+        .map(drop)
 }
 
 fn replace_entry(
@@ -143,18 +131,8 @@ fn replace_entry(
     let permissions = module.permissions();
     let old = {
         let mut table = bus.table.write().expect("orchestrator lock");
-        let pairs: Vec<(ModuleKey, ModuleManifest)> = table
-            .modules
-            .iter()
-            .map(|entry| {
-                if entry.key == *key {
-                    (key.clone(), manifest.clone())
-                } else {
-                    (entry.key.clone(), entry.manifest.clone())
-                }
-            })
-            .collect();
-        let resolved = validate_table_routes(&pairs, &table.bus_orders)?;
+        let effective = effective_manifest(module.as_ref());
+        let resolved = table.resolve_routes(Some((key.clone(), effective)), &table.bus_orders)?;
         let entry = table
             .modules
             .iter_mut()
@@ -350,9 +328,7 @@ pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {
         };
         let entry = table.modules.remove(at);
         table.started.remove(key);
-        if let Ok(resolved) = recompute_table_routes(&table) {
-            table.resolved = resolved;
-        }
+        table.refresh();
         (entry.module, entry.manifest)
     };
     drop(busy);

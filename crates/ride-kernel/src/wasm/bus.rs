@@ -47,15 +47,41 @@ pub(crate) fn module_key_of(module: &dyn BusModule) -> ModuleKey {
     ModuleKey::new(module.manifest().id)
 }
 
-pub(crate) fn recompute_table_routes(
-    table: &RoutingTable,
-) -> Result<HashMap<String, ResolvedChannel>, String> {
-    let pairs: Vec<(ModuleKey, ModuleManifest)> = table
-        .modules
-        .iter()
-        .map(|entry| (entry.key.clone(), entry.manifest.clone()))
-        .collect();
-    validate_table_routes(&pairs, &table.bus_orders)
+pub(crate) fn effective_manifest(module: &dyn BusModule) -> ModuleManifest {
+    let mut manifest = module.manifest();
+    for ch in module.active_subscriptions() {
+        if manifest.listen_spec(&ch).is_none() {
+            manifest
+                .listens
+                .push(ListenSpec::new(ch, ChannelVisibility::Private));
+        }
+    }
+    manifest
+}
+
+impl RoutingTable {
+    pub(crate) fn resolve_routes(
+        &self,
+        override_entry: Option<(ModuleKey, ModuleManifest)>,
+        orders: &BusOrderConfig,
+    ) -> Result<HashMap<String, ResolvedChannel>, String> {
+        let mut pairs: Vec<(ModuleKey, ModuleManifest)> = self
+            .modules
+            .iter()
+            .filter(|e| override_entry.as_ref().is_none_or(|(k, _)| &e.key != k))
+            .map(|e| (e.key.clone(), effective_manifest(e.module.as_ref())))
+            .collect();
+        if let Some(pair) = override_entry {
+            pairs.push(pair);
+        }
+        validate_table_routes(&pairs, orders)
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        if let Ok(resolved) = self.resolve_routes(None, &self.bus_orders) {
+            self.resolved = resolved;
+        }
+    }
 }
 
 pub(crate) fn place(
@@ -67,13 +93,8 @@ pub(crate) fn place(
     if table.modules.iter().any(|entry| entry.key == key) {
         return Err(format!("module `{key}` is already mounted"));
     }
-    let mut pairs: Vec<(ModuleKey, ModuleManifest)> = table
-        .modules
-        .iter()
-        .map(|entry| (entry.key.clone(), entry.manifest.clone()))
-        .collect();
-    pairs.push((key.clone(), manifest.clone()));
-    let resolved = validate_table_routes(&pairs, &table.bus_orders)?;
+    let effective = effective_manifest(module.as_ref());
+    let resolved = table.resolve_routes(Some((key.clone(), effective)), &table.bus_orders)?;
 
     let permissions = module.permissions();
     table.modules.push(ModuleEntry {
@@ -123,16 +144,14 @@ impl Bus {
         self.table.read().expect("orchestrator lock").role
     }
 
+    pub(crate) fn refresh_routes(&self) {
+        self.table.write().expect("orchestrator lock").refresh();
+    }
+
     pub(crate) fn load_bus_orders(&self, path: PathBuf) -> Result<(), String> {
         let config = BusOrderConfig::load(&path)?;
         let mut table = self.table.write().expect("orchestrator lock");
-        let mut pairs: Vec<(ModuleKey, ModuleManifest)> = table
-            .modules
-            .iter()
-            .map(|e| (e.key.clone(), e.manifest.clone()))
-            .collect();
-        pairs.shrink_to_fit();
-        let resolved = validate_table_routes(&pairs, &config)?;
+        let resolved = table.resolve_routes(None, &config)?;
         table.bus_order_path = Some(path);
         table.bus_orders = config;
         table.resolved = resolved;
@@ -153,12 +172,7 @@ impl Bus {
             let mut table = self.table.write().expect("orchestrator lock");
             let mut next_orders = table.bus_orders.clone();
             next_orders.set_order(channel.to_string(), modules);
-            let pairs: Vec<(ModuleKey, ModuleManifest)> = table
-                .modules
-                .iter()
-                .map(|e| (e.key.clone(), e.manifest.clone()))
-                .collect();
-            let resolved = validate_table_routes(&pairs, &next_orders)?;
+            let resolved = table.resolve_routes(None, &next_orders)?;
             if let Some(path) = &table.bus_order_path {
                 next_orders.save(path)?;
             }
@@ -213,19 +227,15 @@ impl Bus {
     }
 
     pub(crate) fn fits(&self, module: &Arc<dyn BusModule>) -> Result<(), String> {
-        let manifest = module.manifest();
-        let key = ModuleKey::new(&manifest.id);
+        let effective = effective_manifest(module.as_ref());
+        let key = ModuleKey::new(&effective.id);
         let table = self.table.read().expect("orchestrator lock");
         if table.modules.iter().any(|entry| entry.key == key) {
             return Err(format!("module `{key}` is already mounted"));
         }
-        let mut pairs: Vec<(ModuleKey, ModuleManifest)> = table
-            .modules
-            .iter()
-            .map(|entry| (entry.key.clone(), entry.manifest.clone()))
-            .collect();
-        pairs.push((key, manifest));
-        validate_table_routes(&pairs, &table.bus_orders).map(drop)
+        table
+            .resolve_routes(Some((key, effective)), &table.bus_orders)
+            .map(drop)
     }
 
     pub fn lifecycle_busy(&self, id: &str) -> bool {
@@ -346,9 +356,7 @@ impl Bus {
         };
         let entry = table.modules.remove(pos);
         table.started.remove(key);
-        if let Ok(resolved) = recompute_table_routes(&table) {
-            table.resolved = resolved;
-        }
+        table.refresh();
         table.waiting.insert(
             key.clone(),
             WaitingEntry {
@@ -371,9 +379,7 @@ impl Bus {
         table.modules.retain(|entry| entry.key.0 != id);
         table.started.retain(|key| key.0 != id);
         table.waiting.retain(|key, _| key.0 != id);
-        if let Ok(resolved) = recompute_table_routes(&table) {
-            table.resolved = resolved;
-        }
+        table.refresh();
     }
 
     /// Synchronous mount for native modules or pre-probed entries.

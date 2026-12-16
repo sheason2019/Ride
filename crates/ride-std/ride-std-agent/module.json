@@ -19,11 +19,8 @@
     { "channel": "ghcr.io/sheason2019/ride-api/agent#rpc", "visibility": "public" },
     { "channel": "ghcr.io/sheason2019/ride-api/agent#agents", "visibility": "public" },
     { "channel": "ghcr.io/sheason2019/ride-api/agent#events", "visibility": "public" },
-    "host/kernel#link/gone",
-    "host/kernel#link/error",
     { "channel": "ghcr.io/sheason2019/ride-api/agent#api", "visibility": "public" },
     { "channel": "ghcr.io/sheason2019/ride-api/agent#provider-delta", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/provider#models-changed", "visibility": "public" },
     { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-output", "visibility": "public" }
   ]
 }

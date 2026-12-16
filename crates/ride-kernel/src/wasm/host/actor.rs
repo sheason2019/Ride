@@ -309,6 +309,16 @@ impl BusModule for WasmModule {
             .is_some_and(|tx| !tx.is_closed())
     }
 
+    fn active_subscriptions(&self) -> Vec<String> {
+        self.active_subs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, tx)| !tx.is_closed())
+            .map(|(ch, _)| ch.clone())
+            .collect()
+    }
+
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         Box::pin(async move {

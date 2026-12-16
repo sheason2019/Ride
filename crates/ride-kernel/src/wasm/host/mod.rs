@@ -663,20 +663,23 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
         let Ok(ctx) = self.table.get(&self_) else {
             return;
         };
-        let mut staged = ctx
-            .channels
-            .staged_subs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut active = ctx
-            .channels
-            .active_subs
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        for (ch, tx) in staged.drain() {
-            active.insert(ch, tx);
+        {
+            let mut staged = ctx
+                .channels
+                .staged_subs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut active = ctx
+                .channels
+                .active_subs
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for (ch, tx) in staged.drain() {
+                active.insert(ch, tx);
+            }
         }
         ctx.channels.ready_done.store(true, Ordering::Release);
+        self.bus.refresh_routes();
         if let Some(tx) = ctx
             .channels
             .startup_tx
@@ -700,40 +703,47 @@ impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasS
         self_: Resource<HostModuleContext>,
         channel: String,
     ) -> Result<StreamReader<Resource<HostContextEntry>>, String> {
-        let (channels, resolved) = accessor.with(|mut access| {
+        let (bus, channels, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
             let resolved = crate::bundle::resolve_listen_channel(&channel, &caller.0);
             let allowed = resolved
                 .as_ref()
-                .is_ok_and(|ch| state.module_manifest.allows_listen_channel(ch));
+                .is_ok_and(|ch| state.module_manifest.can_subscribe(ch));
             let channels = state
                 .table
                 .get(&self_)
                 .map(|ctx| Arc::clone(&ctx.channels))
                 .map_err(|_| "module-context is no longer valid".to_string());
-            (channels, resolved.map(|ch| (ch, allowed)))
+            (
+                state.bus.clone(),
+                channels,
+                resolved.map(|ch| (ch, allowed)),
+            )
         });
         let channels = channels?;
         let (channel, allowed) = resolved?;
         if !allowed {
             return Err(format!(
-                "module is not declared to listen on channel `{channel}`"
+                "module is not allowed to subscribe to channel `{channel}`"
             ));
         }
         let (tx, rx) = mpsc::unbounded_channel();
         if channels.ready_done.load(Ordering::Acquire) {
-            let mut active = channels
-                .active_subs
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            if active
-                .get(&channel)
-                .is_some_and(|existing| !existing.is_closed())
             {
-                return Err(format!("channel `{channel}` is already subscribed"));
+                let mut active = channels
+                    .active_subs
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                if active
+                    .get(&channel)
+                    .is_some_and(|existing| !existing.is_closed())
+                {
+                    return Err(format!("channel `{channel}` is already subscribed"));
+                }
+                active.insert(channel, tx);
             }
-            active.insert(channel, tx);
+            bus.refresh_routes();
         } else {
             let mut staged = channels
                 .staged_subs

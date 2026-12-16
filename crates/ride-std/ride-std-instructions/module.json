@@ -14,8 +14,6 @@
     ]
   },
   "listens": [
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#make-instruction", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog", "visibility": "public" },
-    { "channel": "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self", "visibility": "public" }
+    { "channel": "ghcr.io/sheason2019/ride-api/agent#make-instruction", "visibility": "public" }
   ]
 }

@@ -336,3 +336,52 @@ async fn runtime_tracks_registered_host_extensions() {
             .has_module_listener("local/ext-mod", "local/test#probe")
     );
 }
+
+#[tokio::test]
+async fn undeclared_own_origin_channel_subscribes_implicitly_as_private() {
+    let Some(bytes) = listener_wasm() else { return };
+    let runtime = WasmRuntime::new().unwrap();
+    let orch = Orchestrator::new();
+    let module = runtime
+        .prepare_module(
+            ModuleManifest::new("local/origin-probe"),
+            crate::wasm::BundleContext::new(
+                "local/origin-probe",
+                std::env::temp_dir(),
+                BundlePermissions::default(),
+            ),
+            bytes,
+        )
+        .unwrap();
+    orch.mount_and_start(Arc::new(module)).await.unwrap();
+    let bus = orch.bus();
+    assert!(bus.has_module_listener("local/origin-probe", "local/origin-probe#origin"));
+    assert!(!bus.has_module_listener("local/origin-probe", "local/test#probe"));
+
+    for caller in [
+        ModuleKey::host("host"),
+        ModuleKey::new("local/origin-probe"),
+    ] {
+        let chain = bus.network.open();
+        bus.call_on_chain(
+            chain,
+            caller,
+            None,
+            "local/origin-probe#origin",
+            CallOptions::default(),
+        )
+        .await
+        .unwrap();
+    }
+    let err = bus
+        .call_on_chain(
+            bus.network.open(),
+            ModuleKey::new("local/other-caller"),
+            None,
+            "local/origin-probe#origin",
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("is private to `local/origin-probe`"), "{err}");
+}

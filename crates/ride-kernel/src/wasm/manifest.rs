@@ -293,9 +293,23 @@ impl ModuleManifest {
         self.listens.iter().find(|spec| spec.channel == channel)
     }
 
-    /// Whether `listens` permits subscribing to `channel`.
-    pub fn allows_listen_channel(&self, channel: &str) -> bool {
-        !channel.is_empty() && self.listen_spec(channel).is_some()
+    /// Whether listening on `channel` requires explicit install-time user approval
+    /// (cross-publisher subscriptions outside `#ext/*` and `host/kernel#*`).
+    pub fn requires_listen_approval(&self, channel: &str) -> bool {
+        let Some(origin) = channel_origin(channel) else {
+            return false;
+        };
+        !(self.owns_channel_origin(origin)
+            || origin == KERNEL_ORIGIN
+            || same_publisher(&self.id, origin)
+            || is_ext_channel(channel))
+    }
+
+    /// Whether this module may subscribe to `channel` at runtime.
+    pub fn can_subscribe(&self, channel: &str) -> bool {
+        !channel.is_empty()
+            && (self.id.starts_with("host/") || !is_reserved_kernel_channel(channel))
+            && (!self.requires_listen_approval(channel) || self.listen_spec(channel).is_some())
     }
 
     /// Whether this package is a zero-WASM meta-package (preset of dependencies).
@@ -344,21 +358,11 @@ impl ModuleManifest {
     ///   `<origin>#ext/*` extension seams requires no approval.
     /// - Cross-publisher subscriptions outside `#ext/*` require user approval.
     pub fn required_channel_approvals(&self) -> Vec<ChannelApproval> {
-        let mut out = Vec::new();
-        for spec in &self.listens {
-            let Some(origin) = channel_origin(&spec.channel) else {
-                continue;
-            };
-            if self.owns_channel_origin(origin)
-                || origin == KERNEL_ORIGIN
-                || same_publisher(&self.id, origin)
-                || is_ext_channel(&spec.channel)
-            {
-                continue;
-            }
-            out.push(ChannelApproval::new(spec.channel.clone()));
-        }
-        out
+        self.listens
+            .iter()
+            .filter(|spec| self.requires_listen_approval(&spec.channel))
+            .map(|spec| ChannelApproval::new(spec.channel.clone()))
+            .collect()
     }
 
     /// Normalized relative `assets` path (forward slashes, no trailing slash).
@@ -458,6 +462,17 @@ fn valid_module_ref(raw: &str) -> bool {
         || parse_interface_target(trimmed).is_some()
 }
 
+fn is_reserved_kernel_channel(channel: &str) -> bool {
+    let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
+        return false;
+    };
+    !(matches!(
+        path,
+        "ext/http" | "module/rpc" | "flush" | "service/changed"
+    ) || (!is_wildcard_channel(channel)
+        && (path.starts_with("link/") || path.starts_with("machine/"))))
+}
+
 pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), String> {
     let mut seen_channels = std::collections::HashSet::new();
     for spec in &module.listens {
@@ -473,20 +488,11 @@ pub(crate) fn validate_module_patterns(module: &ModuleManifest) -> Result<(), St
                 module.id, spec.channel
             ));
         }
-        if !module.id.starts_with("host/")
-            && let Some(path) = spec.channel.strip_prefix(&format!("{KERNEL_ORIGIN}#"))
-        {
-            let allowed = matches!(
-                path,
-                "ext/http" | "module/rpc" | "flush" | "service/changed"
-            ) || (!is_wildcard_channel(&spec.channel)
-                && (path.starts_with("link/") || path.starts_with("machine/")));
-            if !allowed {
-                return Err(format!(
-                    "module `{}` cannot listen on reserved kernel channel `{}`",
-                    module.id, spec.channel
-                ));
-            }
+        if !module.id.starts_with("host/") && is_reserved_kernel_channel(&spec.channel) {
+            return Err(format!(
+                "module `{}` cannot listen on reserved kernel channel `{}`",
+                module.id, spec.channel
+            ));
         }
         for target in spec.before.iter().chain(spec.after.iter()) {
             if !valid_module_ref(target) {

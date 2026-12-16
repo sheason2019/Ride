@@ -266,3 +266,59 @@ async fn deliver_to_module_routes_only_to_addressed_module() {
         .expect_err("unknown target module must be rejected");
     assert!(err.contains("local/missing"), "{err}");
 }
+
+struct OwnerStub(&'static str, &'static str);
+
+impl BusModule for OwnerStub {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new(self.0).with_provides(self.1)
+    }
+}
+
+#[tokio::test]
+async fn can_subscribe_and_origin_owner_access_enforce_unified_policy() {
+    let m = ModuleManifest::new("ghcr.io/alice/mod");
+    assert!(m.can_subscribe("ghcr.io/alice/mod#internal"));
+    assert!(m.can_subscribe("ghcr.io/bob/api#ext/hook"));
+    assert!(m.can_subscribe("host/kernel#ext/http"));
+    assert!(m.can_subscribe("host/kernel#machine/join"));
+    assert!(!m.can_subscribe("host/kernel#bundles"));
+    assert!(!m.can_subscribe("host/kernel#*"));
+    assert!(!m.can_subscribe("ghcr.io/bob/api#core"));
+
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let (bus, _) = network_bus(vec![listener(
+        "local/ext",
+        ChannelVisibility::Private,
+        &["ghcr.io/acme/api#ext/hook"],
+        NetworkBehavior::WriteAttrThenEnd("ok", "1"),
+        visits,
+    )]);
+    bus.mount_local(Arc::new(OwnerStub(
+        "ghcr.io/acme/provider",
+        "ghcr.io/acme/api@0.1.0",
+    )))
+    .unwrap();
+
+    bus.call_on_chain(
+        bus.network.open(),
+        ModuleKey::new("ghcr.io/acme/provider"),
+        None,
+        "ghcr.io/acme/api#ext/hook",
+        CallOptions::default(),
+    )
+    .await
+    .expect("origin owner can invoke private extension channel");
+
+    let err = bus
+        .call_on_chain(
+            bus.network.open(),
+            ModuleKey::new("local/intruder"),
+            None,
+            "ghcr.io/acme/api#ext/hook",
+            CallOptions::default(),
+        )
+        .await
+        .expect_err("unrelated caller cannot invoke private extension channel");
+    assert!(err.contains("is private to `local/ext`"), "{err}");
+}
