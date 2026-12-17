@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
-use super::install::{BundleReport, CommitOptions, ModuleLoader, names};
+use super::install::{BundleReport, CommitOptions, ExplicitMode, ModuleLoader, names};
 use super::layout::stage_from_cas;
 use super::oci_contract::{
     MAX_CONFIG_BYTES, OciLayerRole, parse_and_validate_manifest, parse_sha256_digest,
@@ -382,6 +382,7 @@ impl ModuleLoader {
             version,
             enabled: false,
             disabled: false,
+            explicit: true,
             is_meta: false,
             provides: Vec::new(),
             dependencies: Vec::new(),
@@ -407,6 +408,7 @@ impl ModuleLoader {
                 version: manifest.version.clone(),
                 enabled: module_effectively_enabled(&manifest, &state),
                 disabled: state.disabled,
+                explicit: state.explicit,
                 is_meta: manifest.is_meta_package(),
                 provides: manifest.provides.clone(),
                 dependencies: manifest.dependencies.clone(),
@@ -427,6 +429,7 @@ impl ModuleLoader {
                 version: state.version.clone(),
                 enabled: false,
                 disabled: state.disabled,
+                explicit: state.explicit,
                 is_meta: false,
                 provides: Vec::new(),
                 dependencies: Vec::new(),
@@ -526,6 +529,7 @@ impl ModuleLoader {
                 expected_id: Some(id),
                 preserve_last_good: false,
                 inherit_approvals: true,
+                explicit: ExplicitMode::Preserve,
             },
         )
         .await

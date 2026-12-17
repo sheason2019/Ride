@@ -7,6 +7,18 @@
   "provides": [
     "ghcr.io/sheason2019/ride-api/persona@0.1.0"
   ],
+  "dependencies": [
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/agent",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-agent"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/client",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-client"
+    }
+  ],
   "permissions": {
     "dangerous": []
   },

@@ -24,9 +24,9 @@ pub(super) fn append_zone2_bundles(
     let body_bg = SurfaceTone::Elevated;
 
     let title = if screen.filter_query.input.trim().is_empty() {
-        format!("扩展包 ({})", screen.bundles.len())
+        format!("模块 ({})", screen.bundles.len())
     } else {
-        format!("扩展包 ({}/{})", filtered.len(), screen.bundles.len())
+        format!("模块 ({}/{})", filtered.len(), screen.bundles.len())
     };
     let right_hdr = if screen.filter_active {
         let mut q = screen.filter_query.input.clone();
@@ -77,7 +77,7 @@ pub(super) fn append_zone2_bundles(
     }
     if filtered.is_empty() {
         let empty_msg = if screen.bundles.is_empty() {
-            "暂无扩展包"
+            "暂无模块"
         } else {
             "无匹配项"
         };

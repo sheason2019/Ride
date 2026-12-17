@@ -20,6 +20,7 @@ pub mod cas;
 pub mod catalog;
 pub mod channel;
 pub(crate) mod channel_peer;
+mod deps;
 mod distribute;
 pub mod identity;
 mod install;
@@ -116,6 +117,8 @@ pub struct BundleView {
     pub enabled: bool,
     #[serde(default)]
     pub disabled: bool,
+    #[serde(default = "state::default_explicit")]
+    pub explicit: bool,
     #[serde(default)]
     pub is_meta: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

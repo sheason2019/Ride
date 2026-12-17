@@ -57,7 +57,7 @@ describe('shell text-selection contract (RID-75)', () => {
     expect(readSource('../screens/daemon/StatusMosaicPane.tsx')).toContain(
       'text-foreground/85 select-text',
     );
-    expect(readSource('../screens/daemon/DaemonExtensionsSection.tsx')).toContain(
+    expect(readSource('../screens/daemon/ModuleDetailView.tsx')).toContain(
       'text-destructive select-text',
     );
     expect(

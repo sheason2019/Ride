@@ -8,6 +8,23 @@
   "provides": [
     "ghcr.io/sheason2019/ride-api/chat@0.1.0"
   ],
+  "dependencies": [
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/client",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-client"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/dispatch",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-dispatch"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/workspace",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-workspace"
+    }
+  ],
   "permissions": {
     "dangerous": []
   },

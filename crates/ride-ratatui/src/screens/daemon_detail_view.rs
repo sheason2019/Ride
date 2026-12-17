@@ -272,7 +272,7 @@ fn detail_footer_items(screen: &DaemonScreen) -> &'static [(&'static str, &'stat
                 &[
                     ("↵", "进入工作区"),
                     ("←→", "动作"),
-                    ("↓", "扩展包"),
+                    ("↓", "模块"),
                     ("Esc", "返回"),
                     ("?", ""),
                 ]
@@ -280,7 +280,7 @@ fn detail_footer_items(screen: &DaemonScreen) -> &'static [(&'static str, &'stat
                 &[
                     ("↵", "进入工作区（无可用路由）"),
                     ("←→", "动作"),
-                    ("↓", "扩展包"),
+                    ("↓", "模块"),
                     ("Esc", "返回"),
                     ("?", ""),
                 ]
@@ -288,7 +288,7 @@ fn detail_footer_items(screen: &DaemonScreen) -> &'static [(&'static str, &'stat
                 &[
                     ("↵", "连接节点"),
                     ("←→", "动作"),
-                    ("↓", "扩展包"),
+                    ("↓", "模块"),
                     ("Esc", "返回"),
                     ("?", ""),
                 ]

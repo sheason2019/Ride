@@ -39,6 +39,10 @@ pub enum BundleSource {
     },
 }
 
+pub(super) fn default_explicit() -> bool {
+    true
+}
+
 /// Host-side record of one installed OCI module package (`STATE_FORMAT = 2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleState {
@@ -47,6 +51,9 @@ pub struct BundleState {
     pub version: String,
     #[serde(default)]
     pub disabled: bool,
+    /// `true` when installed directly by the user; `false` when pulled as a dependency.
+    #[serde(default = "default_explicit")]
+    pub explicit: bool,
     /// Dangerous permissions approved by the user for this module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved_permissions: Vec<DangerousPermission>,
@@ -66,6 +73,7 @@ impl BundleState {
             id: id.into(),
             version: version.into(),
             disabled: false,
+            explicit: true,
             approved_permissions: Vec::new(),
             source: BundleSource::default(),
             installed_at: timestamp(),
@@ -190,6 +198,30 @@ mod tests {
         std::fs::write(&path, r#"{"format":3,"id":"local/x","version":"1"}"#).expect("write");
         let err = BundleState::load(&path).expect_err("a legacy format is refused");
         assert!(err.contains("state format 3"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_flag_round_trips_and_legacy_defaults_to_true() {
+        let dir = scratch("explicit");
+        let path = dir.join("state.json");
+        let mut dep_state = BundleState::new("local/dep-mod", "0.1.0");
+        dep_state.explicit = false;
+        dep_state.save(&path).expect("save dep state");
+        let read = BundleState::load(&path)
+            .expect("load dep state")
+            .expect("state exists");
+        assert!(!read.explicit);
+
+        std::fs::write(
+            &path,
+            r#"{"format":2,"id":"local/legacy-mod","version":"0.1.0"}"#,
+        )
+        .expect("write legacy");
+        let legacy = BundleState::load(&path)
+            .expect("load legacy")
+            .expect("legacy exists");
+        assert!(legacy.explicit);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

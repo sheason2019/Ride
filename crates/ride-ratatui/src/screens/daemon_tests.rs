@@ -88,6 +88,7 @@ fn sample_bundles() -> Vec<BundleView> {
             version: "1.2.0".to_string(),
             enabled: false,
             disabled: false,
+            explicit: true,
             is_meta: false,
             provides: vec!["ghcr.io/acme/api/tool-runner@0.1.0".to_string()],
             dependencies: vec![],
@@ -114,6 +115,7 @@ fn sample_bundles() -> Vec<BundleView> {
             version: "0.4.2".to_string(),
             enabled: true,
             disabled: false,
+            explicit: true,
             is_meta: false,
             provides: vec!["ghcr.io/ride/api/chat@0.1.0".to_string()],
             dependencies: vec![],
@@ -249,7 +251,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         "no ASCII divider:\n{zone1_text}"
     );
     assert!(zone1_text.contains("进入工作区"), "{zone1_text}");
-    assert!(zone1_text.contains("扩展包 (2)"), "{zone1_text}");
+    assert!(zone1_text.contains("模块 (2)"), "{zone1_text}");
 
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
@@ -308,7 +310,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         screen.handle_key(ch(c), true);
     }
     let filtered = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
-    assert!(filtered.contains("扩展包 (1/2)"), "{filtered}");
+    assert!(filtered.contains("模块 (1/2)"), "{filtered}");
     assert!(filtered.contains("中文扩展包"), "{filtered}");
     assert!(!filtered.contains("tool-runner"), "{filtered}");
 
@@ -515,6 +517,7 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
         version: "0.1.0".to_string(),
         enabled: true,
         disabled: false,
+        explicit: true,
         is_meta: false,
         provides: vec![],
         dependencies: vec![],
@@ -547,6 +550,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         version: "1.0.0".to_string(),
         enabled: false,
         disabled: false,
+        explicit: true,
         is_meta: false,
         provides: vec![],
         dependencies: vec![],

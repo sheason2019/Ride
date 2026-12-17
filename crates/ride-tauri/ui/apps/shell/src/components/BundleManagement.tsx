@@ -80,9 +80,9 @@ export function BundleExpandedDetails({
       {hasProvides && (
         <div data-testid="bundle-provides-list" className="flex flex-col gap-1.5">
           <div className="text-[11.5px] font-medium text-muted-foreground">
-            {t('bundleModules')}
+            {t('bundleProvides')}
           </div>
-          <ul className="m-0 grid list-disc grid-cols-1 gap-x-6 gap-y-1 pl-4 font-mono text-[11px] leading-relaxed text-foreground/90 marker:text-muted-foreground sm:grid-cols-2">
+          <ul className="m-0 flex list-disc flex-col gap-1 pl-4 font-mono text-[11px] leading-relaxed text-foreground/90 marker:text-muted-foreground">
             {provides.map((iface) => (
               <li key={iface} className="break-words">
                 {iface}

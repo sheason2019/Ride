@@ -57,6 +57,7 @@ function renderExtensions(bundles: BundleView[], bridge: HostBridge = makeBridge
           canRemove={canRemove}
           actionBusy={false}
           manager={mgr}
+          onSelectModule={vi.fn()}
           onRefreshBundles={onRefreshBundles}
           onRetrySync={vi.fn().mockResolvedValue(undefined)}
         />
@@ -137,6 +138,7 @@ describe('Single-module OCI package toggles and approvals', () => {
             canRemove={false}
             actionBusy={false}
             manager={mgr}
+            onSelectModule={vi.fn()}
             onRefreshBundles={vi.fn().mockResolvedValue(undefined)}
             onRetrySync={vi.fn().mockResolvedValue(undefined)}
           />

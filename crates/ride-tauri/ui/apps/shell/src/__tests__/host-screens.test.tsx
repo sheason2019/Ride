@@ -285,11 +285,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(extensionsCard.contains(screen.getByTestId('daemon-extensions-header'))).toBe(true);
     expect(extensionsCard.contains(screen.getByTestId('daemon-bundles-refresh-btn'))).toBe(true);
     expect(extensionsCard.contains(screen.getByTestId('daemon-install-toggle-btn'))).toBe(true);
-    expect(extensionsCard).toHaveTextContent('No code bundles are installed yet.');
+    expect(extensionsCard).toHaveTextContent('No modules are installed yet.');
 
-    // Symmetric 3-row vertical centering around the extensions glass card + bottom space-between action bar
+    // Symmetric 3-row vertical centering around the extensions glass card + unified header (Back | Title+truncate endpoint | Enter server)
     const detailView = screen.getByTestId('daemon-detail-view');
-    const detailActions = screen.getByTestId('daemon-detail-actions');
     expect(detailView.className).toContain('grid');
     expect(detailView.className).toContain('grid-rows-[1fr_auto_1fr]');
     expect(detailView.className).toContain('flex-1');
@@ -301,17 +300,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(detailView.children[0].contains(daemonHeader)).toBe(true);
     expect(detailView.children[0].className).toContain('justify-end');
     expect(detailView.children[1]).toBe(extensionsCard);
-    expect(detailView.children[2].contains(detailActions)).toBe(true);
-    expect(detailView.children[2].className).toContain('justify-start');
-    expect(extensionsCard.contains(detailActions)).toBe(false);
-    expect(detailActions.className).toContain('flex');
-    expect(detailActions.className).toContain('items-center');
-    expect(detailActions.className).toContain('justify-between');
+    expect(screen.queryByTestId('daemon-detail-actions')).not.toBeInTheDocument();
 
     const backBtn = screen.getByTestId('daemon-back-btn');
     const enterServerBtn = screen.getByTestId('daemon-enter-workspace-btn');
-    expect(detailActions.children[0]).toBe(backBtn);
-    expect(detailActions.children[1]).toBe(enterServerBtn);
+    const endpointMeta = screen.getByTestId('daemon-endpoint-meta');
+    expect(daemonHeader.className).toContain('flex');
+    expect(daemonHeader.className).toContain('items-center');
+    expect(daemonHeader.children[0]).toBe(backBtn);
+    expect(daemonHeader.children[1].contains(endpointMeta)).toBe(true);
+    expect(endpointMeta.className).toContain('truncate');
+    expect(daemonHeader.children[2].contains(enterServerBtn)).toBe(true);
     expect(backBtn).toHaveTextContent('');
     expect(backBtn).toHaveAccessibleName('Back');
     expect(backBtn.querySelector('svg')).not.toBeNull();
@@ -320,7 +319,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(enterServerBtn).toBeDisabled();
     expect(enterServerBtn).toHaveAttribute(
       'title',
-      'This server has no available routes. Install an extension bundle first.',
+      'This server has no available routes. Install a module first.',
     );
 
     // popLayout drill: the detail view mounts immediately while the list
@@ -444,13 +443,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-bundle-row-ride-std')).toBeInTheDocument();
     });
 
-    // Healthy state: status banner hidden; details are collapsed by default
+    // Healthy state: status banner hidden; details live inside the Module Detail drill-down
     expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
     const bundleRow = screen.getByTestId('daemon-bundle-row-ride-std');
     const toggleBtn = screen.getByTestId('daemon-bundle-toggle-ride-std');
     const rowHeader = toggleBtn.parentElement!;
     expect(bundleRow).toHaveTextContent('0.4.2');
-    expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
     expect(screen.queryByText(/ride-api\/instructions/)).not.toBeInTheDocument();
 
     // Seamless full-row press feedback (scale only, constant bg) + ::after stretched hit overlay + pointer-events-none actions wrapper
@@ -462,7 +461,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(toggleBtn.className).toContain("after:content-['']");
     expect(toggleBtn.className).toContain('cursor-pointer');
     expect(toggleBtn.className).toContain('text-left');
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
     const disableBtn = within(bundleRow).getByRole('button', { name: '停用' });
     const actionsWrapper = disableBtn.parentElement!;
     expect(toggleBtn.contains(disableBtn)).toBe(false);
@@ -471,14 +469,19 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(actionsWrapper.className).toContain('z-10');
     expect(disableBtn.className).toContain('pointer-events-auto');
 
-    // Clicking the row smoothly discloses semantic <ul>/<li> lists for permissions + provided interfaces
+    // Clicking the row drills into Module Detail with unified header, deps tree, permissions, and provides
     await user.click(toggleBtn);
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
+      expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
     });
-    const detailsEl = screen.getByTestId('daemon-bundle-details-ride-std');
-    const permsList = within(detailsEl).getByTestId('bundle-permissions-list');
+    const moduleView = screen.getByTestId('module-detail-view');
+    const moduleHeader = within(moduleView).getByTestId('module-detail-header');
+    expect(moduleHeader.className).toContain('items-center');
+    expect(moduleHeader.children[0]).toBe(within(moduleView).getByTestId('module-detail-back-btn'));
+    expect(within(moduleView).getByTestId('module-detail-meta').className).toContain('truncate');
+    expect(within(moduleView).getByTestId('module-deps-tree')).toBeInTheDocument();
+
+    const permsList = within(moduleView).getByTestId('bundle-permissions-list');
     expect(permsList.tagName).toBe('UL');
     expect(permsList.className).toContain('list-disc');
     const permItems = within(permsList).getAllByRole('listitem');
@@ -487,18 +490,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       '运行宿主机进程（bash、stdio）',
     ]);
 
-    const providesList = within(detailsEl).getByTestId('bundle-provides-list');
+    const providesList = within(moduleView).getByTestId('bundle-provides-list');
     const provideItems = within(providesList).getAllByRole('listitem');
     expect(provideItems).toHaveLength(2);
     expect(provideItems.map((li) => li.textContent).join(' ')).toContain(
       'ghcr.io/sheason2019/ride-api/instructions@0.1.0',
     );
 
-    // Clicking the toggle button again collapses the row cleanly
-    await user.click(toggleBtn);
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    // Clicking Back returns to Daemon Detail cleanly
+    await user.click(within(moduleView).getByTestId('module-detail-back-btn'));
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-bundle-details-ride-std')).not.toBeInTheDocument();
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
     });
   });
 
@@ -657,7 +660,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByRole('button', { name: 'retry' }));
     await waitFor(() => {
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
-      expect(screen.getByText('No code bundles are installed yet.')).toBeInTheDocument();
+      expect(screen.getByText('No modules are installed yet.')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
     });
@@ -708,7 +711,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-bundle-install-dialog')).toBeInTheDocument();
     });
 
-    const input = await screen.findByLabelText('Extension link');
+    const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ride-org/ride-std');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -781,7 +784,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('Extension link');
+    const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -836,7 +839,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('Extension link');
+    const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
     await waitFor(() => {
@@ -894,7 +897,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('Extension link');
+    const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
     await waitFor(() => {
@@ -971,7 +974,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('Extension link');
+    const input = await screen.findByLabelText('Module link');
     await user.type(input, 'org/demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -1011,7 +1014,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('daemon-install-toggle-btn'));
-    const input = await screen.findByLabelText('Extension link');
+    const input = await screen.findByLabelText('Module link');
     await user.type(input, 'org/demo');
     await user.click(screen.getByTestId('bundle-install-url-btn'));
 
@@ -1347,7 +1350,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       const extensionsCard = screen.getByTestId('daemon-extensions-card');
       expect(extensionsCard.className).toContain('glass-pane-card');
       expect(extensionsCard.contains(screen.getByTestId('daemon-extensions-header'))).toBe(true);
-      expect(extensionsCard).toHaveTextContent('扩展包1');
+      expect(extensionsCard).toHaveTextContent('模块1');
 
       const rideStdRow = screen.getByTestId('daemon-bundle-row-ride-std');
       expect(extensionsCard.contains(rideStdRow)).toBe(true);
@@ -1371,23 +1374,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
             expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-      // Expanding ride-std module list still works cleanly without opening the incompatibility dialog
-      await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
-      await waitFor(() => {
-        expect(screen.getByTestId('daemon-bundle-details-ride-std')).toBeInTheDocument();
-      });
-      expect(rideStdRow.contains(screen.getByTestId('daemon-bundle-details-ride-std'))).toBe(true);
-      expect(screen.getByTestId('daemon-bundle-details-ride-std')).toHaveTextContent(
-        'ghcr.io/sheason2019/ride-api/client@0.1.0',
-      );
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-      // Clicking the interactive amber Incompatible button opens the Stained Glass Dialog without toggling the accordion
+      // Clicking the interactive amber Incompatible button opens the Stained Glass Dialog without drilling into Module Detail
       await user.click(incompatibleBtn);
-      expect(screen.getByTestId('daemon-bundle-toggle-ride-std')).toHaveAttribute(
-        'aria-expanded',
-        'true',
-      );
+      expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
       const dialog = await screen.findByRole('dialog');
       const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
       expect(dialogSurface.className).toContain('glass-pane-elevated');
@@ -1452,6 +1441,16 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       await user.click(screen.getByTestId('settings-theme-dark'));
       expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
       await user.keyboard('{Escape}');
+
+      // Drilling into ride-std module detail still works cleanly without opening the incompatibility dialog
+      await user.click(screen.getByTestId('daemon-bundle-toggle-ride-std'));
+      await waitFor(() => {
+        expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('module-detail-view')).toHaveTextContent(
+        'ghcr.io/sheason2019/ride-api/client@0.1.0',
+      );
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     } finally {
       styleEl.remove();
     }
@@ -1916,5 +1915,157 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(classes).toContain('bg-primary');
     expect(classes).toContain('text-primary-foreground');
     expect(classes).not.toContain('bg-primary/10');
+  });
+
+  it('shows only explicit modules on Daemon detail and drills into recursive dependency trees in Module detail', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const chatId = 'ghcr.io/sheason2019/ride-std/ride-std-chat';
+    const clientId = 'ghcr.io/sheason2019/ride-std/ride-std-client';
+    const agentId = 'ghcr.io/sheason2019/ride-std/ride-std-agent';
+    const optionalIface = 'ghcr.io/sheason2019/ride-api/optional';
+
+    const bundles: BundleView[] = [
+      {
+        id: chatId,
+        storage_key: 'ride-std-chat',
+        version: '0.1.2',
+        enabled: true,
+        explicit: true,
+        provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
+        dependencies: [
+          {
+            interface: 'ghcr.io/sheason2019/ride-api/client',
+            version: '0.1.0',
+            default_impl: clientId,
+          },
+        ],
+        declared_permissions: [],
+        approved_permissions: [],
+        pending_permissions: [],
+        essential: false,
+        order: 0,
+        source: null,
+        installed_at: '2026-12-17T00:00:00Z',
+        last_error: null,
+      },
+      {
+        id: clientId,
+        storage_key: 'ride-std-client',
+        version: '0.1.2',
+        enabled: true,
+        explicit: false,
+        provides: ['ghcr.io/sheason2019/ride-api/client@0.1.0'],
+        dependencies: [
+          {
+            interface: 'ghcr.io/sheason2019/ride-api/agent',
+            version: '0.1.0',
+            default_impl: agentId,
+          },
+          {
+            interface: optionalIface,
+            version: '0.1.0',
+            optional: true,
+          },
+        ],
+        declared_permissions: [],
+        approved_permissions: [],
+        pending_permissions: [],
+        essential: false,
+        order: 1,
+        source: null,
+        installed_at: '2026-12-17T00:00:00Z',
+        last_error: null,
+      },
+      {
+        id: agentId,
+        storage_key: 'ride-std-agent',
+        version: '0.1.2',
+        enabled: true,
+        explicit: false,
+        provides: ['ghcr.io/sheason2019/ride-api/agent@0.1.0'],
+        dependencies: [],
+        declared_permissions: [],
+        approved_permissions: [],
+        pending_permissions: [],
+        essential: false,
+        order: 2,
+        source: null,
+        installed_at: '2026-12-17T00:00:00Z',
+        last_error: null,
+      },
+    ];
+
+    const bridge = makeBridge({
+      bootStart: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 1,
+        url: 'http://127.0.0.1:17433',
+        bundle_sync: { phase: 'ready', module_count: 3, ui_module_count: 1 },
+      }),
+      bundlesList: vi.fn().mockResolvedValue(bundles),
+      uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    });
+
+    // Only explicitly installed modules appear on Daemon detail, plus subtle hidden deps count
+    expect(screen.getByTestId(`daemon-bundle-row-${chatId}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`daemon-bundle-row-${clientId}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`daemon-bundle-row-${agentId}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId('daemon-extensions-header')).toHaveTextContent('+2 deps');
+
+    // Drill into explicit root module's detail page
+    await user.click(screen.getByTestId(`daemon-bundle-toggle-${chatId}`));
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
+    });
+
+    const chatHeader = screen.getByTestId('module-detail-header');
+    const chatBackBtn = screen.getByTestId('module-detail-back-btn');
+    const chatMeta = screen.getByTestId('module-detail-meta');
+    const chatPrimaryBtn = screen.getByTestId('module-primary-action-btn');
+    expect(chatHeader.className).toContain('items-center');
+    expect(chatHeader.children[0]).toBe(chatBackBtn);
+    expect(chatHeader.children[1].contains(chatMeta)).toBe(true);
+    expect(chatHeader).toHaveTextContent('ride-std-chat');
+    expect(chatMeta.className).toContain('truncate');
+    expect(chatMeta).toHaveTextContent(`${chatId} · 0.1.2`);
+    expect(chatHeader.children[2].contains(chatPrimaryBtn)).toBe(true);
+    expect(screen.getByTestId('module-detail-card')).toHaveTextContent('Explicit');
+
+    // Complete recursive dependency tree renders direct, transitive, and missing optional nodes
+    const depsTree = screen.getByTestId('module-deps-tree');
+    expect(within(depsTree).getByTestId(`module-dep-item-${clientId}`)).toBeInTheDocument();
+    expect(within(depsTree).getByTestId(`module-dep-item-${agentId}`)).toBeInTheDocument();
+    const missingOpt = within(depsTree).getByTestId(`module-dep-missing-${optionalIface}`);
+    expect(missingOpt).toHaveTextContent('Optional (not installed)');
+
+    // Clicking a transitive dependency drills deeper into that dependency's detail view
+    await user.click(within(depsTree).getByTestId(`module-dep-item-${agentId}`));
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-meta')).toHaveTextContent(`${agentId} · 0.1.2`);
+    });
+    expect(screen.getByTestId('module-detail-card')).toHaveTextContent('Dependency');
+
+    // Stepping back pops agent -> chat -> daemon detail cleanly
+    await user.click(screen.getByTestId('module-detail-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-meta')).toHaveTextContent(`${chatId} · 0.1.2`);
+    });
+    await user.click(screen.getByTestId('module-detail-back-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
+    });
   });
 });

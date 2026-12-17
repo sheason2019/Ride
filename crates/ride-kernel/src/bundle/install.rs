@@ -17,6 +17,13 @@ use super::{
 };
 use crate::wasm::{DangerousPermission, ModuleManifest};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExplicitMode {
+    MarkExplicit,
+    AsDependency,
+    Preserve,
+}
+
 pub(super) struct CommitOptions<'a> {
     pub(super) source: BundleSource,
     pub(super) expected_id: Option<&'a str>,
@@ -24,6 +31,15 @@ pub(super) struct CommitOptions<'a> {
     /// Whether permissions approved for the previous version carry over.
     /// Agent-driven publishes pass `false`: new code must be re-approved.
     pub(super) inherit_approvals: bool,
+    pub(super) explicit: ExplicitMode,
+}
+
+struct CommitState<'a> {
+    existing: Option<&'a BundleState>,
+    approved_permissions: &'a [DangerousPermission],
+    disabled: bool,
+    explicit: bool,
+    source: BundleSource,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -161,25 +177,36 @@ impl ModuleLoader {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
         let _serialized = self.lock.lock().await;
         let staging = super::layout::stage_oci_package(&self.context.paths, &pkg)?;
-        self.commit_staged_module(
+        let mut report = self
+            .commit_staged_module(
+                bus,
+                &pkg.manifest,
+                &staging,
+                approve,
+                CommitOptions {
+                    source: BundleSource::Oci {
+                        reference: String::new(),
+                        digest: pkg.manifest_digest,
+                        config_digest: pkg.config_digest,
+                        metadata_digest: pkg.metadata_digest,
+                        last_good_digest: None,
+                    },
+                    expected_id: None,
+                    preserve_last_good: true,
+                    inherit_approvals,
+                    explicit: ExplicitMode::MarkExplicit,
+                },
+            )
+            .await?;
+        self.resolve_and_install_dependencies(
             bus,
             &pkg.manifest,
-            &staging,
+            &super::deps::DepSourceContext::ArchiveOnly,
             approve,
-            CommitOptions {
-                source: BundleSource::Oci {
-                    reference: String::new(),
-                    digest: pkg.manifest_digest,
-                    config_digest: pkg.config_digest,
-                    metadata_digest: pkg.metadata_digest,
-                    last_good_digest: None,
-                },
-                expected_id: None,
-                preserve_last_good: true,
-                inherit_approvals,
-            },
+            &mut report.warnings,
         )
-        .await
+        .await;
+        Ok(report)
     }
 
     pub fn is_essential_module(&self, id: &str) -> bool {
@@ -218,6 +245,9 @@ impl ModuleLoader {
                 "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
+        let tag_hint = super::oci::parse_oci_reference(&resolved)
+            .ok()
+            .and_then(|p| p.tag);
         let _serialized = self.lock.lock().await;
         let pulled = super::oci::pull_and_stage(&self.context.paths, &resolved).await?;
         let source = BundleSource::Oci {
@@ -227,19 +257,30 @@ impl ModuleLoader {
             metadata_digest: pulled.metadata_digest,
             last_good_digest: None,
         };
-        self.commit_staged_module(
+        let mut report = self
+            .commit_staged_module(
+                bus,
+                &pulled.manifest,
+                &pulled.staging_dir,
+                approve,
+                CommitOptions {
+                    source,
+                    expected_id: None,
+                    preserve_last_good: true,
+                    inherit_approvals: true,
+                    explicit: ExplicitMode::MarkExplicit,
+                },
+            )
+            .await?;
+        self.resolve_and_install_dependencies(
             bus,
             &pulled.manifest,
-            &pulled.staging_dir,
+            &super::deps::DepSourceContext::Remote { tag_hint },
             approve,
-            CommitOptions {
-                source,
-                expected_id: None,
-                preserve_last_good: true,
-                inherit_approvals: true,
-            },
+            &mut report.warnings,
         )
-        .await
+        .await;
+        Ok(report)
     }
 
     pub async fn upgrade(
@@ -287,6 +328,9 @@ impl ModuleLoader {
                             ));
                         }
                     }
+                    let tag_hint = super::oci::parse_oci_reference(reference)
+                        .ok()
+                        .and_then(|p| p.tag);
                     let _serialized = self.lock.lock().await;
                     let pulled = super::oci::pull_and_stage(&self.context.paths, reference).await?;
                     let source = BundleSource::Oci {
@@ -296,7 +340,7 @@ impl ModuleLoader {
                         metadata_digest: pulled.metadata_digest,
                         last_good_digest: None,
                     };
-                    return self
+                    let mut report = self
                         .commit_staged_module(
                             bus,
                             &pulled.manifest,
@@ -307,9 +351,19 @@ impl ModuleLoader {
                                 expected_id: Some(id),
                                 preserve_last_good: true,
                                 inherit_approvals: true,
+                                explicit: ExplicitMode::Preserve,
                             },
                         )
-                        .await;
+                        .await?;
+                    self.resolve_and_install_dependencies(
+                        bus,
+                        &pulled.manifest,
+                        &super::deps::DepSourceContext::Remote { tag_hint },
+                        approve,
+                        &mut report.warnings,
+                    )
+                    .await;
+                    return Ok(report);
                 }
                 if reference.trim().is_empty() {
                     return Err(format!(
@@ -318,7 +372,9 @@ impl ModuleLoader {
                 }
                 let path = Path::new(reference);
                 if super::layout::is_oci_layout_path(path) {
-                    return self.install_oci_layout(bus, path, approve).await;
+                    return self
+                        .install_oci_layout_with_mode(bus, path, approve, ExplicitMode::Preserve)
+                        .await;
                 }
                 Err(format!(
                     "module `{id}` OCI source `{reference}` is not a valid remote ref or local layout path"
@@ -351,7 +407,22 @@ impl ModuleLoader {
         path: &Path,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
+        self.install_oci_layout_with_mode(bus, path, approve, ExplicitMode::MarkExplicit)
+            .await
+    }
+
+    async fn install_oci_layout_with_mode(
+        &self,
+        bus: &crate::wasm::Bus,
+        path: &Path,
+        approve: &[DangerousPermission],
+        explicit: ExplicitMode,
+    ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_layout(path)?;
+        let dep_ctx = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(dir) => super::deps::DepSourceContext::LocalDir(dir.to_path_buf()),
+            None => super::deps::DepSourceContext::ArchiveOnly,
+        };
         let _serialized = self.lock.lock().await;
         let staging = super::layout::stage_oci_package(&self.context.paths, &pkg)?;
         let source = BundleSource::Oci {
@@ -361,19 +432,30 @@ impl ModuleLoader {
             metadata_digest: pkg.metadata_digest,
             last_good_digest: None,
         };
-        self.commit_staged_module(
+        let mut report = self
+            .commit_staged_module(
+                bus,
+                &pkg.manifest,
+                &staging,
+                approve,
+                CommitOptions {
+                    source,
+                    expected_id: None,
+                    preserve_last_good: true,
+                    inherit_approvals: true,
+                    explicit,
+                },
+            )
+            .await?;
+        self.resolve_and_install_dependencies(
             bus,
             &pkg.manifest,
-            &staging,
+            &dep_ctx,
             approve,
-            CommitOptions {
-                source,
-                expected_id: None,
-                preserve_last_good: true,
-                inherit_approvals: true,
-            },
+            &mut report.warnings,
         )
-        .await
+        .await;
+        Ok(report)
     }
 
     pub(super) async fn commit_staged_module(
@@ -389,6 +471,7 @@ impl ModuleLoader {
             expected_id,
             preserve_last_good,
             inherit_approvals,
+            explicit,
         } = opts;
         if let Some(expected) = expected_id
             && manifest.id != expected
@@ -415,6 +498,11 @@ impl ModuleLoader {
         let approved_permissions =
             approved_permissions_for(manifest, existing.as_ref(), approve, inherit_approvals);
         let disabled = existing.as_ref().is_some_and(|s| s.disabled);
+        let explicit_flag = match explicit {
+            ExplicitMode::MarkExplicit => true,
+            ExplicitMode::AsDependency => existing.as_ref().is_some_and(|s| s.explicit),
+            ExplicitMode::Preserve => existing.as_ref().is_none_or(|s| s.explicit),
+        };
 
         let mut provisional = BundleState::new(&manifest.id, &manifest.version);
         provisional.approved_permissions = approved_permissions.clone();
@@ -462,10 +550,13 @@ impl ModuleLoader {
         let mut state = self.commit(
             manifest,
             &dirs,
-            existing.as_ref(),
-            &approved_permissions,
-            disabled,
-            source,
+            CommitState {
+                existing: existing.as_ref(),
+                approved_permissions: &approved_permissions,
+                disabled,
+                explicit: explicit_flag,
+                source,
+            },
         )?;
 
         if !active || manifest.wasm.is_none() {
@@ -516,11 +607,15 @@ impl ModuleLoader {
         &self,
         manifest: &ModuleManifest,
         dirs: &BundleDirs,
-        existing: Option<&BundleState>,
-        approved_permissions: &[DangerousPermission],
-        disabled: bool,
-        source: BundleSource,
+        record: CommitState<'_>,
     ) -> Result<BundleState, String> {
+        let CommitState {
+            existing,
+            approved_permissions,
+            disabled,
+            explicit,
+            source,
+        } = record;
         let staging = BundleDirs::staging_root(&self.context.paths).join(storage_key(&manifest.id));
         if dirs.code().is_dir() {
             let retired = dirs
@@ -543,6 +638,7 @@ impl ModuleLoader {
         let mut state = BundleState::new(&manifest.id, &manifest.version);
         state.approved_permissions = approved_permissions.to_vec();
         state.disabled = disabled;
+        state.explicit = explicit;
         state.source = source;
         if let Some(prev) = existing {
             state.installed_at = prev.installed_at.clone();

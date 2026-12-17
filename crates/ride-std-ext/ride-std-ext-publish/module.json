@@ -6,6 +6,13 @@
   "provides": [
     "ghcr.io/sheason2019/ride-api/publish@0.1.0"
   ],
+  "dependencies": [
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/agent",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-agent"
+    }
+  ],
   "permissions": {
     "dangerous": []
   }

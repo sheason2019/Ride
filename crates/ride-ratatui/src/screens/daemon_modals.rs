@@ -49,11 +49,11 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             auth_secret_body(url, secret, error.as_deref(), w),
         ),
         Panel::Install { editor, error } => (
-            "安装扩展包".to_string(),
+            "安装模块".to_string(),
             single_input_body(
                 "来源（别名 / OCI 引用 / .oci.tar）",
                 editor,
-                "ghcr.io/org/bundle（或别名）",
+                "ghcr.io/org/module（或别名）",
                 error.as_deref(),
                 "↵ 安装",
                 w,
@@ -96,7 +96,7 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             remove_body(*essential, *choice, w),
         ),
         Panel::BundleInspect { view, tui_count } => (
-            format!("扩展包档案 · {}", view.id),
+            format!("模块档案 · {}", view.id),
             inspect_body(view, *tui_count, w),
         ),
         Panel::Settings {

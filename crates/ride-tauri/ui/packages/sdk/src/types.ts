@@ -103,6 +103,8 @@ export interface BundleView {
   enabled: boolean;
   /** Whether the user switched this module package off. */
   disabled?: boolean;
+  /** `true` when explicitly installed by the user; `false` when installed as a dependency. */
+  explicit?: boolean;
   is_meta?: boolean;
   provides?: string[];
   dependencies?: PackageDependency[];

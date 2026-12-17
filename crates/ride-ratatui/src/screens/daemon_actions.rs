@@ -492,7 +492,7 @@ impl DaemonScreen {
 
     fn trigger_refresh_or_reconnect(&mut self, ready: bool) -> DaemonAction {
         if ready {
-            self.begin_busy("正在刷新扩展包…");
+            self.begin_busy("正在刷新模块…");
             DaemonAction::RefreshBundles
         } else {
             self.begin_busy(format!("正在重连 {}…", self.detail_url));

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronRight,
@@ -46,6 +46,7 @@ import {
   findIncompatibleBundleNames,
 } from './daemon/DaemonExtensionsSection';
 import { DaemonStatusStrip } from './daemon/DaemonStatusStrip';
+import { ModuleDetailView } from './daemon/ModuleDetailView';
 
 export interface DaemonScreenProps {
   bridge: HostBridge;
@@ -73,7 +74,7 @@ export interface DaemonScreenProps {
   startAtDetail?: boolean;
 }
 
-type DaemonSubView = 'list' | 'detail';
+type DaemonSubView = 'list' | 'detail' | 'module';
 
 const drillVariants = {
   initial: (dir: number) => ({ opacity: 0, x: dir >= 0 ? 16 : -16 }),
@@ -142,6 +143,7 @@ export function DaemonScreen({
   });
 
   const [subView, setSubView] = useState<DaemonSubView>(startAtDetail ? 'detail' : 'list');
+  const [moduleStack, setModuleStack] = useState<string[]>([]);
   const [drillDirection, setDrillDirection] = useState(1);
   const [actionBusy, setActionBusy] = useState(false);
   const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
@@ -280,13 +282,51 @@ export function DaemonScreen({
 
   const openDetail = () => {
     setDrillDirection(1);
+    setModuleStack([]);
     setSubView('detail');
   };
 
   const backToList = () => {
     setDrillDirection(-1);
+    setModuleStack([]);
     setSubView('list');
   };
+
+  const openModule = (moduleId: string) => {
+    setDrillDirection(1);
+    setModuleStack((prev) =>
+      prev[prev.length - 1] === moduleId ? prev : [...prev, moduleId],
+    );
+    setSubView('module');
+  };
+
+  const backFromModule = () => {
+    setDrillDirection(-1);
+    if (moduleStack.length <= 1) {
+      setModuleStack([]);
+      setSubView('detail');
+    } else {
+      setModuleStack((prev) => prev.slice(0, -1));
+    }
+  };
+
+  const activeModuleId = moduleStack[moduleStack.length - 1] ?? null;
+  const activeModuleBundle = useMemo(
+    () => (activeModuleId ? (bundles.find((b) => b.id === activeModuleId) ?? null) : null),
+    [activeModuleId, bundles],
+  );
+
+  useEffect(() => {
+    if (subView !== 'module') return;
+    const valid = moduleStack.filter((id) => bundles.some((b) => b.id === id));
+    if (valid.length === 0) {
+      setDrillDirection(-1);
+      setModuleStack([]);
+      setSubView('detail');
+    } else if (valid.length !== moduleStack.length) {
+      setModuleStack(valid);
+    }
+  }, [bundles, moduleStack, subView]);
 
   useBackHandler(
     () => {
@@ -302,6 +342,14 @@ export function DaemonScreen({
       return true;
     },
     subView === 'detail',
+  );
+
+  useBackHandler(
+    () => {
+      backFromModule();
+      return true;
+    },
+    subView === 'module',
   );
 
   const handleSelectDaemon = async (targetUrl: string) => {
@@ -690,6 +738,20 @@ export function DaemonScreen({
 
               <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>
+          ) : subView === 'module' && activeModuleBundle ? (
+            <ModuleDetailView
+              key={`module-${activeModuleBundle.id}`}
+              bundle={activeModuleBundle}
+              allBundles={bundles}
+              drillDirection={drillDirection}
+              incompatibleBundles={incompatibleBundleNames}
+              canUpgrade={Boolean(bridge.bundleUpgrade)}
+              canRemove={Boolean(bridge.bundleRemove)}
+              actionBusy={actionBusy}
+              manager={mgr}
+              onBack={backFromModule}
+              onSelectModule={openModule}
+            />
           ) : (
             <m.section
               key="detail"
@@ -704,23 +766,44 @@ export function DaemonScreen({
               <div className="flex min-w-0 flex-col justify-end gap-5 pb-6">
                 <header
                   data-testid="daemon-header"
-                  className="flex min-w-0 flex-wrap items-start justify-between gap-4 px-1"
+                  className="flex min-w-0 items-center gap-3 px-1"
                 >
-                  <div className="min-w-0 max-w-full flex-1">
-                    <h1 className="m-0 truncate text-[24px] leading-snug font-medium tracking-tight text-foreground">
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <IconButton
+                          variant="tonal"
+                          size="default"
+                          label={t('backLabel')}
+                          title=""
+                          data-testid="daemon-back-btn"
+                          onClick={backToList}
+                        >
+                          <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
+                        </IconButton>
+                      }
+                    />
+                    <TooltipContent side="top">{t('backLabel')}</TooltipContent>
+                  </Tooltip>
+
+                  <div className="min-w-0 flex-1">
+                    <h1 className="m-0 truncate text-[22px] leading-snug font-medium tracking-tight text-foreground sm:text-[24px]">
                       {selectedDaemonName}
                     </h1>
-                    <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-[12px] text-muted-foreground tabular-nums select-text">
-                      <span className="min-w-0 break-all">{displayEndpoint}</span>
-                      {mgr.daemonVersion && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>
-                            {t('daemonVersionLabel', { version: mgr.daemonVersion })}
-                          </span>
-                        </>
-                      )}
-                    </div>
+                    {(() => {
+                      const endpointMetaText = mgr.daemonVersion
+                        ? `${displayEndpoint} · ${t('daemonVersionLabel', { version: mgr.daemonVersion })}`
+                        : displayEndpoint;
+                      return (
+                        <div
+                          data-testid="daemon-endpoint-meta"
+                          title={endpointMetaText}
+                          className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground tabular-nums select-text"
+                        >
+                          {endpointMetaText}
+                        </div>
+                      );
+                    })()}
                     {mgr.versionMismatch && mgr.daemonVersion && mgr.clientVersion && (
                       <p
                         data-testid="daemon-version-mismatch"
@@ -734,19 +817,37 @@ export function DaemonScreen({
                     )}
                   </div>
 
-                  {remoteUrl !== '' && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {remoteUrl !== '' && (
+                      <Button
+                        variant="tonal"
+                        size="sm"
+                        data-testid="daemon-forget-btn"
+                        disabled={actionBusy}
+                        className="text-muted-foreground"
+                        leadingIcon={<Trash2 size={13} />}
+                        onClick={() => void handleForgetActive()}
+                      >
+                        {t('daemonForget')}
+                      </Button>
+                    )}
+
                     <Button
-                      variant="tonal"
-                      size="sm"
-                      data-testid="daemon-forget-btn"
-                      disabled={actionBusy}
-                      className="text-muted-foreground"
-                      leadingIcon={<Trash2 size={13} />}
-                      onClick={() => void handleForgetActive()}
+                      variant="default"
+                      size="default"
+                      data-testid="daemon-enter-workspace-btn"
+                      disabled={!connectionReady || !hasAvailableRoutes}
+                      title={
+                        connectionReady && !hasAvailableRoutes
+                          ? t('enterServerNoRoutes')
+                          : undefined
+                      }
+                      leadingIcon={<LogIn size={15} />}
+                      onClick={onEnterWorkspace}
                     >
-                      {t('daemonForget')}
+                      <span>{t('enterServer')}</span>
                     </Button>
-                  )}
+                  </div>
                 </header>
 
                 <AnimatePresence initial={false}>
@@ -797,49 +898,12 @@ export function DaemonScreen({
                 canRemove={Boolean(bridge.bundleRemove)}
                 actionBusy={actionBusy}
                 manager={mgr}
+                onSelectModule={openModule}
                 onRefreshBundles={onRefreshBundles}
                 onRetrySync={() => runAction(onRetrySync)}
               />
 
-              <div className="flex min-w-0 flex-col justify-start pt-5">
-                <div
-                  data-testid="daemon-detail-actions"
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-3"
-                >
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <IconButton
-                          variant="tonal"
-                          size="default"
-                          label={t('backLabel')}
-                          data-testid="daemon-back-btn"
-                          onClick={backToList}
-                        >
-                          <ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" />
-                        </IconButton>
-                      }
-                    />
-                    <TooltipContent side="top">{t('backLabel')}</TooltipContent>
-                  </Tooltip>
-
-                  <Button
-                    variant="default"
-                    size="default"
-                    data-testid="daemon-enter-workspace-btn"
-                    disabled={!connectionReady || !hasAvailableRoutes}
-                    title={
-                      connectionReady && !hasAvailableRoutes
-                        ? t('enterServerNoRoutes')
-                        : undefined
-                    }
-                    leadingIcon={<LogIn size={15} />}
-                    onClick={onEnterWorkspace}
-                  >
-                    <span>{t('enterServer')}</span>
-                  </Button>
-                </div>
-              </div>
+              <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>
           )}
         </AnimatePresence>
