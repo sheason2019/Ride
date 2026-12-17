@@ -2,6 +2,7 @@
 
 use super::replica;
 use super::{FETCH_PAGE_SIZE, STREAM_GONE, SyncFrame};
+const FIRST_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 use crate::protocol::wire::{Failure, decode_bytes};
 use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
@@ -131,10 +132,13 @@ async fn open_once(agent_id: &str, stop: &mut watch::Receiver<()>) -> StepAction
     if !crate::network::emit(super::AGENT_EVENTS, None, subscribe).await {
         return StepAction::Resync;
     }
+    let mut heard_first = false;
+    let mut first_deadline = std::pin::pin!(crate::network::sleep(FIRST_FRAME_TIMEOUT));
     loop {
         tokio::select! {
             incoming = inbound.recv() => {
                 let Some(text) = incoming else { return StepAction::Resync };
+                heard_first = true;
                 match step(agent_id, &text, &mut pending).await {
                     StepAction::Continue => {}
                     ended => return ended,
@@ -145,6 +149,7 @@ async fn open_once(agent_id: &str, stop: &mut watch::Receiver<()>) -> StepAction
                     let _ = crate::network::emit(super::AGENT_EVENTS, None, text).await;
                 }
             }
+            () = &mut first_deadline, if !heard_first => return StepAction::Resync,
             _ = stop.changed() => return StepAction::Stop,
         }
     }

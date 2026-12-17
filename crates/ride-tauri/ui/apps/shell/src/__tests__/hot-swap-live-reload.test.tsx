@@ -435,7 +435,6 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     const { iframe: alphaIframe, guestSdk: alphaSdk } = await handshake('alpha');
     alphaSdk.layout.topBar?.setTopBar({
       title: 'Agent Alpha',
-      titleActionId: 'alpha:switch',
       primaryAction: { id: 'alpha:new', label: 'New alpha', icon: 'plus' },
     });
     await waitFor(() => {
@@ -469,8 +468,9 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
     expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBe(alphaIframe);
     expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'alpha:new');
-    // Interactive capsule (chevron) restored, not the static fallback.
-    expect(screen.getByTestId('top-fab-title').querySelector('svg')).not.toBeNull();
+    // Display-only capsule restored without dropdown chevron.
+    expect(screen.getByTestId('top-fab-title').tagName).toBe('SPAN');
+    expect(screen.getByTestId('top-fab-title').querySelector('svg')).toBeNull();
   });
 
   it('guides a newly pending bundle from toast to approval and back again', async () => {

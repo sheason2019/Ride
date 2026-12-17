@@ -1,11 +1,11 @@
 import { Fragment } from 'react';
-import { FileText } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { mediaAssetUrl } from '@ride/sdk';
-import { cn } from '@ride/ui';
-import type { ChatPart, PromptView } from '../shared/types';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger, cn } from '@ride/ui';
+import type { ChatPart, PromptView, ThinkingChatPart, ToolChatPart } from '../shared/types';
 import { MarkdownBody } from './MarkdownBody';
-import { ToolActivityGroup, type ActivityItem } from './ToolActivityGroup';
+import { ElapsedClock, ToolActivityGroup } from './ToolActivityGroup';
 
 export interface ChatRowProps {
   row: PromptView;
@@ -16,32 +16,34 @@ export interface ChatRowProps {
 }
 
 type RenderSegment =
-  | { kind: 'activity'; items: ActivityItem[] }
+  | { kind: 'thinking'; blockIndex: number; part: ThinkingChatPart['Thinking'] }
+  | { kind: 'tools'; items: ToolChatPart['Tool'][] }
   | { kind: 'part'; index: number; part: ChatPart };
 
 export function groupRowParts(parts: ChatPart[]): RenderSegment[] {
   const segments: RenderSegment[] = [];
-  let activityBuffer: ActivityItem[] = [];
+  let toolBuffer: ToolChatPart['Tool'][] = [];
   let thinkingIdx = 0;
 
-  const flush = () => {
-    if (activityBuffer.length > 0) {
-      segments.push({ kind: 'activity', items: activityBuffer });
-      activityBuffer = [];
+  const flushTools = () => {
+    if (toolBuffer.length > 0) {
+      segments.push({ kind: 'tools', items: toolBuffer });
+      toolBuffer = [];
     }
   };
 
   parts.forEach((part, index) => {
-    if ('Thinking' in part) {
-      activityBuffer.push({ kind: 'thinking', blockIndex: thinkingIdx++, part: part.Thinking });
-    } else if ('Tool' in part) {
-      activityBuffer.push({ kind: 'tool', part: part.Tool });
+    if ('Tool' in part) {
+      toolBuffer.push(part.Tool);
+    } else if ('Thinking' in part) {
+      flushTools();
+      segments.push({ kind: 'thinking', blockIndex: thinkingIdx++, part: part.Thinking });
     } else {
-      flush();
+      flushTools();
       segments.push({ kind: 'part', index, part });
     }
   });
-  flush();
+  flushTools();
   return segments;
 }
 
@@ -124,10 +126,54 @@ export function ChatRow({
       )}
 
       {segments.map((seg, sIdx) => {
-        if (seg.kind === 'activity') {
+        if (seg.kind === 'thinking') {
+          const key = `${row.id}:thinking:${seg.blockIndex}`;
+          const open = Boolean(openState[key]);
+          const running = !seg.part.ended;
+          const hasText = seg.part.text.trim().length > 0;
+          const chevronClass = running ? 'text-primary/80' : 'text-muted-foreground/80';
+          return (
+            <Collapsible
+              key={key}
+              data-testid="thinking-block"
+              open={open}
+              onOpenChange={() => onToggleActivity(key)}
+              className="py-0.5"
+            >
+              <CollapsibleTrigger className="inline-flex w-fit items-center gap-1.5 bg-transparent py-0.5 text-left text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none select-none">
+                {open ? (
+                  <ChevronDown size={14} className={chevronClass} />
+                ) : (
+                  <ChevronRight size={14} className={chevronClass} />
+                )}
+                <span>{t('thinking')}</span>
+                <ElapsedClock
+                  startedAt={seg.part.started_at}
+                  endedAt={seg.part.ended_at}
+                  running={running}
+                />
+              </CollapsibleTrigger>
+              {hasText && (
+                <CollapsibleContent>
+                  <div className="mt-1 pl-5">
+                    <MarkdownBody
+                      text={seg.part.text}
+                      streaming={running}
+                      agentId={agentId}
+                      muted
+                      onPreviewImage={onPreviewImage}
+                    />
+                  </div>
+                </CollapsibleContent>
+              )}
+            </Collapsible>
+          );
+        }
+
+        if (seg.kind === 'tools') {
           return (
             <ToolActivityGroup
-              key={`${row.id}-act-${sIdx}`}
+              key={`${row.id}-tools-${sIdx}`}
               rowId={row.id}
               agentId={agentId}
               items={seg.items}
@@ -172,9 +218,9 @@ export function ChatRow({
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex w-fit items-center gap-2 rounded-xl bg-glass-control px-3.5 py-2.5 text-sm text-foreground no-underline hover:bg-glass-control-hover"
+              className="inline-flex w-fit items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm text-primary no-underline transition-colors hover:bg-accent/45 hover:underline underline-offset-4"
             >
-              <FileText size={16} className="text-primary" />
+              <FileText size={15} className="shrink-0" />
               <span>{part.File.name}</span>
             </a>
           );

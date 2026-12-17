@@ -1,0 +1,188 @@
+import { useMemo } from 'react';
+import { Bot, Plus, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { cn, IconButton, MorphDrawer, ProgressRing } from '@ride/ui';
+import type { AgentView } from '../shared/types';
+
+export interface AgentDrawerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  agents: AgentView[];
+  selectedAgentId: string | null;
+  onSelectAgent: (agentId: string) => void;
+  onNewAgent: () => void;
+}
+
+const PANEL_ID = 'ride-agent-drawer-panel';
+
+interface OrderedAgent {
+  agent: AgentView;
+  depth: number;
+}
+
+function orderAgentsTree(agents: AgentView[]): OrderedAgent[] {
+  const byId = new Set(agents.map((a) => a.id));
+  const childrenByParent = new Map<string, AgentView[]>();
+  const roots: AgentView[] = [];
+  for (const agent of agents) {
+    if (agent.parent_id && byId.has(agent.parent_id)) {
+      const list = childrenByParent.get(agent.parent_id) ?? [];
+      list.push(agent);
+      childrenByParent.set(agent.parent_id, list);
+    } else {
+      roots.push(agent);
+    }
+  }
+  const ordered: OrderedAgent[] = [];
+  const visit = (node: AgentView, depth: number) => {
+    ordered.push({ agent: node, depth });
+    const children = childrenByParent.get(node.id);
+    if (children) {
+      for (const child of children) {
+        visit(child, depth + 1);
+      }
+    }
+  };
+  for (const root of roots) {
+    visit(root, 0);
+  }
+  return ordered;
+}
+
+export function AgentDrawer({
+  open,
+  onOpenChange,
+  agents,
+  selectedAgentId,
+  onSelectAgent,
+  onNewAgent,
+}: AgentDrawerProps) {
+  const { t } = useTranslation();
+  const ordered = useMemo(() => orderAgentsTree(agents), [agents]);
+  const anyBusy = agents.some((a) => a.busy);
+  const close = () => onOpenChange(false);
+
+  return (
+    <MorphDrawer
+      open={open}
+      onOpenChange={onOpenChange}
+      side="right"
+      panelId={PANEL_ID}
+      ariaLabel={t('agents')}
+      triggerLabel={t('agents')}
+      triggerIcon={<Bot size={20} strokeWidth={1.75} />}
+      triggerIndicator={
+        anyBusy ? (
+          <span
+            aria-hidden="true"
+            data-testid="chat-agent-busy-dot"
+            className="absolute top-1.5 right-1.5 size-2.5 rounded-full bg-primary ring-2 ring-background"
+          />
+        ) : undefined
+      }
+      defaultHeight={240}
+      testIds={{
+        scrim: 'agent-drawer-scrim',
+        panel: 'agent-drawer-panel',
+        trigger: 'chat-agent-drawer-trigger',
+        content: 'agent-drawer-content',
+      }}
+    >
+      <div className="flex items-center justify-between px-1 pt-1">
+        <span className="flex items-center gap-2 text-base font-semibold tracking-tight">
+          <Bot size={18} className="shrink-0 text-primary" />
+          <span>{t('agents')}</span>
+          {agents.length > 0 && (
+            <span className="text-xs font-medium text-muted-foreground tabular-nums">
+              {agents.length}
+            </span>
+          )}
+        </span>
+        <IconButton
+          variant="tonal"
+          size="sm"
+          label={t('close')}
+          data-testid="agent-drawer-close"
+          onClick={close}
+          className="rounded-full"
+        >
+          <X size={16} />
+        </IconButton>
+      </div>
+
+      <button
+        type="button"
+        data-testid="agent-drawer-new"
+        data-drawer-initial-focus=""
+        onClick={() => {
+          close();
+          onNewAgent();
+        }}
+        className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-glass-control px-3 text-sm font-medium text-foreground outline-none hover:bg-glass-control-hover focus-visible:ring-[3px] focus-visible:ring-ring/40"
+      >
+        <Plus size={15} className="shrink-0 text-primary" />
+        <span className="flex-1 truncate text-left">{t('newAgent')}</span>
+      </button>
+
+      <div aria-hidden="true" className="mx-1 shrink-0 border-t border-border/70" />
+
+      <nav aria-label={t('agents')} className="flex shrink-0 flex-col gap-1">
+        {ordered.length === 0 ? (
+          <p className="m-0 px-3 py-2 text-xs text-muted-foreground">{t('noAgentsYet')}</p>
+        ) : (
+          ordered.map(({ agent, depth }) => {
+            const active = agent.id === selectedAgentId;
+            const meta = [agent.model, agent.time_label].filter(Boolean).join(' · ');
+            return (
+              <button
+                key={agent.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                data-testid={`agent-drawer-item-${agent.id}`}
+                onClick={() => {
+                  close();
+                  onSelectAgent(agent.id);
+                }}
+                style={depth > 0 ? { paddingLeft: `${12 + depth * 14}px` } : undefined}
+                className={cn(
+                  'ride-pressable-row flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2 text-left outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+                  active
+                    ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
+                    : 'text-foreground/85',
+                )}
+              >
+                <span className="inline-flex shrink-0">
+                  {agent.busy ? (
+                    <ProgressRing size={15} />
+                  ) : (
+                    <Bot
+                      size={15}
+                      className={active ? 'text-primary' : 'text-muted-foreground'}
+                    />
+                  )}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-sm leading-tight">{agent.name}</span>
+                  {meta && (
+                    <span className="truncate text-[11px] text-muted-foreground">{meta}</span>
+                  )}
+                </span>
+                {agent.failed ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full bg-destructive"
+                  />
+                ) : agent.interrupted ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full bg-amber-500"
+                  />
+                ) : null}
+              </button>
+            );
+          })
+        )}
+      </nav>
+    </MorphDrawer>
+  );
+}

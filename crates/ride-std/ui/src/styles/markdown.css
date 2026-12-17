@@ -71,45 +71,72 @@
 
 /* Blockquote */
 .ride-markdown-prose blockquote {
-  margin-block: 0.9em;
+  margin-block: 0.85em;
   margin-inline: 0;
-  padding: 0.5rem 0.9rem;
-  border-inline-start: 3px solid var(--primary);
-  border-radius: 0 10px 10px 0;
-  background-color: color-mix(in srgb, var(--foreground) 3%, transparent);
+  padding: 0.15rem 0 0.15rem 0.9rem;
+  border-inline-start: 3px solid var(--glass-lead-line, var(--border));
+  font-style: normal;
   color: var(--muted-foreground);
 }
 .ride-markdown-prose blockquote p {
   margin-block: 0.35em;
 }
 
-/* Tables */
-.ride-markdown-prose table {
-  width: 100%;
+/* Tables (neutralize Streamdown card chrome and render clean GFM horizontal rules) */
+.ride-markdown-prose [data-streamdown="table-wrapper"] {
   margin-block: 1em;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: 0.875rem;
-  line-height: 1.45;
-  border: 1px solid var(--glass-lead-line, var(--border));
-  border-radius: 10px;
-  overflow: hidden;
-  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  gap: 0;
+}
+.ride-markdown-prose [data-streamdown="table-wrapper"] > div {
   overflow-x: auto;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.ride-markdown-prose table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  border: none;
+  border-radius: 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 .ride-markdown-prose thead {
-  background-color: color-mix(in srgb, var(--foreground) 3%, transparent);
+  background: transparent;
 }
 .ride-markdown-prose th {
+  font-size: 0.8125rem;
   font-weight: 500;
   text-align: left;
-  color: var(--foreground);
-  padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid var(--glass-lead-line-subtle, var(--border));
+  color: var(--muted-foreground);
+  padding: 0.5rem 0.875rem;
+  border-bottom: 1px solid var(--glass-lead-line, var(--border));
+  white-space: nowrap;
 }
 .ride-markdown-prose td {
-  padding: 0.5rem 0.75rem;
+  padding: 0.65rem 0.875rem;
+  vertical-align: top;
+  color: var(--foreground);
   border-bottom: 1px solid var(--glass-lead-line-subtle, var(--border));
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.ride-markdown-prose th:first-child,
+.ride-markdown-prose td:first-child {
+  padding-inline-start: 0;
+}
+.ride-markdown-prose th:last-child,
+.ride-markdown-prose td:last-child {
+  padding-inline-end: 0;
 }
 .ride-markdown-prose tbody tr:last-child td {
   border-bottom: none;
@@ -195,4 +222,24 @@
   overflow-x: auto;
   overflow-y: hidden;
   padding-block: 0.25rem;
+}
+
+/* Muted flat thinking typography (matches TUI visual restraint) */
+.ride-markdown-prose.ride-markdown-muted {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+.ride-markdown-prose.ride-markdown-muted p {
+  margin-block: 0.45em;
+}
+.ride-markdown-prose.ride-markdown-muted h1,
+.ride-markdown-prose.ride-markdown-muted h2,
+.ride-markdown-prose.ride-markdown-muted h3,
+.ride-markdown-prose.ride-markdown-muted h4,
+.ride-markdown-prose.ride-markdown-muted strong,
+.ride-markdown-prose.ride-markdown-muted th,
+.ride-markdown-prose.ride-markdown-muted :not(pre) > code {
+  color: var(--muted-foreground);
 }

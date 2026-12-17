@@ -296,7 +296,6 @@ export interface TopBarPrimaryAction {
 
 export interface TopBarDeclaration {
   title?: string;
-  titleActionId?: string;
   primaryAction?: TopBarPrimaryAction | null;
 }
 

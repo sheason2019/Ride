@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
 import { TopFab } from '@ride/ui';
 
 export interface TopFabPrimaryAction {
@@ -13,16 +12,12 @@ export interface TopFabBarProps {
   /** Left slot: the MorphNavDrawer trigger/panel subtree. */
   drawer: ReactNode;
   title: string;
-  titleActionLabel?: string;
-  onTitleClick?: () => void;
   primaryAction?: TopFabPrimaryAction | null;
 }
 
 export function TopFabBar({
   drawer,
   title,
-  titleActionLabel,
-  onTitleClick,
   primaryAction,
 }: TopFabBarProps) {
 
@@ -46,22 +41,9 @@ export function TopFabBar({
       </div>
 
       <div className="flex min-w-0 flex-1 justify-center">
-        {onTitleClick ? (
-          <TopFab
-            shape="capsule"
-            label={titleActionLabel ?? title}
-            data-testid="top-fab-title"
-            onClick={onTitleClick}
-            className="pointer-events-auto"
-          >
-            <span className="min-w-0 truncate">{title}</span>
-            <ChevronDown size={14} aria-hidden="true" className="opacity-60" />
-          </TopFab>
-        ) : (
-          <TopFab shape="capsule" interactive={false} label={title} data-testid="top-fab-title">
-            <span className="min-w-0 truncate">{title}</span>
-          </TopFab>
-        )}
+        <TopFab shape="capsule" interactive={false} label={title} data-testid="top-fab-title">
+          <span className="min-w-0 truncate">{title}</span>
+        </TopFab>
       </div>
 
       <div className="flex min-w-[var(--ride-top-fab-size,48px)] shrink-0 justify-end">

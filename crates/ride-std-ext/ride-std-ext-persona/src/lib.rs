@@ -21,9 +21,7 @@ use crate::ride::std_provider::types::{
     ToolDisplayStyle, ToolSpec,
 };
 use crate::ride::tauri::host as tauri_host;
-use crate::ride::tauri::types::{
-    I18nEntry, RenderMode, RoutePlacement, RouteSpec, SlotSpec, TrustLevel,
-};
+use crate::ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use wit_bindgen::rt::async_support::spawn_local;
@@ -116,7 +114,7 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                     tauri_host::register_route(&RouteSpec {
                         path: "/persona".into(),
                         title: "Persona".into(),
-                        title_i18n: zh.clone(),
+                        title_i18n: zh,
                         placement: RoutePlacement::Hidden,
                         icon: Some("user".into()),
                         order: 0,
@@ -124,14 +122,6 @@ impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
                         entry: "entry.js".into(),
                         mode: RenderMode::Esm,
                         trust: TrustLevel::Trusted,
-                    })?;
-                    tauri_host::register_slot(&SlotSpec {
-                        slot_id: "ride-std.chat.action".into(),
-                        title: "Persona".into(),
-                        title_i18n: zh,
-                        icon: Some("user".into()),
-                        route: "/persona".into(),
-                        order: 10,
                     })?;
                     tauri_host::register_topics(&["ride-std.active-agent".into()])?;
                 }

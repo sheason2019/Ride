@@ -143,15 +143,34 @@ const mainAgent: AgentView = {
   interrupted: false,
   state_label: 'idle',
   status_label: 'Idle',
+  usage: {
+    input_tokens: 12000,
+    output_tokens: 3400,
+    cache_read_tokens: 4000,
+    cache_write_tokens: 0,
+    context_tokens: 11100,
+    context_window: 1000000,
+  },
   usage_parts: [],
   time_label: 'just now',
-  context_label: null,
+  context_label: '11.1k/1M',
 };
 
 function chatSnapshot(selected: string | null): ClientSnapshot {
   return {
     agents: [mainAgent],
-    models: [],
+    models: [
+      {
+        name: 'claude-4',
+        provider: 'anthropic',
+        id: 'claude-4',
+        default: true,
+        context_length: 1000000,
+        max_output_tokens: 8192,
+        input: ['text'],
+        effort: ['low', 'medium', 'high'],
+      },
+    ],
     commands: [],
     selected,
     live_state: {
@@ -188,12 +207,11 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     await waitFor(() => {
       expect(harness.lastDecl()).toEqual({
         title: 'Main Agent',
-        titleActionId: 'chat:switch-agent',
-        primaryAction: { id: 'chat:new', label: 'New agent', icon: 'plus' },
       });
     });
     expect(screen.queryByTestId('chat-header')).not.toBeInTheDocument();
     expect(screen.queryByTestId('new-chat-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-agent-switch-btn')).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-toolbar')).toBeInTheDocument();
     expect(screen.queryByTestId('chat-find-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-find-bar')).not.toBeInTheDocument();
@@ -206,19 +224,35 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     expect(toolbarSafeArea).not.toBeNull();
     expect(toolbarSafeArea?.getAttribute('style') ?? '').toContain('--ride-chrome-top');
 
-    act(() => harness.dispatch('chat:switch-agent'));
+    const modelChip = screen.getByTestId('model-chip');
+    expect(modelChip).toHaveTextContent('claude-4');
+    expect(modelChip).toHaveTextContent('Medium');
+    expect(screen.queryByTestId('effort-chip')).not.toBeInTheDocument();
+    fireEvent.click(modelChip);
     await waitFor(() => {
-      expect(screen.getByRole('menuitem', { name: 'Main Agent' })).toBeInTheDocument();
+      expect(screen.getByTestId('model-option-claude-4')).toBeInTheDocument();
     });
-    expect(screen.queryByRole('menuitem', { name: 'New agent' })).not.toBeInTheDocument();
-    expect(
-      screen.queryAllByRole('button', { name: 'New agent' }),
-    ).toHaveLength(0);
 
-    act(() => harness.dispatch('chat:new'));
+    fireEvent.click(screen.getByTestId('context-indicator-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('context-indicator-popover')).toHaveTextContent('11.1k / 1M tokens');
+    });
+    fireEvent.click(screen.getByTestId('context-compact-btn'));
+    await waitFor(() => {
+      expect(requests).toContainEqual(expect.objectContaining({ op: 'compact', agent_id: 'agent-1' }));
+    });
+
+    fireEvent.click(screen.getByTestId('chat-agent-drawer-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer-content')).not.toHaveAttribute('aria-hidden', 'true');
+    });
+    expect(screen.getByTestId('agent-drawer-item-agent-1')).toHaveTextContent('Main Agent');
+
+    fireEvent.click(screen.getByTestId('agent-drawer-new'));
     await waitFor(() => {
       expect(requests).toContainEqual(expect.objectContaining({ op: 'unselect' }));
     });
+    expect(screen.getByTestId('agent-drawer-content')).toHaveAttribute('aria-hidden', 'true');
 
     unmount();
     expect(harness.setTopBar).toHaveBeenLastCalledWith(null);
@@ -245,17 +279,12 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     await waitFor(() => {
       expect(harness.lastDecl()).toEqual({
         title: 'New agent',
-        titleActionId: 'chat:switch-agent',
-        primaryAction: { id: 'chat:new', label: 'New agent', icon: 'plus' },
       });
     });
     await waitFor(() => {
       expect(screen.getByTestId('new-chat-empty-state')).toBeInTheDocument();
     });
-    // The wording lives only in the shell top bar (the declaration above);
-    // the chat content itself — toolbar switcher, empty state, composer —
-    // must never repeat it.
-    expect(screen.queryByText(/new agent/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chat-agent-switch-btn')).not.toBeInTheDocument();
     expect(screen.getByTestId('chat-toolbar')).not.toHaveTextContent(/new agent/i);
     expect(screen.getByTestId('new-chat-empty-state')).not.toHaveTextContent(/new agent/i);
     expect(screen.getByPlaceholderText('Message…')).toBeInTheDocument();

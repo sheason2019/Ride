@@ -6,7 +6,6 @@ import {
   FileEdit,
   FileText,
   Globe,
-  Lightbulb,
   Monitor,
   Plug,
   Save,
@@ -17,19 +16,20 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { ProgressRing, cn } from '@ride/ui';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  ProgressRing,
+  cn,
+} from '@ride/ui';
 import { mediaAssetUrl } from '@ride/sdk';
-import type { ThinkingChatPart, ToolChatPart } from '../shared/types';
-import { MarkdownBody } from './MarkdownBody';
-
-export type ActivityItem =
-  | { kind: 'thinking'; blockIndex: number; part: ThinkingChatPart['Thinking'] }
-  | { kind: 'tool'; part: ToolChatPart['Tool'] };
+import type { ToolChatPart } from '../shared/types';
 
 export interface ToolActivityGroupProps {
   rowId: string;
   agentId: string | null;
-  items: ActivityItem[];
+  items: ToolChatPart['Tool'][];
   openState: Record<string, boolean>;
   onToggle: (key: string) => void;
   onPreviewImage?: (src: string, alt?: string) => void;
@@ -44,7 +44,7 @@ export function formatElapsedMs(ms: number): string {
   return `${mins}m ${rem}s`;
 }
 
-function ElapsedClock({
+export function ElapsedClock({
   startedAt,
   endedAt,
   running,
@@ -180,61 +180,13 @@ export function ToolActivityGroup({
   onPreviewImage,
 }: ToolActivityGroupProps) {
   const { t } = useTranslation();
-  const anyFailed = items.some(
-    (item) =>
-      item.kind === 'tool' && (item.part.status === 'Failed' || item.part.status === 'TimedOut'),
-  );
-  const anyRunning = items.some((item) => item.kind === 'tool' && item.part.status === 'Running');
 
   return (
     <div
       data-testid="activity-group"
-      className={cn(
-        'overflow-hidden rounded-xl',
-        anyFailed ? 'glass-mosaic-rose' : anyRunning ? 'glass-mosaic-cobalt' : 'glass-mosaic-card',
-      )}
-      style={{ boxShadow: 'var(--glass-pane-card-shadow)' }}
+      className="flex flex-col gap-0.5 py-0.5"
     >
-      {items.map((item, idx) => {
-        const dividerClass = idx > 0 ? 'border-t border-glass-lead-line-subtle' : '';
-
-        if (item.kind === 'thinking') {
-          const key = `${rowId}:thinking:${item.blockIndex}`;
-          const open = Boolean(openState[key]);
-          return (
-            <div key={key} className={dividerClass}>
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => onToggle(key)}
-                className="flex w-full items-center gap-2 bg-transparent px-3.5 py-2.5 text-left text-[12.5px] font-semibold text-foreground transition-colors hover:bg-accent/45 cursor-pointer outline-none"
-              >
-                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <Lightbulb size={14} className="text-muted-foreground" />
-                <span>{t('thinking')}</span>
-                <span className="flex-1" />
-                <ElapsedClock
-                  startedAt={item.part.started_at}
-                  endedAt={item.part.ended_at}
-                  running={!item.part.ended}
-                />
-              </button>
-              {open && (
-                <div className="pr-3.5 pb-3 pl-9">
-                  <MarkdownBody
-                    text={item.part.text}
-                    streaming={!item.part.ended}
-                    agentId={agentId}
-                    muted
-                    onPreviewImage={onPreviewImage}
-                  />
-                </div>
-              )}
-            </div>
-          );
-        }
-
-        const tool = item.part;
+      {items.map((tool) => {
         const key = `${rowId}:tool:${tool.call_id}`;
         const open = Boolean(openState[key]);
         const running = tool.status === 'Running';
@@ -247,34 +199,50 @@ export function ToolActivityGroup({
             ? t('toolTargetInLocation', { target: tool.summary, location: tool.location })
             : (tool.summary ?? tool.location ?? '');
         const printedTail = !open && running && tool.output ? tailLines(tool.output) : '';
+        const chevronClass = running
+          ? 'text-primary/80'
+          : failed
+            ? 'text-destructive/80'
+            : 'text-muted-foreground/80';
 
         return (
-          <div key={key} className={dividerClass}>
-            <button
-              type="button"
-              aria-expanded={open}
-              onClick={() => onToggle(key)}
+          <Collapsible
+            key={key}
+            open={open}
+            onOpenChange={() => onToggle(key)}
+          >
+            <CollapsibleTrigger
               className={cn(
-                'flex w-full items-center gap-2 bg-transparent px-3.5 py-2.5 text-left text-[12.5px] transition-colors hover:bg-accent/45 cursor-pointer outline-none',
-                failed ? 'text-destructive' : 'text-foreground',
+                'flex w-full items-center gap-1.5 bg-transparent py-0.5 text-left text-[12.5px] transition-colors cursor-pointer outline-none select-none',
+                failed
+                  ? 'text-destructive hover:text-destructive'
+                  : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              {open ? (
+                <ChevronDown size={14} className={chevronClass} />
+              ) : (
+                <ChevronRight size={14} className={chevronClass} />
+              )}
               <span
                 className={cn(
-                  'inline-flex',
-                  failed ? 'text-destructive' : 'text-muted-foreground',
+                  'inline-flex shrink-0',
+                  failed
+                    ? 'text-destructive'
+                    : running
+                      ? 'text-primary'
+                      : 'text-muted-foreground/80',
                 )}
               >
-                {running ? <ProgressRing size={14} /> : icon}
+                {running ? <ProgressRing size={13} /> : icon}
               </span>
-              <span className="shrink-0 font-semibold">{shownLabel}</span>
+              <span className="shrink-0 font-medium">{shownLabel}</span>
               {line && (
                 <span
                   className={cn(
-                    'min-w-0 flex-1 truncate text-muted-foreground',
+                    'min-w-0 flex-1 truncate text-muted-foreground/85',
                     tool.display_style === 'Prose'
-                      ? 'text-[12.5px]'
+                      ? 'text-[12px]'
                       : 'font-mono text-[11.5px]',
                   )}
                 >
@@ -283,7 +251,7 @@ export function ToolActivityGroup({
               )}
               {!line && <span className="flex-1" />}
               {tool.media.length > 0 && (
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-[11px] text-muted-foreground/80">
                   {t('toolReferenceImages', { count: tool.media.length })}
                 </span>
               )}
@@ -293,18 +261,18 @@ export function ToolActivityGroup({
                 fixedMs={tool.elapsed_ms}
               />
               {unfinished && (
-                <span className="text-[11px] text-muted-foreground">{t('toolUnfinished')}</span>
+                <span className="text-[11px] text-muted-foreground/80">{t('toolUnfinished')}</span>
               )}
-            </button>
+            </CollapsibleTrigger>
 
             {printedTail && (
-              <pre className="mx-3.5 mb-2.5 ml-9 font-mono text-[11px] whitespace-pre-wrap break-words text-muted-foreground">
+              <pre className="mt-0.5 pl-5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-muted-foreground/80">
                 {printedTail}
               </pre>
             )}
 
-            {open && (
-              <div className="flex flex-col gap-2 pr-3.5 pb-3 pl-9">
+            <CollapsibleContent>
+              <div className="mt-1 mb-1.5 flex flex-col gap-2 pl-5">
                 {tool.arguments && (
                   <DetailBlock label={t('toolArguments')} text={tool.arguments} />
                 )}
@@ -344,8 +312,8 @@ export function ToolActivityGroup({
                   </div>
                 )}
               </div>
-            )}
-          </div>
+            </CollapsibleContent>
+          </Collapsible>
         );
       })}
     </div>
@@ -363,11 +331,11 @@ function DetailBlock({
 }) {
   return (
     <div>
-      <div className="mb-1 text-[11px] text-muted-foreground">{label}</div>
+      <div className="mb-1 text-[11px] text-muted-foreground/80">{label}</div>
       <pre
         className={cn(
-          'm-0 overflow-x-auto rounded-lg bg-glass-inset px-2.5 py-2 font-mono text-xs leading-snug whitespace-pre-wrap break-words select-text',
-          error ? 'text-destructive' : 'text-foreground',
+          'm-0 overflow-x-auto border-l-2 border-glass-lead-line-subtle pl-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words select-text',
+          error ? 'text-destructive' : 'text-muted-foreground',
         )}
       >
         {text.trimEnd()}

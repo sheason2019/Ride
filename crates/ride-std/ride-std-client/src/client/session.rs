@@ -14,6 +14,7 @@ use super::{ApiError, Failure};
 /// One live stream of daemon updates, as every domain reads it.
 pub type LiveStream<T> = BoxStream<'static, Result<T, ApiError>>;
 const STEADY: Duration = Duration::from_secs(10);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long one daemon call may take to come back. An ask that outruns it has
 /// lost its answer — a response after this is someone else's — and the caller
 /// hears that instead of waiting on a daemon that stopped speaking.
@@ -299,7 +300,14 @@ impl Session {
         if !crate::network::emit(channel, None, subscribe).await {
             return Err(ApiError::Other("no daemon took the subscription".into()));
         }
+        let first = wait_first_frame::<T, _>(
+            channel,
+            &mut inbound,
+            crate::network::sleep(FIRST_FRAME_TIMEOUT),
+        )
+        .await?;
         let stream = async_stream::stream! {
+            yield Ok(first);
             while let Some(text) = inbound.recv().await {
                 match serde_json::from_str::<T>(&text) {
                     Ok(val) => yield Ok(val),
@@ -311,11 +319,7 @@ impl Session {
                         // refusal is the wire's. End so the retrying reopens
                         // on the successor; the aborted instance cannot end
                         // this reader itself.
-                        if matches!(
-                            serde_json::from_str::<crate::protocol::wire::StreamError>(&text),
-                            Ok(crate::protocol::wire::StreamError::Error { failure })
-                                if failure.code == "stream_gone"
-                        ) {
+                        if is_stream_gone(&text) {
                             break;
                         }
                         eprintln!("warning: a socket frame did not read: {err}");
@@ -360,7 +364,7 @@ impl Session {
                             yield Err(err);
                             return;
                         }
-                        if attempt > 0 {
+                        if attempt > 1 {
                             yield Err(err);
                         }
                     }
@@ -401,5 +405,88 @@ fn retryable(err: &ApiError) -> bool {
         ApiError::Other(_) => true,
         ApiError::Api { status, .. } => matches!(status, 408 | 425 | 429 | 500..=599),
         ApiError::Json(_) => false,
+    }
+}
+
+fn is_stream_gone(text: &str) -> bool {
+    matches!(
+        serde_json::from_str::<crate::protocol::wire::StreamError>(text),
+        Ok(crate::protocol::wire::StreamError::Error { failure }) if failure.code == "stream_gone"
+    )
+}
+
+async fn wait_first_frame<T: DeserializeOwned, F: std::future::Future<Output = ()>>(
+    channel: &str,
+    inbound: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    timeout: F,
+) -> Result<T, ApiError> {
+    let mut deadline = std::pin::pin!(timeout);
+    loop {
+        tokio::select! {
+            biased;
+            incoming = inbound.recv() => {
+                let Some(text) = incoming else {
+                    return Err(ApiError::Other(format!("stream `{channel}` closed")));
+                };
+                match serde_json::from_str::<T>(&text) {
+                    Ok(val) => return Ok(val),
+                    Err(err) => {
+                        if is_stream_gone(&text) {
+                            return Err(ApiError::Other(format!(
+                                "stream `{channel}` closed before snapshot"
+                            )));
+                        }
+                        eprintln!("warning: a socket frame did not read: {err}");
+                    }
+                }
+            }
+            () = &mut deadline => {
+                return Err(ApiError::Other(format!("stream `{channel}` did not answer")));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_first_frame_returns_snapshot_before_timeout() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(r#"["glm-5.4"]"#.to_string()).unwrap();
+        let res = futures::executor::block_on(wait_first_frame::<Vec<String>, _>(
+            "models",
+            &mut rx,
+            std::future::pending::<()>(),
+        ));
+        assert_eq!(res.unwrap(), vec!["glm-5.4".to_string()]);
+    }
+
+    #[test]
+    fn wait_first_frame_errors_when_no_snapshot_arrives() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let res = futures::executor::block_on(wait_first_frame::<Vec<String>, _>(
+            "models",
+            &mut rx,
+            std::future::ready(()),
+        ));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn wait_first_frame_errors_immediately_on_stream_gone() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let gone = serde_json::to_string(&crate::protocol::wire::StreamError::Error {
+            failure: Failure::new("stream_gone", "module replaced"),
+        })
+        .unwrap();
+        tx.send(gone).unwrap();
+        let res = futures::executor::block_on(wait_first_frame::<Vec<String>, _>(
+            "models",
+            &mut rx,
+            std::future::pending::<()>(),
+        ));
+        assert!(res.is_err());
     }
 }

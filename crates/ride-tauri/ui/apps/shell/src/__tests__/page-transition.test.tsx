@@ -91,8 +91,9 @@ function mockReducedMotion(reduced: boolean) {
   );
 }
 
-function settleFeatures() {
-  return act(async () => {
+async function settleFeatures() {
+  await import('../../../../packages/ui/src/motionFeatures');
+  await act(async () => {
     await new Promise((r) => setTimeout(r, 30));
   });
 }

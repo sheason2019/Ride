@@ -389,6 +389,313 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         request: { op: 'interrupt', agent_id: 'agent-1' },
       }),
     );
+
+    // Scrolling away from bottom renders scroll-bottom-btn as an out-of-flow floating FAB above composer dock
+    const viewport = screen.getByTestId('chat-scroll-viewport');
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 });
+    Object.defineProperty(viewport, 'scrollTop', { configurable: true, writable: true, value: 100 });
+    fireEvent.scroll(viewport);
+
+    const scrollBottomBtn = await screen.findByTestId('scroll-bottom-btn');
+    const fabLayer = scrollBottomBtn.closest('[data-testid="scroll-bottom-fab-layer"]');
+    expect(fabLayer).not.toBeNull();
+    expect(fabLayer?.className).toContain('absolute');
+    expect(fabLayer?.className).toContain('bottom-full');
+    expect(scrollBottomBtn.closest('[data-testid="chat-composer-dock"]')).toBeNull();
+    await user.click(scrollBottomBtn);
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+  });
+
+  it('keeps streaming chat row mounted without flashing loading placeholder and coalesces concurrent refreshes', async () => {
+    await i18n.changeLanguage('en');
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 });
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('data-index') !== null) {
+        return { width: 760, height: 120, top: 0, left: 0, bottom: 120, right: 760, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { width: 800, height: 600, top: 0, left: 0, bottom: 600, right: 800, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+
+    try {
+      const snapshot: ClientSnapshot = {
+        agents: sampleAgents,
+        models: sampleModels,
+        commands: [],
+        selected: 'agent-1',
+        live_state: {
+          busy: true,
+          state_label: null,
+          started: true,
+          row_count: 2,
+          inbox: [],
+        },
+      };
+
+      const row0: PromptView = {
+        id: 'row-0',
+        role: 'User',
+        status: 'Complete',
+        parts: [{ Content: { text: 'Hello', image_sizes: [] } }],
+        images: [],
+        sender: null,
+      };
+
+      let row1FetchCount = 0;
+      let resolveInFlight: ((row: PromptView) => void) | null = null;
+      let resolveCoalesced: ((row: PromptView) => void) | null = null;
+      let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+
+      const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+        if (request.op === 'snapshot') return snapshot;
+        if (request.op === 'row_count') return 2;
+        if (request.op === 'prompt_at') {
+          const idx = Number(request.index);
+          if (idx === 0) return row0;
+          if (idx === 1) {
+            row1FetchCount += 1;
+            if (row1FetchCount === 1) {
+              return {
+                id: 'row-1',
+                role: 'Assistant',
+                status: 'Streaming',
+                parts: [{ Content: { text: 'Streaming chunk 1', image_sizes: [] } }],
+                images: [],
+                sender: null,
+              } satisfies PromptView;
+            }
+            if (row1FetchCount === 2) {
+              return await new Promise<PromptView>((resolve) => {
+                resolveInFlight = resolve;
+              });
+            }
+            return await new Promise<PromptView>((resolve) => {
+              resolveCoalesced = resolve;
+            });
+          }
+        }
+        return null;
+      });
+
+      const sdk = makeSdk({
+        rpc: { call: rpcCall },
+        stream: {
+          subscribe: (_target, onEvent) => {
+            streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+            return () => {};
+          },
+        },
+      });
+
+      render(
+        <ToastProvider>
+          <ChatApp sdk={sdk} />
+        </ToastProvider>,
+      );
+
+      const initialRowNode = await screen.findByTestId('chat-row-row-1');
+      expect(screen.getByText('Streaming chunk 1')).toBeInTheDocument();
+
+      // Emit moved delta for row 1 while its refresh prompt_at RPC is pending
+      act(() => {
+        streamHandler?.({
+          subscription_id: 's1',
+          id: 'ghcr.io/sheason2019/ride-std-client',
+          channel: 'client-events',
+          payload: {
+            type: 'conversation_step',
+            selected: 'agent-1',
+            live: { ...snapshot.live_state },
+            step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          },
+        });
+      });
+
+      await waitFor(() => {
+        expect(row1FetchCount).toBe(2);
+      });
+
+      // Emit a second live delta before row1FetchCount===2 resolves; it must coalesce (not fire #3 yet)
+      act(() => {
+        streamHandler?.({
+          subscription_id: 's1',
+          id: 'ghcr.io/sheason2019/ride-std-client',
+          channel: 'client-events',
+          payload: {
+            type: 'conversation_step',
+            selected: 'agent-1',
+            live: { ...snapshot.live_state },
+            step: { kind: 'live' },
+          },
+        });
+      });
+
+      expect(row1FetchCount).toBe(2);
+      expect(screen.getByTestId('chat-row-row-1')).toBe(initialRowNode);
+      expect(screen.getByText('Streaming chunk 1')).toBeInTheDocument();
+      expect(screen.queryByTestId('chat-row-skeleton')).not.toBeInTheDocument();
+
+      await act(async () => {
+        resolveInFlight?.({
+          id: 'row-1',
+          role: 'Assistant',
+          status: 'Streaming',
+          parts: [{ Content: { text: 'Streaming chunk 2', image_sizes: [] } }],
+          images: [],
+          sender: null,
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Streaming chunk 2')).toBeInTheDocument();
+        expect(row1FetchCount).toBe(3);
+      });
+      expect(screen.getByTestId('chat-row-row-1')).toBe(initialRowNode);
+
+      await act(async () => {
+        resolveCoalesced?.({
+          id: 'row-1',
+          role: 'Assistant',
+          status: 'Complete',
+          parts: [{ Content: { text: 'Streaming complete', image_sizes: [] } }],
+          images: [],
+          sender: null,
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Streaming complete')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('chat-row-row-1')).toBe(initialRowNode);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetRect;
+      if (origClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight);
+      }
+      if (origClientWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+      }
+    }
+  });
+
+  it('caches null returned by prompt_at for absorbed tool-result rows without rendering stuck skeleton or re-fetching', async () => {
+    await i18n.changeLanguage('en');
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 });
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.getAttribute('data-index') !== null) {
+        return { width: 760, height: 120, top: 0, left: 0, bottom: 120, right: 760, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { width: 800, height: 600, top: 0, left: 0, bottom: 600, right: 800, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+
+    try {
+      const snapshot: ClientSnapshot = {
+        agents: sampleAgents,
+        models: sampleModels,
+        commands: [],
+        selected: 'agent-1',
+        live_state: { busy: false, state_label: null, started: true, row_count: 3, inbox: [] },
+      };
+
+      let absorbedFetchCount = 0;
+      let resolveAbsorbed: ((row: PromptView | null) => void) | null = null;
+      let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+
+      const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+        if (request.op === 'snapshot') return snapshot;
+        if (request.op === 'row_count') return 3;
+        if (request.op === 'prompt_at') {
+          const idx = Number(request.index);
+          if (idx === 1) {
+            absorbedFetchCount += 1;
+            if (absorbedFetchCount === 1) {
+              return await new Promise<PromptView | null>((resolve) => {
+                resolveAbsorbed = resolve;
+              });
+            }
+            return null;
+          }
+          return {
+            id: `row-${idx}`,
+            role: idx === 0 ? 'User' : 'Assistant',
+            status: 'Complete',
+            parts: [{ Content: { text: `Visible row ${idx}`, image_sizes: [] } }],
+            images: [],
+            sender: null,
+          } satisfies PromptView;
+        }
+        return null;
+      });
+
+      const sdk = makeSdk({
+        rpc: { call: rpcCall },
+        stream: {
+          subscribe: (_target, onEvent) => {
+            streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+            return () => {};
+          },
+        },
+      });
+
+      render(
+        <ToastProvider>
+          <ChatApp sdk={sdk} />
+        </ToastProvider>,
+      );
+
+      expect(await screen.findByText('Visible row 0')).toBeInTheDocument();
+      expect(await screen.findByText('Visible row 2')).toBeInTheDocument();
+      expect(screen.getByTestId('chat-row-skeleton')).toBeInTheDocument();
+      expect(absorbedFetchCount).toBe(1);
+
+      await act(async () => {
+        resolveAbsorbed?.(null);
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('chat-row-skeleton')).not.toBeInTheDocument();
+      });
+
+      const absorbedSlot = document.querySelector('[data-index="1"]');
+      expect(absorbedSlot).not.toBeNull();
+      expect(absorbedSlot?.textContent).toBe('');
+
+      // Emit an unrelated step on row 2; row 1 must stay cached as null and NOT re-fetch
+      act(() => {
+        streamHandler?.({
+          subscription_id: 's1',
+          id: 'ghcr.io/sheason2019/ride-std-client',
+          channel: 'client-events',
+          payload: {
+            type: 'conversation_step',
+            selected: 'agent-1',
+            live: { ...snapshot.live_state },
+            step: { kind: 'live' },
+          },
+        });
+      });
+
+      expect(absorbedFetchCount).toBe(1);
+      expect(screen.queryByTestId('chat-row-skeleton')).not.toBeInTheDocument();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origGetRect;
+      if (origClientHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight);
+      }
+      if (origClientWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+      }
+    }
   });
 
   it('renders Workspace agent hierarchy, subagent tree, and machines ext.http list in L2 WorkspaceApp', async () => {
@@ -548,10 +855,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       sender: null,
     };
 
-    render(
+    const onToggleActivity = vi.fn();
+    const rowRender = render(
       <div>
-        <ChatRow row={userRow} agentId="agent-1" openState={{}} onToggleActivity={vi.fn()} />
-        <ChatRow row={assistantRow} agentId="agent-1" openState={{}} onToggleActivity={vi.fn()} />
+        <ChatRow row={userRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />
+        <ChatRow row={assistantRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />
       </div>,
     );
 
@@ -561,23 +869,66 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(bubble.style.background).toBe('');
     expect(bubble.style.borderRadius).toBe('');
 
+    const thinkingBlock = screen.getByTestId('thinking-block');
+    expect(thinkingBlock.classList.contains('glass-mosaic-card')).toBe(false);
+    expect(thinkingBlock.style.boxShadow).toBe('');
+    expect(thinkingBlock.closest('[data-testid="activity-group"]')).toBeNull();
+    fireEvent.click(thinkingBlock.querySelector('button')!);
+    expect(onToggleActivity).toHaveBeenCalledWith('a-1:thinking:0');
+
+    rowRender.rerender(
+      <div>
+        <ChatRow row={userRow} agentId="agent-1" openState={{ 'a-1:thinking:0': true }} onToggleActivity={onToggleActivity} />
+        <ChatRow row={assistantRow} agentId="agent-1" openState={{ 'a-1:thinking:0': true }} onToggleActivity={onToggleActivity} />
+      </div>,
+    );
+    expect(screen.getByText('Inspecting working tree...').closest('.ride-markdown-muted')).not.toBeNull();
+
     const activityGroup = screen.getByTestId('activity-group');
-    expect(activityGroup.classList.contains('glass-mosaic-card')).toBe(true);
+    expect(activityGroup.classList.contains('glass-mosaic-card')).toBe(false);
+    expect(activityGroup.style.boxShadow).toBe('');
     expect(activityGroup.style.background).toBe('');
     expect(activityGroup.style.borderRadius).toBe('');
     expect(screen.getByText('Working tree is clean.')).toBeInTheDocument();
 
-    // Measure-Once verification: mock viewport clientHeight/clientWidth + getBoundingClientRect so @tanstack/react-virtual renders and measures row 0 once
+    const tableRow: PromptView = {
+      id: 'a-table',
+      role: 'Assistant',
+      status: 'Complete',
+      parts: [{ Content: { text: '| Name | Role |\n| --- | --- |\n| Alice | Admin |', image_sizes: [] } }],
+      images: [],
+      sender: null,
+    };
+    rowRender.rerender(
+      <ChatRow row={tableRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />,
+    );
+    const table = screen.getByRole('table');
+    expect(table).toBeInTheDocument();
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+    const tableWrapper = table.closest('[data-streamdown="table-wrapper"]');
+    expect(tableWrapper?.querySelectorAll('button') ?? []).toHaveLength(0);
+
+    // Measure-Once verification: mock viewport clientHeight/clientWidth + offsetHeight so @tanstack/react-virtual renders and caches row 0's measured height
     cleanup();
     const origGetRect = HTMLElement.prototype.getBoundingClientRect;
     const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
     const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
     let row0MeasureCount = 0;
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 });
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.getAttribute('data-index') === '0') {
+          row0MeasureCount += 1;
+          return 142;
+        }
+        return 600;
+      },
+    });
     HTMLElement.prototype.getBoundingClientRect = function () {
       if (this.getAttribute('data-index') === '0') {
-        row0MeasureCount += 1;
         return { width: 760, height: 142, top: 0, left: 0, bottom: 142, right: 760, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
       }
       return { width: 800, height: 600, top: 0, left: 0, bottom: 600, right: 800, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
@@ -634,6 +985,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       }
       if (origClientWidth) {
         Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+      }
+      if (origOffsetHeight) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight);
       }
     }
   });

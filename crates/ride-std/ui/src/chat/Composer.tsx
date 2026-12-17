@@ -7,11 +7,13 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from 'react';
-import { ArrowUp, Cpu, ImagePlus, Square, X } from 'lucide-react';
+import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Chip, IconButton, PopupMenu, cn } from '@ride/ui';
+import { IconButton, Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/ui';
 import { mediaAssetUrl } from '@ride/sdk';
-import type { ModelView, SlashCommand } from '../shared/types';
+import type { ModelView, SlashCommand, TokenMeter } from '../shared/types';
+import { ContextIndicator } from './ContextIndicator';
+import { ModelSelector } from './ModelSelector';
 
 export interface ComposerAttachment {
   id: string;
@@ -37,8 +39,10 @@ export interface ComposerProps {
   models: ModelView[];
   selectedModel: string;
   selectedEffort: string | null;
-  onSelectModel: (model: string) => void;
-  onSelectEffort: (effort: string | null) => void;
+  onSelectModel: (model: string, effort: string | null) => void;
+  onConfigureModels?: () => void;
+  usage?: TokenMeter | null;
+  onCompact?: () => Promise<void>;
   commands: SlashCommand[];
   placeholder?: string;
   uploading?: boolean;
@@ -62,7 +66,9 @@ export function Composer({
   selectedModel,
   selectedEffort,
   onSelectModel,
-  onSelectEffort,
+  onConfigureModels,
+  usage,
+  onCompact,
   commands,
   placeholder,
   uploading = false,
@@ -97,11 +103,15 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [value]);
 
-  const currentModelObj = useMemo(
-    () => models.find((m) => m.name === selectedModel) ?? models.find((m) => m.default) ?? models[0],
+  const matchedModel = useMemo(
+    () => models.find((m) => m.name === selectedModel),
     [models, selectedModel],
   );
-  const availableEfforts = currentModelObj?.effort ?? [];
+  const fallbackModel = useMemo(
+    () => models.find((m) => m.default) ?? models[0],
+    [models],
+  );
+  const currentModelObj = matchedModel ?? (selectedModel ? undefined : fallbackModel);
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files: File[] = [];
@@ -322,87 +332,83 @@ export function Composer({
                 }
               }}
             />
-            <IconButton
-              label={t('attachImage')}
-              data-testid="attach-image-btn"
-              onClick={() => fileInputRef.current?.click()}
-              className="size-8 rounded-full"
-            >
-              <ImagePlus size={17} />
-            </IconButton>
-
-            {models.length > 0 && (
-              <PopupMenu
-                side="top"
-                align="start"
-                trigger={
-                  <Chip variant="assist" data-testid="model-chip">
-                    <Cpu size={13} className="text-primary" />
-                    <span>{currentModelObj?.name || t('selectModel')}</span>
-                  </Chip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <IconButton
+                    label={t('attachImage')}
+                    title=""
+                    data-testid="attach-image-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="size-8 rounded-full"
+                  >
+                    <ImagePlus size={17} />
+                  </IconButton>
                 }
-                items={models.map((m) => ({
-                  id: m.name,
-                  label: `${m.name} (${m.provider})`,
-                  onSelect: () => onSelectModel(m.name),
-                }))}
               />
-            )}
+              <TooltipContent>{t('attachImage')}</TooltipContent>
+            </Tooltip>
 
-            {availableEfforts.length > 0 && (
-              <PopupMenu
-                side="top"
-                align="start"
-                trigger={
-                  <Chip variant="assist" data-testid="effort-chip">
-                    {selectedEffort || t('thinkingEffortDefault')}
-                  </Chip>
-                }
-                items={[
-                  {
-                    id: 'default',
-                    label: t('thinkingEffortDefault'),
-                    onSelect: () => onSelectEffort(null),
-                  },
-                  ...availableEfforts.map((eff) => ({
-                    id: eff,
-                    label: eff,
-                    onSelect: () => onSelectEffort(eff),
-                  })),
-                ]}
-              />
-            )}
+            <ModelSelector
+              models={models}
+              selectedModel={selectedModel}
+              selectedEffort={selectedEffort}
+              onSelect={onSelectModel}
+              onConfigureModels={onConfigureModels}
+            />
           </div>
 
           <div className="flex items-center gap-2">
+            <ContextIndicator
+              usage={usage}
+              fallbackWindow={currentModelObj?.context_length ?? null}
+              busy={busy}
+              onCompact={onCompact}
+            />
             {busy && (
-              <IconButton
-                label={t('stop')}
-                variant="tonal"
-                data-testid="interrupt-btn"
-                onClick={() => void onInterrupt()}
-                className="size-8 rounded-full"
-              >
-                <Square size={15} />
-              </IconButton>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <IconButton
+                      label={t('stop')}
+                      title=""
+                      variant="tonal"
+                      data-testid="interrupt-btn"
+                      onClick={() => void onInterrupt()}
+                      className="size-8 rounded-full"
+                    >
+                      <Square size={15} />
+                    </IconButton>
+                  }
+                />
+                <TooltipContent>{t('stop')}</TooltipContent>
+              </Tooltip>
             )}
-            <IconButton
-              label={t('send')}
-              variant="filled"
-              data-testid="send-btn"
-              disabled={!canSubmit}
-              onClick={() => {
-                if (agentId && value.trim().startsWith('/')) {
-                  void onRunSlash(value.trim());
-                  onChange('');
-                } else {
-                  void onSend();
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <IconButton
+                    label={t('send')}
+                    title=""
+                    variant="filled"
+                    data-testid="send-btn"
+                    disabled={!canSubmit}
+                    onClick={() => {
+                      if (agentId && value.trim().startsWith('/')) {
+                        void onRunSlash(value.trim());
+                        onChange('');
+                      } else {
+                        void onSend();
+                      }
+                    }}
+                    className="size-8 rounded-full"
+                  >
+                    <ArrowUp size={17} />
+                  </IconButton>
                 }
-              }}
-              className="size-8 rounded-full"
-            >
-              <ArrowUp size={17} />
-            </IconButton>
+              />
+              <TooltipContent>{t('send')}</TooltipContent>
+            </Tooltip>
           </div>
         </div>
       </div>

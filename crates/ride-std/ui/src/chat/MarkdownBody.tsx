@@ -133,7 +133,7 @@ export function MarkdownBody({
 
   return (
     <div
-      className="ride-markdown-prose"
+      className={muted ? 'ride-markdown-prose ride-markdown-muted' : 'ride-markdown-prose'}
       onClick={(e) => {
         if (!onPreviewImage) return;
         const target = e.target as HTMLElement | null;
@@ -143,11 +143,6 @@ export function MarkdownBody({
         }
       }}
       style={{
-        fontSize: muted
-          ? 'var(--md-sys-typescale-body-medium-size)'
-          : 'var(--md-sys-typescale-body-large-size)',
-        lineHeight: 1.5,
-        color: muted ? 'var(--md-sys-color-on-surface-variant)' : 'var(--md-sys-color-on-surface)',
         userSelect: 'text',
         wordBreak: 'break-word',
       }}
@@ -158,7 +153,7 @@ export function MarkdownBody({
         shikiTheme={['github-light', 'github-dark']}
         plugins={plugins}
         urlTransform={urlTransform}
-        controls={{ code: true, table: true, mermaid: true }}
+        controls={{ code: true, table: false, mermaid: true }}
       >
         {displayText}
       </Streamdown>

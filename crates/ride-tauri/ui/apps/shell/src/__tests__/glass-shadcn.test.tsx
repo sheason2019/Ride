@@ -682,14 +682,14 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     const toolGroup = stdSrc('chat/ToolActivityGroup.tsx');
     expect(toolGroup).not.toContain('border-border');
     expect(toolGroup).not.toContain('md-sys-color-surface-container');
-    // Virtual-list discipline: mosaic tiles carry color only, never a
-    // backdrop pass or a bordered shadow carrier inside a chat row.
+    // Flat TUI-style tool calls: no mosaic cards, backdrop passes, or box-shadow wrappers inside chat rows.
     expect(toolGroup).not.toContain('backdrop-filter');
     expect(toolGroup).not.toMatch(/glass-pane-card[\s'"]/);
     expect(toolGroup).not.toContain('glass-pane-mosaic');
-    expect(toolGroup).toContain('glass-mosaic-card');
-    expect(toolGroup).toContain('glass-mosaic-cobalt');
-    expect(toolGroup).toContain('glass-mosaic-rose');
+    expect(toolGroup).not.toContain('glass-mosaic-card');
+    expect(toolGroup).not.toContain('glass-mosaic-cobalt');
+    expect(toolGroup).not.toContain('glass-mosaic-rose');
+    expect(toolGroup).not.toContain('boxShadow');
     expect(toolGroup).toContain('border-glass-lead-line-subtle');
 
     const chatRow = stdSrc('chat/ChatRow.tsx');
@@ -720,6 +720,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(markdownCss).not.toMatch(/backdrop-filter\s*:/);
     expect(markdownCss).toContain('var(--glass-lead-line');
     expect(markdownCss).toContain('var(--glass-lead-line-subtle');
+    expect(markdownCss).toContain('display: table;');
+    expect(markdownCss).not.toContain('display: block;');
+    expect(markdownCss).toContain('word-break: normal;');
+    expect(markdownCss).toContain('white-space: nowrap;');
 
     const workspace = stdSrc('workspace/WorkspaceApp.tsx');
     expect(workspace).not.toContain('glass-pane-amethyst');

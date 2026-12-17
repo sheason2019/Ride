@@ -6,17 +6,26 @@ export const CLIENT_STREAM_CHANNEL = 'ghcr.io/sheason2019/ride-api/client#stream
 export const ACTIVE_AGENT_TOPIC = 'ride-std.active-agent';
 export const CHAT_ACTION_SLOT_ID = 'ride-std.chat.action';
 
+export interface TokenMeter {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  context_tokens: number;
+  context_window?: number | null;
+}
+
 export interface AgentView {
   id: string;
   name: string;
-  model: string;
+  model?: string | null;
   effort?: string | null;
   description?: string | null;
   avatar?: string | null;
   parent_id?: string | null;
   state: unknown;
   seen_at?: string | null;
-  usage?: unknown;
+  usage?: TokenMeter | null;
   busy: boolean;
   interrupted: boolean;
   failed: string | null;

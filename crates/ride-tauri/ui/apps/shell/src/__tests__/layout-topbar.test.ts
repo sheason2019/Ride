@@ -29,7 +29,6 @@ function makeContext(): RideModuleContext {
 
 const DECL: TopBarDeclaration = {
   title: 'Agent Alpha',
-  titleActionId: 'chat:switch-agent',
   primaryAction: { id: 'chat:new', label: 'New chat', icon: 'plus' },
 };
 

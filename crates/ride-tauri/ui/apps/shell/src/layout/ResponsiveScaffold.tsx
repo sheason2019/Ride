@@ -202,7 +202,6 @@ export function ResponsiveScaffold({
     ? resolveLocalizedTitle(activeRoute.title, activeRoute.titleI18n, i18n.language)
     : 'Ride';
   const centerTitle = topBar?.title?.trim() ? topBar.title : defaultTitle;
-  const titleActionId = topBar?.titleActionId?.trim() ? topBar.titleActionId : undefined;
 
   const primaryDecl = topBar?.primaryAction;
   const primaryAction: TopFabPrimaryAction | null =
@@ -247,8 +246,6 @@ export function ResponsiveScaffold({
 
         <TopFabBar
           title={centerTitle}
-          titleActionLabel={titleActionId ? centerTitle : undefined}
-          onTitleClick={titleActionId ? () => onTopAction?.(titleActionId) : undefined}
           primaryAction={primaryAction}
           drawer={
             <MorphNavDrawer

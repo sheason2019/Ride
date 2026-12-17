@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, Bot, ChevronDown, Sparkles, User } from 'lucide-react';
+import { ArrowDown, Sparkles, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
-  Badge,
   Button,
-  IconButton,
   PageTransition,
-  PopupMenu,
-  ProgressRing,
   SafeArea,
+  Skeleton,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  TopFab,
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk, SlotEntry } from '@ride/sdk';
@@ -30,6 +31,7 @@ import {
   type SlashAnswer,
   type SlashCommand,
 } from '../shared/types';
+import { AgentDrawer } from './AgentDrawer';
 import { ChatRow } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
 
@@ -53,10 +55,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   });
 
   const [rowCount, setRowCount] = useState(0);
-  const [rowSlots, setRowSlots] = useState<Record<number, PromptView>>({});
+  const [rowSlots, setRowSlots] = useState<Record<number, PromptView | null>>({});
   const inFlightRef = useRef<Set<number>>(new Set());
-  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queuedRef = useRef<Set<number>>(new Set());
 
   const [openActivity, setOpenActivity] = useState<Record<string, boolean>>({});
   const [composerText, setComposerText] = useState('');
@@ -64,8 +65,13 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const [uploading, setUploading] = useState(false);
   const [draftModel, setDraftModel] = useState('');
   const [draftEffort, setDraftEffort] = useState<string | null>(null);
+  const [pendingModelChange, setPendingModelChange] = useState<{
+    agentId: string;
+    model?: string;
+    effort?: string | null;
+  } | null>(null);
 
-  const [agentSwitcherOpen, setAgentSwitcherOpen] = useState(false);
+  const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [screenDragging, setScreenDragging] = useState(false);
   const [actionSlots, setActionSlots] = useState<SlotEntry[]>([]);
 
@@ -86,6 +92,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setLiveState(EMPTY_LIVE_STATE);
         setRowCount(0);
         setRowSlots({});
+        inFlightRef.current.clear();
+        queuedRef.current.clear();
         setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
         await sdk.topics.publish(ACTIVE_AGENT_TOPIC, null).catch(() => {});
         return;
@@ -96,11 +104,37 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       setLiveState(live);
       setRowCount(live.row_count);
       setRowSlots({});
+      inFlightRef.current.clear();
+      queuedRef.current.clear();
       setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
       await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
     },
     [rpc, sdk],
   );
+
+  const refreshActionSlots = useCallback(() => {
+    void sdk.slots
+      ?.list(CHAT_ACTION_SLOT_ID)
+      .then((entries) => {
+        setActionSlots(entries);
+      })
+      .catch(() => {});
+  }, [sdk]);
+
+  useEffect(() => {
+    refreshActionSlots();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshActionSlots();
+      }
+    };
+    window.addEventListener('focus', refreshActionSlots);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', refreshActionSlots);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refreshActionSlots, selectedAgentId]);
 
   useEffect(() => {
     let alive = true;
@@ -120,13 +154,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       .catch((err) => {
         if (alive) showToast(err instanceof Error ? err.message : String(err), 'error');
       });
-
-    void sdk.slots
-      ?.list(CHAT_ACTION_SLOT_ID)
-      .then((entries) => {
-        if (alive) setActionSlots(entries);
-      })
-      .catch(() => {});
 
     const unsubStream = sdk.stream?.subscribe<ClientStreamPayload>(
       { ...CLIENT_RPC_TARGET, channel: CLIENT_STREAM_CHANNEL },
@@ -171,39 +198,80 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const topBarTitle = selectedAgent ? selectedAgent.name : t('newAgent');
 
   useEffect(() => {
-    sdk.layout.topBar?.setTopBar({
-      title: topBarTitle,
-      titleActionId: agents.length > 0 ? 'chat:switch-agent' : undefined,
-      primaryAction: { id: 'chat:new', label: t('newAgent'), icon: 'plus' },
-    });
-  }, [sdk, topBarTitle, agents.length, t]);
+    sdk.layout.topBar?.setTopBar({ title: topBarTitle });
+  }, [sdk, topBarTitle]);
 
   useEffect(() => () => sdk.layout.topBar?.setTopBar(null), [sdk]);
 
-  useEffect(
-    () =>
-      sdk.layout.topBar?.onTopAction((actionId) => {
-        if (actionId === 'chat:new') {
-          void selectAgent(null);
-        } else if (actionId === 'chat:switch-agent') {
-          setAgentSwitcherOpen(true);
-        }
-      }),
-    [sdk, selectAgent],
-  );
+  const pendingForSelected =
+    selectedAgentId && pendingModelChange?.agentId === selectedAgentId ? pendingModelChange : null;
 
-  const effectiveModel =
-    draftModel ||
-    selectedAgent?.model ||
-    models.find((m) => m.default)?.name ||
-    models[0]?.name ||
-    '';
-  const effectiveEffort = draftEffort ?? selectedAgent?.effort ?? null;
+  const effectiveModel = selectedAgentId
+    ? (pendingForSelected?.model ??
+      selectedAgent?.model ??
+      models.find((m) => m.default)?.name ??
+      models[0]?.name ??
+      '')
+    : draftModel || models.find((m) => m.default)?.name || models[0]?.name || '';
+  const effectiveEffort = selectedAgentId
+    ? pendingForSelected && 'effort' in pendingForSelected
+      ? (pendingForSelected.effort ?? null)
+      : (selectedAgent?.effort ?? null)
+    : draftEffort;
 
   useEffect(() => {
+    if (!pendingModelChange || !selectedAgent || pendingModelChange.agentId !== selectedAgent.id) {
+      return;
+    }
+    const modelSettled =
+      pendingModelChange.model === undefined || selectedAgent.model === pendingModelChange.model;
+    const effortSettled =
+      !('effort' in pendingModelChange) ||
+      (selectedAgent.effort ?? null) === (pendingModelChange.effort ?? null);
+    if (modelSettled && effortSettled) {
+      setPendingModelChange(null);
+    }
+  }, [pendingModelChange, selectedAgent]);
+
+  const fetchRow: (targetAgent: string, idx: number) => void = useCallback(
+    (targetAgent, idx) => {
+      if (idx < 0) return;
+      if (inFlightRef.current.has(idx)) {
+        queuedRef.current.add(idx);
+        return;
+      }
+      inFlightRef.current.add(idx);
+      void rpc<PromptView | null>({ op: 'prompt_at', agent_id: targetAgent, index: idx })
+        .then((row) => {
+          inFlightRef.current.delete(idx);
+          if (selectedAgentRef.current !== targetAgent) {
+            queuedRef.current.delete(idx);
+            return;
+          }
+          setRowSlots((prev) => ({ ...prev, [idx]: row ?? null }));
+          if (queuedRef.current.delete(idx)) {
+            fetchRow(targetAgent, idx);
+          }
+        })
+        .catch(() => {
+          inFlightRef.current.delete(idx);
+          if (selectedAgentRef.current !== targetAgent) {
+            queuedRef.current.delete(idx);
+            return;
+          }
+          if (queuedRef.current.delete(idx)) {
+            fetchRow(targetAgent, idx);
+          }
+        });
+    },
+    [rpc],
+  );
+
+  useEffect(() => {
+    setPendingModelChange(null);
     setRowSlots({});
     inFlightRef.current.clear();
-    measuredHeightsRef.current.clear();
+    queuedRef.current.clear();
     setOpenActivity({});
     atEndRef.current = true;
     setShowScrollBottom(false);
@@ -218,60 +286,66 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   }, [selectedAgentId, rpc]);
 
-  useEffect(() => {
-    if (!selectedAgentId) return;
-    setRowCount(liveState.row_count);
-    const step = tick.step;
-    if (step.kind === 'whole') {
-      setRowSlots({});
-      inFlightRef.current.clear();
-      return;
-    }
-    if (step.kind === 'moved') {
-      const changed = step.data.changed;
-      if (changed.length > 0) {
-        setRowSlots((prev) => {
-          const next = { ...prev };
-          for (const idx of changed) {
-            delete next[idx];
-          }
-          return next;
-        });
-      }
-      if (typeof step.data.listing === 'number') {
-        setRowCount(step.data.listing);
-      }
-      return;
-    }
-    if (step.kind === 'live' && liveState.row_count > 0) {
-      const last = liveState.row_count - 1;
-      setRowSlots((prev) => {
-        const next = { ...prev };
-        delete next[last];
-        return next;
-      });
-    }
-  }, [tick, liveState.row_count, selectedAgentId]);
-
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: (index) => {
-      const row = rowSlots[index];
-      if (row) {
-        const cached = measuredHeightsRef.current.get(`${index}:${row.id}`);
-        if (cached) return cached;
-      }
-      return DEFAULT_ESTIMATED_ROW_HEIGHT;
-    },
+    estimateSize: (index) => (rowSlots[index] === null ? 0 : DEFAULT_ESTIMATED_ROW_HEIGHT),
     overscan: 4,
-    getItemKey: (index) => {
-      const row = rowSlots[index];
-      return row ? `${index}:${row.id}` : `idx:${index}`;
-    },
+    getItemKey: (index) => `${selectedAgentId ?? 'draft'}:${index}`,
   });
 
   const virtualItems = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
+  const virtualItemsRef = useRef(virtualItems);
+  virtualItemsRef.current = virtualItems;
+
+  useEffect(() => {
+    if (!selectedAgentId) return;
+    const step = tick.step;
+    const nextCount =
+      step.kind === 'moved' && typeof step.data.listing === 'number'
+        ? step.data.listing
+        : liveState.row_count;
+    setRowCount(nextCount);
+    setRowSlots((prev) => {
+      let pruned = false;
+      const next: Record<number, PromptView | null> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const idx = Number(k);
+        if (idx < nextCount) {
+          next[idx] = v;
+        } else {
+          pruned = true;
+        }
+      }
+      return pruned ? next : prev;
+    });
+    if (nextCount <= 0) return;
+
+    if (step.kind === 'whole') {
+      const toRefresh = new Set<number>([nextCount - 1]);
+      for (const item of virtualItemsRef.current) {
+        if (item.index < nextCount) {
+          toRefresh.add(item.index);
+        }
+      }
+      for (const idx of toRefresh) {
+        fetchRow(selectedAgentId, idx);
+      }
+      return;
+    }
+    if (step.kind === 'moved') {
+      for (const idx of step.data.changed) {
+        if (idx >= 0 && idx < nextCount) {
+          fetchRow(selectedAgentId, idx);
+        }
+      }
+      return;
+    }
+    if (step.kind === 'live') {
+      fetchRow(selectedAgentId, nextCount - 1);
+    }
+  }, [tick, liveState.row_count, selectedAgentId, fetchRow]);
 
   useEffect(() => {
     if (!selectedAgentId || rowCount <= 0) return;
@@ -282,32 +356,24 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     indicesToFetch.add(rowCount - 1);
 
     for (const idx of indicesToFetch) {
-      if (rowSlots[idx] || inFlightRef.current.has(idx)) continue;
-      inFlightRef.current.add(idx);
-      const targetAgent = selectedAgentId;
-      void rpc<PromptView | null>({ op: 'prompt_at', agent_id: targetAgent, index: idx })
-        .then((row) => {
-          inFlightRef.current.delete(idx);
-          if (!row || selectedAgentRef.current !== targetAgent) return;
-          setRowSlots((prev) => ({ ...prev, [idx]: row }));
-        })
-        .catch(() => {
-          inFlightRef.current.delete(idx);
-        });
+      if (idx in rowSlots || inFlightRef.current.has(idx)) continue;
+      fetchRow(selectedAgentId, idx);
     }
-  }, [selectedAgentId, rowCount, virtualItems, rowSlots, rpc]);
+  }, [selectedAgentId, rowCount, virtualItems, rowSlots, fetchRow]);
 
   useEffect(() => {
     if (!atEndRef.current || rowCount <= 0) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
     const id = requestAnimationFrame(() => {
-      virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
+      el.scrollTop = el.scrollHeight;
     });
     return () => cancelAnimationFrame(id);
-  }, [rowCount, tick.seq, virtualizer]);
+  }, [rowCount, totalSize, tick.seq]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !agentDrawerOpen) {
         if (liveState.busy && selectedAgentRef.current) {
           e.preventDefault();
           void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current });
@@ -316,35 +382,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [liveState.busy, rpc]);
-
-  const measureRowNode = useCallback(
-    (index: number, row: PromptView | undefined, node: HTMLDivElement | null) => {
-      if (!node || !row) return;
-      const cacheKey = `${index}:${row.id}`;
-      const isStreaming = row.status === 'Streaming';
-      if (measuredHeightsRef.current.has(cacheKey) && !isStreaming) {
-        return;
-      }
-      const measureNow = () => {
-        const height = node.getBoundingClientRect().height;
-        if (height > 0) {
-          measuredHeightsRef.current.set(cacheKey, height);
-          virtualizer.measureElement(node);
-        }
-      };
-      if (!isStreaming) {
-        measureNow();
-      } else {
-        if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = setTimeout(measureNow, 48);
-      }
-    },
-    [virtualizer],
-  );
+  }, [agentDrawerOpen, liveState.busy, rpc]);
 
   const handleToggleActivity = useCallback((key: string) => {
-    measuredHeightsRef.current.clear();
     setOpenActivity((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
@@ -430,11 +470,20 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   };
 
+  const openModelsSettings = useCallback(() => {
+    void sdk.navigation.navigateModule(
+      'interface:ghcr.io/sheason2019/ride-api/workspace',
+      '/models',
+    );
+  }, [sdk]);
+
   const slotTitle = (slot: SlotEntry) => {
     const lang = (i18n?.language ?? 'en').toLowerCase();
     const base = lang.split(/[-_]/)[0];
     return slot.title_i18n?.[lang] ?? slot.title_i18n?.[base] ?? slot.title;
   };
+
+  const hasToolbarContent = Boolean(selectedAgentId) && actionSlots.length > 0;
 
   return (
     <div
@@ -476,41 +525,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           data-testid="chat-toolbar"
         className="pointer-events-none mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 px-4 pt-2 pb-1"
       >
-          <div className="pointer-events-auto flex min-w-0 items-center gap-2">
-            {agents.length > 0 ? (
-              <PopupMenu
-                side="bottom"
-                align="start"
-                open={agentSwitcherOpen}
-                onOpenChange={setAgentSwitcherOpen}
-                trigger={
-                  <button
-                    type="button"
-                    data-testid="chat-agent-switch-btn"
-                    aria-label={selectedAgent ? selectedAgent.name : t('switchAgent')}
-                    className="inline-flex max-w-[280px] items-center gap-1.5 truncate rounded-lg px-1.5 py-0.5 text-sm font-semibold text-foreground transition-colors hover:bg-accent/55 cursor-pointer outline-none"
-                  >
-                    <Bot size={15} className="shrink-0 text-primary" />
-                    <span className="truncate">
-                      {selectedAgent ? selectedAgent.name : null}
-                    </span>
-                    <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
-                  </button>
-                }
-                items={[
-                  ...agents.map((a) => ({
-                    id: a.id,
-                    label: a.name,
-                    onSelect: () => void selectAgent(a.id),
-                  })),
-                ]}
-              />
-            ) : null}
-            {selectedAgent?.context_label && (
-              <Badge variant="glass">{selectedAgent.context_label}</Badge>
-            )}
-            {liveState.busy && <ProgressRing size={15} />}
-          </div>
+          <div className="pointer-events-auto flex min-w-0 items-center gap-2" />
 
           <div className="pointer-events-auto flex items-center gap-1.5">
             {selectedAgentId &&
@@ -544,13 +559,15 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         onScroll={(e) => {
           const el = e.currentTarget;
           const distFromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-          const isAtEnd = distFromEnd <= 24;
+          const isAtEnd = distFromEnd <= 40;
           atEndRef.current = isAtEnd;
           setShowScrollBottom(!isAtEnd && rowCount > 0);
         }}
         className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4"
         style={{
-          paddingTop: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 44px)',
+          paddingTop: hasToolbarContent
+            ? 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 44px)'
+            : 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 8px)',
           paddingBottom: 12,
         }}
       >
@@ -569,15 +586,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
             </p>
             {models.length === 0 && (
-              <Button
-                variant="tonal"
-                onClick={() =>
-                  void sdk.navigation.navigateModule(
-                    'interface:ghcr.io/sheason2019/ride-api/workspace',
-                    '/models',
-                  )
-                }
-              >
+              <Button variant="tonal" onClick={openModelsSettings}>
                 {t('configureModels')}
               </Button>
             )}
@@ -587,18 +596,19 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         {rowCount > 0 && (
           <div
             style={{
-              height: `${virtualizer.getTotalSize()}px`,
+              height: `${totalSize}px`,
               width: '100%',
               position: 'relative',
             }}
           >
             {virtualItems.map((virtualRow) => {
+              const hasSlot = virtualRow.index in rowSlots;
               const row = rowSlots[virtualRow.index];
               return (
                 <div
                   key={virtualRow.key}
                   data-index={virtualRow.index}
-                  ref={(node) => measureRowNode(virtualRow.index, row, node)}
+                  ref={virtualizer.measureElement}
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -615,9 +625,13 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                       onToggleActivity={handleToggleActivity}
                       onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
                     />
-                  ) : (
-                    <div className="mx-auto max-w-[760px] py-3.5 text-xs text-muted-foreground">
-                      {t('loadingConversation')}
+                  ) : hasSlot ? null : (
+                    <div
+                      data-testid="chat-row-skeleton"
+                      className="mx-auto flex max-w-[760px] flex-col gap-2 py-3.5"
+                    >
+                      <Skeleton className="h-3.5 w-36" />
+                      <Skeleton className="h-3.5 w-64" />
                     </div>
                   )}
                 </div>
@@ -634,26 +648,42 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         minimum={{ bottom: 12 }}
         className="relative shrink-0"
       >
-        <div data-testid="chat-composer-dock" className="px-4 pt-1">
         {showScrollBottom && (
-          <div className="mx-auto flex w-full max-w-[760px] justify-end pb-2">
-            <IconButton
-              label="Scroll to bottom"
-              variant="glass"
-              data-testid="scroll-bottom-btn"
-              onClick={() => {
-                atEndRef.current = true;
-                setShowScrollBottom(false);
-                if (rowCount > 0) {
-                  virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
-                }
-              }}
-              className="size-9 rounded-full"
-            >
-              <ArrowDown size={17} />
-            </IconButton>
+          <div
+            data-testid="scroll-bottom-fab-layer"
+            className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-4 pb-3"
+          >
+            <div className="mx-auto flex w-full max-w-[760px] justify-center">
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <TopFab
+                      label={t('scrollToBottom')}
+                      title=""
+                      data-testid="scroll-bottom-btn"
+                      onClick={() => {
+                        atEndRef.current = true;
+                        setShowScrollBottom(false);
+                        const el = scrollContainerRef.current;
+                        if (el) {
+                          el.scrollTop = el.scrollHeight;
+                        } else if (rowCount > 0) {
+                          virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
+                        }
+                      }}
+                      className="pointer-events-auto h-9 w-9"
+                    >
+                      <ArrowDown size={16} />
+                    </TopFab>
+                  }
+                />
+                <TooltipContent>{t('scrollToBottom')}</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
         )}
+
+        <div data-testid="chat-composer-dock" className="px-4 pt-1">
 
         {liveState.inbox.length > 0 && (
           <div
@@ -696,26 +726,61 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             return ans?.line ?? null;
           }}
           busy={liveState.busy}
+          usage={selectedAgent?.usage ?? null}
+          onCompact={
+            selectedAgentId
+              ? async () => {
+                  try {
+                    await rpc({ op: 'compact', agent_id: selectedAgentId });
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : String(err), 'error');
+                  }
+                }
+              : undefined
+          }
           models={models}
           selectedModel={effectiveModel}
           selectedEffort={effectiveEffort}
-          onSelectModel={(model) => {
-            setDraftModel(model);
-            if (selectedAgentId) {
-              void rpc({ op: 'set_model', agent_id: selectedAgentId, model });
+          onConfigureModels={openModelsSettings}
+          onSelectModel={(model, effort) => {
+            if (!selectedAgentId) {
+              setDraftModel(model);
+              setDraftEffort(effort);
+              return;
             }
-          }}
-          onSelectEffort={(effort) => {
-            setDraftEffort(effort);
-            if (selectedAgentId) {
-              void rpc({ op: 'set_effort', agent_id: selectedAgentId, effort });
-            }
+            const targetId = selectedAgentId;
+            const modelChanged = model !== (selectedAgent?.model ?? '');
+            const effortChanged = effort !== (selectedAgent?.effort ?? null);
+            if (!modelChanged && !effortChanged) return;
+            setPendingModelChange({ agentId: targetId, model, effort });
+            void (async () => {
+              try {
+                if (modelChanged) {
+                  await rpc({ op: 'set_model', agent_id: targetId, model });
+                }
+                if (effort !== null ? modelChanged || effortChanged : !modelChanged && effortChanged) {
+                  await rpc({ op: 'set_effort', agent_id: targetId, effort });
+                }
+              } catch (err) {
+                setPendingModelChange((prev) => (prev?.agentId === targetId ? null : prev));
+                showToast(err instanceof Error ? err.message : String(err), 'error');
+              }
+            })();
           }}
           commands={commands}
           uploading={uploading}
           />
         </div>
       </SafeArea>
+
+      <AgentDrawer
+        open={agentDrawerOpen}
+        onOpenChange={setAgentDrawerOpen}
+        agents={agents}
+        selectedAgentId={selectedAgentId}
+        onSelectAgent={(id) => void selectAgent(id)}
+        onNewAgent={() => void selectAgent(null)}
+      />
     </div>
   );
 }

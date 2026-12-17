@@ -132,7 +132,6 @@ describe('5-breakpoint responsive navigation', () => {
           uiModules={[chatMod]}
           topBar={{
             title: 'Agent Alpha',
-            titleActionId: 'chat:switch-agent',
             primaryAction: { id: 'chat:new', label: 'New chat', icon: 'plus' },
           }}
           onTopAction={onTopAction}
@@ -143,9 +142,10 @@ describe('5-breakpoint responsive navigation', () => {
     );
 
     const capsule = screen.getByTestId('top-fab-title');
+    expect(capsule.tagName).toBe('SPAN');
     expect(capsule).toHaveTextContent('Agent Alpha');
     fireEvent.click(capsule);
-    expect(onTopAction).toHaveBeenCalledWith('chat:switch-agent');
+    expect(onTopAction).not.toHaveBeenCalled();
 
     const action = screen.getByTestId('top-fab-action');
     expect(action).toHaveAttribute('data-action-id', 'chat:new');
