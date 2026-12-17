@@ -3,7 +3,7 @@
 
 use crate::machines;
 use crate::ride::kernel::bus::Delivery;
-use crate::ride::std_agent::ext::{InstructionResponse, InstructionSection};
+use crate::ride::std_agent::ext::{InstructionRequest, InstructionResponse, InstructionSection};
 use crate::ride::std_provider::types::{ExtHttpRequest, ExtHttpResponse};
 use base64::Engine;
 use serde::Deserialize;
@@ -11,16 +11,18 @@ use serde_json::{Value, json};
 
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
-/// `ride-std::ext::instruction`: how the model names a machine.
-pub(crate) async fn instruction() -> Result<Vec<u8>, String> {
-    let response = InstructionResponse {
-        sections: vec![InstructionSection {
-            id: "machines".into(),
-            priority: 60,
-            content: "每次调用 bash、read、write、edit、grep、glob 都用 `machine` 写明在哪台机器的哪个目录执行；用 `machines` 查看可用机器。".into(),
-        }],
-    };
-    serde_json::to_vec(&response).map_err(|err| err.to_string())
+/// `ride-std::ext::instruction`: host rules/skills (when readable) + machine URL guide.
+pub(crate) async fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
+    let context_window = serde_json::from_slice::<InstructionRequest>(&d.payload())
+        .ok()
+        .and_then(|req| req.context_window);
+    let mut sections = crate::instructions_host::host_sections(context_window);
+    sections.push(InstructionSection {
+        id: "machines".into(),
+        priority: 60,
+        content: "每次调用 bash、read、write、edit、grep、glob 都用 `machine` 写明在哪台机器的哪个目录执行；用 `machines` 查看可用机器。".into(),
+    });
+    serde_json::to_vec(&InstructionResponse { sections }).map_err(|err| err.to_string())
 }
 
 fn workspace_context() -> (Option<String>, Option<String>) {

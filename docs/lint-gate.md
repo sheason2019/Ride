@@ -16,16 +16,16 @@
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的十二个 `ride-std` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（12 个 crate 并行） | 同上 |
+| 2 | 同上，但目标是 wasm 的十一个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（11 个 crate 并行） | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`） | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
 | 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
-第 2 道覆盖**十二个**目标 `wasm32-wasip2` 的 crate：7 个 `ride-std` 核心模块（`ride-std-agent`、
-`ride-std-instructions`、`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
+第 2 道覆盖**十一个**目标 `wasm32-wasip2` 的 crate：6 个 `ride-std` 核心模块（`ride-std-agent`、
+`ride-std-provider`、`ride-std-workspace`、`ride-std-client`、
 `ride-std-dispatch`、`ride-std-chat`）与 5 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`、`ride-std-ext-publish`）。
-核心 7 个 wasm crate 由 `crates/ride-std/bundle.json` 声明，扩展 5 个 wasm crate 由 `crates/ride-std-ext/bundle.json` 声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
+核心 6 个 wasm crate 由 `crates/ride-std/bundle.json` 声明，扩展 5 个 wasm crate 由 `crates/ride-std-ext/bundle.json` 声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -220,7 +220,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
-  crates/ride-std/ride-std-instructions/src crates/ride-std/ride-std-dispatch/src \
+  crates/ride-std/ride-std-dispatch/src \
   crates/ride-std/ride-std-workspace/src \
   crates/ride-std/ride-std-client/src \
   crates/ride-std/ride-std-chat/src \
@@ -398,7 +398,7 @@ sh .githooks/pre-commit
 
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
-for c in ride-std-agent ride-std-instructions ride-std-provider ride-std-workspace \
+for c in ride-std-agent ride-std-provider ride-std-workspace \
          ride-std-dispatch ride-std-client ride-std-chat \
          ride-std-ext-subagents ride-std-ext-persona ride-std-ext-sources ride-std-ext-time ride-std-ext-publish; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
@@ -417,10 +417,10 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它只从 `<home>/bundles/<name>/code/`
 扫描并挂载已安装且启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 12 个 `ride-std` wasm 并暂存清单（或按需 `--stage-only`）：
+产物。构建 11 个 `ride-std` / `ride-std-ext` wasm 并暂存清单（或按需 `--stage-only`）：
 
 ```sh
-cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
+cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
     -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources \
     -p ride-std-ext-time -p ride-std-ext-publish \

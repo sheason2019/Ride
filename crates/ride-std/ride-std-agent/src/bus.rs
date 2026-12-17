@@ -4,8 +4,8 @@
 use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_agent::events::AgentEvent;
 use crate::ride::std_agent::ext::{
-    CompactionFactsRequest, CompactionFactsResponse, MakeInstructionRequest,
-    MakeInstructionResponse, PromptIngestRequest, PromptIngestResponse, ToolCatalogRequest,
+    CompactionFactsRequest, CompactionFactsResponse, InstructionRequest, InstructionResponse,
+    InstructionSection, PromptIngestRequest, PromptIngestResponse, ToolCatalogRequest,
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use crate::ride::std_provider::provider::{
@@ -23,7 +23,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use uuid::Uuid;
 
 const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
-const MAKE_INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#make-instruction";
+const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
+const IDENTITY: &str = "你是 Ride 中的一个智能体。Ride 是一个多智能体工作区运行时。\n思考和推理过程使用中文；工具名、参数名、协议标记和输出格式保持原样。";
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
 const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog";
 const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
@@ -224,30 +225,37 @@ pub(crate) async fn prompt_ingest(
     prefix
 }
 
+fn assemble_instruction_sections(mut sections: Vec<InstructionSection>) -> String {
+    sections.push(InstructionSection {
+        id: "ride".into(),
+        priority: 0,
+        content: IDENTITY.into(),
+    });
+    sections.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)));
+    sections
+        .iter()
+        .filter(|s| !s.content.is_empty())
+        .map(|s| s.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 pub(crate) async fn system_prompt(
     agent_id: &str,
     subagent: bool,
     context_window: Option<u32>,
-) -> Result<Prompt, String> {
-    let request = MakeInstructionRequest {
+) -> Prompt {
+    let request = InstructionRequest {
         agent_id: agent_id.to_string(),
         subagent,
         context_window,
     };
-    let bytes = serde_json::to_vec(&request).map_err(|err| err.to_string())?;
-    let reply = bus::request(MAKE_INSTRUCTION.to_string(), bytes, req_opts()).await?;
-    if reply.is_empty() {
-        return Err("the instructions module wrote no response".to_string());
+    let mut sections = Vec::new();
+    for (_, resp) in gather_typed::<_, InstructionResponse>(INSTRUCTION, &request).await {
+        sections.extend(resp.sections);
     }
-    let response: MakeInstructionResponse = serde_json::from_slice(&reply)
-        .map_err(|err| format!("the instructions did not parse: {err}"))?;
-    if response.prompt.is_empty() {
-        return Err("the instructions module answered without a prompt".into());
-    }
-    Ok(Prompt::new(
-        Role::System,
-        vec![ContentBlock::Text(response.prompt)],
-    ))
+    let prompt = assemble_instruction_sections(sections);
+    Prompt::new(Role::System, vec![ContentBlock::Text(prompt)])
 }
 
 async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
@@ -406,5 +414,29 @@ pub(crate) async fn call_tool(
         is_error,
         started_at: None,
         ended_at: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(id: &str, priority: i32, content: &str) -> InstructionSection {
+        InstructionSection {
+            id: id.into(),
+            priority,
+            content: content.into(),
+        }
+    }
+
+    #[test]
+    fn identity_leads_and_priority_then_id_orders_sections_skipping_empty() {
+        let prompt = assemble_instruction_sections(vec![
+            section("zeta", 40, "z"),
+            section("empty", 5, ""),
+            section("machines", 60, "m"),
+            section("alpha", 40, "a"),
+        ]);
+        assert_eq!(prompt, format!("{IDENTITY}\n\na\n\nz\n\nm"));
     }
 }

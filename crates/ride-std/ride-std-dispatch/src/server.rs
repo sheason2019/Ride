@@ -133,7 +133,7 @@ fn encode(value: impl serde::Serialize) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
-    let _: ToolCatalogRequest =
+    let request: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let mut specs = Vec::new();
     for mut spec in crate::specs() {
@@ -146,12 +146,20 @@ pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     if !specs.iter().any(|spec| spec.name == "machines") {
         specs.push(crate::machines::machines_spec());
     }
+    if !request.subagent {
+        specs.push(crate::instructions_host::instructions_spec());
+    }
     encode(&ToolCatalogResponse { specs })
 }
 
 pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let mut request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
+    if request.tool_name == crate::instructions_host::INSTRUCTIONS_TOOL_NAME {
+        return encode(crate::instructions_host::execute_instructions(
+            &request.arguments_json,
+        ));
+    }
     if request.tool_name == "machines" {
         let listed =
             serde_json::to_vec_pretty(&serde_json::json!({ "machines": crate::machines::list() }))

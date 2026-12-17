@@ -209,19 +209,10 @@ interface ext {
         content: string,
     }
 
-    record make-instruction-request {
-        agent-id: string,
-        subagent: bool,
-        context-window: option<u32>,
-    }
-
-    record make-instruction-response {
-        prompt: string,
-    }
-
     record instruction-request {
         agent-id: string,
         subagent: bool,
+        context-window: option<u32>,
     }
 
     record instruction-response {

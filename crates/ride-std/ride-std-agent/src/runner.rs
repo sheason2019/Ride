@@ -95,10 +95,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
     } = request;
     let mut folds = 0;
 
-    let instructions = match crate::bus::system_prompt(&agent_id, subagent, context_window).await {
-        Ok(prompt) => prompt,
-        Err(error) => return stopped_or_failed(error),
-    };
+    let instructions = crate::bus::system_prompt(&agent_id, subagent, context_window).await;
     messages.insert(0, instructions);
 
     'round: loop {

@@ -2,7 +2,6 @@
 members = [
     "crates/ride-kernel",
     "crates/ride-std/ride-std-agent",
-    "crates/ride-std/ride-std-instructions",
     "crates/ride-std/ride-std-provider",
     "crates/ride-std/ride-std-workspace",
     "crates/ride-std/ride-std-client",

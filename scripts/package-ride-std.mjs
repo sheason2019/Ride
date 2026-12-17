@@ -15,11 +15,6 @@ import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
 
 export const MODULE_CONFIGS = {
-  "ride-std-instructions": {
-    group: "ride-std",
-    manifestPath: "crates/ride-std/ride-std-instructions/module.json",
-    description: "Ride AGENTS.md and skill instruction assembler",
-  },
   "ride-std-provider": {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-provider/module.json",
@@ -28,7 +23,7 @@ export const MODULE_CONFIGS = {
   "ride-std-dispatch": {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-dispatch/module.json",
-    description: "Ride local and remote filesystem/bash tool dispatcher",
+    description: "Ride local and remote filesystem/bash/instructions tool dispatcher",
   },
   "ride-std-agent": {
     group: "ride-std",

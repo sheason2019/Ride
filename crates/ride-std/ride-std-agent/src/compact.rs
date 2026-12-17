@@ -192,8 +192,7 @@ async fn fold(
     if system.is_empty() {
         let instructions =
             crate::bus::system_prompt(&request.agent_id, request.subagent, request.context_window)
-                .await
-                .map_err(|error| failed(&error))?;
+                .await;
         system.push(instructions);
     }
     if history.is_empty() {

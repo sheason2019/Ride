@@ -14,11 +14,6 @@
       "default_impl": "ghcr.io/sheason2019/ride-std-provider"
     },
     {
-      "interface": "ghcr.io/sheason2019/ride-api/instructions",
-      "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-instructions"
-    },
-    {
       "interface": "ghcr.io/sheason2019/ride-api/dispatch",
       "version": "0.1.0",
       "default_impl": "ghcr.io/sheason2019/ride-std-dispatch"

@@ -38,7 +38,7 @@ pub(crate) fn skills_at(root: &Path, home: Option<&Path>) -> Vec<Skill> {
 /// repository's root, then at `home` — each listed once, nearest first.
 fn skill_dirs(root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let mut levels = vec![root];
-    if let Some(repo) = crate::rules::repo_root(root)
+    if let Some(repo) = crate::instructions_rules::repo_root(root)
         && repo != root
     {
         for dir in root.ancestors().skip(1) {

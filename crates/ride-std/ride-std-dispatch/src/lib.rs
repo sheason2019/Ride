@@ -15,6 +15,9 @@
 //! Client (`client`): where this machine is, for the prompt a client sends.
 
 mod client;
+mod instructions_host;
+mod instructions_rules;
+mod instructions_skills;
 mod listing;
 mod machines;
 mod server;
@@ -96,7 +99,7 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(d).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => server::execute(d).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(d).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction().await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(d).await,
         "host/kernel#ext/http" => listing::http(d).await,
         "host/kernel#module/rpc" => listing::rpc(),
         machines::JOIN => {
