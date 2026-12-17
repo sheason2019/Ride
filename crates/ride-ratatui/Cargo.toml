@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Declarative Terminal DOM engine and two-tier Ratatui/taffy host shell for Ride (ride:ratatui@0.4.0)."
+description = "Declarative Terminal DOM engine and two-tier Ratatui/taffy host shell for Ride (ride:ratatui@0.1.2)."
 
 [dependencies]
 arboard = "3"

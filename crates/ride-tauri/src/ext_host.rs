@@ -1,4 +1,4 @@
-//! `ride:tauri@0.2.0` WIT host extension and live GUI route/slot registry.
+//! `ride:tauri@0.1.2` WIT host extension and live GUI route/slot registry.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -279,7 +279,7 @@ impl TauriRouteRegistry {
         Ok(())
     }
 
-    /// Joins live `ride:tauri@0.2.0` registrations with synchronized peer modules.
+    /// Joins live `ride:tauri@0.1.2` registrations with synchronized peer modules.
     /// When multiple instances overlap briefly during hot-swap, the newest `instance_id`
     /// wins for a canonical module `id`.
     pub fn collect_ui_modules(&self, synced: &[SyncedModule]) -> Vec<TauriUiModuleDto> {
@@ -368,7 +368,7 @@ impl TauriHostExtension {
 
 impl HostExtension for TauriHostExtension {
     fn name(&self) -> &str {
-        "ride:tauri@0.2.0"
+        "ride:tauri@0.1.2"
     }
 
     fn on_store_init(&self, state: &mut HostState) {
@@ -396,21 +396,21 @@ impl bindings::ride::tauri::host::Host for HostState {
     fn register_route(&mut self, spec: wit_types::RouteSpec) -> Result<(), String> {
         let scope = self
             .extension_state::<TauriScopeState>()
-            .ok_or_else(|| "ride:tauri@0.2.0 state not initialized".to_string())?;
+            .ok_or_else(|| "ride:tauri@0.1.2 state not initialized".to_string())?;
         Arc::clone(&scope.registry).register_route(scope.instance_id, spec)
     }
 
     fn register_slot(&mut self, spec: wit_types::SlotSpec) -> Result<(), String> {
         let scope = self
             .extension_state::<TauriScopeState>()
-            .ok_or_else(|| "ride:tauri@0.2.0 state not initialized".to_string())?;
+            .ok_or_else(|| "ride:tauri@0.1.2 state not initialized".to_string())?;
         Arc::clone(&scope.registry).register_slot(scope.instance_id, spec)
     }
 
     fn register_topics(&mut self, topics: Vec<String>) -> Result<(), String> {
         let scope = self
             .extension_state::<TauriScopeState>()
-            .ok_or_else(|| "ride:tauri@0.2.0 state not initialized".to_string())?;
+            .ok_or_else(|| "ride:tauri@0.1.2 state not initialized".to_string())?;
         Arc::clone(&scope.registry).register_topics(scope.instance_id, topics)
     }
 }

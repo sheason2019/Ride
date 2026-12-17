@@ -1,4 +1,4 @@
-//! Two-row subtle status bar below the composer via WIT `ride:ratatui@0.3.0`.
+//! Two-row subtle status bar below the composer via WIT `ride:ratatui@0.1.2`.
 
 use crate::model::{AgentInfo, WorkspaceMeta, tildify, translate_agent_status};
 use crate::ride::ratatui::dom::{Node, Surface};

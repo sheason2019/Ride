@@ -1,4 +1,4 @@
-//! Host capabilities, IPC proxy authorization, and router command types for `ride:ratatui@0.4.0`.
+//! Host capabilities, IPC proxy authorization, and router command types for `ride:ratatui@0.1.2`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

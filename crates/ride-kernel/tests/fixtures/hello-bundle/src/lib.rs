@@ -1,4 +1,4 @@
-//! A real code bundle fixture speaking `ride:kernel@0.4.0`.
+//! A real code bundle fixture speaking `ride:kernel@0.1.2`.
 
 #[allow(warnings, clippy::all)]
 mod bindings {

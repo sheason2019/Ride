@@ -1,4 +1,4 @@
-//! Direct WIT `ride:ratatui@0.3.0` node builders for `PromptView` rows inside `/chat`.
+//! Direct WIT `ride:ratatui@0.1.2` node builders for `PromptView` rows inside `/chat`.
 
 use std::collections::HashMap;
 

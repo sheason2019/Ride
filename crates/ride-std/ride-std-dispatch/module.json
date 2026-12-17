@@ -1,7 +1,7 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-dispatch",
-  "version": "0.1.0",
-  "protocol": "0.4.0",
+  "version": "0.1.2",
+  "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_dispatch.wasm",
   "provides": [

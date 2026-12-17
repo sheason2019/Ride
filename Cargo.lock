@@ -4677,7 +4677,7 @@ dependencies = [
 
 [[package]]
 name = "ride-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "ride-kernel",
@@ -4689,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "ride-kernel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "async-stream",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "ride-ratatui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arboard",
  "crossterm",
@@ -4753,7 +4753,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-agent"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -4772,7 +4772,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-chat"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4783,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -4802,7 +4802,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-dispatch"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -4818,7 +4818,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-persona"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "schemars 1.2.3",
@@ -4829,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-publish"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4838,7 +4838,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-sources"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-stream",
  "futures",
@@ -4851,7 +4851,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-subagents"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -4862,7 +4862,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-time"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "serde",
@@ -4872,7 +4872,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-instructions"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde-saphyr",
@@ -4883,7 +4883,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-provider"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-stream",
  "futures",
@@ -4896,7 +4896,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-workspace"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4905,7 +4905,7 @@ dependencies = [
 
 [[package]]
 name = "ride-tauri"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "futures",

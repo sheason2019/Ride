@@ -1,4 +1,4 @@
-package ride:kernel@0.4.0;
+package ride:kernel@0.1.2;
 
 /// Host identity and working environment (gated by `host_env`).
 interface sys {

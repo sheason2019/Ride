@@ -26,8 +26,8 @@ impl exports::ride::kernel::module_guest::Guest for WorkspaceComponent {
         if ctx.node_info().role != NodeRole::Peer {
             return Ok(());
         }
-        let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-        let has_tui = ctx.has_extension("ride:ratatui@0.4.0");
+        let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
+        let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
         if !has_tauri && !has_tui {
             return Ok(());
         }

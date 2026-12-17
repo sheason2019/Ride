@@ -13,7 +13,7 @@ use crate::wasm::DangerousPermission;
 
 /// The `format` this module reads and writes. A file with another number is
 /// from a future or legacy daemon: refused rather than guessed at.
-pub const STATE_FORMAT: u32 = 4;
+pub const STATE_FORMAT: u32 = 2;
 
 /// Where a module package came from, for listings and upgrades.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +39,7 @@ pub enum BundleSource {
     },
 }
 
-/// Host-side record of one installed OCI module package (`STATE_FORMAT = 4`).
+/// Host-side record of one installed OCI module package (`STATE_FORMAT = 2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleState {
     pub format: u32,

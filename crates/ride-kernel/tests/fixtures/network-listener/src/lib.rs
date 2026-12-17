@@ -1,4 +1,4 @@
-//! A real listener fixture exercising the `ride:kernel@0.4.0` stream bus.
+//! A real listener fixture exercising the `ride:kernel@0.1.2` stream bus.
 
 #[allow(warnings, clippy::all)]
 mod bindings {

@@ -28,7 +28,7 @@ pub const BUILD_VERSION_LONG: &str = concat!(
     env!("RIDE_GIT_SHA"),
     ", ",
     env!("RIDE_BUILD_TIME"),
-    ", protocol 0.4.0)"
+    ", protocol 0.1.2)"
 );
 
 #[cfg(test)]
@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn build_info_carries_package_version_and_valid_utc_timestamp() {
-        assert_eq!(BUILD_INFO.version, "0.1.1");
+        assert_eq!(BUILD_INFO.version, "0.1.2");
         assert_eq!(BUILD_INFO.protocol, PROTOCOL_VERSION);
         assert!(BUILD_VERSION_LONG.contains(BUILD_INFO.protocol));
         assert!(!BUILD_INFO.git_sha.is_empty());

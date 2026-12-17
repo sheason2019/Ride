@@ -1,5 +1,5 @@
 //! Control-plane subscribe isolation, unforgeable caller identity, and
-//! addressed module routing assertions (`ride:kernel@0.4.0`).
+//! addressed module routing assertions (`ride:kernel@0.1.2`).
 
 use super::super::*;
 use super::component_test::{listener_module, listener_wasm};

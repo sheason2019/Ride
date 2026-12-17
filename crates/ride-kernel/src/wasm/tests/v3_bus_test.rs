@@ -1,4 +1,4 @@
-//! Unit tests for `ride:kernel@0.4.0` flat NATS-style bus semantics:
+//! Unit tests for `ride:kernel@0.1.2` flat NATS-style bus semantics:
 //! `gather` fan-out & timeout isolation, unified cross-channel per-key FIFO `publish`,
 //! origin-ownership routing priority, targeted delivery, and `request` timeouts.
 

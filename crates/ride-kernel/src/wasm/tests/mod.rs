@@ -1,4 +1,4 @@
-//! Core protocol assertions for `ride:kernel@0.4.0`: WIT contract purity,
+//! Core protocol assertions for `ride:kernel@0.1.2`: WIT contract purity,
 //! semver matching, `request`/`gather`/`publish` semantics, RAII delivery drop,
 //! and guest component tests.
 
@@ -12,8 +12,8 @@ use std::sync::Mutex;
 
 #[test]
 fn wit_protocol_is_purely_typed_without_shell_bloat() {
-    assert_eq!(PROTOCOL_VERSION, "0.4.0");
-    assert!(WIT_DEFINITION.contains("package ride:kernel@0.4.0;"));
+    assert_eq!(PROTOCOL_VERSION, "0.1.2");
+    assert!(WIT_DEFINITION.contains("package ride:kernel@0.1.2;"));
     assert!(WIT_DEFINITION.contains("resource module-context"));
     assert!(WIT_DEFINITION.contains("resource delivery"));
     assert!(WIT_DEFINITION.contains("interface module-guest"));

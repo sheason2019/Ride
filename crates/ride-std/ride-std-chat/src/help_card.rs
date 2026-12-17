@@ -1,4 +1,4 @@
-//! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:ratatui@0.3.0`.
+//! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:ratatui@0.1.2`.
 
 use crate::model::tildify;
 use crate::ride::ratatui::dom::{Node, Surface};

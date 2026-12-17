@@ -34,7 +34,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.4.0`.
+/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.1.2`.
 pub struct WasmModule {
     pub(super) runtime: WasmRuntime,
     pub(super) component: Component,

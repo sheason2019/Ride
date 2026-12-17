@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.4.0` TUI registration and runner for
+//! Pure WIT `ride:ratatui@0.1.2` TUI registration and runner for
 //! `ride-std-persona` (`/persona`).
 
 mod model;

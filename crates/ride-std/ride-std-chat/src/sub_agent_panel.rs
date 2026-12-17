@@ -1,4 +1,4 @@
-//! Conditional sub-agent tree panel below the status bar (`MAX_ROWS = 5`) via WIT `ride:ratatui@0.3.0`.
+//! Conditional sub-agent tree panel below the status bar (`MAX_ROWS = 5`) via WIT `ride:ratatui@0.1.2`.
 
 use std::collections::HashMap;
 

@@ -124,7 +124,7 @@ pub fn build_tui_package_tar(
     let manifest = serde_json::json!({
         "id": id,
         "version": version,
-        "protocol": "0.4.0",
+        "protocol": "0.1.2",
         "wasm": "test_tui_guest.wasm",
         "assets": "assets",
         "capabilities": spec.capabilities,

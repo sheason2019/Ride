@@ -1,4 +1,4 @@
-//! Input normalization between Crossterm events and `ride:ratatui@0.4.0` protocol events.
+//! Input normalization between Crossterm events and `ride:ratatui@0.1.2` protocol events.
 
 use crate::types::{
     KeyEvent as SdkKeyEvent, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_SUPER, MouseEvent as SdkMouseEvent,

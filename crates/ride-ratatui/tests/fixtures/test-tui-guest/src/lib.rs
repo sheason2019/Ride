@@ -1,4 +1,4 @@
-//! Headless integration test WASM guest talking directly to WIT `ride:ratatui@0.3.0`.
+//! Headless integration test WASM guest talking directly to WIT `ride:ratatui@0.1.2`.
 
 use serde::Deserialize;
 use wit_bindgen::rt::async_support::spawn_local;
@@ -142,7 +142,7 @@ struct Component;
 impl Guest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let info = ctx.node_info();
-        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.4.0") {
+        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.1.2") {
             return Ok(());
         }
         let cfg: TestConfig = if info.assets_dir.is_some()

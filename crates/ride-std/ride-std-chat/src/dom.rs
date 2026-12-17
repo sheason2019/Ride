@@ -1,4 +1,4 @@
-//! Persistent live WIT `ride:ratatui@0.3.0` DOM handles for `/chat`.
+//! Persistent live WIT `ride:ratatui@0.1.2` DOM handles for `/chat`.
 
 use crate::composer::ComposerNodes;
 use crate::help_card::{self, HelpCard};

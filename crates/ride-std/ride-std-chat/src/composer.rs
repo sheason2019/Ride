@@ -1,4 +1,4 @@
-//! Direct WIT `ride:ratatui@0.3.0` composer state, slash completion, history recall, and attachments.
+//! Direct WIT `ride:ratatui@0.1.2` composer state, slash completion, history recall, and attachments.
 
 use base64::Engine;
 

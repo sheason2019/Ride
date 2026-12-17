@@ -1,4 +1,4 @@
-//! Thin local helpers over generated `ride:ratatui@0.3.0` WIT bindings for `ride-std-chat`.
+//! Thin local helpers over generated `ride:ratatui@0.1.2` WIT bindings for `ride-std-chat`.
 
 use serde::{Serialize, de::DeserializeOwned};
 

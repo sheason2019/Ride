@@ -174,7 +174,7 @@ impl Router {
         Some(first.clone())
     }
 
-    /// Synchronizes route & command catalogs from live `ride:ratatui@0.4.0`
+    /// Synchronizes route & command catalogs from live `ride:ratatui@0.1.2`
     /// host registrations matched against active synchronized peer modules.
     pub fn sync_routes(&mut self, registry: &TuiRouteRegistry, synced: &[SyncedModule]) {
         use crate::types::LogLevel;

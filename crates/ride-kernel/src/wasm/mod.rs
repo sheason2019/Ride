@@ -1,4 +1,4 @@
-//! Minimal WASIp3 protocol `ride:kernel@0.4.0`: WIT-generated typed
+//! Minimal WASIp3 protocol `ride:kernel@0.1.2`: WIT-generated typed
 //! records, Wasmtime 51 Component Model sandbox ([`WasmRuntime`]), and an
 //! in-memory NATS-Core-style message bus (`request` / `gather` / `publish`).
 
@@ -30,7 +30,7 @@ pub type InstanceTask = Box<
 >;
 
 /// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
-/// (e.g. `ride:tauri@0.2.0` or `ride:ratatui@0.3.0`).
+/// (e.g. `ride:tauri@0.1.2` or `ride:ratatui@0.1.2`).
 pub trait HostExtension: Send + Sync + 'static {
     fn name(&self) -> &str;
 
@@ -43,9 +43,9 @@ pub trait HostExtension: Send + Sync + 'static {
 }
 
 /// The WIT protocol version of `ride:kernel`.
-pub const PROTOCOL_VERSION: &str = "0.4.0";
+pub const PROTOCOL_VERSION: &str = "0.1.2";
 
-/// The raw WIT source defining `ride:kernel@0.4.0` (WASIp3).
+/// The raw WIT source defining `ride:kernel@0.1.2` (WASIp3).
 pub const WIT_DEFINITION: &str = include_str!("../../wit/kernel.wit");
 
 fn default_protocol() -> String {
@@ -53,7 +53,7 @@ fn default_protocol() -> String {
 }
 
 /// The WIT interface every isomorphic module implements as its entry point.
-pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.4.0";
+pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.1.2";
 
 /// Grace window waiting for active deliveries during graceful retirement.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);

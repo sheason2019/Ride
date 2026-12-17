@@ -1,4 +1,4 @@
-//! Queued inbox items rendered above the composer in muted `◆` style via WIT `ride:ratatui@0.3.0`.
+//! Queued inbox items rendered above the composer in muted `◆` style via WIT `ride:ratatui@0.1.2`.
 
 use crate::model::InboxItem;
 use crate::ride::ratatui::dom::{Node, Surface};

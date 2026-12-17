@@ -808,7 +808,7 @@ mod tests {
             serde_json::json!({
                 "id": "local/assets-mod",
                 "version": "0.4.0",
-                "protocol": "0.4.0",
+                "protocol": "0.1.2",
                 "wasm": "mod.wasm",
                 "assets": "ui",
                 "capabilities": ["agent.read"]
@@ -856,7 +856,7 @@ mod tests {
             serde_json::json!({
                 "id": "local/notes-client",
                 "version": "0.4.0",
-                "protocol": "0.4.0",
+                "protocol": "0.1.2",
                 "wasm": "notes_client.wasm",
                 "assets": "ui",
                 "capabilities": [

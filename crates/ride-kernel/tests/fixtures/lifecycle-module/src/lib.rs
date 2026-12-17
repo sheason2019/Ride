@@ -1,4 +1,4 @@
-//! A real WASIp3 module using `ride:kernel@0.4.0` (`start(ctx)`,
+//! A real WASIp3 module using `ride:kernel@0.1.2` (`start(ctx)`,
 //! `subscribe`, `ready`, `wait-teardown`), used by lifecycle tests.
 
 #[allow(warnings, clippy::all)]

@@ -1,5 +1,5 @@
 //! Declarative Terminal DOM engine and two-tier Ratatui/taffy host shell
-//! for Ride (`ride:ratatui@0.4.0`).
+//! for Ride (`ride:ratatui@0.1.2`).
 
 pub mod app;
 pub mod engine;

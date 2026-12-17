@@ -359,7 +359,7 @@ mod tests {
         let manifest = serde_json::json!({
             "id": "local/demo-ui",
             "version": "0.4.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "wasm": "demo_ui.wasm",
             "listens": [],
         });
@@ -420,7 +420,7 @@ mod tests {
         let manifest = serde_json::json!({
             "id": "local/demo-assets-http",
             "version": "0.4.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "wasm": "view.wasm",
             "assets": "assets",
             "capabilities": ["storage:self"]

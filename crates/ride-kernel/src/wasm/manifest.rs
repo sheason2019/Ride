@@ -1,4 +1,4 @@
-//! The host-side `module.json` model (`protocol: "0.4.0"`): unified
+//! The host-side `module.json` model (`protocol: "0.1.2"`): unified
 //! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
 //! assets, provided interface tags, package dependencies, dangerous OS
 //! permissions, and shell capabilities.
@@ -368,7 +368,7 @@ mod tests {
         let raw = r#"{
             "id": "ghcr.io/sheason2019/net-only",
             "version": "0.1.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "wasm": "net.wasm",
             "permissions": { "dangerous": ["host_net"] }
         }"#;
@@ -385,7 +385,7 @@ mod tests {
         let raw = r#"{
             "id": "ghcr.io/sheason2019/ride-coding-agent",
             "version": "0.4.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "dependencies": [
                 { "interface": "ghcr.io/sheason2019/ride-api/agent", "version": "^0.1" }
             ]
@@ -398,12 +398,12 @@ mod tests {
     #[test]
     fn manifest_rejects_unsafe_paths_bad_ids_and_empty_packages() {
         for bad in [
-            serde_json::json!({ "id": "bare-name", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm" }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0" }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "../evil.wasm" }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "assets": "/abs/assets" }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "capabilities": [""] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.4.0", "wasm": "m.wasm", "provides": ["not-an-iface@0.1.0"] }),
+            serde_json::json!({ "id": "bare-name", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "../evil.wasm" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "assets": "/abs/assets" }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "capabilities": [""] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "provides": ["not-an-iface@0.1.0"] }),
         ] {
             let raw = bad.to_string();
             assert!(

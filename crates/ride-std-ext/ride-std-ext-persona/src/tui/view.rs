@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.4.0` view controller for `ride-std-persona` (`/persona`).
+//! Pure WIT `ride:ratatui@0.1.2` view controller for `ride-std-persona` (`/persona`).
 
 use serde_json::{Value, json};
 

@@ -15,7 +15,7 @@ mod virtual_list;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:std-chat/chat-guest@0.2.0",
+    world: "ride:std-chat/chat-guest@0.1.0",
     generate_all,
 });
 
@@ -38,8 +38,8 @@ impl Guest for ChatComponent {
         if ctx.node_info().role != NodeRole::Peer {
             return Ok(());
         }
-        let has_tauri = ctx.has_extension("ride:tauri@0.2.0");
-        let has_tui = ctx.has_extension("ride:ratatui@0.4.0");
+        let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
+        let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
         if !has_tauri && !has_tui {
             return Ok(());
         }

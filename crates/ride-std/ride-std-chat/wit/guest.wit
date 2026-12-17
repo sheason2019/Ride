@@ -1,7 +1,7 @@
-package ride:std-chat@0.2.0;
+package ride:std-chat@0.1.0;
 
 world chat-guest {
-    include ride:kernel/ride-module@0.4.0;
-    include ride:ratatui/ratatui-host@0.4.0;
-    import ride:tauri/host@0.2.0;
+    include ride:kernel/ride-module@0.1.2;
+    include ride:ratatui/ratatui-host@0.1.2;
+    import ride:tauri/host@0.1.2;
 }

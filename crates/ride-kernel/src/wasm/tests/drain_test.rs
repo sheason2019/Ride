@@ -1,5 +1,5 @@
 //! Draining-instance isolation under `request` (`allow_draining`) and `publish`
-//! (`ride:kernel@0.4.0`).
+//! (`ride:kernel@0.1.2`).
 
 use super::super::*;
 use super::{TestBehavior, listener, test_bus};

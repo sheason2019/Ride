@@ -752,8 +752,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       bundleInspectRemote: vi.fn().mockResolvedValue({
         id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
-        protocol: '0.4.0',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.4.0',
+        protocol: '0.1.2',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
         permissions: ['host_fs', 'host_net'],
@@ -807,8 +807,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       bundleInspectRemote: vi.fn().mockResolvedValue({
         id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
-        protocol: '0.4.0',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.4.0',
+        protocol: '0.1.2',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
         permissions: ['host_fs'],
@@ -870,8 +870,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       bundleInspectRemote: vi.fn().mockResolvedValue({
         id: 'ghcr.io/ride/oci-demo',
         version: '0.2.0',
-        protocol: '0.4.0',
-        reference: 'ghcr.io/ride/oci-demo:protocol-0.4.0',
+        protocol: '0.1.2',
+        reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
         permissions: ['host_fs'],
@@ -1796,8 +1796,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const bundleInspectRemote = vi.fn().mockResolvedValue({
       id: 'ghcr.io/example/starter-pack',
       version: '0.1.0',
-      protocol: '0.4.0',
-      reference: 'ghcr.io/example/starter-pack:protocol-0.4.0',
+      protocol: '0.1.2',
+      reference: 'ghcr.io/example/starter-pack:protocol-0.1.2',
       digest: 'sha256:1234',
       config_digest: 'sha256:5678',
       permissions: ['host_fs'],

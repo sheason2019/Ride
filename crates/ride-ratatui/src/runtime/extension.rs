@@ -1,4 +1,4 @@
-//! `ride:ratatui@0.4.0` WIT host extension, live route/command registry, `SurfaceSession`,
+//! `ride:ratatui@0.1.2` WIT host extension, live route/command registry, `SurfaceSession`,
 //! and [`RouteHandle`].
 
 use std::collections::{HashMap, VecDeque};
@@ -496,7 +496,7 @@ impl TuiHostExtension {
 
 impl HostExtension for TuiHostExtension {
     fn name(&self) -> &str {
-        "ride:ratatui@0.4.0"
+        "ride:ratatui@0.1.2"
     }
 
     fn on_store_init(&self, state: &mut HostState) {
@@ -525,7 +525,7 @@ impl bindings::ride::ratatui::host::HostWithStore<HostState> for HasSelf<HostSta
                 .get()
                 .extension_state::<TuiScopeState>()
                 .map(|s| (Arc::clone(&s.registry), s.instance_id))
-                .ok_or_else(|| "ride:ratatui@0.4.0 state not initialized".to_string())
+                .ok_or_else(|| "ride:ratatui@0.1.2 state not initialized".to_string())
         })?;
         let (tx, rx) = mpsc::unbounded_channel();
         registry.register_route(instance_id, from_wit_route_spec(spec), tx)?;
@@ -540,7 +540,7 @@ fn scope_of(state: &HostState) -> Result<(Arc<TuiRouteRegistry>, u64), String> {
     state
         .extension_state::<TuiScopeState>()
         .map(|s| (Arc::clone(&s.registry), s.instance_id))
-        .ok_or_else(|| "ride:ratatui@0.4.0 state not initialized".to_string())
+        .ok_or_else(|| "ride:ratatui@0.1.2 state not initialized".to_string())
 }
 
 fn services_of(registry: &TuiRouteRegistry) -> Result<Arc<HostServices>, String> {

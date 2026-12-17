@@ -1,4 +1,4 @@
-//! WIT conversions and WASIp3 `StreamProducer` adapters for `ride:ratatui@0.4.0`.
+//! WIT conversions and WASIp3 `StreamProducer` adapters for `ride:ratatui@0.1.2`.
 
 use std::pin::Pin;
 use std::sync::Arc;

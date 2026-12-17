@@ -5,7 +5,7 @@ use super::*;
 use std::sync::RwLock;
 
 /// The Wasmtime 51 WASIp3 Component Model runtime that loads declarative
-/// `ride:kernel/module-guest@0.4.0` components.
+/// `ride:kernel/module-guest@0.1.2` components.
 #[derive(Clone)]
 pub struct WasmRuntime {
     engine: Engine,

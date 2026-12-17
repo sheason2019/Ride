@@ -1,4 +1,4 @@
-//! Pure WIT `ride:ratatui@0.4.0` registration and shared helpers for
+//! Pure WIT `ride:ratatui@0.1.2` registration and shared helpers for
 //! `ride-std-workspace` (`/workspace` and `/models`).
 
 mod models;

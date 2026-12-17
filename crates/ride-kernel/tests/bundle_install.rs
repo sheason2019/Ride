@@ -82,7 +82,7 @@ fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String 
     serde_json::json!({
         "id": HELLO_ID,
         "version": version,
-        "protocol": "0.4.0",
+        "protocol": "0.1.2",
         "permissions": { "dangerous": extra_permissions },
         "wasm": "hello_bundle.wasm",
     })
@@ -565,7 +565,7 @@ async fn a_name_that_could_collide_with_a_sandbox_is_refused() {
         let config = serde_json::json!({
             "id": bad_id,
             "version": "0.1.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "wasm": "hello_bundle.wasm"
         })
         .to_string();
@@ -590,7 +590,7 @@ async fn a_manifest_that_disagrees_with_its_directory_name_is_refused() {
     let config = serde_json::json!({
         "id": "local/other-name",
         "version": "0.1.0",
-        "protocol": "0.4.0",
+        "protocol": "0.1.2",
         "wasm": "module.json"
     })
     .to_string();
@@ -615,7 +615,7 @@ async fn any_bundle_may_be_switched_off_and_removed() {
     let config = serde_json::json!({
         "id": "local/ride-std",
         "version": "0.1.0",
-        "protocol": "0.4.0",
+        "protocol": "0.1.2",
         "wasm": "hello_bundle.wasm"
     })
     .to_string();
@@ -828,7 +828,7 @@ mod fix_tests {
         std::fs::write(broken.join("code/module.json"), "{ not json").expect("broken manifest");
         std::fs::write(
             broken.join("state.json"),
-            r#"{"format":4,"id":"local/broken-one","version":"0.1.0"}"#,
+            r#"{"format":2,"id":"local/broken-one","version":"0.1.0"}"#,
         )
         .expect("record");
 
@@ -856,7 +856,7 @@ mod fix_tests {
             let manifest = serde_json::json!({
                 "id": id,
                 "version": "0.1.0",
-                "protocol": "0.4.0",
+                "protocol": "0.1.2",
                 "wasm": "hello_bundle.wasm"
             })
             .to_string();
@@ -903,7 +903,7 @@ mod fix_tests {
             let manifest = serde_json::json!({
                 "id": HELLO_ID,
                 "version": version,
-                "protocol": "0.4.0",
+                "protocol": "0.1.2",
                 "wasm": "hello_bundle.wasm",
                 "assets": "ui",
                 "capabilities": ["context.read"]
@@ -978,7 +978,7 @@ mod fix_tests {
         let safe_manifest = serde_json::json!({
             "id": "local/safe-mod",
             "version": "0.1.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "wasm": "hello_bundle.wasm"
         })
         .to_string();
@@ -997,7 +997,7 @@ mod fix_tests {
         let risky_manifest = serde_json::json!({
             "id": HELLO_ID,
             "version": "0.1.0",
-            "protocol": "0.4.0",
+            "protocol": "0.1.2",
             "permissions": { "dangerous": ["host_fs"] },
             "wasm": "hello_bundle.wasm"
         })

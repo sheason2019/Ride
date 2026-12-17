@@ -1,4 +1,4 @@
-//! Host extensions (`ride:ratatui@0.4.0`), route registry, DOM resource host,
+//! Host extensions (`ride:ratatui@0.1.2`), route registry, DOM resource host,
 //! host-API proxy helpers, and shared topic bus.
 
 mod dom_host;
