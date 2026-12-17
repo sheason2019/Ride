@@ -843,7 +843,7 @@ mod tests {
 
     #[test]
     fn a_permission_a_manifest_could_declare_is_accepted() {
-        for name in ["host_fs", "host_exec", "host_env", "host_net"] {
+        for name in ["host_fs", "host_exec", "host_env"] {
             let perms = parse_approve_specs(name).expect("approve parses");
             assert_eq!(perms, vec![name]);
         }
@@ -851,8 +851,8 @@ mod tests {
         assert!(parse_approve_specs("host_disk").is_err());
         assert!(parse_approve_specs("ghcr.io/sheason2019/ride-api/provider#stream").is_err());
         assert_eq!(
-            parse_approve_specs("host_fs,host_net").expect("multi"),
-            vec!["host_fs", "host_net"]
+            parse_approve_specs("host_fs,host_exec").expect("multi"),
+            vec!["host_fs", "host_exec"]
         );
     }
 
@@ -897,14 +897,14 @@ mod tests {
             "install",
             "owner/repo@v0.1.0",
             "--approve",
-            "host_net",
+            "host_exec",
         ])
         .expect("parses install");
         assert!(matches!(
             parsed.bundle.command,
             BundleCommand::Install { source, approve, .. }
                 if source == "owner/repo@v0.1.0"
-                    && approve == vec![vec!["host_net".to_string()]]
+                    && approve == vec![vec!["host_exec".to_string()]]
         ));
 
         let module_enable = Cli::try_parse_from([

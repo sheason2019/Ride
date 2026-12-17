@@ -59,7 +59,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     write_module(
         &dir_b,
         "local/sandbox-b",
-        r#""host_fs", "host_exec", "host_env", "host_net""#,
+        r#""host_fs", "host_exec", "host_env""#,
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");
@@ -73,7 +73,6 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
         DangerousPermission::HostFs,
         DangerousPermission::HostExec,
         DangerousPermission::HostEnv,
-        DangerousPermission::HostNet,
     ] {
         assert!(!module_a.permissions().allows(permission), "{id_a}");
     }
@@ -93,13 +92,12 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     let sandbox_b = paths.module_sandbox("local/sandbox-b");
     let (id_b, context_b, module_b) = load_module(&runtime, &dir_b, &sandbox_b);
     assert_eq!(context_b.sandbox_dir, sandbox_b);
-    assert_eq!(context_b.permissions.dangerous.len(), 4);
+    assert_eq!(context_b.permissions.dangerous.len(), 3);
     assert_eq!(id_b, "local/sandbox-b");
     for permission in [
         DangerousPermission::HostFs,
         DangerousPermission::HostExec,
         DangerousPermission::HostEnv,
-        DangerousPermission::HostNet,
     ] {
         assert!(module_b.permissions().allows(permission), "{id_b}");
     }

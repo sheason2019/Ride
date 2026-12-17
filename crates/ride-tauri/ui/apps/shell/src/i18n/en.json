@@ -37,7 +37,6 @@
   "bundlePermissionHostEnv": "Read host environment variables",
   "bundlePermissionHostExec": "Run host processes (bash, stdio)",
   "bundlePermissionHostFs": "Read and write the host filesystem (the real root, as /host)",
-  "bundlePermissionHostNet": "Reach the network",
   "bundlePendingApprovalNotice": "{{name}} was installed but needs your approval before it can run",
   "bundlePermissions": "Approved permissions",
   "bundleProvides": "Provides",

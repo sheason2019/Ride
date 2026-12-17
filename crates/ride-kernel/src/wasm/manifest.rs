@@ -30,8 +30,6 @@ pub enum DangerousPermission {
     HostExec,
     /// Read host environment variables (never `PWD`).
     HostEnv,
-    /// Reach the network through `wasi:http`.
-    HostNet,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,17 +364,17 @@ mod tests {
     #[test]
     fn module_permissions_default_to_empty_and_intersect_with_approved() {
         let raw = r#"{
-            "id": "ghcr.io/sheason2019/net-only",
+            "id": "ghcr.io/sheason2019/env-only",
             "version": "0.1.0",
             "protocol": "0.1.2",
-            "wasm": "net.wasm",
-            "permissions": { "dangerous": ["host_net"] }
+            "wasm": "env.wasm",
+            "permissions": { "dangerous": ["host_env"] }
         }"#;
         let module = ModuleManifest::parse(raw).expect("valid module");
-        let approved = &[DangerousPermission::HostFs, DangerousPermission::HostNet];
+        let approved = &[DangerousPermission::HostFs, DangerousPermission::HostEnv];
         assert_eq!(
             module.effective_permissions(approved).dangerous,
-            vec![DangerousPermission::HostNet]
+            vec![DangerousPermission::HostEnv]
         );
     }
 

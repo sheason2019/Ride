@@ -71,7 +71,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       id: 'ride-std',
       version: '0.1.0',
       enabled: false,
-      pending: ['host_fs', 'host_net'],
+      pending: ['host_fs', 'host_exec'],
     }),
     bundleInstallBytes: vi.fn().mockResolvedValue({
       id: 'local-std',
@@ -722,7 +722,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('ride-std', true, [
       'host_fs',
-      'host_net',
+      'host_exec',
     ]);
 
     act(() => {
@@ -759,7 +759,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['host_fs', 'host_net'],
+        permissions: ['host_fs', 'host_exec'],
         provides: ['ghcr.io/ride/demo-api@0.1.0'],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
@@ -798,7 +798,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(bridge.bundleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', [
         'host_fs',
-        'host_net',
+        'host_exec',
       ]);
     });
   });

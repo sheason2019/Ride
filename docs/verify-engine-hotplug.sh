@@ -76,7 +76,7 @@ start_daemon() {
 say "starting a daemon on $work/home, $url and installing initial ride-std OCI"
 start_daemon
 ride_b install "$work/dist/ride-std.oci" \
-    --approve host_fs --approve host_exec --approve host_env --approve host_net \
+    --approve host_fs --approve host_exec --approve host_env \
     >/dev/null 2>&1 || fail "initial OCI bundle install failed"
 
 say "1/4 verifying workspace data directory is writable"
@@ -87,7 +87,7 @@ printf 'a marker written before OCI hot-swap\n' >"$data/keep.txt" ||
 
 say "2/4 installing OCI layout into running daemon without restart"
 ride_b install "$work/dist/ride-std.oci" \
-    --approve host_fs --approve host_exec --approve host_env --approve host_net \
+    --approve host_fs --approve host_exec --approve host_env \
     >"$work/install.log" 2>&1 || {
     cat "$work/install.log" >&2
     fail "2/4: OCI bundle install failed"

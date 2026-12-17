@@ -37,7 +37,6 @@
   "bundlePermissionHostEnv": "读取宿主机环境变量",
   "bundlePermissionHostExec": "运行宿主机进程（bash、stdio）",
   "bundlePermissionHostFs": "读写宿主机文件系统（以 /host 暴露的真实根目录）",
-  "bundlePermissionHostNet": "访问网络",
   "bundlePendingApprovalNotice": "{{name}} 已安装，运行前需要你的批准",
   "bundlePermissions": "已批准权限",
   "bundleProvides": "提供的接口",

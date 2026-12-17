@@ -17,7 +17,6 @@ fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
         DangerousPermission::HostFs => "读写宿主机 (/host)",
         DangerousPermission::HostExec => "执行宿主机命令",
         DangerousPermission::HostEnv => "读取环境变量",
-        DangerousPermission::HostNet => "访问外部网络",
     }
 }
 

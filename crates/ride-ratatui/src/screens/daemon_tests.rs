@@ -92,9 +92,9 @@ fn sample_bundles() -> Vec<BundleView> {
             is_meta: false,
             provides: vec!["ghcr.io/acme/api/tool-runner@0.1.0".to_string()],
             dependencies: vec![],
-            declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+            declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
             approved_permissions: vec![],
-            pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+            pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
             has_wasm: true,
             has_assets: false,
             essential: false,
@@ -107,7 +107,7 @@ fn sample_bundles() -> Vec<BundleView> {
                 last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
-            last_error: Some("wasm init trapped: missing host_net capability".to_string()),
+            last_error: Some("wasm init trapped: missing host_exec capability".to_string()),
         },
         BundleView {
             id: "local/中文扩展包".to_string(),
@@ -274,11 +274,11 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("待审：host_fs · host_net"),
+        zone2_text.contains("待审：host_fs · host_exec"),
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("missing host_net capability"),
+        zone2_text.contains("missing host_exec capability"),
         "{zone2_text}"
     );
     assert!(zone2_text.contains("[p] 审批启用"), "{zone2_text}");
@@ -300,7 +300,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::Enable {
             bundle: "ghcr.io/acme/tool-runner".to_string(),
-            approve: vec!["host_fs".to_string(), "host_net".to_string()],
+            approve: vec!["host_fs".to_string(), "host_exec".to_string()],
         }
     );
 
@@ -554,9 +554,9 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         is_meta: false,
         provides: vec![],
         dependencies: vec![],
-        declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+        declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
         approved_permissions: vec![],
-        pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostNet],
+        pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
         has_wasm: true,
         has_assets: false,
         essential: false,
@@ -568,7 +568,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     screen.sub_view = super::daemon::DaemonSubView::Detail;
     screen.detail_zone = super::daemon::DetailZone::Bundles;
 
-    // Press `p` -> open approval modal and uncheck `host_net` (2nd item).
+    // Press `p` -> open approval modal and uncheck `host_exec` (2nd item).
     assert!(matches!(
         screen.handle_key(ch('p'), true),
         super::daemon::DaemonAction::None
@@ -604,7 +604,10 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     match inline {
         super::daemon::DaemonAction::Enable { bundle, approve } => {
             assert_eq!(bundle, "local/risky-mod");
-            assert_eq!(approve, vec!["host_fs".to_string(), "host_net".to_string()]);
+            assert_eq!(
+                approve,
+                vec!["host_fs".to_string(), "host_exec".to_string()]
+            );
         }
         other => panic!("expected inline Enable action, got {other:?}"),
     }

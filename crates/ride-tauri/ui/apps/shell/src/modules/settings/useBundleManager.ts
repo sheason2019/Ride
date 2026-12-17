@@ -37,9 +37,6 @@ export function describeBundlePermission(t: (k: string) => string, perm: string)
     case 'host_env':
     case 'HostEnv':
       return t('bundlePermissionHostEnv');
-    case 'host_net':
-    case 'HostNet':
-      return t('bundlePermissionHostNet');
     default:
       return perm;
   }

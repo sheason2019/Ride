@@ -149,9 +149,8 @@ pub fn parse_permission(name: &str) -> Result<DangerousPermission, String> {
         "host_fs" => Ok(DangerousPermission::HostFs),
         "host_exec" => Ok(DangerousPermission::HostExec),
         "host_env" => Ok(DangerousPermission::HostEnv),
-        "host_net" => Ok(DangerousPermission::HostNet),
         other => Err(format!(
-            "`{other}` is not a dangerous permission: expected host_fs, host_exec, host_env, or host_net"
+            "`{other}` is not a dangerous permission: expected host_fs, host_exec, or host_env"
         )),
     }
 }
@@ -163,7 +162,6 @@ pub fn permission_name(permission: DangerousPermission) -> &'static str {
         DangerousPermission::HostFs => "host_fs",
         DangerousPermission::HostExec => "host_exec",
         DangerousPermission::HostEnv => "host_env",
-        DangerousPermission::HostNet => "host_net",
     }
 }
 
@@ -175,7 +173,6 @@ pub fn describe_permission(permission: DangerousPermission) -> &'static str {
         }
         DangerousPermission::HostExec => "run host processes (bash, stdio)",
         DangerousPermission::HostEnv => "read host environment variables",
-        DangerousPermission::HostNet => "reach the network",
     }
 }
 
@@ -510,12 +507,12 @@ mod tests {
             dangerous: vec![
                 DangerousPermission::HostFs,
                 DangerousPermission::HostExec,
-                DangerousPermission::HostNet,
+                DangerousPermission::HostEnv,
             ],
         };
         assert_eq!(
             pending_permissions(&required, &[DangerousPermission::HostExec]),
-            vec![DangerousPermission::HostFs, DangerousPermission::HostNet]
+            vec![DangerousPermission::HostFs, DangerousPermission::HostEnv]
         );
         assert!(pending_permissions(&required, &required.dangerous).is_empty());
     }

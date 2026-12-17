@@ -196,7 +196,6 @@ impl wasmtime_wasi_http::WasiHttpView for HostState {
 }
 
 struct RideHttpHooks {
-    allow_net: bool,
     client_auth: Option<crate::auth::ClientCredential>,
 }
 
@@ -221,9 +220,6 @@ impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
             > + Send,
     > {
         let _ = fut;
-        if !self.allow_net {
-            return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
-        }
         if let Some(auth) = &self.client_auth
             && !request.headers().contains_key(http::header::COOKIE)
         {
@@ -290,7 +286,6 @@ impl HostState {
         extension_names: Vec<String>,
     ) -> Self {
         let http_hooks = RideHttpHooks {
-            allow_net: bundle_ctx.allows(DangerousPermission::HostNet),
             client_auth: bundle_ctx.client_auth.clone(),
         };
         let takeover_paths = bundle_ctx

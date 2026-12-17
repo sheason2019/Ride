@@ -281,7 +281,7 @@ fn seed_essential_ride_std(daemon_home: &Path) {
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "essential": true,
         "wasm": "ws.wasm",
-        "permissions": { "dangerous": ["host_fs", "host_exec", "host_env", "host_net"] },
+        "permissions": { "dangerous": ["host_fs", "host_exec", "host_env"] },
     });
     std::fs::write(dirs.code().join("module.json"), manifest.to_string())
         .expect("essential manifest");
@@ -291,7 +291,6 @@ fn seed_essential_ride_std(daemon_home: &Path) {
         DangerousPermission::HostFs,
         DangerousPermission::HostExec,
         DangerousPermission::HostEnv,
-        DangerousPermission::HostNet,
     ];
     state.save(&dirs.state()).expect("essential state");
 }

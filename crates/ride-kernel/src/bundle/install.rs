@@ -726,8 +726,8 @@ mod tests {
     #[test]
     fn permission_names_are_the_manifest_spelling() {
         assert_eq!(
-            names(&[DangerousPermission::HostFs, DangerousPermission::HostNet]),
-            vec!["host_fs".to_string(), "host_net".to_string()]
+            names(&[DangerousPermission::HostFs, DangerousPermission::HostExec]),
+            vec!["host_fs".to_string(), "host_exec".to_string()]
         );
     }
 }
