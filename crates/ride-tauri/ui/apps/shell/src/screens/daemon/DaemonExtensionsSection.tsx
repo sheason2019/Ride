@@ -19,6 +19,7 @@ import {
   type BundleManagerState,
 } from '../../modules/settings/useBundleManager';
 import { useBackHandler } from '../../state/backStack';
+import { findPendingDependencies } from './ModuleDetailView';
 
 export const INCOMPATIBLE_MESSAGE_PATTERN =
   /abi|mismatch|version|incompatib|protocol|state format|outdated/i;
@@ -228,6 +229,17 @@ export function DaemonExtensionsSection({
                 const isBusy = manager.busyName === bundle.id;
                 const isIncompatible = incompatibleBundles.has(bundle.id);
                 const status = getBundleStatus(t, bundle, isIncompatible);
+                const pendingDeps = findPendingDependencies(bundle, bundles);
+                const approvalTarget = hasPendingApprovals(bundle)
+                  ? bundle
+                  : (pendingDeps[0] ?? null);
+                const rowStatus =
+                  !isIncompatible &&
+                  !hasPendingApprovals(bundle) &&
+                  !bundle.last_error &&
+                  pendingDeps.length > 0
+                    ? { ...status, dotClass: 'bg-amber-500', label: t('bundleApprovalNeeded') }
+                    : status;
 
                 return (
                   <div
@@ -263,9 +275,9 @@ export function DaemonExtensionsSection({
                           >
                             <span
                               aria-hidden="true"
-                              className={cn('size-1.5 rounded-full', status.dotClass)}
+                              className={cn('size-1.5 rounded-full', rowStatus.dotClass)}
                             />
-                            <span>{status.label}</span>
+                            <span>{rowStatus.label}</span>
                           </button>
                         ) : (
                           <span
@@ -278,17 +290,18 @@ export function DaemonExtensionsSection({
                           >
                             <span
                               aria-hidden="true"
-                              className={cn('size-1.5 rounded-full', status.dotClass)}
+                              className={cn('size-1.5 rounded-full', rowStatus.dotClass)}
                             />
-                            <span>{status.label}</span>
+                            <span>{rowStatus.label}</span>
                           </span>
                         )}
-                        {hasPendingApprovals(bundle) && (
+                        {approvalTarget && (
                           <Button
                             variant="cobalt"
                             size="sm"
+                            data-testid={`bundle-approve-row-btn-${bundle.id}`}
                             className="pointer-events-auto"
-                            onClick={() => manager.setApprovalBundle(bundle)}
+                            onClick={() => manager.setApprovalBundle(approvalTarget)}
                           >
                             {t('bundleApprove')}
                           </Button>

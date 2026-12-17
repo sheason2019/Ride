@@ -84,6 +84,28 @@ export function resolveDependencyTarget(
   };
 }
 
+export function findPendingDependencies(
+  root: BundleView,
+  allBundles: BundleView[],
+): BundleView[] {
+  const queue: BundleView[] = [root];
+  const visited = new Set<string>([root.id]);
+  const pending: BundleView[] = [];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const dep of current.dependencies ?? []) {
+      const node = resolveDependencyTarget(dep, allBundles);
+      if (!node.bundle || visited.has(node.bundle.id)) continue;
+      visited.add(node.bundle.id);
+      if (hasPendingApprovals(node.bundle)) {
+        pending.push(node.bundle);
+      }
+      queue.push(node.bundle);
+    }
+  }
+  return pending;
+}
+
 function DependencyTreeList({
   dependencies,
   allBundles,
@@ -134,6 +156,11 @@ function DependencyTreeList({
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/80">
                   {node.contract}
                 </span>
+                {hasPendingApprovals(node.bundle) && (
+                  <Badge variant="warning" className="shrink-0">
+                    {t('bundleApprovalNeeded')}
+                  </Badge>
+                )}
                 <ChevronRight size={13} className="shrink-0 text-muted-foreground/75" />
               </button>
             ) : (
@@ -208,6 +235,7 @@ export function ModuleDetailView({
   const isBusy = manager.busyName === bundle.id || actionBusy;
   const isIncompatible = incompatibleBundles.has(bundle.id);
   const pendingApproval = hasPendingApprovals(bundle);
+  const pendingDeps = findPendingDependencies(bundle, allBundles);
   const primaryIsRemove = !pendingApproval && isIncompatible && !bundle.enabled && canRemove;
   const showSecondaryRemove = canRemove && !primaryIsRemove;
   const status = getBundleStatus(t, bundle, isIncompatible);
@@ -268,6 +296,17 @@ export function ModuleDetailView({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {!pendingApproval && pendingDeps.length > 0 && (
+              <Button
+                variant="cobalt"
+                size="default"
+                data-testid="module-approve-dep-btn"
+                disabled={isBusy}
+                onClick={() => manager.setApprovalBundle(pendingDeps[0])}
+              >
+                {t('bundleApprove')}
+              </Button>
+            )}
             {pendingApproval ? (
               <Button
                 variant="cobalt"

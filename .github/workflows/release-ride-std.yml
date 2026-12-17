@@ -148,10 +148,12 @@ jobs:
           }
 
           const needsUi = manifests.some((m) => Boolean(m.cfg.uiTarget));
+          const wasmModules = modules.filter((name) => !MODULE_CONFIGS[name].meta);
           const builtAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
           const outputs = [
             `target=${target}`,
             `modules=${modules.join(" ")}`,
+            `wasm_modules=${wasmModules.join(" ")}`,
             `needs_ui=${needsUi}`,
             `channel=${channel}`,
             `semver=${semver}`,
@@ -167,10 +169,11 @@ jobs:
         run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
 
       - name: Build module wasm artifacts
+        if: steps.meta.outputs.wasm_modules != ''
         env:
-          MODULES: ${{ steps.meta.outputs.modules }}
+          WASM_MODULES: ${{ steps.meta.outputs.wasm_modules }}
         run: |
-          read -ra MODULE_LIST <<< "$MODULES"
+          read -ra MODULE_LIST <<< "$WASM_MODULES"
           PKG_ARGS=()
           for pkg in "${MODULE_LIST[@]}"; do
             PKG_ARGS+=(-p "$pkg")
@@ -254,11 +257,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/*.oci.tar.gz --clobber
           else
-            gh release create "$RELEASE_TAG" dist/*.oci.tar.gz --title "$RELEASE_TAG" --generate-notes
+            CREATE_ARGS=(--title "$RELEASE_TAG" --generate-notes)
+            if [ "$CHANNEL" = "nightly" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" dist/*.oci.tar.gz "${CREATE_ARGS[@]}"
           fi
 
   attest:

@@ -49,6 +49,12 @@ export const MODULE_CONFIGS = {
     uiTarget: "chat",
     uiSource: "crates/ride-std/ui/dist/chat",
   },
+  "ride-std": {
+    group: "ride-std",
+    meta: true,
+    manifestPath: "crates/ride-std/module.json",
+    description: "Ride standard core module collection (meta-package)",
+  },
   "ride-std-ext-subagents": {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-subagents/module.json",
@@ -74,6 +80,12 @@ export const MODULE_CONFIGS = {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-publish/module.json",
     description: "Ride optional in-session bundle build and install module",
+  },
+  "ride-std-ext": {
+    group: "ride-std-ext",
+    meta: true,
+    manifestPath: "crates/ride-std-ext/module.json",
+    description: "Ride optional extension module collection (meta-package)",
   },
 };
 

@@ -1,0 +1,35 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext",
+  "version": "0.1.2",
+  "protocol": "0.1.2",
+  "dependencies": [
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/subagents",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-ext-subagents"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/persona",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-ext-persona"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/sources",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-ext-sources"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/time",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-ext-time"
+    },
+    {
+      "interface": "ghcr.io/sheason2019/ride-api/publish",
+      "version": "0.1.0",
+      "default_impl": "ghcr.io/sheason2019/ride-std-ext-publish"
+    }
+  ],
+  "permissions": {
+    "dangerous": []
+  }
+}

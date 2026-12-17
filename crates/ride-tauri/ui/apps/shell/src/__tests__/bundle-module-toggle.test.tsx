@@ -3,11 +3,12 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
-import { RideMotionProvider, ToastProvider } from '@ride/ui';
+import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
 import type { BundleView } from '@ride/sdk';
 import { BundleDialogs } from '../components/BundleDialogs';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import { DaemonExtensionsSection } from '../screens/daemon/DaemonExtensionsSection';
+import { ModuleDetailView } from '../screens/daemon/ModuleDetailView';
 import type { HostBridge } from '../state/hostBridge';
 
 function makeBridge() {
@@ -235,5 +236,95 @@ describe('Single-module OCI package toggles and approvals', () => {
         false,
       );
     });
+  });
+
+  it('surfaces hidden transitive dependency approvals on explicit meta-modules and detail trees', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = {
+      ...makeBridge(),
+      bundleSetEnabled: vi.fn().mockResolvedValue({
+        id: 'ghcr.io/sheason2019/ride-std-dispatch',
+        version: '0.1.2',
+        enabled: true,
+        pending: [],
+      }),
+    } as unknown as HostBridge;
+
+    const meta = makeBundle({
+      id: 'ghcr.io/sheason2019/ride-std',
+      version: '0.1.2',
+      has_wasm: false,
+      explicit: true,
+      provides: [],
+      dependencies: [
+        {
+          interface: 'ghcr.io/sheason2019/ride-api/dispatch',
+          version: '0.1.0',
+          default_impl: 'ghcr.io/sheason2019/ride-std-dispatch',
+        },
+      ],
+    });
+    const hiddenDep = makeBundle({
+      id: 'ghcr.io/sheason2019/ride-std-dispatch',
+      version: '0.1.2',
+      enabled: false,
+      explicit: false,
+      provides: ['ghcr.io/sheason2019/ride-api/dispatch@0.1.0'],
+      declared_permissions: ['host_fs', 'host_exec'],
+      pending_permissions: ['host_fs', 'host_exec'],
+    });
+    const bundles = [meta, hiddenDep];
+
+    renderExtensions(bundles, bridge);
+
+    const row = screen.getByTestId('daemon-bundle-row-ghcr.io/sheason2019/ride-std');
+    expect(row).toHaveTextContent('approval needed');
+    await user.click(screen.getByTestId('bundle-approve-row-btn-ghcr.io/sheason2019/ride-std'));
+
+    expect(
+      await screen.findByText('Approve ghcr.io/sheason2019/ride-std-dispatch'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
+
+    await waitFor(() => {
+      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith(
+        'ghcr.io/sheason2019/ride-std-dispatch',
+        true,
+        ['host_fs', 'host_exec'],
+      );
+    });
+
+    function DetailHarness() {
+      const mgr = useBundleManager({ bridge, onRefreshBundles: vi.fn().mockResolvedValue(undefined) });
+      return (
+        <TooltipProvider>
+          <ModuleDetailView
+            bundle={meta}
+            allBundles={bundles}
+            drillDirection={1}
+            incompatibleBundles={new Set()}
+            canUpgrade={false}
+            canRemove={false}
+            actionBusy={false}
+            manager={mgr}
+            onBack={vi.fn()}
+            onSelectModule={vi.fn()}
+          />
+          <BundleDialogs manager={mgr} />
+        </TooltipProvider>
+      );
+    }
+    render(
+      <RideMotionProvider>
+        <ToastProvider>
+          <DetailHarness />
+        </ToastProvider>
+      </RideMotionProvider>,
+    );
+
+    const depItem = screen.getByTestId('module-dep-item-ghcr.io/sheason2019/ride-std-dispatch');
+    expect(depItem).toHaveTextContent('approval needed');
+    expect(screen.getByTestId('module-approve-dep-btn')).toBeInTheDocument();
   });
 });

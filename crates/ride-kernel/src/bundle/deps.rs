@@ -524,4 +524,68 @@ mod tests {
                 .explicit
         );
     }
+
+    #[tokio::test]
+    async fn meta_package_installs_dependency_with_pending_permissions_as_disabled_non_explicit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp.path().join("packages");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+
+        write_meta_oci_layout(
+            &pkg_dir.join("ride-std-dispatch.oci"),
+            json!({
+                "id": "ghcr.io/sheason2019/ride-std-dispatch",
+                "version": "0.1.2",
+                "protocol": PROTOCOL_VERSION,
+                "provides": ["ghcr.io/sheason2019/ride-api/dispatch@0.1.0"],
+                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }],
+                "permissions": { "dangerous": ["host_fs", "host_exec"] }
+            }),
+        );
+        write_meta_oci_layout(
+            &pkg_dir.join("ride-std.oci"),
+            json!({
+                "id": "ghcr.io/sheason2019/ride-std",
+                "version": "0.1.2",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [
+                    {
+                        "interface": "ghcr.io/sheason2019/ride-api/dispatch",
+                        "version": "0.1.0",
+                        "default_impl": "ghcr.io/sheason2019/ride-std-dispatch"
+                    }
+                ],
+                "permissions": { "dangerous": [] }
+            }),
+        );
+
+        let (orch, loader) = setup_loader(&home);
+        let report = loader
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("ride-std.oci"), &[])
+            .await
+            .expect("install meta-package");
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(report.enabled);
+        assert!(report.pending.is_empty());
+
+        let views = loader.list_views().expect("views");
+        let meta = views
+            .iter()
+            .find(|v| v.id == "ghcr.io/sheason2019/ride-std")
+            .unwrap();
+        assert!(meta.explicit);
+        assert!(meta.enabled);
+
+        let dep = views
+            .iter()
+            .find(|v| v.id == "ghcr.io/sheason2019/ride-std-dispatch")
+            .unwrap();
+        assert!(!dep.explicit);
+        assert!(!dep.enabled);
+        assert_eq!(
+            dep.pending_permissions,
+            vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
+        );
+    }
 }

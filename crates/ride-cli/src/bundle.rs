@@ -654,6 +654,87 @@ fn ensure_yes_flag(yes: bool, interactive: bool) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+fn find_dep_bundle<'a>(dep: &PackageDependency, all: &'a [BundleView]) -> Option<&'a BundleView> {
+    match dep {
+        PackageDependency::Interface {
+            interface,
+            default_impl,
+            ..
+        } => all
+            .iter()
+            .find(|b| {
+                b.provides
+                    .iter()
+                    .any(|p| p.rsplit_once('@').map_or(p.as_str(), |(name, _)| name) == interface)
+            })
+            .or_else(|| {
+                default_impl
+                    .as_deref()
+                    .and_then(|id| all.iter().find(|b| b.id == id))
+            }),
+        PackageDependency::Package { package, .. } => all.iter().find(|b| b.id == *package),
+    }
+}
+
+fn collect_pending_dependencies(root_id: &str, all: &[BundleView]) -> Vec<BundleView> {
+    let Some(root) = all.iter().find(|b| b.id == root_id) else {
+        return Vec::new();
+    };
+    let mut queue = std::collections::VecDeque::from([root]);
+    let mut visited = std::collections::HashSet::from([root.id.clone()]);
+    let mut pending = Vec::new();
+    while let Some(cur) = queue.pop_front() {
+        for dep in &cur.dependencies {
+            let Some(child) = find_dep_bundle(dep, all) else {
+                continue;
+            };
+            if !visited.insert(child.id.clone()) {
+                continue;
+            }
+            if !child.pending_permissions.is_empty() {
+                pending.push(child.clone());
+            }
+            queue.push_back(child);
+        }
+    }
+    pending
+}
+
+async fn approve_or_print_pending(
+    client: &KernelHttpClient,
+    id: &str,
+    version: &str,
+    pending: &[DangerousPermission],
+    interactive: bool,
+    ask_or_auto: bool,
+    yes: bool,
+) -> Result<Option<BundleReport>, Box<dyn std::error::Error>> {
+    if pending.is_empty() {
+        return Ok(None);
+    }
+    let all = approval_tokens_from_pending(pending);
+    if ask_or_auto && interactive {
+        println!("{id} {version} has pending approvals:");
+        print_pending(pending);
+        if let Some(selected) =
+            prompt_approvals("Grant these? Unapproved modules stay off. [y/N] ", &all)?
+        {
+            return Ok(Some(client.bundles_set_enabled(id, true, &selected).await?));
+        }
+        return Ok(None);
+    }
+    if ask_or_auto && yes {
+        eprintln!("approving without asking: {}", all.join(" "));
+        return Ok(Some(client.bundles_set_enabled(id, true, &all).await?));
+    }
+    println!("{id} {version} has pending dependency approvals:");
+    print_pending(pending);
+    if let Some(token) = pending.first().map(|p| permission_name(*p)) {
+        println!("  `ride bundle enable {id} --approve {token}`");
+    }
+    Ok(None)
+}
+
 async fn finish_approval(
     client: &KernelHttpClient,
     report: BundleReport,
@@ -661,33 +742,39 @@ async fn finish_approval(
     ask_or_auto: bool,
     yes: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if report.pending.is_empty() || !ask_or_auto {
-        print_report(&report);
-        return Ok(());
-    }
-    let all = approval_tokens_from_pending(&report.pending);
-    if interactive {
-        println!("{} {} has pending approvals:", report.id, report.version);
-        print_pending(&report.pending);
-        let Some(selected) =
-            prompt_approvals("Grant these? Unapproved modules stay off. [y/N] ", &all)?
-        else {
-            print_report(&report);
-            return Ok(());
-        };
-        let report = client
-            .bundles_set_enabled(&report.id, true, &selected)
-            .await?;
-        print_report(&report);
-        return Ok(());
-    }
-    if yes {
-        eprintln!("approving without asking: {}", all.join(" "));
-        let report = client.bundles_set_enabled(&report.id, true, &all).await?;
-        print_report(&report);
-        return Ok(());
-    }
+    let report = if !report.pending.is_empty() && ask_or_auto {
+        approve_or_print_pending(
+            client,
+            &report.id,
+            &report.version,
+            &report.pending,
+            interactive,
+            ask_or_auto,
+            yes,
+        )
+        .await?
+        .unwrap_or(report)
+    } else {
+        report
+    };
     print_report(&report);
+    if let Ok(all) = client.bundles().await {
+        for dep in collect_pending_dependencies(&report.id, &all) {
+            if let Some(dep_report) = approve_or_print_pending(
+                client,
+                &dep.id,
+                &dep.version,
+                &dep.pending_permissions,
+                interactive,
+                ask_or_auto,
+                yes,
+            )
+            .await?
+            {
+                print_report(&dep_report);
+            }
+        }
+    }
     Ok(())
 }
 
