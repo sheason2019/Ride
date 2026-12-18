@@ -26,7 +26,7 @@ fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
 build_engine() {
     printf 'cargo build --release -p ride-std-agent -p ride-std-provider \\\n'
-    printf '    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \\\n'
+    printf '    -p ride-std-client -p ride-std-chat \\\n'
     printf '    --target wasm32-wasip2\n'
     printf 'node scripts/package-ride-std.mjs --stage-only\n'
 }

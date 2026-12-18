@@ -35,7 +35,7 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
     path: "wit",
-    world: "ride:std-dispatch/dispatch-guest@0.1.0",
+    world: "ride:std-ext-dispatch/dispatch-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
@@ -132,7 +132,9 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         }
         "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => client::prompt_ingest(d).await,
         wire::CHANNEL => server::serve(&peer(), d).await.map(|()| Vec::new()),
-        other => Err(format!("ride-std-dispatch does not listen on `{other}`")),
+        other => Err(format!(
+            "ride-std-ext-dispatch does not listen on `{other}`"
+        )),
     }
 }
 

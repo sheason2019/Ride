@@ -1,4 +1,4 @@
-package ride:std-dispatch@0.1.0;
+package ride:std-ext-dispatch@0.1.0;
 
 /// Isomorphic dispatch module: offers the six machine tools on center nodes,
 /// routes calls across peers over `dispatch`, maintains the machine listing, and

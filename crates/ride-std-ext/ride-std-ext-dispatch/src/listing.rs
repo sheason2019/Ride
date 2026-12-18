@@ -1,5 +1,5 @@
 //! How machines, workspace context (`/meta`), and host images (`/read_image`)
-//! are served by `ride-std-dispatch`.
+//! are served by `ride-std-ext-dispatch`.
 
 use crate::machines;
 use crate::ride::kernel::bus::Delivery;

@@ -608,9 +608,9 @@ mod tests {
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
         write_meta_oci_layout(
-            &pkg_dir.join("ride-std-dispatch.oci"),
+            &pkg_dir.join("ride-std-ext-dispatch.oci"),
             json!({
-                "id": "ghcr.io/sheason2019/ride-std-dispatch",
+                "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
                 "provides": ["ghcr.io/sheason2019/ride-api/dispatch@0.1.0"],
@@ -619,16 +619,16 @@ mod tests {
             }),
         );
         write_meta_oci_layout(
-            &pkg_dir.join("ride-std.oci"),
+            &pkg_dir.join("ride-std-ext.oci"),
             json!({
-                "id": "ghcr.io/sheason2019/ride-std",
+                "id": "ghcr.io/sheason2019/ride-std-ext",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [
                     {
                         "interface": "ghcr.io/sheason2019/ride-api/dispatch",
                         "version": "0.1.0",
-                        "default_impl": "ghcr.io/sheason2019/ride-std-dispatch"
+                        "default_impl": "ghcr.io/sheason2019/ride-std-ext-dispatch"
                     }
                 ],
                 "permissions": { "dangerous": [] }
@@ -637,7 +637,7 @@ mod tests {
 
         let (orch, loader) = setup_loader(&home);
         let report = loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("ride-std.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("ride-std-ext.oci"), &[])
             .await
             .expect("install meta-package");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
@@ -647,14 +647,14 @@ mod tests {
         let views = loader.list_views().expect("views");
         let meta = views
             .iter()
-            .find(|v| v.id == "ghcr.io/sheason2019/ride-std")
+            .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext")
             .unwrap();
         assert!(meta.explicit);
         assert!(meta.enabled);
 
         let dep = views
             .iter()
-            .find(|v| v.id == "ghcr.io/sheason2019/ride-std-dispatch")
+            .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext-dispatch")
             .unwrap();
         assert!(!dep.explicit);
         assert!(!dep.enabled);

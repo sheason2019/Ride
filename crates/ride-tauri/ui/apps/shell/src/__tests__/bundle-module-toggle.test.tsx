@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -244,7 +246,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     const bridge = {
       ...makeBridge(),
       bundleSetEnabled: vi.fn().mockResolvedValue({
-        id: 'ghcr.io/sheason2019/ride-std-dispatch',
+        id: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
         version: '0.1.2',
         enabled: true,
         pending: [],
@@ -252,7 +254,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     } as unknown as HostBridge;
 
     const meta = makeBundle({
-      id: 'ghcr.io/sheason2019/ride-std',
+      id: 'ghcr.io/sheason2019/ride-std-ext',
       version: '0.1.2',
       has_wasm: false,
       explicit: true,
@@ -261,12 +263,12 @@ describe('Single-module OCI package toggles and approvals', () => {
         {
           interface: 'ghcr.io/sheason2019/ride-api/dispatch',
           version: '0.1.0',
-          default_impl: 'ghcr.io/sheason2019/ride-std-dispatch',
+          default_impl: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
         },
       ],
     });
     const hiddenDep = makeBundle({
-      id: 'ghcr.io/sheason2019/ride-std-dispatch',
+      id: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
       version: '0.1.2',
       enabled: false,
       explicit: false,
@@ -278,18 +280,18 @@ describe('Single-module OCI package toggles and approvals', () => {
 
     renderExtensions(bundles, bridge);
 
-    const row = screen.getByTestId('daemon-bundle-row-ghcr.io/sheason2019/ride-std');
+    const row = screen.getByTestId('daemon-bundle-row-ghcr.io/sheason2019/ride-std-ext');
     expect(row).toHaveTextContent('approval needed');
-    await user.click(screen.getByTestId('bundle-approve-row-btn-ghcr.io/sheason2019/ride-std'));
+    await user.click(screen.getByTestId('bundle-approve-row-btn-ghcr.io/sheason2019/ride-std-ext'));
 
     expect(
-      await screen.findByText('Approve ghcr.io/sheason2019/ride-std-dispatch'),
+      await screen.findByText('Approve ghcr.io/sheason2019/ride-std-ext-dispatch'),
     ).toBeInTheDocument();
     await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
 
     await waitFor(() => {
       expect(bridge.bundleSetEnabled).toHaveBeenCalledWith(
-        'ghcr.io/sheason2019/ride-std-dispatch',
+        'ghcr.io/sheason2019/ride-std-ext-dispatch',
         true,
         ['host_fs', 'host_exec'],
       );
@@ -323,8 +325,50 @@ describe('Single-module OCI package toggles and approvals', () => {
       </RideMotionProvider>,
     );
 
-    const depItem = screen.getByTestId('module-dep-item-ghcr.io/sheason2019/ride-std-dispatch');
+    const depItem = screen.getByTestId('module-dep-item-ghcr.io/sheason2019/ride-std-ext-dispatch');
     expect(depItem).toHaveTextContent('approval needed');
     expect(screen.getByTestId('module-approve-dep-btn')).toBeInTheDocument();
+  });
+
+  it('keeps ride-std purely safe with zero dangerous permissions and places dispatch under ride-std-ext', () => {
+    const cratesDir = path.resolve(import.meta.dirname, '../../../../../..');
+    const stdDir = path.join(cratesDir, 'ride-std');
+    const extDir = path.join(cratesDir, 'ride-std-ext');
+
+    const readJson = (p: string) => JSON.parse(fs.readFileSync(p, 'utf8')) as {
+      id: string;
+      essential?: boolean;
+      permissions?: { dangerous?: string[] };
+      dependencies?: Array<{ interface?: string; default_impl?: string }>;
+    };
+
+    const stdMeta = readJson(path.join(stdDir, 'module.json'));
+    const stdManifests = [
+      stdMeta,
+      ...fs
+        .readdirSync(stdDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name.startsWith('ride-std-'))
+        .map((d) => readJson(path.join(stdDir, d.name, 'module.json'))),
+    ];
+
+    for (const manifest of stdManifests) {
+      expect(manifest.permissions?.dangerous ?? [], manifest.id).toEqual([]);
+      for (const dep of manifest.dependencies ?? []) {
+        expect(dep.interface, manifest.id).not.toBe('ghcr.io/sheason2019/ride-api/dispatch');
+        expect(dep.default_impl ?? '', manifest.id).not.toContain('ride-std-ext-');
+      }
+    }
+
+    const extMeta = readJson(path.join(extDir, 'module.json'));
+    expect(extMeta.dependencies).toContainEqual(
+      expect.objectContaining({
+        interface: 'ghcr.io/sheason2019/ride-api/dispatch',
+        default_impl: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
+      }),
+    );
+
+    const extDispatch = readJson(path.join(extDir, 'ride-std-ext-dispatch/module.json'));
+    expect(extDispatch.essential).toBeFalsy();
+    expect(extDispatch.permissions?.dangerous).toEqual(['host_fs', 'host_exec', 'host_env']);
   });
 });

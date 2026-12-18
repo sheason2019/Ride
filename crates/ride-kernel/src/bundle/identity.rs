@@ -683,8 +683,8 @@ mod tests {
             "host/kernel#link/up"
         );
         assert_eq!(
-            resolve_channel("#wire", "GHCR.IO/sheason2019/ride-std-dispatch").unwrap(),
-            "ghcr.io/sheason2019/ride-std-dispatch#wire"
+            resolve_channel("#wire", "GHCR.IO/sheason2019/ride-std-ext-dispatch").unwrap(),
+            "ghcr.io/sheason2019/ride-std-ext-dispatch#wire"
         );
         assert_eq!(
             resolve_channel("local/other#ping", "local/self").unwrap(),
@@ -702,10 +702,10 @@ mod tests {
         assert_eq!(
             resolve_listen_channel(
                 "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
-                "GHCR.IO/sheason2019/ride-std-dispatch",
+                "GHCR.IO/sheason2019/ride-std-ext-dispatch",
             )
             .unwrap(),
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/ghcr.io/sheason2019/ride-std-dispatch"
+            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch"
         );
         assert_eq!(
             resolve_listen_channel("#ext/sub/@self/hook", "127.0.0.1:5000/org/mod").unwrap(),

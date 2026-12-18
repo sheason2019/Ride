@@ -2,12 +2,11 @@
   "aliases": {
     "ride-std": "ghcr.io/sheason2019/ride-std",
     "ride-std-ext": "ghcr.io/sheason2019/ride-std-ext",
-    "ride-std-workspace": "ghcr.io/sheason2019/ride-std-workspace",
     "ride-std-agent": "ghcr.io/sheason2019/ride-std-agent",
     "ride-std-client": "ghcr.io/sheason2019/ride-std-client",
     "ride-std-chat": "ghcr.io/sheason2019/ride-std-chat",
     "ride-std-provider": "ghcr.io/sheason2019/ride-std-provider",
-    "ride-std-dispatch": "ghcr.io/sheason2019/ride-std-dispatch",
+    "ride-std-ext-dispatch": "ghcr.io/sheason2019/ride-std-ext-dispatch",
     "ride-std-ext-subagents": "ghcr.io/sheason2019/ride-std-ext-subagents",
     "ride-std-ext-persona": "ghcr.io/sheason2019/ride-std-ext-persona",
     "ride-std-ext-sources": "ghcr.io/sheason2019/ride-std-ext-sources",
@@ -18,14 +17,14 @@
     {
       "id": "ride-std",
       "title": "Ride 标准核心模块集",
-      "description": "单 URL 一键安装全套 Ride 标准核心模块（对话、工作区、客户端、Agent、模型网关与工具派发）",
+      "description": "单 URL 一键安装纯安全 Ride 标准核心模块（对话、客户端、Agent 与模型网关，零危险权限）",
       "reference": "ghcr.io/sheason2019/ride-std",
       "official": true
     },
     {
       "id": "ride-std-ext",
       "title": "Ride 可选扩展模块集",
-      "description": "单 URL 一键安装全套 Ride 可选扩展模块（子代理、人设与记忆、外部源、时间戳与热发布）",
+      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、人设与记忆、外部源、时间戳与热发布）",
       "reference": "ghcr.io/sheason2019/ride-std-ext",
       "official": true
     },
@@ -34,13 +33,6 @@
       "title": "Ride 对话前端",
       "description": "标准对话、流式输出与虚拟化消息列表视图",
       "reference": "ghcr.io/sheason2019/ride-std-chat",
-      "official": true
-    },
-    {
-      "id": "ride-std-workspace",
-      "title": "Ride 工作区与设置",
-      "description": "工作区管理、模型供应商设置界面与偏好管理",
-      "reference": "ghcr.io/sheason2019/ride-std-workspace",
       "official": true
     },
     {
@@ -60,15 +52,15 @@
     {
       "id": "ride-std-provider",
       "title": "Ride 模型供应商网关",
-      "description": "OpenAI / Anthropic 等多协议流式请求适配",
+      "description": "OpenAI / Anthropic 等多协议流式请求适配与模型设置页",
       "reference": "ghcr.io/sheason2019/ride-std-provider",
       "official": true
     },
     {
-      "id": "ride-std-dispatch",
+      "id": "ride-std-ext-dispatch",
       "title": "Ride 工具与命令派发",
-      "description": "文件读写、Bash 执行与多机命令派发工具集",
-      "reference": "ghcr.io/sheason2019/ride-std-dispatch",
+      "description": "可选增强模块：文件读写、Bash 执行、指令加载与多机命令派发工具集",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-dispatch",
       "official": true
     },
     {

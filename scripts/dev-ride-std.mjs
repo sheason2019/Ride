@@ -59,7 +59,7 @@ export function classifyChange(relPath, bundleTarget = "ride-std") {
     rel.startsWith("crates/ride-std/ui/src/dispatch/") ||
     rel.startsWith("crates/ride-std/ui/entries/dispatch/")
   ) {
-    const mods = keepActive(["ride-std-dispatch"]);
+    const mods = keepActive(["ride-std-ext-dispatch"]);
     return mods.length
       ? { modules: mods, uiTargets: ["dispatch"], metaOnly: false, wasmCrates: [] }
       : null;
@@ -70,7 +70,7 @@ export function classifyChange(relPath, bundleTarget = "ride-std") {
     rel.startsWith("crates/ride-tauri/ui/packages/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/tokens/src/")
   ) {
-    const mods = keepActive(["ride-std-chat", "ride-std-provider", "ride-std-dispatch"]);
+    const mods = keepActive(["ride-std-chat", "ride-std-provider", "ride-std-ext-dispatch"]);
     const uiTargets = mods.map((m) => MODULE_CONFIGS[m]?.uiTarget).filter(Boolean);
     return mods.length ? { modules: mods, uiTargets, metaOnly: false, wasmCrates: [] } : null;
   }

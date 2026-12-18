@@ -489,7 +489,7 @@ async fn chat(
 }
 
 /// Offers the outgoing client turn to `ride-std::ext::prompt-ingest` so client
-/// extensions (such as `ride-std-dispatch`) can attach `info` blocks before sending.
+/// extensions (such as `ride-std-ext-dispatch`) can attach `info` blocks before sending.
 async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
     let request = crate::ride::std_agent::ext::PromptIngestRequest {
         agent_id: agent_id.to_string(),

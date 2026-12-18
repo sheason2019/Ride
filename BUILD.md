@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎已拆分为两个独立同构包：`ride-std`（8 个纯核心模块，极简 Coding Agent）与 `ride-std-ext`（4 个可选扩展模块：`persona` / `sources` / `time` / `subagents`）。** `crates/ride-std/bundle.json` 与 `crates/ride-std-ext/bundle.json` 分别声明它们（按运行时 `NodeRole::Center / Peer` 与 `ride:tauri@0.2.0` / `ride:ratatui@0.3.0` 宿主扩展动态决定挂载行为）；下面所有命令都按这两个声明来。
+**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（6 个可选扩展模块：`dispatch` / `subagents` / `persona` / `sources` / `time` / `publish`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
 
 ---
 
@@ -14,8 +14,9 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-provider \
-       -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
-       -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
+       -p ride-std-client -p ride-std-chat \
+       -p ride-std-ext-dispatch -p ride-std-ext-subagents -p ride-std-ext-persona \
+       -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
        --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_*.wasm（8 个核心 + 4 个扩展 wasm + bundle.json + ui/）
            开发/测试热安装：运行 node scripts/package-ride-std.mjs --bundle all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（跑集成测试另可加 --stage-only）
@@ -41,8 +42,9 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
+    -p ride-std-client -p ride-std-chat \
+    -p ride-std-ext-dispatch -p ride-std-ext-subagents -p ride-std-ext-persona \
+    -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ```
@@ -70,10 +72,11 @@ node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 5 个核心 + 5 个扩展模块 + module.json + ui/
+# ① 4 个纯安全核心 + 6 个扩展模块 + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
+    -p ride-std-client -p ride-std-chat \
+    -p ride-std-ext-dispatch -p ride-std-ext-subagents -p ride-std-ext-persona \
+    -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
@@ -99,8 +102,9 @@ export ANDROID_NDK_HOME=$NDK_HOME
 
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
+    -p ride-std-client -p ride-std-chat \
+    -p ride-std-ext-dispatch -p ride-std-ext-subagents -p ride-std-ext-persona \
+    -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 cargo build --release -p ride-cli
@@ -163,10 +167,11 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 标准行为。
 
 ```powershell
-# ① 5 个核心 + 5 个扩展模块 + module.json + ui/
+# ① 4 个纯安全核心 + 6 个扩展模块 + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider `
-    -p ride-std-client -p ride-std-dispatch -p ride-std-chat `
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish `
+    -p ride-std-client -p ride-std-chat `
+    -p ride-std-ext-dispatch -p ride-std-ext-subagents -p ride-std-ext-persona `
+    -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish `
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
@@ -219,10 +224,11 @@ root=$(git rev-parse --show-toplevel)
 home=<目标 home>
 # 构建 wasm 并打包确定性 OCI Layout，再通过 ride bundle install 安装到目标 home：
 node scripts/package-ride-std.mjs --bundle all --format oci --verify-determinism --tag 0.2.0
-ride bundle install ./dist/ride-std.oci --home "$home" \
-    --approve ride-std-dispatch:host_fs,host_exec,host_env
-# 如需可选扩展能力（人设记忆、外部输入源、时间戳、多子代理），按需安装 ride-std-ext：
+# ride-std 为纯安全核心模块，安装无需审批任何危险权限：
+ride bundle install ./dist/ride-std.oci --home "$home"
+# 如需文件/命令工具、人设记忆、外部输入源、时间戳、多子代理等扩展能力，按需安装 ride-std-ext：
 ride bundle install ./dist/ride-std-ext.oci --home "$home" \
+    --approve ride-std-ext-dispatch:host_fs,host_exec,host_env \
     --approve ride-std-ext-sources:host_exec
 ```
 
@@ -235,7 +241,7 @@ ride bundle install ./dist/ride-std-ext.oci --home "$home" \
 `wasmtime run` 跑测试会因为宿主接口未提供而链接失败。它们的宿主集成行为由
 `crates/ride-kernel/tests` 与 `crates/ride-ratatui/tests` 下的轻量夹具测试验证，由同构内核作为宿主。
 
-`instructions`、`bash` 与文件工具（同构的 `ride-std-dispatch` 模块）属于 `ride-std` 核心 bundle；`persona`、`sources`、`time` 与多子代理工具属于可选的 `ride-std-ext` 扩展 bundle：
+`ride-std` 仅包含纯安全核心模块；`instructions`、`bash` 与文件工具（同构的 `ride-std-ext-dispatch` 模块）以及 `persona`、`sources`、`time`、多子代理与热发布工具均属于可选的 `ride-std-ext` 扩展 bundle：
 
 `--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
 照旧在宿主机上跑。
@@ -274,7 +280,7 @@ dispatch 行为 Windows x86_64；release，`wasm32-wasip2`）：
 | 模块 | wasm 字节 | gzip -9 字节 |
 |---|---|---|
 | `ride_std_provider.wasm` | 1 392 298 | 347 825 |
-| `ride_std_dispatch.wasm` | 3 974 619 | 1 071 315 |
+| `ride_std_ext_dispatch.wasm` | 3 974 619 | 1 071 315 |
 | `ride_std_client.wasm` | 6 868 188 | 1 896 359 |
 | `ride_std_workspace.wasm` | 10 985 571 | 3 020 045 |
 | `ride_std_agent.wasm` | 805 386 | 226 710 |
