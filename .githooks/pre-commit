@@ -7,7 +7,7 @@
 # `cargo check` sees TypeScript, and nothing in `tsc` sees Rust, so this is
 # the single gate that verifies both together.
 #
-# The six gates, and what each one is for:
+# The seven gates, and what each one is for:
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
 #      `ride-ratatui`, `ride-cli`, `ride-tauri`).
@@ -16,7 +16,9 @@
 #      across Rust and TypeScript/TSX sources.
 #   4. File length, in production lines (limit 1000; `frozen` debt ledger below).
 #   5. WIT copies, via `cmp` of every `wit/deps/*.wit` against its canonical source.
-#   6. Frontend TypeScript typecheck & Vitest suite (`@ride/shell`).
+#   6. Version lockstep, via `node scripts/version.mjs check` across Cargo.toml,
+#      tauri.conf.json, frontend package.json files, and module.json manifests.
+#   7. Frontend TypeScript typecheck & Vitest suite (`@ride/shell`).
 #
 # Skip it with `git commit --no-verify` only when the commit cannot affect any
 # code (pure docs or scripts). Never skip for code changes.
@@ -156,6 +158,14 @@ if [ -n "$drifted" ]; then
     echo "  cp <source> crates/<crate>/wit/deps/" >&2
     echo "docs/lint-gate.md says which file is whose source." >&2
     exit 1
+fi
+
+# ---- Versions: are workspace, tauri, UI packages, and module.json in lockstep?
+if command -v node >/dev/null 2>&1; then
+    if ! out=$(node "$root/scripts/version.mjs" check 2>&1); then
+        printf '%s\n' "$out" >&2
+        exit 1
+    fi
 fi
 
 # ---- Frontend: TypeScript & Vitest (@ride/shell) ----------------------------

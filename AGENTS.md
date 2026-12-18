@@ -49,7 +49,8 @@
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
-  6. 前端 TypeScript 类型检查与 Vitest 测试（`pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test`）
+  6. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json` 与 12 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
+  7. 前端 TypeScript 类型检查与 Vitest 测试（`pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
@@ -68,6 +69,12 @@
   # 2. 仅在当前 worktree 分支上提交，然后停下来等待用户 Review！
   git add -A && git commit -m "<all-lowercase imperative sentence>"
   ```
+- **合入前必做：远端版本锚定检查与询问（Pre-Merge Version Gate）**：
+  - 在向用户申请合入 `main`、或收到合入指令但用户尚未明确指定本次版本策略时，**必须先运行 `node scripts/version.mjs status`**，向用户准确汇报：
+    1. 远端 `origin` 最新正式版 Tag、最新预发布 Tag 及 `origin/main` 版本；
+    2. 本地当前全仓 `version` 与内核 `protocol` 版本；
+    3. 按「远端锚定防膨胀」规则得出的结论（例如：本地版本已领先远端 Tag 且尚未发版 → 建议**不 bump** 保持现值；或本地仍停留在远端已发布 Tag → 给出准确的候选新版本号），并**明确询问用户是否需要 bump 版本**。
+  - 若用户明确指示需要改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 一键改齐全部清单并提交，**严禁**手改散落清单或修改 `"protocol"` 字段。
 - **阶段 B：仅在用户 Review 通过并明确指示“合入 main”后才允许执行的命令**：
   ```bash
   # 仅当用户明确同意合入后执行：
@@ -107,6 +114,10 @@
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
+### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
+- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 12 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 6 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
+- **以远端 Tag 为唯一演进锚点，杜绝本地多轮合入版本膨胀**：版本基线只认远端实际状态（`git ls-remote --tags origin` / `node scripts/version.mjs status`），绝不依赖对话历史或上下文压缩后的记忆。只要本地 `version` 已高于远端最新 Tag（处于尚未推送打 Tag 的本地开发周期，例如远端最新为 `0.1.2-dev` 而本地为 `0.1.2-dev.1`），后续本地无论连续合入多少个 worktree、经历多少轮上下文压缩，**默认一律保持当前开发版本号不变**；仅当该版本已在远端打 Tag 发布后开启新周期，或用户明确要求切版/转正式版时才 bump。
+
 ---
 
 ## 三、反劣化与防呆对照表 (Do's & Don'ts for AI Agents)
@@ -124,6 +135,7 @@
 | **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量读取、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
+| **版本号维护与分支合入** | 凭上下文印象猜测已发版本、手改部分 `module.json` / `package.json`、误把 `"protocol"` 改成 `-dev.x`，或在未推送打 Tag 期间每次合入都递增版本号导致版本膨胀 | 合入 `main` 前必跑 `node scripts/version.mjs status` 对比远端 Tag 并向用户汇报询问；已超前远端未发版时默认不重复 bump；确需改版时统一用 `node scripts/version.mjs set <semver>` |
 
 ---
 

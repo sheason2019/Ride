@@ -11,7 +11,7 @@
 机器判定，且必须在 commit 之前。**门禁不能只是配置好看**——每一条都在
 本仓库上实测过拦得住，见「实测证据」。
 
-## 六道门，跑在 `.githooks/pre-commit`
+## 七道门，跑在 `.githooks/pre-commit`
 
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
@@ -20,7 +20,8 @@
 | 3 | 新增的**逐字重复代码**（Rust + TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`） | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
 | 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
-| 6 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
+| 6 | 全仓清单 `version` 漂移或误改 `protocol` | `node scripts/version.mjs check` | 列出漂移清单路径与期望值，拒 commit |
+| 7 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
 第 2 道覆盖**十个**目标 `wasm32-wasip2` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 6 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`、`ride-std-ext-publish`）。
@@ -252,12 +253,22 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 `slack=25` 的理由：真实的小改动（补一段 SAFETY 注释、修一行逻辑）会让行数
 动几下，零容忍会把正当提交也拦下；25 行足够小改，不足以塞进一个功能或一层抽象。
 
-## 前端 TypeScript 与 Vitest 门禁（第 6 道）
+## 前端 TypeScript 与 Vitest 门禁（第 7 道）
 
 `crates/ride-tauri/ui` 下所有 workspace 包均启用 TypeScript 严格模式（`strict: true`），
 由 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck` 校验跨包类型契约，
 再运行 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell test`（Vitest + Testing Library）
 验证壳层布局、虚拟列表、Microfrontend SDK 能力网关与移动端适配逻辑。
+
+## 全仓版本号锁步门禁（第 6 道）
+
+`Cargo.toml`（`[workspace.package].version`）、`crates/ride-tauri/tauri.conf.json`、
+6 个前端 `package.json` 与 12 个 `ride-std` / `ride-std-ext` `module.json` 共用同一个发版 SemVer，
+由 `node scripts/version.mjs check` 统一守卫：
+
+1. 全部 20 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0。
+2. 全部 12 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/wasm/mod.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
+3. 本门禁只校验“多处清单一致”，不阻止合法开发提交；是否递增版本号由 `AGENTS.md` 中的远端锚定检查（`node scripts/version.mjs status`）与用户确认控制。
 
 ## 存量：从 54 处到 0
 
@@ -336,6 +347,7 @@ client 各一），这不是重复而是刻意的：一个 wasm 模块只把自�
 | 冻结文件 `wasm.rs` 加 40 行生产代码 | 同上 | `crates/ride-kernel/src/wasm.rs: 3214 production lines (ceiling 3195)` | **1** |
 | Dart 违规（`avoid_dynamic_calls`） | 同上 | `info • Method invocation or property access on a 'dynamic' target • lib/ui/effort.dart:15:12` | **1** |
 | 从 `ride-ratatui/src/text.rs` 逐字复制 35 行到新文件 | 同上 | `Clone found (rust) [NEW]` / `Found 31 clones (1 new).` / `ERROR: jscpd found 1 new clones not in the baseline (allowed: 0)` | **1** |
+| 将 `crates/ride-std/module.json` 的 `version` 改为 `0.1.9-drift` | 同上 | `crates/ride-std/module.json: expected version 0.1.2-dev.1, found 0.1.9-drift` / `Run: node scripts/version.mjs set 0.1.2-dev.1` | **1** |
 
 ### 不误拦（直接跑脚本）
 
@@ -405,6 +417,8 @@ jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.j
       --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-std-ext/ride-std-ext-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
+node scripts/version.mjs check
+node scripts/version.mjs status
 
 # 格式化（门禁不查，但提交前顺手跑）
 cargo fmt
