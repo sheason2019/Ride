@@ -1,7 +1,18 @@
 import { useMemo, useState } from 'react';
 import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, cn, Dialog, IconButton, MorphDrawer, ProgressRing } from '@ride/ui';
+import {
+  Button,
+  cn,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+  Dialog,
+  IconButton,
+  MorphDrawer,
+  ProgressRing,
+} from '@ride/ui';
 import type { AgentView } from '../shared/types';
 
 export interface AgentDrawerProps {
@@ -140,7 +151,7 @@ export function AgentDrawer({
         <span className="flex-1 truncate text-left">{t('newAgent')}</span>
       </button>
 
-      <div aria-hidden="true" className="mx-1 shrink-0 border-t border-border/70" />
+      <div aria-hidden="true" className="mx-1 shrink-0 border-t border-glass-lead-line-subtle" />
 
       <nav aria-label={t('agents')} className="flex shrink-0 flex-col gap-1">
         {ordered.length === 0 ? (
@@ -149,65 +160,72 @@ export function AgentDrawer({
           ordered.map(({ agent, depth }) => {
             const active = agent.id === selectedAgentId;
             const meta = [agent.model, agent.time_label].filter(Boolean).join(' · ');
+            const rowButton = (
+              <button
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                data-testid={`agent-drawer-item-${agent.id}`}
+                onClick={() => {
+                  close();
+                  onSelectAgent(agent.id);
+                }}
+                className={cn(
+                  'ride-pressable-row flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2 text-left outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+                  active
+                    ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
+                    : 'text-foreground/85',
+                )}
+              >
+                <span className="inline-flex shrink-0">
+                  {agent.busy ? (
+                    <ProgressRing size={15} />
+                  ) : (
+                    <Bot
+                      size={15}
+                      className={active ? 'text-primary' : 'text-muted-foreground'}
+                    />
+                  )}
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-sm leading-tight">{agent.name}</span>
+                  {meta && (
+                    <span className="truncate text-[11px] text-muted-foreground">{meta}</span>
+                  )}
+                </span>
+                {agent.failed ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full bg-destructive"
+                  />
+                ) : agent.interrupted ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-2 shrink-0 rounded-full bg-amber-500"
+                  />
+                ) : null}
+              </button>
+            );
             return (
               <div
                 key={agent.id}
                 style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
-                className="flex items-center gap-1"
               >
-                <button
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  data-testid={`agent-drawer-item-${agent.id}`}
-                  onClick={() => {
-                    close();
-                    onSelectAgent(agent.id);
-                  }}
-                  className={cn(
-                    'ride-pressable-row flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2 text-left outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
-                    active
-                      ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
-                      : 'text-foreground/85',
-                  )}
-                >
-                  <span className="inline-flex shrink-0">
-                    {agent.busy ? (
-                      <ProgressRing size={15} />
-                    ) : (
-                      <Bot
-                        size={15}
-                        className={active ? 'text-primary' : 'text-muted-foreground'}
-                      />
-                    )}
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-sm leading-tight">{agent.name}</span>
-                    {meta && (
-                      <span className="truncate text-[11px] text-muted-foreground">{meta}</span>
-                    )}
-                  </span>
-                  {agent.failed ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-2 shrink-0 rounded-full bg-destructive"
-                    />
-                  ) : agent.interrupted ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-2 shrink-0 rounded-full bg-amber-500"
-                    />
-                  ) : null}
-                </button>
-                {onDeleteAgent && (
-                  <IconButton
-                    variant="destructive"
-                    size="xs"
-                    label={t('deleteAgent')}
-                    data-testid={`delete-agent-${agent.id}`}
-                    onClick={() => setDeleteTarget(agent)}
-                  >
-                    <Trash2 size={14} />
-                  </IconButton>
+                {onDeleteAgent ? (
+                  <ContextMenu>
+                    <ContextMenuTrigger render={rowButton} />
+                    <ContextMenuContent>
+                      <ContextMenuItem
+                        variant="destructive"
+                        data-testid={`delete-agent-${agent.id}`}
+                        onClick={() => setDeleteTarget(agent)}
+                      >
+                        <Trash2 size={14} />
+                        <span>{t('deleteAgent')}</span>
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
+                ) : (
+                  rowButton
                 )}
               </div>
             );

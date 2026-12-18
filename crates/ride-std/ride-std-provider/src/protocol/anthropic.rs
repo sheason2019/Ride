@@ -309,6 +309,17 @@ impl StreamEvent for Event {
                 index,
                 content_block: BlockStart::ToolUse { id, name },
             } => vec![calls.start(index, id, name)],
+            Event::ContentBlockStart {
+                content_block:
+                    BlockStart::Thinking {
+                        thinking,
+                        signature,
+                    },
+                ..
+            } => vec![PromptDelta::Thinking(Thinking {
+                text: thinking,
+                signature,
+            })],
             Event::ContentBlockDelta {
                 delta: BlockDelta::TextDelta { text },
                 ..
@@ -361,6 +372,12 @@ pub(super) enum BlockStart {
     ToolUse {
         id: String,
         name: String,
+    },
+    Thinking {
+        #[serde(default)]
+        thinking: String,
+        #[serde(default)]
+        signature: Option<String>,
     },
     #[serde(other)]
     Other,

@@ -139,6 +139,7 @@ interface view {
         parts: list<chat-part>,
     }
     record message-draft {
+        id: option<string>,
         text: string,
         media: list<string>,
         display-text: string,
@@ -325,7 +326,8 @@ interface api {
     send-chat: async func(agent-id: string, draft: message-draft) -> result<option<conversation-snapshot>, client-error>;
     interrupt: async func(agent-id: string) -> result<_, client-error>;
     compact: async func(agent-id: string) -> result<_, client-error>;
-    withdraw: async func(agent-id: string) -> result<option<message-draft>, client-error>;
+    withdraw: async func(agent-id: string, item-id: option<string>) -> result<option<message-draft>, client-error>;
+    send-inbox-now: async func(agent-id: string, item-id: string) -> result<_, client-error>;
     prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, client-error>;
     run-slash: async func(agent-id: string, line: string) -> result<_, client-error>;
     resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, client-error>;

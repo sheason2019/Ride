@@ -292,8 +292,8 @@ pub fn tool_verdict(tool: &ToolPart, now_ms: i64) -> (Option<String>, Tone) {
     } else {
         None
     };
-    let settled_ms = tool.elapsed_ms.map(|m| m as i64).filter(|m| *m > 0);
-    if let Some(ms) = live_ms.or(settled_ms).filter(|ms| *ms > 0) {
+    let settled_ms = tool.elapsed_ms.map(|m| m as i64);
+    if let Some(ms) = live_ms.filter(|ms| *ms > 0).or(settled_ms) {
         parts.push(format_elapsed(ms));
     }
     let (suffix, tone) = match tool.status {
@@ -451,13 +451,14 @@ fn collect_content_text(row: &PromptView) -> String {
 
 fn thinking_elapsed_label(t: &ThinkingPart, writing: bool, now_ms: i64) -> Option<String> {
     let started = t.started_at.as_deref().and_then(parse_rfc3339_ms)?;
-    let ended = match t.ended_at.as_deref().and_then(parse_rfc3339_ms) {
-        Some(at) => at,
-        None if writing => now_ms,
-        None => return None,
-    };
-    let ms = ended - started;
-    (ms > 0).then(|| format_elapsed(ms))
+    match t.ended_at.as_deref().and_then(parse_rfc3339_ms) {
+        Some(ended) => (ended >= started).then(|| format_elapsed(ended - started)),
+        None if writing && !t.ended => {
+            let ms = now_ms - started;
+            (ms > 0).then(|| format_elapsed(ms))
+        }
+        None => None,
+    }
 }
 
 #[cfg(test)]
@@ -530,5 +531,41 @@ mod tests {
         );
         let tail = tool_tail_lines(tool.output.as_deref().unwrap());
         assert_eq!(tail, vec!["    l3", "    l4", "    l5"]);
+    }
+
+    #[test]
+    fn short_and_same_timestamp_thinking_shows_elapsed_label() {
+        let sub_second = ThinkingPart {
+            text: "quick thought".into(),
+            started_at: Some("2026-12-18T11:35:01.100Z".into()),
+            ended_at: Some("2026-12-18T11:35:01.450Z".into()),
+            ended: true,
+        };
+        assert_eq!(
+            thinking_elapsed_label(&sub_second, false, 0),
+            Some("350ms".into())
+        );
+
+        let same_tick = ThinkingPart {
+            text: "instant thought".into(),
+            started_at: Some("2026-12-18T11:35:01Z".into()),
+            ended_at: Some("2026-12-18T11:35:01Z".into()),
+            ended: true,
+        };
+        assert_eq!(
+            thinking_elapsed_label(&same_tick, false, 0),
+            Some("1ms".into())
+        );
+
+        let settled_missing_end = ThinkingPart {
+            text: "cut thought".into(),
+            started_at: Some("2026-12-18T11:35:01Z".into()),
+            ended_at: None,
+            ended: true,
+        };
+        assert_eq!(
+            thinking_elapsed_label(&settled_missing_end, false, i64::MAX),
+            None
+        );
     }
 }

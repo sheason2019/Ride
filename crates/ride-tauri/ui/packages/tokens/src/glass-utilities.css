@@ -167,6 +167,6 @@
 
 @utility glass-scrim {
   background-color: var(--glass-scrim-bg);
-  -webkit-backdrop-filter: var(--glass-backdrop-scrim, blur(20px));
-  backdrop-filter: var(--glass-backdrop-scrim, blur(20px));
+  -webkit-backdrop-filter: var(--glass-backdrop-scrim, blur(32px));
+  backdrop-filter: var(--glass-backdrop-scrim, blur(32px));
 }

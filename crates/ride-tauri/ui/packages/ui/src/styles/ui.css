@@ -138,4 +138,44 @@
     padding-right: calc(1rem + var(--inset-right, 0px));
     padding-left: calc(1rem + var(--inset-left, 0px));
   }
+
+  /* Transparent L2 guest iframes are isolated Backdrop Roots with alpha=0
+     backgrounds: backdrop-filter alone blurs dark text against rgba(0,0,0,0)
+     into a ~3%-alpha mist that cannot occlude the sharp glyphs underneath.
+     Blurring obscured content siblings (for inline MorphDrawers) and #root
+     (for body-portaled Dialogs/Sheets) dissolves all background text so
+     visual focus stays on the open overlay. */
+  :has(> [data-slot="morph-drawer-scrim"])
+    > :not([data-slot="morph-drawer-scrim"]):not([data-slot="morph-drawer-panel"]),
+  #root {
+    transition: filter 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  :has(> [data-slot="morph-drawer-scrim"][data-state="open"])
+    > :not([data-slot="morph-drawer-scrim"]):not([data-slot="morph-drawer-panel"][data-state="open"]),
+  body:has(> :not(#root) .glass-scrim[data-state="open"]) > #root,
+  body:has(> :not(#root) .glass-scrim[data-open]) > #root,
+  body:has(> .glass-scrim[data-state="open"]) > #root,
+  body:has(> .glass-scrim[data-open]) > #root {
+    filter: var(--glass-scrim-content-blur, blur(20px));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :has(> [data-slot="morph-drawer-scrim"])
+      > :not([data-slot="morph-drawer-scrim"]):not([data-slot="morph-drawer-panel"]),
+    #root {
+      transition: none;
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    :has(> [data-slot="morph-drawer-scrim"][data-state="open"])
+      > :not([data-slot="morph-drawer-scrim"]):not([data-slot="morph-drawer-panel"][data-state="open"]),
+    body:has(> :not(#root) .glass-scrim[data-state="open"]) > #root,
+    body:has(> :not(#root) .glass-scrim[data-open]) > #root,
+    body:has(> .glass-scrim[data-state="open"]) > #root,
+    body:has(> .glass-scrim[data-open]) > #root {
+      filter: none !important;
+    }
+  }
 }

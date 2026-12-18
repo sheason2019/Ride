@@ -66,12 +66,12 @@ export function ElapsedClock({
   let ms = fixedMs ?? null;
   if (ms === null && startedAt) {
     const startMs = Date.parse(startedAt);
-    const endMs = endedAt ? Date.parse(endedAt) : Date.now();
-    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs) {
+    const endMs = endedAt ? Date.parse(endedAt) : running ? Date.now() : Number.NaN;
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
       ms = endMs - startMs;
     }
   }
-  if (ms === null || ms <= 0) return null;
+  if (ms === null || ms < 0 || (running && ms === 0)) return null;
 
   return (
     <span className="shrink-0 text-[11.5px] text-muted-foreground tabular-nums">

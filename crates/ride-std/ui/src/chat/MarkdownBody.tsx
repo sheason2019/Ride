@@ -154,6 +154,7 @@ export function MarkdownBody({
         plugins={plugins}
         urlTransform={urlTransform}
         controls={{ code: true, table: false, mermaid: true }}
+        lineNumbers={false}
       >
         {displayText}
       </Streamdown>

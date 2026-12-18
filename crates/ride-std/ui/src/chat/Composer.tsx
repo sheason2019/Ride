@@ -224,7 +224,9 @@ export function Composer({
     }
   };
 
-  const canSubmit = (value.trim().length > 0 || attachments.length > 0) && !uploading;
+  const hasContent = value.trim().length > 0 || attachments.length > 0;
+  const canSubmit = hasContent && !uploading;
+  const showStop = busy && !hasContent;
 
   return (
     <div className="relative mx-auto w-full max-w-[760px]">
@@ -365,7 +367,7 @@ export function Composer({
               busy={busy}
               onCompact={onCompact}
             />
-            {busy && (
+            {showStop ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -375,40 +377,41 @@ export function Composer({
                       variant="tonal"
                       data-testid="interrupt-btn"
                       onClick={() => void onInterrupt()}
-                      className="size-8 rounded-full"
+                      className="size-8 rounded-full text-foreground"
                     >
-                      <Square size={15} />
+                      <Square size={13} fill="currentColor" />
                     </IconButton>
                   }
                 />
                 <TooltipContent>{t('stop')}</TooltipContent>
               </Tooltip>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <IconButton
+                      label={t('send')}
+                      title=""
+                      variant="filled"
+                      data-testid="send-btn"
+                      disabled={!canSubmit}
+                      onClick={() => {
+                        if (agentId && value.trim().startsWith('/')) {
+                          void onRunSlash(value.trim());
+                          onChange('');
+                        } else {
+                          void onSend();
+                        }
+                      }}
+                      className="size-8 rounded-full"
+                    >
+                      <ArrowUp size={17} />
+                    </IconButton>
+                  }
+                />
+                <TooltipContent>{t('send')}</TooltipContent>
+              </Tooltip>
             )}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <IconButton
-                    label={t('send')}
-                    title=""
-                    variant="filled"
-                    data-testid="send-btn"
-                    disabled={!canSubmit}
-                    onClick={() => {
-                      if (agentId && value.trim().startsWith('/')) {
-                        void onRunSlash(value.trim());
-                        onChange('');
-                      } else {
-                        void onSend();
-                      }
-                    }}
-                    className="size-8 rounded-full"
-                  >
-                    <ArrowUp size={17} />
-                  </IconButton>
-                }
-              />
-              <TooltipContent>{t('send')}</TooltipContent>
-            </Tooltip>
           </div>
         </div>
       </div>

@@ -121,7 +121,6 @@ pub async fn subscribe_host_events(
     let registry = state
         .tauri_registry()
         .unwrap_or_else(|| Arc::new(TauriRouteRegistry::new()));
-    state.stop_all_module_streams();
     let (stop_tx, stop_rx) = watch::channel(false);
     let handles = spawn_host_event_stream(client, registry, on_event, stop_rx);
     state.set_event_stream(stop_tx, handles);

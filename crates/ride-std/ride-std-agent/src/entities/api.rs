@@ -374,9 +374,18 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
             reg.compact(&id).await.map_err(|e| e.failure())?;
             Ok(ApiReply::Done)
         }
-        ApiRequest::Withdraw(id) => {
-            let entry = reg.withdraw(&id).await.map_err(|e| e.failure())?;
+        ApiRequest::Withdraw(req) => {
+            let entry = reg
+                .withdraw(&req.agent_id, req.item_id.as_deref())
+                .await
+                .map_err(|e| e.failure())?;
             Ok(ApiReply::Withdrawn(entry))
+        }
+        ApiRequest::SendNow(req) => {
+            reg.send_now(&req.agent_id, &req.item_id)
+                .await
+                .map_err(|e| e.failure())?;
+            Ok(ApiReply::Done)
         }
         ApiRequest::MediaWrite(MediaWriteRequest {
             owner,

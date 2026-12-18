@@ -5,6 +5,7 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import {
   createSandboxClientSdk,
+  installNativeContextMenuGuard,
   setMediaStreamProxy,
   type RideModuleContext,
   type RideModuleSdk,
@@ -21,6 +22,7 @@ function normalizeLang(raw: string | undefined): 'en' | 'zh' {
 export async function mountRideModule(
   render: (sdk: RideModuleSdk, context: RideModuleContext) => ReactNode,
 ): Promise<void> {
+  installNativeContextMenuGuard();
   const sdk = await createSandboxClientSdk();
   const initialCtx = await sdk.context.get();
 

@@ -99,6 +99,7 @@ export function DialogOverlay({
 }: Omit<BaseDialog.Backdrop.Props, 'className'> & {
   className?: string;
 }) {
+  const { isOpen } = useContext(DialogMotionContext);
   const shouldReduceMotion = usePrefersReducedMotion();
 
   return (
@@ -112,6 +113,7 @@ export function DialogOverlay({
       <m.div
         aria-hidden="true"
         data-slot="dialog-overlay-backdrop"
+        data-state={isOpen ? 'open' : 'closed'}
         initial={
           shouldReduceMotion
             ? DIALOG_MOTION.reduced.overlayInitial

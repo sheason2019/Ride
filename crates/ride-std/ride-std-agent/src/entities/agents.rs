@@ -611,26 +611,27 @@ impl Agents {
     pub(crate) async fn withdraw(
         self: &Arc<Self>,
         id: &str,
+        item_id: Option<&str>,
     ) -> Result<Option<InboxEntry>, AgentError> {
         self.open_agent(id, false).await?;
-        let withdrawn_id = runtime::withdraw(id);
+        let withdrawn_id = runtime::withdraw(id, item_id);
         let entry = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let entry = live.entry(id.to_string()).or_default();
-            match withdrawn_id {
-                Some(ref target) => entry
+            let active = entry.active_item.as_deref();
+            match withdrawn_id.as_deref().or(item_id) {
+                Some(target) => entry
                     .pending_inbox
                     .iter()
-                    .position(|e| e.id == *target)
+                    .position(|e| {
+                        !e.notification && Some(e.id.as_str()) != active && e.id == target
+                    })
                     .map(|pos| entry.pending_inbox.remove(pos)),
-                None => {
-                    let active = entry.active_item.as_deref();
-                    entry
-                        .pending_inbox
-                        .iter()
-                        .rposition(|e| !e.notification && Some(e.id.as_str()) != active)
-                        .map(|pos| entry.pending_inbox.remove(pos))
-                }
+                None => entry
+                    .pending_inbox
+                    .iter()
+                    .rposition(|e| !e.notification && Some(e.id.as_str()) != active)
+                    .map(|pos| entry.pending_inbox.remove(pos)),
             }
         };
         if let Some(ref removed) = entry {
@@ -638,6 +639,46 @@ impl Agents {
             let _ = self.changes.send(id.to_string());
         }
         Ok(entry)
+    }
+
+    pub(crate) async fn send_now(
+        self: &Arc<Self>,
+        id: &str,
+        item_id: &str,
+    ) -> Result<(), AgentError> {
+        self.open_agent(id, false).await?;
+        let exists = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.get(id).is_some_and(|l| {
+                l.active_item.as_deref() != Some(item_id)
+                    && l.pending_inbox.iter().any(|e| e.id == item_id)
+            })
+        };
+        if !exists {
+            return Ok(());
+        }
+        let config = self.resolve_run_config(id).await?;
+        self.cancel_recovery(id);
+        let was_busy = status_is_busy(&self.current_status(id));
+        runtime::interrupt(id).await;
+        if was_busy {
+            let _ = crate::storage::interrupt(id, &crate::now_rfc3339()).await;
+        }
+        let entries = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            let l = live.entry(id.to_string()).or_default();
+            if let Some(pos) = l.pending_inbox.iter().position(|e| e.id == item_id) {
+                let chosen = l.pending_inbox.remove(pos);
+                l.pending_inbox.insert(0, chosen);
+            }
+            l.pending_inbox.clone()
+        };
+        if !entries.is_empty() {
+            emit_status(id, Status::Answering).await;
+            self.enqueue_entries(id, entries, &config);
+        }
+        let _ = self.changes.send(id.to_string());
+        Ok(())
     }
 }
 

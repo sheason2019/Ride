@@ -94,6 +94,15 @@ export {
 } from './components/sheet';
 export { Popover, PopoverTrigger, PopoverContent, PopoverClose } from './components/popover';
 export {
+  ContextMenu,
+  ContextMenuTrigger,
+  ContextMenuGroup,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+} from './components/context-menu';
+export {
   DropdownMenu,
   DropdownMenuSub,
   DropdownMenuTrigger,

@@ -52,6 +52,7 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
     lines.extend(std::iter::repeat_n("[image]", media.len()));
     let display_text = lines.join("\n");
     MessageDraft {
+        id: None,
         text,
         media,
         display_text,
@@ -60,7 +61,9 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
 
 /// A message waiting in the document's inbox, as the draft a screen lists.
 pub fn inbox_draft(entry: &InboxEntry) -> MessageDraft {
-    draft_of(&entry.content)
+    let mut draft = draft_of(&entry.content);
+    draft.id = Some(entry.id.clone());
+    draft
 }
 
 /// Shapes one row from the record's typed prompt and the results its calls

@@ -336,7 +336,6 @@ impl KernelRuntime {
                 return Err(err);
             }
         };
-        invalidate_changed_streams(self, &prev_modules, &synced_modules);
         let effective_changed = if changed_bundles.is_empty() {
             diff_changed_bundles(&prev_modules, &synced_modules)
         } else {
@@ -574,24 +573,6 @@ impl KernelRuntime {
             });
         }
         Ok((inventory, warnings))
-    }
-}
-
-fn invalidate_changed_streams(
-    runtime: &KernelRuntime,
-    prev: &[SyncedModule],
-    next: &[SyncedModule],
-) {
-    let Ok(dispatch) = runtime.module_dispatch_channel() else {
-        return;
-    };
-    for p in prev {
-        let unchanged = next.iter().any(|n| {
-            n.id == p.id && n.wasm_sha256 == p.wasm_sha256 && n.assets_sha256 == p.assets_sha256
-        });
-        if !unchanged {
-            dispatch.invalidate_target(&p.id);
-        }
     }
 }
 

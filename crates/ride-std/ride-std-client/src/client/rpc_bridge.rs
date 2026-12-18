@@ -107,6 +107,7 @@ fn live_state_json(held: Option<&Snapshot>) -> Value {
                 .iter()
                 .map(|d| {
                     json!({
+                        "id": d.id,
                         "text": d.text,
                         "display_text": d.display_text,
                         "media": d.media,
@@ -181,6 +182,13 @@ enum ClientRpc {
     Withdraw {
         #[serde(default)]
         agent_id: Option<String>,
+        #[serde(default)]
+        item_id: Option<String>,
+    },
+    SendInboxNow {
+        #[serde(default)]
+        agent_id: Option<String>,
+        item_id: String,
     },
     RunSlash {
         agent_id: String,
@@ -260,6 +268,7 @@ fn require_agent(client: &DaemonClient, agent_id: Option<String>) -> Result<Stri
 
 fn draft_of(text: String, media: Vec<String>) -> MessageDraft {
     MessageDraft {
+        id: None,
         display_text: text.clone(),
         text,
         media,
@@ -285,6 +294,7 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
         | ClientRpc::Interrupt { .. }
         | ClientRpc::Compact { .. }
         | ClientRpc::Withdraw { .. }
+        | ClientRpc::SendInboxNow { .. }
         | ClientRpc::RunSlash { .. }
         | ClientRpc::ResolveSlash { .. } => run_session_rpc(&client, req).await,
         ClientRpc::StartAgent { .. }
@@ -412,20 +422,31 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
                 .map_err(|e| err_str(from_api_err(e)))?;
             Ok(json!({ "ok": true }))
         }
-        ClientRpc::Withdraw { agent_id } => {
+        ClientRpc::Withdraw { agent_id, item_id } => {
             let id = require_agent(client, agent_id)?;
             let item = client
                 .agents
-                .withdraw(&id)
+                .withdraw(&id, item_id.as_deref())
                 .await
                 .map_err(|e| err_str(from_api_err(e)))?;
             let withdrawn = item.as_ref().map(crate::client::conversation::take_back);
             client.refresh_pending(&id).await;
             Ok(json!(withdrawn.map(|d| json!({
+                "id": d.id,
                 "text": d.text,
                 "display_text": d.display_text,
                 "media": d.media,
             }))))
+        }
+        ClientRpc::SendInboxNow { agent_id, item_id } => {
+            let id = require_agent(client, agent_id)?;
+            client
+                .agents
+                .send_now(&id, &item_id)
+                .await
+                .map_err(|e| err_str(from_api_err(e)))?;
+            client.refresh_pending(&id).await;
+            Ok(json!({ "ok": true }))
         }
         ClientRpc::RunSlash { agent_id, line } => {
             run_slash(agent_id, line).await.map_err(err_str)?;

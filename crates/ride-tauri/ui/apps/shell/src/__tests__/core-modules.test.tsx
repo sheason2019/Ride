@@ -9,10 +9,11 @@ import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
 i18n.addResourceBundle('en', 'translation', stdEn, true, true);
 i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { ToastProvider } from '@ride/ui';
-import type {
-  ModuleStreamEvent,
-  RideModuleContext,
-  RideModuleSdk,
+import {
+  installNativeContextMenuGuard,
+  type ModuleStreamEvent,
+  type RideModuleContext,
+  type RideModuleSdk,
 } from '@ride/sdk';
 import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
@@ -229,7 +230,16 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           sender: null,
         } satisfies PromptView;
       }
-      if (request.op === 'withdraw') return { text: 'queued follow-up' };
+      if (request.op === 'withdraw') {
+        if (request.item_id === 'q1') {
+          return null;
+        }
+        if (request.item_id === 'q3') {
+          return { id: 'q3', text: 'third with media', media: ['asset:images/q.png'] };
+        }
+        return { text: 'queued follow-up', media: [] };
+      }
+      if (request.op === 'send_inbox_now') return { ok: true };
       if (request.op === 'upload_media_bytes') return { handle: 'asset:images/pasted.png' };
       return null;
     });
@@ -316,7 +326,18 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.keyboard('{Tab}');
     expect(textarea.value).toBe('/compact ');
 
-    // Clear and press ArrowUp when empty -> withdraw queued inbox message into composer
+    // Dedicated Antigravity-style QueuedMessagesCard floats above composer-box inside composerDock;
+    // pressing ArrowUp when empty withdraws newest item into composer
+    const composerBox = screen.getByTestId('composer-box');
+    const queuedCard = screen.getByTestId('composer-inbox');
+    expect(composerDock.contains(queuedCard)).toBe(true);
+    expect(composerBox.contains(queuedCard)).toBe(false);
+    expect(screen.queryByTestId('inbox-banner')).toBeNull();
+    expect(queuedCard).toHaveTextContent('Queued Messages');
+    expect(queuedCard).toHaveTextContent('Sends after agent finishes working');
+    expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('1');
+    expect(queuedCard).toHaveTextContent('queued follow-up');
+
     await user.clear(textarea);
     await user.keyboard('{ArrowUp}');
     await waitFor(() => {
@@ -382,13 +403,77 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         },
       });
     });
-    const interruptBtn = await screen.findByTestId('interrupt-btn');
-    await user.click(interruptBtn);
+    // Busy stream state with empty input replaces Send with Stop in the same action slot;
+    // typing restores Send and clearing returns Stop.
+    await screen.findByTestId('interrupt-btn');
+    expect(screen.queryByTestId('send-btn')).toBeNull();
+
+    await user.type(textarea, 'follow up');
+    expect(screen.queryByTestId('interrupt-btn')).toBeNull();
+    expect(screen.getByTestId('send-btn')).not.toBeDisabled();
+
+    await user.clear(textarea);
+    const restoredInterruptBtn = await screen.findByTestId('interrupt-btn');
+    expect(screen.queryByTestId('send-btn')).toBeNull();
+    await user.click(restoredInterruptBtn);
     expect(rpcCall).toHaveBeenCalledWith(
       expect.objectContaining({
         request: { op: 'interrupt', agent_id: 'agent-1' },
       }),
     );
+
+    // QueuedMessagesCard supports collapsible header, per-item Delete, Send Now, and Edit (with media)
+    act(() => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'client-events',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          live: {
+            ...snapshot.live_state,
+            busy: true,
+            inbox: [
+              { id: 'q1', text: 'first queued', media: [] },
+              { id: 'q2', text: 'second queued', media: [] },
+              { id: 'q3', text: 'third with media', media: ['asset:images/q.png'] },
+            ],
+          },
+          step: { kind: 'live' },
+        },
+      });
+    });
+    expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('3');
+    await user.click(screen.getByTestId('inbox-collapse-toggle'));
+    expect(screen.queryByTestId('inbox-list')).toBeNull();
+    await user.click(screen.getByTestId('inbox-collapse-toggle'));
+    expect(screen.getByTestId('inbox-item-0')).toHaveTextContent('first queued');
+
+    await user.click(screen.getByTestId('inbox-delete-0'));
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'withdraw', agent_id: 'agent-1', item_id: 'q1' },
+        }),
+      );
+    });
+    expect(textarea.value).toBe('');
+
+    await user.click(screen.getByTestId('inbox-send-now-1'));
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'send_inbox_now', agent_id: 'agent-1', item_id: 'q2' },
+        }),
+      );
+    });
+
+    await user.click(screen.getByTestId('inbox-edit-2'));
+    await waitFor(() => {
+      expect(textarea.value).toBe('third with media');
+      expect(screen.getByAltText('q.png')).toHaveAttribute('src', 'ride-media://agent-1/images/q.png');
+    });
 
     // Scrolling away from bottom renders scroll-bottom-btn as an out-of-flow floating FAB above composer dock
     const viewport = screen.getByTestId('chat-scroll-viewport');
@@ -749,32 +834,46 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
     const chatSdk = makeSdk({ rpc: { call: rpcCall } });
 
-    render(
-      <ToastProvider>
-        <ChatApp sdk={chatSdk} />
-      </ToastProvider>,
-    );
-
-    await user.click(await screen.findByTestId('chat-agent-drawer-trigger'));
-    await waitFor(() => {
-      expect(screen.getByTestId('agent-drawer-item-agent-1')).toBeInTheDocument();
-      expect(screen.getByTestId('agent-drawer-item-agent-2')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('delete-agent-agent-1'));
-    await user.click(await screen.findByTestId('confirm-delete-agent-btn'));
-
-    await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'delete_agent', id: 'agent-1' },
-        }),
+    const disposeGuard = installNativeContextMenuGuard();
+    try {
+      render(
+        <ToastProvider>
+          <ChatApp sdk={chatSdk} />
+        </ToastProvider>,
       );
-      expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'unselect' },
-        }),
-      );
-    });
+
+      // Default browser contextmenu is suppressed globally
+      const blankCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(blankCtx);
+      expect(blankCtx.defaultPrevented).toBe(true);
+
+      await user.click(await screen.findByTestId('chat-agent-drawer-trigger'));
+      await waitFor(() => {
+        expect(screen.getByTestId('agent-drawer-item-agent-1')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-drawer-item-agent-2')).toBeInTheDocument();
+      });
+      // Inline delete buttons are removed from row layout and opened via context menu instead
+      expect(screen.queryByTestId('delete-agent-agent-1')).toBeNull();
+
+      fireEvent.contextMenu(screen.getByTestId('agent-drawer-item-agent-1'));
+      await user.click(await screen.findByTestId('delete-agent-agent-1'));
+      await user.click(await screen.findByTestId('confirm-delete-agent-btn'));
+
+      await waitFor(() => {
+        expect(rpcCall).toHaveBeenCalledWith(
+          expect.objectContaining({
+            request: { op: 'delete_agent', id: 'agent-1' },
+          }),
+        );
+        expect(rpcCall).toHaveBeenCalledWith(
+          expect.objectContaining({
+            request: { op: 'unselect' },
+          }),
+        );
+      });
+    } finally {
+      disposeGuard();
+    }
   });
 
   it('validates L2 ModelsApp config over sdk.ext.http', async () => {
@@ -921,6 +1020,37 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     );
     expect(screen.getByText('Inspecting working tree...').closest('.ride-markdown-muted')).not.toBeNull();
 
+    const subSecondThinkingRow: PromptView = {
+      id: 'a-short-think',
+      role: 'Assistant',
+      status: 'Complete',
+      parts: [
+        {
+          Thinking: {
+            text: 'Brief reasoning',
+            started_at: '2026-12-18T11:35:01.100Z',
+            ended_at: '2026-12-18T11:35:01.450Z',
+            ended: true,
+          },
+        },
+        {
+          Thinking: {
+            text: 'Same-second reasoning',
+            started_at: '2026-12-18T11:35:01Z',
+            ended_at: '2026-12-18T11:35:01Z',
+            ended: true,
+          },
+        },
+      ],
+      images: [],
+      sender: null,
+    };
+    render(
+      <ChatRow row={subSecondThinkingRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />,
+    );
+    expect(screen.getByText('350ms')).toBeInTheDocument();
+    expect(screen.getByText('1ms')).toBeInTheDocument();
+
     const activityGroup = screen.getByTestId('activity-group');
     expect(activityGroup.classList.contains('glass-mosaic-card')).toBe(false);
     expect(activityGroup.style.boxShadow).toBe('');
@@ -1027,5 +1157,365 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight);
       }
     }
+  });
+
+  it('re-selects active agent when stream subscription_id rotates and applies live agents and rows', async () => {
+    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
+          agents: sampleAgents,
+          models: sampleModels,
+          commands: sampleCommands,
+          selected: 'agent-1',
+          live_state: { busy: false, state_label: null, started: true, row_count: 1, inbox: [] },
+        } satisfies ClientSnapshot;
+      }
+      if (request.op === 'select') return null;
+      if (request.op === 'live_state') {
+        return {
+          busy: true,
+          state_label: 'answering',
+          started: true,
+          row_count: 2,
+          inbox: [],
+        } satisfies ClientSnapshot['live_state'];
+      }
+      if (request.op === 'row_count') return 2;
+      if (request.op === 'prompt_at') {
+        const idx = Number(request.index);
+        return {
+          id: `row-${idx}`,
+          role: idx === 0 ? 'User' : 'Assistant',
+          status: idx === 0 ? 'Complete' : 'Streaming',
+          parts: [
+            {
+              Content: {
+                text: idx === 0 ? 'Initial question' : 'Live streamed answer',
+                image_sizes: [],
+              },
+            },
+          ],
+          images: [],
+          sender: null,
+        } satisfies PromptView;
+      }
+      return null;
+    });
+
+    const sdk = makeSdk({
+      rpc: { call: rpcCall },
+      stream: {
+        subscribe: (_target, onEvent) => {
+          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+          return () => {};
+        },
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <div style={{ height: '600px', display: 'flex' }}>
+          <ChatApp sdk={sdk} />
+        </div>
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Main Agent');
+    });
+
+    // Initial stream delivery under sub-v1
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 'sub-v1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: { type: 'agents', data: sampleAgents },
+      });
+      await Promise.resolve();
+    });
+
+    // Stream transparently re-subscribes under sub-v2 after target hot-swap and temporarily reports selected: null
+    const newAgent: AgentView = {
+      ...sampleAgents[0],
+      id: 'agent-new',
+      name: 'fresh-agent',
+    };
+
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 'sub-v2',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: null,
+          step: { kind: 'whole' },
+          live: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    // Should keep 'Main Agent' selected instead of flashing to draft/newAgent while reselecting
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Main Agent');
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'select', agent_id: 'agent-1' },
+        }),
+      );
+    });
+
+    // New agent & live streamed row pushed on sub-v2 render cleanly
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 'sub-v2',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: { type: 'agents', data: [...sampleAgents, newAgent] },
+      });
+      streamHandler?.({
+        subscription_id: 'sub-v2',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'prompt_at', agent_id: 'agent-1', index: 1 },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('chat-agent-drawer-trigger'));
+    expect(await screen.findByTestId('agent-drawer-item-agent-new')).toHaveTextContent('fresh-agent');
+  });
+
+  it('shows Pending, Thinking, Working, and Compacting activity footer at the bottom of chat viewport while busy', async () => {
+    await i18n.changeLanguage('en');
+    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+    let currentTrailingRow: PromptView = {
+      id: 'row-0',
+      role: 'User',
+      status: 'Complete',
+      parts: [{ Content: { text: 'Hello agent', image_sizes: [] } }],
+      images: [],
+      sender: null,
+    };
+
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
+          agents: sampleAgents,
+          models: sampleModels,
+          commands: sampleCommands,
+          selected: 'agent-1',
+          live_state: { busy: false, state_label: 'idle', started: true, row_count: 1, inbox: [] },
+        } satisfies ClientSnapshot;
+      }
+      if (request.op === 'prompt_at') {
+        return Number(request.index) === 0
+          ? {
+              id: 'row-0',
+              role: 'User',
+              status: 'Complete',
+              parts: [{ Content: { text: 'Hello agent', image_sizes: [] } }],
+              images: [],
+              sender: null,
+            }
+          : currentTrailingRow;
+      }
+      return null;
+    });
+
+    const sdk = makeSdk({
+      rpc: { call: rpcCall },
+      stream: {
+        subscribe: (_target, onEvent) => {
+          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+          return () => {};
+        },
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <div style={{ height: '600px', display: 'flex' }}>
+          <ChatApp sdk={sdk} />
+        </div>
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({ request: { op: 'prompt_at', agent_id: 'agent-1', index: 0 } }),
+      );
+    });
+    expect(screen.queryByTestId('agent-activity-footer')).not.toBeInTheDocument();
+
+    // Immediately after sending (after send_chat RPC resolves, before WS stream pushes busy),
+    // sending stays latched so Pending… renders with no gap.
+    fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'hi' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-btn'));
+      await Promise.resolve();
+    });
+    expect(rpcCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: { op: 'send_chat', agent_id: 'agent-1', text: 'hi', media: [] },
+      }),
+    );
+    const latchedFooter = await screen.findByTestId('agent-activity-footer');
+    expect(latchedFooter).toHaveAttribute('data-phase', 'pending');
+    expect(latchedFooter).toHaveTextContent('Pending…');
+
+    // Busy before assistant emits any block -> Pending…
+    currentTrailingRow = {
+      id: 'row-1',
+      role: 'Assistant',
+      status: 'Streaming',
+      parts: [],
+      images: [],
+      sender: null,
+    };
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    const pendingFooter = await screen.findByTestId('agent-activity-footer');
+    expect(pendingFooter).toHaveAttribute('data-phase', 'pending');
+    expect(pendingFooter).toHaveTextContent('Pending…');
+    expect(pendingFooter.closest('[data-testid="chat-scroll-viewport"]')).not.toBeNull();
+
+    // Streaming unended thinking part -> Thinking…
+    currentTrailingRow = {
+      id: 'row-1',
+      role: 'Assistant',
+      status: 'Streaming',
+      parts: [
+        {
+          Thinking: {
+            text: 'Analyzing code',
+            started_at: '2026-12-18T12:00:00.000Z',
+            ended_at: null,
+            ended: false,
+          },
+        },
+      ],
+      images: [],
+      sender: null,
+    };
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-activity-footer')).toHaveAttribute('data-phase', 'thinking');
+      expect(screen.getByTestId('agent-activity-footer')).toHaveTextContent('Thinking…');
+    });
+
+    // Thinking ended, tool/reply active -> Working…
+    currentTrailingRow = {
+      id: 'row-1',
+      role: 'Assistant',
+      status: 'Streaming',
+      parts: [
+        {
+          Thinking: {
+            text: 'Analyzing code',
+            started_at: '2026-12-18T12:00:00.000Z',
+            ended_at: '2026-12-18T12:00:01.000Z',
+            ended: true,
+          },
+        },
+        { Content: { text: 'Drafting response', image_sizes: [] } },
+      ],
+      images: [],
+      sender: null,
+    };
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-activity-footer')).toHaveAttribute('data-phase', 'working');
+      expect(screen.getByTestId('agent-activity-footer')).toHaveTextContent('Working…');
+    });
+
+    // Compacting -> Compacting context…
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'live' },
+          live: { busy: true, state_label: 'compacting', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('agent-activity-footer')).toHaveAttribute('data-phase', 'compacting');
+    expect(screen.getByTestId('agent-activity-footer')).toHaveTextContent('Compacting context…');
+
+    // Settled -> footer disappears
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'live' },
+          live: { busy: false, state_label: 'idle', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('agent-activity-footer')).not.toBeInTheDocument();
   });
 });

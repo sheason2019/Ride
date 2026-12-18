@@ -40,7 +40,7 @@ pub struct HostState {
     boot_error: RwLock<Option<Failure>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
-    module_streams: Mutex<HashMap<String, watch::Sender<bool>>>,
+    module_streams: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     media_proxy: Mutex<Option<MediaProxyServer>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
     storage_lock: Mutex<()>,
@@ -191,6 +191,10 @@ impl HostState {
         }
     }
 
+    pub fn module_streams_handle(&self) -> Arc<Mutex<HashMap<String, watch::Sender<bool>>>> {
+        Arc::clone(&self.module_streams)
+    }
+
     pub fn stop_module_stream(&self, stream_id: &str) -> bool {
         if let Some(stop) = self
             .module_streams
@@ -310,6 +314,12 @@ mod tests {
 
         let (tx, rx) = watch::channel(false);
         state.insert_module_stream("sub-1".into(), tx);
+        let (ev_stop_tx, _ev_stop_rx) = watch::channel(false);
+        state.set_event_stream(ev_stop_tx, Vec::new());
+        assert!(
+            !*rx.borrow(),
+            "re-binding host event stream must not stop active module streams"
+        );
         assert!(state.stop_module_stream("sub-1"));
         assert!(*rx.borrow());
         assert!(!state.stop_module_stream("sub-1"));

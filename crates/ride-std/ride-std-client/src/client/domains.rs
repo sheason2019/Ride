@@ -7,7 +7,7 @@ use crate::client::session::{LiveStream, Session};
 use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
 use crate::ride::std_agent::api::{
     ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
-    MediaWriteRequest, PostRequest, PutRequest,
+    MediaWriteRequest, PostRequest, PutRequest, SendNowRequest, WithdrawRequest,
 };
 use crate::ride::std_provider::rpc::{RpcOp, RpcReply};
 use crate::ride::std_provider::types::{
@@ -138,15 +138,32 @@ impl Agents {
         Ok(())
     }
 
-    pub async fn withdraw(&self, agent_id: &str) -> Result<Option<InboxEntry>, ApiError> {
+    pub async fn withdraw(
+        &self,
+        agent_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<Option<InboxEntry>, ApiError> {
         match self
             .session
-            .agent_call(ApiRequest::Withdraw(agent_id.to_string()))
+            .agent_call(ApiRequest::Withdraw(WithdrawRequest {
+                agent_id: agent_id.to_string(),
+                item_id: item_id.map(str::to_string),
+            }))
             .await?
         {
             ApiReply::Withdrawn(entry) => Ok(entry),
             _ => Err(ApiError::Other("unexpected reply to agent withdraw".into())),
         }
+    }
+
+    pub async fn send_now(&self, agent_id: &str, item_id: &str) -> Result<(), ApiError> {
+        self.session
+            .agent_call(ApiRequest::SendNow(SendNowRequest {
+                agent_id: agent_id.to_string(),
+                item_id: item_id.to_string(),
+            }))
+            .await?;
+        Ok(())
     }
 
     pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {

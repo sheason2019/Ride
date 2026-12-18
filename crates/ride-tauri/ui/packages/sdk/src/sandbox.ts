@@ -21,6 +21,7 @@ import {
   normalizeSystemInsets,
   sameSystemInsets,
 } from './insets';
+import { installNativeContextMenuGuard } from './contextMenu';
 import { createSubPathController } from './navigation';
 
 export {
@@ -465,8 +466,10 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           }
         }
       };
+      let disposeContextMenuGuard = () => {};
       if (typeof window !== 'undefined') {
         window.addEventListener('keydown', onKeyDown);
+        disposeContextMenuGuard = installNativeContextMenuGuard();
       }
 
       port.onmessage = (msg: MessageEvent) => {
@@ -488,6 +491,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           if (typeof window !== 'undefined') {
             window.removeEventListener('keydown', onKeyDown);
           }
+          disposeContextMenuGuard();
           subPaths.dispose();
           streamListeners.clear(); navStateListeners.clear(); preferencesListeners.clear();
           return;

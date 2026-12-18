@@ -46,7 +46,7 @@ pub(crate) fn is_retiring() -> bool {
 }
 
 pub(crate) fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 pub(crate) type Extra = BTreeMap<String, Value>;

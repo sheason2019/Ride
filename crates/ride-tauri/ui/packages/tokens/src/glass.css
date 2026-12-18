@@ -71,7 +71,9 @@
   .glass-pane-elevated,
   .glass-scrim,
   .ride-pressable.glass-pane-card:hover,
-  .ride-pressable.glass-pane-card:active {
+  .ride-pressable.glass-pane-card:active,
+  .ride-pressable.glass-pane-drawer:hover,
+  .ride-pressable.glass-pane-drawer:active {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
@@ -181,7 +183,9 @@
   .glass-pane-elevated,
   .glass-scrim,
   .ride-pressable.glass-pane-card:hover,
-  .ride-pressable.glass-pane-card:active {
+  .ride-pressable.glass-pane-card:active,
+  .ride-pressable.glass-pane-drawer:hover,
+  .ride-pressable.glass-pane-drawer:active {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;

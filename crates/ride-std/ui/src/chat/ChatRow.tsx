@@ -112,6 +112,10 @@ export function ChatRow({
     );
   }
 
+  if (segments.length === 0 && !row.sender) {
+    return null;
+  }
+
   return (
     <div
       data-testid={`chat-row-${row.id}`}

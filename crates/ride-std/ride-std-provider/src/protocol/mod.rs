@@ -453,6 +453,45 @@ mod tests {
             "the closing frame still yields what it carries"
         );
     }
+
+    #[test]
+    fn thinking_starts_on_block_start_and_reasoning_item_added() {
+        let anthropic = protocol(ApiType::AnthropicMessages);
+        let mut calls = ToolCalls::default();
+        let start = anthropic
+            .step_frame(
+                &mut calls,
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            )
+            .expect("anthropic thinking start steps");
+        assert_eq!(
+            start.deltas,
+            vec![PromptDelta::Thinking(
+                crate::ride::std_provider::types::Thinking {
+                    text: String::new(),
+                    signature: None,
+                }
+            )]
+        );
+
+        let responses = protocol(ApiType::OpenaiResponses);
+        let mut calls = ToolCalls::default();
+        let added = responses
+            .step_frame(
+                &mut calls,
+                r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning"}}"#,
+            )
+            .expect("responses reasoning item added steps");
+        assert_eq!(
+            added.deltas,
+            vec![PromptDelta::Thinking(
+                crate::ride::std_provider::types::Thinking {
+                    text: String::new(),
+                    signature: None,
+                }
+            )]
+        );
+    }
 }
 
 #[cfg(test)]

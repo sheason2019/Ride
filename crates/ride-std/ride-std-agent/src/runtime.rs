@@ -135,13 +135,19 @@ pub(crate) async fn interrupt(agent_id: &str) {
     }
 }
 
-pub(crate) fn withdraw(agent_id: &str) -> Option<String> {
+pub(crate) fn withdraw(agent_id: &str, item_id: Option<&str>) -> Option<String> {
     let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
     let slot = map.get_mut(agent_id)?;
-    let pos = slot
-        .queue
-        .iter()
-        .rposition(QueuedTask::is_withdraw_target)?;
+    let pos = match item_id {
+        Some(target) => slot
+            .queue
+            .iter()
+            .position(|t| t.is_withdraw_target() && t.item_id() == Some(target))?,
+        None => slot
+            .queue
+            .iter()
+            .rposition(QueuedTask::is_withdraw_target)?,
+    };
     slot.queue
         .remove(pos)
         .and_then(|t| t.item_id().map(str::to_string))

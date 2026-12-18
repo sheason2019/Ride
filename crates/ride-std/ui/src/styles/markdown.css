@@ -168,9 +168,12 @@
   color: var(--foreground);
 }
 
-/* Streamdown / Shiki code blocks (high-contrast translucent surface, zero backdrop-filter) */
+/* Streamdown / Shiki code blocks (flat single-surface tonal wash, zero borders or nested cards) */
 .ride-markdown-prose [data-streamdown="code-block"] {
-  margin-block: 0.9em;
+  margin-block: 0.85em;
+  padding: 0;
+  gap: 0;
+  border: none;
   border-radius: 12px;
   background-color: var(--ride-code-bg);
   overflow: hidden;
@@ -178,36 +181,79 @@
 .ride-markdown-prose [data-streamdown="code-block-header"] {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0.4rem 0.75rem;
+  min-height: 2rem;
+  height: auto;
+  padding: 0.45rem 4.25rem 0 0.9rem;
   font-size: 0.75rem;
   font-family: var(--font-mono);
   color: var(--muted-foreground);
-  border-bottom: 1px solid var(--glass-lead-line-subtle, var(--border));
-  background-color: rgb(148 163 184 / 0.08);
+  border: none;
+  background: transparent;
 }
-.ride-markdown-prose [data-streamdown="code-block-header"] button {
+.ride-markdown-prose [data-streamdown="code-block-header"] > span {
+  margin-inline-start: 0;
+}
+.ride-markdown-prose [data-streamdown="code-block-header"][data-language=""] {
+  display: none;
+}
+.ride-markdown-prose [data-streamdown="code-block"] > .absolute {
+  top: 0.35rem;
+  right: 0.5rem;
+}
+.ride-markdown-prose [data-streamdown="code-block-actions"] {
+  gap: 0.125rem;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  --tw-backdrop-blur: ;
+}
+.ride-markdown-prose [data-streamdown="code-block-actions"] button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.25rem;
+  width: 26px;
   height: 26px;
-  padding-inline: 0.5rem;
+  padding: 0;
+  border: none;
   border-radius: 7px;
+  background: transparent;
   color: var(--muted-foreground);
   transition: background-color 150ms ease, color 150ms ease;
 }
-.ride-markdown-prose [data-streamdown="code-block-header"] button:hover {
-  background-color: var(--accent);
+.ride-markdown-prose [data-streamdown="code-block-actions"] button:hover:not(:disabled) {
+  background-color: var(--glass-control-hover-bg, var(--accent));
   color: var(--foreground);
+}
+.ride-markdown-prose [data-streamdown="code-block-body"] {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
 }
 .ride-markdown-prose pre {
   margin: 0;
-  padding: 0.85rem 1rem;
+  padding: 0.8rem 0.9rem;
   overflow-x: auto;
+  background-color: transparent;
   font-family: var(--font-mono);
   font-size: 0.84375rem;
   line-height: 1.55;
+}
+.ride-markdown-prose [data-streamdown="code-block"] pre {
+  padding: 0.35rem 0.9rem 0.8rem 0.9rem;
+}
+.ride-markdown-prose [data-streamdown="code-block"][data-language=""] pre {
+  padding-top: 0.8rem;
+  padding-inline-end: 4.25rem;
+}
+.ride-markdown-prose [data-streamdown="raw-code-block"] {
+  margin-block: 0.85em;
+  padding: 0.8rem 0.9rem;
+  border: none;
+  border-radius: 12px;
+  background-color: var(--ride-code-bg);
 }
 .ride-markdown-prose pre code {
   font-family: inherit;

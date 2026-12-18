@@ -360,6 +360,16 @@ interface api {
         value-json: string,
     }
 
+    record withdraw-request {
+        agent-id: string,
+        item-id: option<string>,
+    }
+
+    record send-now-request {
+        agent-id: string,
+        item-id: string,
+    }
+
     variant api-request {
         create(create-request),
         get(get-request),
@@ -369,7 +379,8 @@ interface api {
         post(post-request),
         interrupt(string),
         compact(string),
-        withdraw(string),
+        withdraw(withdraw-request),
+        send-now(send-now-request),
         media-write(media-write-request),
         media-read(media-read-request),
         export-agent(string),

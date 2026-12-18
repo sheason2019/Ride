@@ -68,8 +68,15 @@ export type ConversationMove =
   | { kind: 'moved'; data: { listing: number; changed: number[] } }
   | { kind: 'live' };
 
+export interface InboxDraft {
+  id?: string | null;
+  text: string;
+  display_text?: string;
+  media: string[];
+}
+
 export interface LiveState {
-  inbox: Array<{ text: string; media: string[] }>;
+  inbox: InboxDraft[];
   busy: boolean;
   state_label: string | null;
   started: boolean;

@@ -58,7 +58,7 @@ pub(crate) fn row_view(
 
 /// The draft a withdrawn entry puts back in the composer.
 pub(crate) fn take_back(entry: &InboxEntry) -> MessageDraft {
-    crate::view::row::draft_of(&entry.content)
+    crate::view::row::inbox_draft(entry)
 }
 
 /// The rows of the conversation at `index`, as one ask.

@@ -13,7 +13,7 @@ import {
   TopFab,
   useToast,
 } from '@ride/ui';
-import type { RideModuleSdk, SlotEntry } from '@ride/sdk';
+import { mediaAssetUrl, type RideModuleSdk, type SlotEntry } from '@ride/sdk';
 import {
   ACTIVE_AGENT_TOPIC,
   CHAT_ACTION_SLOT_ID,
@@ -31,10 +31,12 @@ import {
   type SlashAnswer,
   type SlashCommand,
 } from '../shared/types';
+import { AgentActivityFooter, deriveAgentActivityPhase } from './AgentActivityFooter';
 import { AgentDrawer } from './AgentDrawer';
 import { ChatNavDrawer } from './ChatNavDrawer';
 import { ChatRow } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
+import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
@@ -65,6 +67,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const [composerText, setComposerText] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [draftModel, setDraftModel] = useState('');
   const [draftEffort, setDraftEffort] = useState<string | null>(null);
   const [pendingModelChange, setPendingModelChange] = useState<{
@@ -92,6 +95,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       if (agentId === null) {
         await rpc({ op: 'unselect' });
         setSelectedAgentId(null);
+        setSending(false);
         setLiveState(EMPTY_LIVE_STATE);
         setRowCount(0);
         setRowSlots({});
@@ -175,10 +179,28 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         if (alive) showToast(err instanceof Error ? err.message : String(err), 'error');
       });
 
+    let activeStreamSubId: string | null = null;
+    let reselectingId: string | null = null;
     const unsubStream = sdk.stream?.subscribe<ClientStreamPayload>(
       { ...CLIENT_RPC_TARGET, channel: CLIENT_STREAM_CHANNEL },
       (ev) => {
         if (!alive || !ev.payload) return;
+        if (ev.subscription_id) {
+          if (activeStreamSubId !== null && ev.subscription_id !== activeStreamSubId) {
+            activeStreamSubId = ev.subscription_id;
+            const heldId = selectedAgentRef.current;
+            if (heldId) {
+              reselectingId = heldId;
+              void selectAgent(heldId).finally(() => {
+                if (reselectingId === heldId) {
+                  reselectingId = null;
+                }
+              });
+            }
+          } else if (activeStreamSubId === null) {
+            activeStreamSubId = ev.subscription_id;
+          }
+        }
         const msg = ev.payload;
         if (msg.type === 'agents') {
           setAgents(msg.data ?? []);
@@ -187,6 +209,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         } else if (msg.type === 'commands') {
           setCommands(msg.data ?? []);
         } else if (msg.type === 'conversation_step') {
+          if (!msg.selected && reselectingId !== null) {
+            return;
+          }
           setSelectedAgentId(msg.selected ?? null);
           setLiveState(msg.live ?? EMPTY_LIVE_STATE);
           setTick((prev) => ({ seq: prev.seq + 1, step: msg.step ?? { kind: 'whole' } }));
@@ -306,10 +331,28 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   }, [selectedAgentId, rpc]);
 
+  const trailingRow = rowCount > 0 ? rowSlots[rowCount - 1] : undefined;
+  const activityPhase = deriveAgentActivityPhase(
+    liveState,
+    trailingRow,
+    sending,
+    Boolean(selectedAgent?.busy),
+  );
+
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: (index) => (rowSlots[index] === null ? 0 : DEFAULT_ESTIMATED_ROW_HEIGHT),
+    estimateSize: (index) => {
+      const slot = rowSlots[index];
+      if (slot === null) return 0;
+      if (slot === undefined) {
+        return activityPhase !== null && index === rowCount - 1 ? 0 : DEFAULT_ESTIMATED_ROW_HEIGHT;
+      }
+      if (slot.role !== 'User' && slot.parts.length === 0 && !slot.sender) {
+        return 0;
+      }
+      return DEFAULT_ESTIMATED_ROW_HEIGHT;
+    },
     overscan: 4,
     getItemKey: (index) => `${selectedAgentId ?? 'draft'}:${index}`,
   });
@@ -382,14 +425,24 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   }, [selectedAgentId, rowCount, virtualItems, rowSlots, fetchRow]);
 
   useEffect(() => {
-    if (!atEndRef.current || rowCount <= 0) return;
+    if (!sending) return;
+    if (liveState.busy || selectedAgent?.busy) {
+      setSending(false);
+      return;
+    }
+    const timer = setTimeout(() => setSending(false), 1500);
+    return () => clearTimeout(timer);
+  }, [sending, liveState.busy, selectedAgent?.busy]);
+
+  useEffect(() => {
+    if (!atEndRef.current || (rowCount <= 0 && !activityPhase)) return;
     const el = scrollContainerRef.current;
     if (!el) return;
     const id = requestAnimationFrame(() => {
       el.scrollTop = el.scrollHeight;
     });
     return () => cancelAnimationFrame(id);
-  }, [rowCount, totalSize, tick.seq]);
+  }, [rowCount, totalSize, tick.seq, activityPhase]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -447,6 +500,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     if (!text && mediaHandles.length === 0) return;
     setComposerText('');
     setAttachments([]);
+    setSending(true);
     try {
       if (!selectedAgentId) {
         const created = await rpc<AgentView>({
@@ -470,21 +524,88 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       }
       atEndRef.current = true;
     } catch (err) {
+      setSending(false);
       showToast(err instanceof Error ? err.message : String(err), 'error');
       setComposerText(text);
     }
   };
 
-  const handleWithdraw = async () => {
+  const handleWithdraw = async (itemId?: string | null, index?: number) => {
     if (!selectedAgentId || liveState.inbox.length === 0) return;
     try {
-      const res = await rpc<{ text?: string } | null>({
+      const fallbackItem =
+        index !== undefined
+          ? liveState.inbox[index]
+          : liveState.inbox[liveState.inbox.length - 1];
+      const res = await rpc<{ text?: string; media?: string[] } | null>({
         op: 'withdraw',
         agent_id: selectedAgentId,
+        ...(itemId ? { item_id: itemId } : {}),
       });
-      const newest = liveState.inbox[liveState.inbox.length - 1];
-      const nextText = res?.text ?? newest?.text;
-      if (nextText) setComposerText(nextText);
+      if (!res && !fallbackItem) return;
+      const nextText = (res?.text ?? fallbackItem?.text ?? '').trim();
+      const nextMedia = res?.media ?? fallbackItem?.media ?? [];
+      if (nextText) {
+        setComposerText((prev) => (prev.trim() ? `${nextText}\n${prev}` : nextText));
+      }
+      if (nextMedia.length > 0) {
+        const restored: ComposerAttachment[] = nextMedia.map((handle, idx) => ({
+          id: `withdrawn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2)}`,
+          handle,
+          previewUrl: mediaAssetUrl(selectedAgentId, handle),
+          label: handle.split('/').pop() || 'image.png',
+        }));
+        setAttachments((prev) => [...restored, ...prev]);
+      }
+      requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]');
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleDeleteQueued = async (item: { id?: string | null }) => {
+    if (!selectedAgentId) return;
+    try {
+      await rpc({
+        op: 'withdraw',
+        agent_id: selectedAgentId,
+        ...(item.id ? { item_id: item.id } : {}),
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleSendQueuedNow = async (item: {
+    id?: string | null;
+    text: string;
+    media: string[];
+  }) => {
+    if (!selectedAgentId) return;
+    try {
+      if (item.id) {
+        await rpc({
+          op: 'send_inbox_now',
+          agent_id: selectedAgentId,
+          item_id: item.id,
+        });
+      } else {
+        await rpc({ op: 'withdraw', agent_id: selectedAgentId });
+        await rpc({ op: 'interrupt', agent_id: selectedAgentId });
+        await rpc({
+          op: 'send_chat',
+          agent_id: selectedAgentId,
+          text: item.text,
+          media: item.media,
+        });
+      }
+      atEndRef.current = true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -592,9 +713,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         }}
       >
         <PageTransition
-          transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 ? 'stream' : 'empty'}`}
+          transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 || activityPhase !== null ? 'stream' : 'empty'}`}
         >
-          {!selectedAgentId && rowCount === 0 && (
+          {!selectedAgentId && rowCount === 0 && !activityPhase && (
           <div
             data-testid="new-chat-empty-state"
             className="mx-auto flex max-w-[760px] flex-col items-center gap-3 py-16 text-center"
@@ -645,7 +766,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                       onToggleActivity={handleToggleActivity}
                       onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
                     />
-                  ) : hasSlot ? null : (
+                  ) : hasSlot || (activityPhase !== null && virtualRow.index === rowCount - 1) ? null : (
                     <div
                       data-testid="chat-row-skeleton"
                       className="mx-auto flex max-w-[760px] flex-col gap-2 py-3.5"
@@ -659,6 +780,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             })}
           </div>
           )}
+          <AgentActivityFooter phase={activityPhase} />
         </PageTransition>
       </div>
 
@@ -705,15 +827,14 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
         <div data-testid="chat-composer-dock" className="px-4 pt-1">
 
-        {liveState.inbox.length > 0 && (
-          <div
-            data-testid="inbox-banner"
-            className="glass-mosaic-amber mx-auto mb-1.5 flex w-full max-w-[760px] items-center justify-between rounded-xl px-3.5 py-1.5 text-xs text-foreground/85"
-          >
-            <span>{t('inboxTitle', { count: liveState.inbox.length })}</span>
-            <span>{t('inboxHint')}</span>
-          </div>
-        )}
+        <QueuedMessagesCard
+          agentId={selectedAgentId}
+          items={liveState.inbox}
+          onSendNow={(item) => handleSendQueuedNow(item)}
+          onEdit={(item, idx) => handleWithdraw(item.id, idx)}
+          onDelete={(item) => handleDeleteQueued(item)}
+          onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
+        />
 
         <Composer
           agentId={selectedAgentId}
@@ -731,7 +852,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               await rpc({ op: 'interrupt', agent_id: selectedAgentId });
             }
           }}
-          onWithdraw={handleWithdraw}
+          onWithdraw={() => handleWithdraw()}
           onRunSlash={async (line) => {
             if (selectedAgentId) {
               await rpc({ op: 'run_slash', agent_id: selectedAgentId, line });

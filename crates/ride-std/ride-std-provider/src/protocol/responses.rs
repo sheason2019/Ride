@@ -314,6 +314,10 @@ impl StreamEvent for Event {
                 output_index,
                 item: OutputItem::FunctionCall { call_id, name, .. },
             } => vec![calls.start(output_index, call_id, name)],
+            Event::ItemAdded {
+                item: OutputItem::Reasoning { .. },
+                ..
+            } => vec![thinking(String::new())],
             Event::ItemDone {
                 output_index,
                 item:

@@ -15,9 +15,9 @@ export interface TopFabProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
 }
 
 /**
- * One material for every top-bar FAB — round triggers/actions and the
- * center title capsule alike — so the three buttons always read as the
- * same chrome: glass-pane-card surface, foreground ink, card shadow.
+ * One material for every top-bar FAB — round triggers/actions, MorphDrawer
+ * corner chrome, and the center title capsule alike — using glass-pane-drawer
+ * so scrolling prose behind the floating bar stays legible and never bleeds through.
  */
 export function TopFab({
   label,
@@ -34,7 +34,7 @@ export function TopFab({
     shape === 'round'
       ? 'w-[var(--ride-top-fab-size,48px)] rounded-full text-lg [&_svg]:pointer-events-none'
       : 'min-w-0 max-w-full rounded-full px-4 text-sm font-medium [&_svg]:pointer-events-none [&_svg]:shrink-0',
-    'glass-pane-card text-foreground',
+    'glass-pane-drawer text-foreground',
     interactive
       ? 'select-none cursor-pointer disabled:pointer-events-none disabled:opacity-55'
       : 'select-text cursor-text',

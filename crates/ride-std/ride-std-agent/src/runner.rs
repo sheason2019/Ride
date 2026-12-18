@@ -266,6 +266,9 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         }
 
         if let Some(id) = writing_id.take() {
+            if thinking_started && !thinking_ended {
+                thinking_ended_at = Some(crate::now_rfc3339());
+            }
             crate::bus::emit_event(&AgentEvent::AssistantFinished(AssistantFinishedEvent {
                 agent_id: agent_id.clone(),
                 id: id.clone(),
@@ -542,6 +545,19 @@ mod tests {
                 ThinkingChange::None,
                 ThinkingChange::None,
             ]
+        );
+    }
+
+    #[test]
+    fn now_rfc3339_formats_millisecond_precision() {
+        let ts = crate::now_rfc3339();
+        let parsed = chrono::DateTime::parse_from_rfc3339(&ts).expect("valid RFC3339");
+        assert!(ts.ends_with('Z'), "expected UTC Z suffix, got {ts}");
+        assert!(ts.contains('.'), "expected millisecond fraction, got {ts}");
+        assert_eq!(ts.len(), 24, "expected YYYY-MM-DDTHH:MM:SS.sssZ, got {ts}");
+        assert_eq!(
+            parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            ts
         );
     }
 }

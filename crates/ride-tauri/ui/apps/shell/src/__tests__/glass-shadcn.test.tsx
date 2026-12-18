@@ -392,24 +392,29 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     const webLight = getThemeTokenSnapshot('light');
     expect(webLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.72)');
     expect(webLight['--glass-pane-cobalt-bg']).toBe('rgb(209 226 255 / 0.80)');
-    expect(webLight['--glass-backdrop-scrim']).toBe('blur(20px)');
+    expect(webLight['--glass-backdrop-scrim']).toBe('blur(32px)');
+    expect(webLight['--glass-scrim-content-blur']).toBe('blur(20px)');
     expect(webLight['--glass-backdrop-enabled']).toBe('1');
     expect(webLight['--glass-backdrop-surface']).toBe('blur(20px) saturate(160%)');
-    expect(webLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.88)');
+    expect(webLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.92)');
     expect(webLight['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
 
     const nativeLight = getThemeTokenSnapshot('light', { glassTier: 'native-vibrancy' });
     expect(nativeLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.42)');
+    expect(nativeLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.92)');
     expect(nativeLight['--glass-pane-cobalt-bg']).toBe('rgb(196 218 255 / 0.72)');
-    expect(nativeLight['--glass-backdrop-scrim']).toBe('blur(20px)');
+    expect(nativeLight['--glass-backdrop-scrim']).toBe('blur(32px)');
+    expect(nativeLight['--glass-scrim-content-blur']).toBe('blur(20px)');
     expect(nativeLight['--glass-pane-vellum-bg']).toBe('rgb(252 253 255 / 0.40)');
     expect(nativeLight['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(165%)');
     expect(nativeLight['--glass-backdrop-enabled']).toBe('1');
 
     const nativeDark = getThemeTokenSnapshot('dark', { nativeVibrancy: true });
     expect(nativeDark['--glass-pane-card-bg']).toBe('rgb(22 28 45 / 0.64)');
+    expect(nativeDark['--glass-pane-drawer-bg']).toBe('rgb(20 26 42 / 0.92)');
     expect(nativeDark['--glass-pane-cobalt-bg']).toBe('rgb(34 66 126 / 0.68)');
-    expect(nativeDark['--glass-backdrop-scrim']).toBe('blur(20px)');
+    expect(nativeDark['--glass-backdrop-scrim']).toBe('blur(32px)');
+    expect(nativeDark['--glass-scrim-content-blur']).toBe('blur(20px)');
     expect(nativeDark['--ride-vibrancy-canvas-tint']).toBe('rgb(10 14 24 / 0.60)');
     expect(nativeDark['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(160%)');
 
@@ -420,6 +425,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(mobile['--glass-backdrop-surface']).toBe('none');
       expect(mobile['--glass-backdrop-cobalt']).toBe('none');
       expect(mobile['--glass-backdrop-scrim']).toBe('none');
+      expect(mobile['--glass-scrim-content-blur']).toBe('none');
       expect(mobile['--glass-backdrop-pane-elevated']).toBe('none');
       expect(mobile['--glass-pane-card-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-card-bg']);
       // The floating drawer is the one surface that keeps a soft plain blur
@@ -709,22 +715,34 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(composer).not.toContain('glass-pane-elevated');
     expect(composer).toContain('glass-pane-card');
 
+    const queuedCard = stdSrc('chat/QueuedMessagesCard.tsx');
+    expect(queuedCard).toContain('glass-pane-card');
+    expect(queuedCard).toContain('line-clamp-2');
+
     const chatApp = stdSrc('chat/ChatApp.tsx');
     expect(chatApp).not.toContain('glass-pane-vellum');
     expect(chatApp).not.toContain('glass-pane-amber');
     expect(chatApp).not.toContain('glass-pane-card');
     expect(chatApp).toContain('chat-composer-dock');
     expect(chatApp).toContain('h-full min-h-0 flex-1 flex-col');
-    expect(chatApp).toContain('glass-mosaic-amber');
+    expect(chatApp).not.toContain('glass-mosaic-amber');
     expect(chatApp).toContain('bottomInset="keyboard"');
 
     const moduleCss = stdSrc('styles/module.css');
     expect(moduleCss).toContain('@source "..";');
     expect(moduleCss).not.toContain('@source "../src";');
 
+    const markdownBody = stdSrc('chat/MarkdownBody.tsx');
+    expect(markdownBody).toContain('lineNumbers={false}');
+
     const markdownCss = stdSrc('styles/markdown.css');
     expect(markdownCss).not.toContain('1px solid var(--border)');
     expect(markdownCss).not.toMatch(/backdrop-filter\s*:/);
+    expect(markdownCss).toContain('[data-streamdown="code-block-body"]');
+    expect(markdownCss).toContain('[data-streamdown="code-block-actions"]');
+    expect(markdownCss).toContain('[data-streamdown="raw-code-block"]');
+    expect(markdownCss).toContain('border: none;');
+    expect(markdownCss).toContain('background: transparent;');
     expect(markdownCss).toContain('var(--glass-lead-line');
     expect(markdownCss).toContain('var(--glass-lead-line-subtle');
     expect(markdownCss).toContain('display: table;');

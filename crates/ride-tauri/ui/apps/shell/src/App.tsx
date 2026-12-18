@@ -18,6 +18,7 @@ const loadMotionFeatures = () => import('./lib/motionFeatures').then((mod) => mo
 import {
   createHostModuleSdk,
   detectPlatform,
+  installNativeContextMenuGuard,
   normalizeGuestSubPath,
   type HostSlotAdapter,
   type NavigationRouteItem,
@@ -229,6 +230,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   }, [viewKind, handleGlobalShortcut]);
 
   useEffect(() => installRideBackHandler(), []);
+  useEffect(() => installNativeContextMenuGuard(), []);
 
   useBackHandler(
     () => {

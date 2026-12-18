@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ride_kernel::bundle::{CanonicalId, parse_interface_target};
 use ride_kernel::{
-    KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest, SyncedModule,
-    authorize_module_call,
+    KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress, ModuleStreamSubscription, ScopedHttpRequest,
+    ScopedStreamEvent, SyncedModule, authorize_module_call,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -181,43 +183,141 @@ pub async fn module_stream_subscribe(
     let client = state.client()?;
     let caller = validate_caller_address(&caller)?;
     let target = validate_target_address(&target)?;
-    let clean_channel = channel.trim();
+    let clean_channel = channel.trim().to_string();
     if clean_channel.is_empty() {
         return Err(Failure::invalid("stream channel cannot be empty"));
     }
     let modules = client.current_modules();
     authorize_ui_call(&modules, &caller, &target, "module_stream")?;
 
-    let mut sub = client
-        .subscribe_module_stream(&caller, &target, clean_channel, filter)
+    let initial_sub = client
+        .subscribe_module_stream(&caller, &target, &clean_channel, filter.clone())
         .await?;
-    let stream_id = sub.subscription_id().to_string();
-    let (stop_tx, mut stop_rx) = watch::channel(false);
-    state.insert_module_stream(stream_id.clone(), stop_tx);
+    let handle_id = initial_sub.subscription_id().to_string();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    state.insert_module_stream(handle_id.clone(), stop_tx);
+    let streams_map = state.module_streams_handle();
 
+    let auth_caller = caller.clone();
+    let auth_target = target.clone();
+    spawn_resilient_module_stream(
+        ResilientStreamTarget {
+            client,
+            caller,
+            target,
+            channel: clean_channel,
+            filter,
+            sub: initial_sub,
+            stop_rx,
+            streams_map,
+            handle_id: handle_id.clone(),
+        },
+        move |modules| authorize_ui_call(modules, &auth_caller, &auth_target, "module_stream"),
+        move |ev| {
+            let frame = serde_json::to_value(&ev).unwrap_or(Value::Null);
+            on_event.send(Response::new(encode_frame(&frame))).is_ok()
+        },
+    );
+
+    Ok(handle_id)
+}
+
+struct ResilientStreamTarget {
+    client: KernelRuntime,
+    caller: ModuleAddress,
+    target: ModuleAddress,
+    channel: String,
+    filter: Option<Value>,
+    sub: ModuleStreamSubscription,
+    stop_rx: watch::Receiver<bool>,
+    streams_map: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    handle_id: String,
+}
+
+fn spawn_resilient_module_stream(
+    params: ResilientStreamTarget,
+    authorize: impl Fn(&[SyncedModule]) -> Result<(), Failure> + Send + 'static,
+    send_frame: impl Fn(ScopedStreamEvent) -> bool + Send + 'static,
+) -> tauri::async_runtime::JoinHandle<()> {
+    let ResilientStreamTarget {
+        client,
+        caller,
+        target,
+        channel,
+        filter,
+        mut sub,
+        mut stop_rx,
+        streams_map,
+        handle_id,
+    } = params;
     tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = stop_rx.changed() => {
-                    if *stop_rx.borrow() {
-                        break;
+        let mut modules_rx = client.modules();
+        let mut conn_rx = client.connection_state();
+        'outer: loop {
+            let ended_by_stop = loop {
+                if *stop_rx.borrow() {
+                    break true;
+                }
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break true;
+                        }
+                    }
+                    maybe_ev = sub.recv() => {
+                        let Some(ev) = maybe_ev else {
+                            break false;
+                        };
+                        if !send_frame(ev) {
+                            break true;
+                        }
                     }
                 }
-                maybe_ev = sub.recv() => {
-                    let Some(ev) = maybe_ev else {
+            };
+            sub.unsubscribe().await;
+            if ended_by_stop {
+                break 'outer;
+            }
+            let mut attempt: u32 = 0;
+            loop {
+                if *stop_rx.borrow() {
+                    break 'outer;
+                }
+                if let Err(err) = authorize(&client.current_modules())
+                    && err.status == Some(403)
+                {
+                    break 'outer;
+                }
+                match client
+                    .subscribe_module_stream(&caller, &target, &channel, filter.clone())
+                    .await
+                {
+                    Ok(next_sub) => {
+                        sub = next_sub;
                         break;
-                    };
-                    let frame = serde_json::to_value(&ev).unwrap_or(Value::Null);
-                    if on_event.send(Response::new(encode_frame(&frame))).is_err() {
-                        break;
+                    }
+                    Err(_) => {
+                        let delay_ms = (50u64 << attempt.min(4)).min(1_000);
+                        attempt = attempt.saturating_add(1);
+                        tokio::select! {
+                            _ = stop_rx.changed() => {
+                                if *stop_rx.borrow() {
+                                    break 'outer;
+                                }
+                            }
+                            _ = modules_rx.changed() => {}
+                            _ = conn_rx.changed() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                        }
                     }
                 }
             }
         }
-        sub.unsubscribe().await;
-    });
-
-    Ok(stream_id)
+        streams_map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&handle_id);
+    })
 }
 
 #[tauri::command]
@@ -303,6 +403,164 @@ mod tests {
                 .unwrap_err()
                 .status,
             Some(403)
+        );
+    }
+
+    struct StreamProducer {
+        id: String,
+        tag: &'static str,
+        ops: Arc<Mutex<Vec<(&'static str, String)>>>,
+    }
+
+    impl ride_kernel::wasm::BusModule for StreamProducer {
+        fn manifest(&self) -> ride_kernel::wasm::ModuleManifest {
+            ride_kernel::wasm::ModuleManifest::new(&self.id)
+        }
+
+        fn subscriptions(&self) -> Vec<String> {
+            vec![format!("{}#stream", self.id)]
+        }
+
+        fn deliver(
+            &self,
+            _bus: &ride_kernel::wasm::Bus,
+            delivery: ride_kernel::wasm::Delivery,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, String>> {
+            let tag = self.tag;
+            let ops = Arc::clone(&self.ops);
+            Box::pin(async move {
+                if let Ok(val) = serde_json::from_slice::<Value>(&delivery.payload)
+                    && let Some(op) = val.get("op").and_then(Value::as_str)
+                {
+                    ops.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((tag, op.to_string()));
+                }
+                Ok(serde_json::to_vec(&serde_json::json!({ "ok": true })).unwrap())
+            })
+        }
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("ride-tauri-stream-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resilient_module_stream_resubscribes_after_target_swap_and_cleans_up_on_stop() {
+        let home = TempDirGuard::new();
+        let ops: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+        let server = KernelRuntime::start(
+            ride_kernel::KernelConfig::center(&home.0)
+                .with_bind("127.0.0.1:0".parse().unwrap())
+                .with_initial_config(serde_json::json!({})),
+        )
+        .await
+        .expect("center boots");
+        server
+            .orchestrator()
+            .mount_and_start(Arc::new(StreamProducer {
+                id: "local/resilient-stream".to_string(),
+                tag: "v1",
+                ops: Arc::clone(&ops),
+            }))
+            .await
+            .expect("mount v1");
+
+        let url = format!("http://127.0.0.1:{}", server.port().unwrap());
+        let peer = KernelRuntime::start(
+            ride_kernel::KernelConfig::peer(url).with_paths(ride_kernel::RidePaths::new(&home.0)),
+        )
+        .await
+        .expect("peer boots");
+        let mut linked = peer.bundle_channel().unwrap().linked_watch();
+        while !*linked.borrow() {
+            linked.changed().await.unwrap();
+        }
+
+        let caller = ModuleAddress::host();
+        let target = ModuleAddress::new("local/resilient-stream");
+        let channel = "local/resilient-stream#stream".to_string();
+        let initial_sub = peer
+            .subscribe_module_stream(&caller, &target, &channel, None)
+            .await
+            .expect("initial subscribe succeeds");
+        let handle_id = initial_sub.subscription_id().to_string();
+
+        let state = HostState::default();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        state.insert_module_stream(handle_id.clone(), stop_tx);
+        let streams_map = state.module_streams_handle();
+
+        let task = spawn_resilient_module_stream(
+            ResilientStreamTarget {
+                client: peer.clone(),
+                caller,
+                target,
+                channel,
+                filter: None,
+                sub: initial_sub,
+                stop_rx,
+                streams_map: Arc::clone(&streams_map),
+                handle_id: handle_id.clone(),
+            },
+            |_| Ok(()),
+            |_| true,
+        );
+
+        server
+            .orchestrator()
+            .swap_module(
+                "local/resilient-stream",
+                Arc::new(StreamProducer {
+                    id: "local/resilient-stream".to_string(),
+                    tag: "v2",
+                    ops: Arc::clone(&ops),
+                }),
+            )
+            .await
+            .expect("swap succeeds");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let has_v2_sub = ops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|(tag, op)| *tag == "v2" && op == "subscribe");
+            if has_v2_sub {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected automatic resubscribe on v2 after swap; ops = {:?}",
+                *ops.lock().unwrap_or_else(|e| e.into_inner())
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        assert!(state.stop_module_stream(&handle_id));
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stream task exits after stop")
+            .expect("task joins cleanly");
+        assert!(
+            !streams_map
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&handle_id)
         );
     }
 }

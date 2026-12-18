@@ -333,7 +333,7 @@ pub fn format_local_time(raw: &str) -> Option<String> {
 
 pub fn format_elapsed(ms: i64) -> String {
     if ms < 1000 {
-        format!("{ms}ms")
+        format!("{}ms", ms.max(1))
     } else if ms < 60_000 {
         format!("{:.1}s", ms as f64 / 1000.0)
     } else {

@@ -93,7 +93,8 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-field-border', 'rgb(15 23 42 / 0.11)'],
   ['--glass-inset-bg', 'rgb(15 23 42 / 0.028)'],
   ['--glass-scrim-bg', 'rgb(10 15 28 / 0.32)'],
-  ['--glass-backdrop-scrim', 'blur(20px)'],
+  ['--glass-backdrop-scrim', 'blur(32px)'],
+  ['--glass-scrim-content-blur', 'blur(20px)'],
 
   // Glass backdrop tiers (Light): utilities reference these so the
   // mobile-alpha tier can switch every blur off with one override block.
@@ -142,7 +143,9 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-pane-card-fallback', '#fafbff'],
   // Floating drawer surface: near-opaque so page text never bleeds through
   // the nav panel, with a soft plain blur (no saturate — no reflection).
-  ['--glass-pane-drawer-bg', 'rgb(250 251 255 / 0.88)'],
+  ['--glass-pane-drawer-bg', 'rgb(250 251 255 / 0.92)'],
+  ['--glass-pane-drawer-hover-bg', 'rgb(255 255 255 / 0.97)'],
+  ['--glass-pane-drawer-active-bg', 'rgb(241 245 252 / 0.98)'],
   ['--glass-pane-drawer-backdrop', 'blur(18px)'],
 
   ['--glass-pane-amber-bg', 'rgb(254 240 206 / 0.72)'],
@@ -165,7 +168,7 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--ride-semantic-success', '#1B6B3A'],
   ['--ride-semantic-warning', '#b45309'],
   ['--ride-semantic-info', '#1d4ed8'],
-  ['--ride-code-bg', 'rgb(241 245 249 / 0.90)'],
+  ['--ride-code-bg', 'rgb(15 23 42 / 0.048)'],
 
   // Minimal M3 compat tokens (ride-std-persona & L2 sandboxes)
   ['--md-sys-color-primary', '#004AC6'],
@@ -237,7 +240,8 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-field-border', 'rgb(255 255 255 / 0.12)'],
   ['--glass-inset-bg', 'rgb(255 255 255 / 0.035)'],
   ['--glass-scrim-bg', 'rgb(4 7 15 / 0.52)'],
-  ['--glass-backdrop-scrim', 'blur(20px)'],
+  ['--glass-backdrop-scrim', 'blur(32px)'],
+  ['--glass-scrim-content-blur', 'blur(20px)'],
 
   ['--glass-backdrop-enabled', '1'],
   ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
@@ -280,7 +284,9 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-pane-card-hover-backdrop', 'blur(32px) saturate(185%)'],
   ['--glass-pane-card-active-backdrop', 'blur(16px) saturate(195%)'],
   ['--glass-pane-card-fallback', '#141926'],
-  ['--glass-pane-drawer-bg', 'rgb(20 26 42 / 0.90)'],
+  ['--glass-pane-drawer-bg', 'rgb(20 26 42 / 0.92)'],
+  ['--glass-pane-drawer-hover-bg', 'rgb(32 40 62 / 0.96)'],
+  ['--glass-pane-drawer-active-bg', 'rgb(40 50 76 / 0.98)'],
   ['--glass-pane-drawer-backdrop', 'blur(18px)'],
 
   ['--glass-pane-amber-bg', 'rgb(64 40 12 / 0.68)'],
@@ -302,7 +308,7 @@ const DARK_VARS: Array<[string, string]> = [
   ['--ride-semantic-success', '#7FD9A1'],
   ['--ride-semantic-warning', '#fbbf24'],
   ['--ride-semantic-info', '#93c5fd'],
-  ['--ride-code-bg', 'rgb(15 20 32 / 0.90)'],
+  ['--ride-code-bg', 'rgb(255 255 255 / 0.055)'],
 
   ['--md-sys-color-primary', '#b4c5ff'],
   ['--md-sys-color-on-primary', '#002a78'],
@@ -394,6 +400,7 @@ const MOBILE_ALPHA_VARS: Array<[string, string]> = [
   ['--glass-pane-card-active-backdrop', 'none'],
   ['--glass-pane-drawer-backdrop', 'blur(18px)'],
   ['--glass-backdrop-scrim', 'none'],
+  ['--glass-scrim-content-blur', 'none'],
 ];
 
 const STATIC_VARS: Array<[string, string]> = [

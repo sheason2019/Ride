@@ -187,6 +187,8 @@ export function MorphDrawer({
   return (
     <>
       <m.div
+        data-slot="morph-drawer-scrim"
+        data-state={open ? 'open' : 'closed'}
         data-testid={testIds?.scrim}
         aria-hidden="true"
         initial={false}
@@ -201,6 +203,8 @@ export function MorphDrawer({
       />
 
       <m.div
+        data-slot="morph-drawer-panel"
+        data-state={open ? 'open' : 'closed'}
         data-testid={testIds?.panel}
         data-reduced-motion={reducedMotion ? 'true' : 'false'}
         initial={false}

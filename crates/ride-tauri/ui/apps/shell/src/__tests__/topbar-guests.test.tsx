@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '../i18n';
@@ -257,6 +259,8 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(topBar.className.split(/\s+/)).toContain('z-30');
     expect(navPanel.className.split(/\s+/)).toContain('z-30');
     expect(agentPanel.className.split(/\s+/)).toContain('z-30');
+    expect(navPanel).toHaveAttribute('data-state', 'closed');
+    expect(screen.getByTestId('nav-drawer-scrim')).toHaveAttribute('data-state', 'closed');
 
     expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
     expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('2');
@@ -269,6 +273,8 @@ describe('autonomous L2 top bars and navigation', () => {
     });
     expect(navPanel.className.split(/\s+/)).toContain('z-50');
     expect(screen.getByTestId('nav-drawer-scrim').className.split(/\s+/)).toContain('z-40');
+    expect(navPanel).toHaveAttribute('data-state', 'open');
+    expect(screen.getByTestId('nav-drawer-scrim')).toHaveAttribute('data-state', 'open');
     expect(topBar.className.split(/\s+/)).toContain('z-30');
     expect(agentPanel.className.split(/\s+/)).toContain('z-30');
 
@@ -295,8 +301,17 @@ describe('autonomous L2 top bars and navigation', () => {
     });
     expect(agentPanel.className.split(/\s+/)).toContain('z-50');
     expect(screen.getByTestId('agent-drawer-scrim').className.split(/\s+/)).toContain('z-40');
+    expect(agentPanel).toHaveAttribute('data-state', 'open');
+    expect(screen.getByTestId('agent-drawer-scrim')).toHaveAttribute('data-state', 'open');
     expect(navPanel.className.split(/\s+/)).toContain('z-30');
+    expect(navPanel).toHaveAttribute('data-state', 'closed');
     expect(screen.getByTestId('agent-drawer-item-agent-1')).toHaveTextContent('Main Agent');
+
+    const uiCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src/styles/ui.css'),
+      'utf8',
+    );
+    expect(uiCss).toContain('--glass-scrim-content-blur');
 
     fireEvent.click(screen.getByTestId('agent-drawer-new'));
     await waitFor(() => {

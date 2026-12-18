@@ -617,16 +617,30 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn withdraw(agent_id: String) -> Result<Option<MessageDraft>, ClientError> {
+    async fn withdraw(
+        agent_id: String,
+        item_id: Option<String>,
+    ) -> Result<Option<MessageDraft>, ClientError> {
         let client = current_client()?;
         let item = client
             .agents
-            .withdraw(&agent_id)
+            .withdraw(&agent_id, item_id.as_deref())
             .await
             .map_err(from_api_err)?;
         let withdrawn = item.as_ref().map(conversation::take_back);
         client.refresh_pending(&agent_id).await;
         Ok(withdrawn)
+    }
+
+    async fn send_inbox_now(agent_id: String, item_id: String) -> Result<(), ClientError> {
+        let client = current_client()?;
+        client
+            .agents
+            .send_now(&agent_id, &item_id)
+            .await
+            .map_err(from_api_err)?;
+        client.refresh_pending(&agent_id).await;
+        Ok(())
     }
 
     async fn prompt_at(agent_id: String, index: u64) -> Result<Option<PromptView>, ClientError> {
