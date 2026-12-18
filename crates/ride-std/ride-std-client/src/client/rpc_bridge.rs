@@ -21,10 +21,8 @@ use crate::exports::ride::std_client::view::{
     AgentState, AgentView, ConversationMove, CreateAgentRequest, MessageDraft, ModelView,
     SlashCommand, StartAgentRequest,
 };
-use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::wire::decode_bytes;
 use crate::ride::kernel::bus::{self, Delivery, RequestOptions};
-use crate::ride::std_provider::types::{ApiType, Effort};
 use crate::view::ModelEntry;
 use crate::view::slash::catalog;
 
@@ -234,19 +232,7 @@ enum ClientRpc {
     ImportBundle {
         bytes_base64: String,
     },
-    Meta,
-    GetConfig,
-    SaveConfig {
-        patch: Value,
-    },
     ReloadConfig,
-    ConfigIssues {
-        raw: String,
-    },
-    ExportSettings,
-    ImportSettings {
-        raw: String,
-    },
     UploadMediaBytes {
         scope: String,
         bytes_base64: String,
@@ -309,13 +295,7 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
         | ClientRpc::SetEffort { .. }
         | ClientRpc::ExportBundle { .. }
         | ClientRpc::ImportBundle { .. } => run_agent_rpc(&client, req).await,
-        ClientRpc::Meta
-        | ClientRpc::GetConfig
-        | ClientRpc::SaveConfig { .. }
-        | ClientRpc::ReloadConfig
-        | ClientRpc::ConfigIssues { .. }
-        | ClientRpc::ExportSettings
-        | ClientRpc::ImportSettings { .. } => run_config_rpc(&client, req).await,
+        ClientRpc::ReloadConfig => run_config_rpc(&client).await,
         ClientRpc::UploadMediaBytes { .. }
         | ClientRpc::MediaSize { .. }
         | ClientRpc::MediaPath { .. }
@@ -505,7 +485,12 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
                 .delete(&id)
                 .await
                 .map_err(|e| err_str(from_api_err(e)))?;
-            client.forget(&id).await;
+            for removed_id in &removed {
+                client.forget(removed_id).await;
+            }
+            if !removed.contains(&id) {
+                client.forget(&id).await;
+            }
             Ok(json!(removed))
         }
         ClientRpc::SetModel { agent_id, model } => {
@@ -547,79 +532,21 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
     }
 }
 
-async fn run_config_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, String> {
-    match req {
-        ClientRpc::Meta => Ok(json!({
-            "efforts": Effort::ALL.iter().map(|e| e.name()).collect::<Vec<_>>(),
-            "api_types": ApiType::ALL.iter().map(|a| a.name()).collect::<Vec<_>>(),
-            "default_api_type": ApiType::OpenaiChatComplete.name(),
-        })),
-        ClientRpc::GetConfig => {
-            let cfg = client
-                .agents
-                .config()
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            Ok(json!(cfg))
-        }
-        ClientRpc::SaveConfig { patch } => {
-            let patch: RideConfigPatch =
-                serde_json::from_value(patch).map_err(|e| e.to_string())?;
-            let models = client
-                .agents
-                .save_config(&patch)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            let views: Vec<Value> = models
-                .iter()
-                .map(crate::view::model_view)
-                .map(|m| model_json(&m))
-                .collect();
-            Ok(json!(views))
-        }
-        ClientRpc::ReloadConfig => {
-            let models = client
-                .agents
-                .reload()
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            let views: Vec<Value> = models
-                .iter()
-                .map(crate::view::model_view)
-                .map(|m| model_json(&m))
-                .collect();
-            Ok(json!({
-                "summary": ModelEntry::summary(&models),
-                "models": views,
-            }))
-        }
-        ClientRpc::ConfigIssues { raw } => {
-            let cfg: RideConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            Ok(json!(cfg.issue_messages()))
-        }
-        ClientRpc::ExportSettings => {
-            let raw = client
-                .agents
-                .export_settings()
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            Ok(json!({ "raw": raw }))
-        }
-        ClientRpc::ImportSettings { raw } => {
-            let models = client
-                .agents
-                .import_settings(&raw)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            let views: Vec<Value> = models
-                .iter()
-                .map(crate::view::model_view)
-                .map(|m| model_json(&m))
-                .collect();
-            Ok(json!(views))
-        }
-        _ => unreachable!(),
-    }
+async fn run_config_rpc(client: &DaemonClient) -> Result<Value, String> {
+    let models = client
+        .agents
+        .reload()
+        .await
+        .map_err(|e| err_str(from_api_err(e)))?;
+    let views: Vec<Value> = models
+        .iter()
+        .map(crate::view::model_view)
+        .map(|m| model_json(&m))
+        .collect();
+    Ok(json!({
+        "summary": ModelEntry::summary(&models),
+        "models": views,
+    }))
 }
 
 async fn run_media_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, String> {

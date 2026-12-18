@@ -16,7 +16,7 @@ import type {
 } from '@ride/sdk';
 import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { WorkspaceApp } from '../../../../../../ride-std/ui/src/workspace/WorkspaceApp';
+import { MachinesApp } from '../../../../../../ride-std/ui/src/dispatch/MachinesApp';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 import type {
   AgentView,
@@ -698,51 +698,82 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('renders Workspace agent hierarchy, subagent tree, and machines ext.http list in L2 WorkspaceApp', async () => {
+  it('renders machines ext.http list in L2 MachinesApp and deletes active agent in ChatApp AgentDrawer', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const sdk = makeSdk({
-      rpc: {
-        call: vi.fn().mockResolvedValue({
+    const extHttp = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: {},
+      body: {
+        machines: [
+          { id: 'mac-mini', name: 'Build Node', os: 'macos', online: true, host: '10.0.0.5' },
+        ],
+      },
+    });
+    const machinesSdk = makeSdk({
+      ext: { http: extHttp },
+    });
+
+    const { unmount } = render(
+      <ToastProvider>
+        <MachinesApp sdk={machinesSdk} />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('machine-item-mac-mini')).toBeInTheDocument();
+    });
+    expect(extHttp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: 'self',
+        method: 'GET',
+        path: '/machines',
+      }),
+    );
+    unmount();
+
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
           agents: sampleAgents,
           models: sampleModels,
           commands: [],
           selected: 'agent-1',
           live_state: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
-        } satisfies ClientSnapshot),
-      },
-      ext: {
-        http: vi.fn().mockResolvedValue({
-          status: 200,
-          headers: {},
-          body: {
-            machines: [
-              { id: 'mac-mini', name: 'Build Node', os: 'macos', online: true, host: '10.0.0.5' },
-            ],
-          },
-        }),
-      },
+        } satisfies ClientSnapshot;
+      }
+      if (request.op === 'delete_agent') {
+        return ['agent-1', 'agent-2'];
+      }
+      return null;
     });
+    const chatSdk = makeSdk({ rpc: { call: rpcCall } });
 
     render(
       <ToastProvider>
-        <WorkspaceApp sdk={sdk} />
+        <ChatApp sdk={chatSdk} />
       </ToastProvider>,
     );
 
-    expect(screen.queryByTestId('workspace-header')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('workspace-new-chat-btn')).not.toBeInTheDocument();
+    await user.click(await screen.findByTestId('chat-agent-drawer-trigger'));
     await waitFor(() => {
-      expect(screen.getByTestId('workspace-agent-agent-1')).toBeInTheDocument();
+      expect(screen.getByTestId('agent-drawer-item-agent-1')).toBeInTheDocument();
+      expect(screen.getByTestId('agent-drawer-item-agent-2')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('workspace-agent-agent-2')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Collapse' }));
-    expect(screen.queryByTestId('workspace-agent-agent-2')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Expand' }));
-    expect(screen.getByTestId('workspace-agent-agent-2')).toBeInTheDocument();
+    await user.click(screen.getByTestId('delete-agent-agent-1'));
+    await user.click(await screen.findByTestId('confirm-delete-agent-btn'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('machine-item-mac-mini')).toBeInTheDocument();
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'delete_agent', id: 'agent-1' },
+        }),
+      );
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: { op: 'unselect' },
+        }),
+      );
     });
   });
 
@@ -804,7 +835,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(modelsHttp).toHaveBeenCalledWith(
         expect.objectContaining({
-          target: 'interface:ghcr.io/sheason2019/ride-api/provider',
+          target: 'self',
           method: 'PUT',
           path: '/config',
         }),

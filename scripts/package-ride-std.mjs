@@ -18,12 +18,16 @@ export const MODULE_CONFIGS = {
   "ride-std-provider": {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-provider/module.json",
-    description: "Ride streaming LLM provider adapter",
+    description: "Ride streaming LLM provider adapter and models settings UI",
+    uiTarget: "provider",
+    uiSource: "crates/ride-std/ui/dist/provider",
   },
   "ride-std-dispatch": {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-dispatch/module.json",
-    description: "Ride local and remote filesystem/bash/instructions tool dispatcher",
+    description: "Ride local and remote filesystem/bash/instructions tool dispatcher and machines UI",
+    uiTarget: "dispatch",
+    uiSource: "crates/ride-std/ui/dist/dispatch",
   },
   "ride-std-agent": {
     group: "ride-std",
@@ -34,13 +38,6 @@ export const MODULE_CONFIGS = {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-client/module.json",
     description: "Ride client session projection and RPC facade",
-  },
-  "ride-std-workspace": {
-    group: "ride-std",
-    manifestPath: "crates/ride-std/ride-std-workspace/module.json",
-    description: "Ride workspace, models, and settings controller + UI",
-    uiTarget: "workspace",
-    uiSource: "crates/ride-std/ui/dist/workspace",
   },
   "ride-std-chat": {
     group: "ride-std",

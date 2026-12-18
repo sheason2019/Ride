@@ -9,11 +9,6 @@
       "default_impl": "ghcr.io/sheason2019/ride-std-chat"
     },
     {
-      "interface": "ghcr.io/sheason2019/ride-api/workspace",
-      "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-workspace"
-    },
-    {
       "interface": "ghcr.io/sheason2019/ride-api/client",
       "version": "0.1.0",
       "default_impl": "ghcr.io/sheason2019/ride-std-client"

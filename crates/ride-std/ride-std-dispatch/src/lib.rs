@@ -29,6 +29,8 @@ use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::tauri::host as tauri_host;
+use crate::ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
 use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
@@ -84,6 +86,23 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                     }
                 }
             });
+        }
+        if role == NodeRole::Peer && ctx.has_extension("ride:tauri@0.1.2") {
+            tauri_host::register_route(&RouteSpec {
+                path: "/machines".into(),
+                title: "Machines".into(),
+                title_i18n: vec![I18nEntry {
+                    lang: "zh".into(),
+                    text: "执行机".into(),
+                }],
+                placement: RoutePlacement::SettingsTab,
+                icon: Some("terminal".into()),
+                order: 20,
+                is_default: false,
+                entry: "index.html".into(),
+                mode: RenderMode::Iframe,
+                trust: TrustLevel::Sandboxed,
+            })?;
         }
         ctx.ready();
         ctx.wait_teardown().await;

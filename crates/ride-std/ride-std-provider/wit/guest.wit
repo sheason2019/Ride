@@ -3,6 +3,7 @@ package ride:std-provider@0.1.0;
 /// The provider module: config ownership, wire-protocol translation, and WASI HTTP SSE client.
 world provider-guest {
     include ride:kernel/ride-module@0.1.2;
+    import ride:tauri/host@0.1.2;
     import types;
     import provider;
     import rpc;

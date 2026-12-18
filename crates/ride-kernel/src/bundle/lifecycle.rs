@@ -192,6 +192,7 @@ impl ModuleLoader {
             let _ = std::fs::remove_file(self.context.paths.module_storage_file(id));
         }
         self.bump_generation();
+        self.prune_orphan_dependencies(bus).await;
         Ok(())
     }
 
@@ -519,20 +520,23 @@ impl ModuleLoader {
             metadata_digest,
             last_good_digest: None,
         };
-        self.commit_staged_module(
-            bus,
-            &manifest,
-            &staging,
-            &[],
-            CommitOptions {
-                source,
-                expected_id: Some(id),
-                preserve_last_good: false,
-                inherit_approvals: true,
-                explicit: ExplicitMode::Preserve,
-            },
-        )
-        .await
+        let report = self
+            .commit_staged_module(
+                bus,
+                &manifest,
+                &staging,
+                &[],
+                CommitOptions {
+                    source,
+                    expected_id: Some(id),
+                    preserve_last_good: false,
+                    inherit_approvals: true,
+                    explicit: ExplicitMode::Preserve,
+                },
+            )
+            .await?;
+        self.prune_orphan_dependencies(bus).await;
+        Ok(report)
     }
 
     pub async fn gc_blobs(&self) -> Result<GcReport, String> {

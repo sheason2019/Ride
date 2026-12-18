@@ -22,14 +22,13 @@ use crate::client::api_error::ApiError;
 use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
 use crate::exports::ride::std_client::view::{
-    ClientMeta, CommandAction, ConversationMove, ConversationSnapshot, ConversationStep,
-    CreateAgentRequest, EffortAssignment, ExtHttpCall, ExtHttpReply, ImportSummary,
-    MediaUploadBytes, MessageDraft, ModelAssignment, ModelView, PromptView, ReloadOutcome,
-    SlashAnswer, StartAgentRequest, WatchEvent,
+    CommandAction, ConversationMove, ConversationSnapshot, ConversationStep, CreateAgentRequest,
+    EffortAssignment, ExtHttpCall, ExtHttpReply, ImportSummary, MediaUploadBytes, MessageDraft,
+    ModelAssignment, ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest,
+    WatchEvent,
 };
-use crate::protocol::config::{RideConfig, RideConfigPatch};
 use crate::protocol::wire::Failure;
-use crate::ride::std_provider::types::{ApiType, ContentBlock, Effort, ImageSource};
+use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::view::slash::{self, catalog};
 use crate::view::{AgentInfo, ModelEntry};
 use crate::{ClientApiError, ClientError, ExternalError, wit_stream};
@@ -676,7 +675,12 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     async fn delete_agent(id: String) -> Result<Vec<String>, ClientError> {
         let client = current_client()?;
         let removed = client.agents.delete(&id).await.map_err(from_api_err)?;
-        client.forget(&id).await;
+        for removed_id in &removed {
+            client.forget(removed_id).await;
+        }
+        if !removed.contains(&id) {
+            client.forget(&id).await;
+        }
         Ok(removed)
     }
 
@@ -722,40 +726,6 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .map_err(from_api_err)
     }
 
-    async fn meta() -> Result<ClientMeta, ClientError> {
-        Ok(ClientMeta {
-            efforts: Effort::ALL.iter().map(|e| e.name().to_string()).collect(),
-            api_types: ApiType::ALL.iter().map(|a| a.name().to_string()).collect(),
-            default_api_type: ApiType::OpenaiChatComplete.name().to_string(),
-        })
-    }
-
-    async fn config_issues(raw_config: String) -> Result<Vec<String>, ClientError> {
-        let config: RideConfig =
-            serde_json::from_str(&raw_config).map_err(|e| invalid_err(format!("config: {e}")))?;
-        Ok(config.issue_messages())
-    }
-
-    async fn get_config() -> Result<String, ClientError> {
-        let config = current_client()?
-            .agents
-            .config()
-            .await
-            .map_err(from_api_err)?;
-        serde_json::to_string(&config).map_err(|e| invalid_err(e.to_string()))
-    }
-
-    async fn save_config(patch: String) -> Result<Vec<ModelView>, ClientError> {
-        let patch: RideConfigPatch =
-            serde_json::from_str(&patch).map_err(|e| invalid_err(e.to_string()))?;
-        let models = current_client()?
-            .agents
-            .save_config(&patch)
-            .await
-            .map_err(from_api_err)?;
-        Ok(models.iter().map(crate::view::model_view).collect())
-    }
-
     async fn reload_config() -> Result<ReloadOutcome, ClientError> {
         let models = current_client()?
             .agents
@@ -766,23 +736,6 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             summary: ModelEntry::summary(&models),
             models: models.iter().map(crate::view::model_view).collect(),
         })
-    }
-
-    async fn export_settings() -> Result<String, ClientError> {
-        current_client()?
-            .agents
-            .export_settings()
-            .await
-            .map_err(from_api_err)
-    }
-
-    async fn import_settings(raw: String) -> Result<Vec<ModelView>, ClientError> {
-        let models = current_client()?
-            .agents
-            .import_settings(&raw)
-            .await
-            .map_err(from_api_err)?;
-        Ok(models.iter().map(crate::view::model_view).collect())
     }
 
     async fn upload_media_bytes(

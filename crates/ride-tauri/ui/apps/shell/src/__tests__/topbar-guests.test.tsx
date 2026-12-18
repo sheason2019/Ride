@@ -15,7 +15,7 @@ import type {
   TopBarDeclaration,
 } from '@ride/sdk';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { WorkspaceApp } from '../../../../../../ride-std/ui/src/workspace/WorkspaceApp';
+import { MachinesApp } from '../../../../../../ride-std/ui/src/dispatch/MachinesApp';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
 import type {
@@ -292,49 +292,27 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     unmount();
   });
 
-  it('Workspace declares its title + new FAB, drops the in-flow header row, and clears on unmount', async () => {
+  it('Machines declares its title, wraps in SafeArea clearing chrome-top, and clears topBar on unmount', async () => {
     await i18n.changeLanguage('en');
     const harness = makeTopBarHarness();
-    const navigateModule = vi.fn().mockResolvedValue(undefined);
-    const requests: Record<string, unknown>[] = [];
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
-      requests.push(request);
-      if (request.op === 'snapshot') return chatSnapshot('agent-1');
-      return null;
-    });
-    const sdk = makeGuestSdk({ topBar: harness, rpcCall, navigateModule });
+    const http = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } });
+    const sdk = makeGuestSdk({ topBar: harness, http });
 
     const { unmount } = render(
       <ToastProvider>
-        <WorkspaceApp sdk={sdk} />
+        <MachinesApp sdk={sdk} />
       </ToastProvider>,
     );
 
     await waitFor(() => {
       expect(harness.lastDecl()).toEqual({
-        title: 'Workspace',
-        primaryAction: { id: 'workspace:new', label: 'New agent', icon: 'plus' },
+        title: 'Listed the machines',
       });
     });
-    expect(screen.queryByTestId('workspace-header')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('workspace-new-chat-btn')).not.toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByTestId('workspace-agent-agent-1')).toBeInTheDocument();
-    });
-
-    const workspaceSafeArea = screen
-      .getByTestId('workspace-screen')
+    const machinesSafeArea = screen
+      .getByTestId('machines-screen')
       .closest('[data-slot="safe-area"]') as HTMLElement | null;
-    expect(workspaceSafeArea?.getAttribute('style') ?? '').toContain('--ride-chrome-top');
-
-    act(() => harness.dispatch('workspace:new'));
-    await waitFor(() => {
-      expect(navigateModule).toHaveBeenCalledWith(
-        'interface:ghcr.io/sheason2019/ride-api/chat',
-        '/chat',
-      );
-    });
-    expect(requests).toContainEqual(expect.objectContaining({ op: 'unselect' }));
+    expect(machinesSafeArea?.getAttribute('style') ?? '').toContain('--ride-chrome-top');
 
     unmount();
     expect(harness.setTopBar).toHaveBeenLastCalledWith(null);
@@ -481,8 +459,8 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     });
     const ctx = manager.buildSlotContext({
       mod: {
-        id: 'ride-std/ride-std-workspace',
-        storage_key: 'ride-std-workspace',
+        id: 'ghcr.io/sheason2019/ride-std-provider',
+        storage_key: 'ride-std-provider',
       } as unknown as SyncedUiModule,
       subPath: '/models',
       routeParams: {},
@@ -491,8 +469,8 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     expect(ctx.scope).toBe('settings');
     expect(ctx.routePath).toBe('/models');
     expect(ctx.moduleIdentity).toEqual({
-      id: 'ride-std/ride-std-workspace',
-      storageKey: 'ride-std-workspace',
+      id: 'ghcr.io/sheason2019/ride-std-provider',
+      storageKey: 'ride-std-provider',
     });
     manager.dispose();
   });

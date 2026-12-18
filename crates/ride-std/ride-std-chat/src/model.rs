@@ -1,4 +1,4 @@
-//! Serde DTOs for `ride-std-client` / `ride-std-workspace` RPC & stream payloads consumed by `/chat`.
+//! Serde DTOs for `ride-std-client` RPC & stream payloads consumed by `ride-std-chat`.
 
 use serde::Deserialize;
 
@@ -7,10 +7,9 @@ pub const CLIENT_STREAM: &str = "ghcr.io/sheason2019/ride-api/client#stream";
 pub const DISPATCH_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/dispatch";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
-pub const TOPIC_PENDING_MODEL: &str = "ride-std.pending-model";
 
-pub const ROUTE_WORKSPACE: &str = "/m/interface:ghcr.io/sheason2019/ride-api/workspace/workspace";
-pub const ROUTE_MODELS: &str = "/m/interface:ghcr.io/sheason2019/ride-api/workspace/models";
+pub const ROUTE_AGENTS: &str = "/agents";
+pub const ROUTE_MODELS: &str = "/models";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -94,10 +93,42 @@ pub struct LiveState {
     pub row_count: usize,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ModelRecord {
+    pub name: String,
+    pub provider: String,
+    pub default: bool,
+    pub id: Option<String>,
+    pub context_length: Option<u32>,
+    pub max_output_tokens: u32,
+    pub effort: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MachineEntry {
+    pub machine: String,
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub os: String,
+    pub arch: String,
+    pub status: String,
+    pub online: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MachinesReply {
+    pub machines: Vec<MachineEntry>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ClientSnapshot {
     pub agents: Vec<AgentInfo>,
+    pub models: Vec<ModelRecord>,
     pub commands: Vec<SlashCommandItem>,
     pub selected: Option<String>,
     pub live_state: LiveState,

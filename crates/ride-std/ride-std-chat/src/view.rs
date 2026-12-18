@@ -8,10 +8,10 @@ use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
     AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, DISPATCH_TARGET,
-    LiveState, ROUTE_MODELS, ROUTE_WORKSPACE, SlashAnswer, SlashCommandItem, SlashRouteDecision,
-    StepMove, TOPIC_ACTIVE_AGENT, TOPIC_PENDING_MODEL, WithdrawReply, WorkspaceMeta,
-    route_slash_answer,
+    LiveState, ROUTE_AGENTS, ROUTE_MODELS, SlashAnswer, SlashCommandItem, SlashRouteDecision,
+    StepMove, TOPIC_ACTIVE_AGENT, WithdrawReply, WorkspaceMeta, route_slash_answer,
 };
+use crate::pending_model;
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{HostAction, KeyEvent, LogLevel, Tone, UiEvent};
@@ -42,10 +42,38 @@ pub async fn run_surface(surface: Surface) {
     let mut view = ChatView::default();
     let mut dom = ChatDom::mount(&surface, &view);
     let mut events = surface.events().await;
-    while let Some(ev) = events.next().await {
-        let handled = view.on_event(&surface, &mut dom, ev);
-        surface.commit();
-        surface.ack(handled);
+    let mut pending_ver = pending_model::version();
+    'outer: loop {
+        let mut ev_fut = std::pin::pin!(events.next());
+        loop {
+            let wake = std::future::poll_fn(|cx| {
+                if let std::task::Poll::Ready(ev) = ev_fut.as_mut().poll(cx) {
+                    return std::task::Poll::Ready(Some(ev));
+                }
+                if pending_model::poll_changed(pending_ver, cx.waker()) {
+                    return std::task::Poll::Ready(None);
+                }
+                std::task::Poll::Pending
+            })
+            .await;
+            match wake {
+                Some(None) => break 'outer,
+                Some(Some(ev)) => {
+                    let handled = view.on_event(&surface, &mut dom, ev);
+                    pending_ver = pending_model::version();
+                    surface.commit();
+                    surface.ack(handled);
+                    break;
+                }
+                None => {
+                    pending_ver = pending_model::version();
+                    if view.sync_pending_model() {
+                        view.sync_all(&surface, &mut dom);
+                        surface.commit();
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -234,13 +262,18 @@ impl ChatView {
         }
     }
 
-    fn sync_topics(&mut self, surface: &Surface, dom: &mut ChatDom) {
-        if let Ok(Some(Some(model))) = host::topic_get(TOPIC_PENDING_MODEL)
-            .map(|o| o.and_then(|raw| serde_json::from_str::<Option<String>>(&raw).ok()))
-            && !model.is_empty()
-        {
-            self.pending_model = Some(model);
+    fn sync_pending_model(&mut self) -> bool {
+        let next = pending_model::get();
+        if next != self.pending_model {
+            self.pending_model = next;
+            true
+        } else {
+            false
         }
+    }
+
+    fn sync_topics(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        self.sync_pending_model();
         if let Ok(Some(Some(id))) = host::topic_get(TOPIC_ACTIVE_AGENT)
             .map(|o| o.and_then(|raw| serde_json::from_str::<Option<String>>(&raw).ok()))
             && !id.is_empty()
@@ -262,21 +295,9 @@ impl ChatView {
         payload_json: &str,
     ) -> bool {
         if topic == TOPIC_ACTIVE_AGENT {
-            let next = serde_json::from_str::<Option<String>>(payload_json)
-                .ok()
-                .flatten()
-                .filter(|s| !s.is_empty());
+            let next = ui::parse_opt_string(payload_json);
             if next != self.active_agent_id {
                 self.switch_selected_agent(surface, dom, next);
-                return true;
-            }
-        } else if topic == TOPIC_PENDING_MODEL {
-            let next = serde_json::from_str::<Option<String>>(payload_json)
-                .ok()
-                .flatten()
-                .filter(|s| !s.is_empty());
-            if next != self.pending_model {
-                self.pending_model = next;
                 return true;
             }
         }
@@ -442,7 +463,7 @@ impl ChatView {
         }
         match key.code.as_str() {
             "F2" => {
-                let _ = surface.open_modal(ROUTE_WORKSPACE, None);
+                let _ = surface.open_modal(ROUTE_AGENTS, None);
                 return true;
             }
             "F3" => {
@@ -545,7 +566,7 @@ impl ChatView {
                 true
             }
             ComposerAction::OpenWorkspace => {
-                let _ = surface.navigate(ROUTE_WORKSPACE, None);
+                let _ = surface.open_modal(ROUTE_AGENTS, None);
                 true
             }
             ComposerAction::FocusSubAgents => {
@@ -715,6 +736,9 @@ impl ChatView {
         ) {
             Ok(agent) => {
                 let id = agent.id;
+                if self.pending_model.take().is_some() {
+                    pending_model::set(None);
+                }
                 self.switch_selected_agent(surface, dom, Some(id.clone()));
                 self.optimistic_busy = true;
                 let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
@@ -803,6 +827,9 @@ impl ChatView {
             ) {
                 Ok(agent) => {
                     let id = agent.id;
+                    if self.pending_model.take().is_some() {
+                        pending_model::set(None);
+                    }
                     self.switch_selected_agent(surface, dom, Some(id.clone()));
                     let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
                 }
@@ -821,7 +848,7 @@ impl ChatView {
                     }
                 } else {
                     self.pending_model = Some(model.clone());
-                    let _ = ui::topic_set_json(surface, TOPIC_PENDING_MODEL, &model);
+                    pending_model::set(Some(model));
                 }
             }
             SlashRouteDecision::NeedsAgent(name) => {

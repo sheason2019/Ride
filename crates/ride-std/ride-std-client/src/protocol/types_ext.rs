@@ -1,6 +1,6 @@
 //! Client-side helpers on the generated `ride:std-provider/types` records.
 
-use crate::ride::std_provider::types::{ApiType, Effort, Prompt, ToolCall, Usage};
+use crate::ride::std_provider::types::{Effort, Prompt, ToolCall, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -37,22 +37,6 @@ impl Effort {
             Self::High => "high",
             Self::Xhigh => "xhigh",
             Self::Max => "max",
-        }
-    }
-}
-
-impl ApiType {
-    pub const ALL: [Self; 3] = [
-        Self::OpenaiChatComplete,
-        Self::OpenaiResponses,
-        Self::AnthropicMessages,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::OpenaiChatComplete => "openai_chat_complete",
-            Self::OpenaiResponses => "openai_responses",
-            Self::AnthropicMessages => "anthropic_messages",
         }
     }
 }

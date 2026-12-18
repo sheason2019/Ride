@@ -194,6 +194,7 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
 #[cfg(unix)]
 #[test]
 fn seed_bundle_from_dir_copies_assets_and_rejects_symlinks() {
+    use ride_kernel::bundle::{seed_bundle_from_dir, storage_key};
     let tmp = tempfile::tempdir().expect("temp");
     let src = tmp.path().join("src-bundle");
     std::fs::create_dir_all(src.join("ui/assets")).unwrap();

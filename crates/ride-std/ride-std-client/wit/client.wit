@@ -227,11 +227,6 @@ interface view {
         efforts: list<string>,
         context-label: option<string>,
     }
-    record client-meta {
-        efforts: list<string>,
-        api-types: list<string>,
-        default-api-type: string,
-    }
     record reload-outcome {
         models: list<model-view>,
         summary: string,
@@ -317,7 +312,7 @@ interface session {
 interface api {
     use view.{
         client-error,
-        agent-view, client-meta, conversation-snapshot, create-agent-request, effort-assignment,
+        agent-view, conversation-snapshot, create-agent-request, effort-assignment,
         ext-http-call, ext-http-reply, import-summary, media-upload-bytes, message-draft,
         model-assignment, model-view, prompt-view, reload-outcome, slash-answer,
         start-agent-request,
@@ -343,13 +338,7 @@ interface api {
     set-effort: async func(assignment: effort-assignment) -> result<_, client-error>;
     export-bundle: async func(agent-id: string) -> result<list<u8>, client-error>;
     import-bundle: async func(bytes: list<u8>) -> result<import-summary, client-error>;
-    meta: async func() -> result<client-meta, client-error>;
-    config-issues: async func(raw-config: string) -> result<list<string>, client-error>;
-    get-config: async func() -> result<string, client-error>;
-    save-config: async func(patch: string) -> result<list<model-view>, client-error>;
     reload-config: async func() -> result<reload-outcome, client-error>;
-    export-settings: async func() -> result<string, client-error>;
-    import-settings: async func(raw: string) -> result<list<model-view>, client-error>;
     upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, client-error>;
     media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, client-error>;
     media-path: async func(scope: string, path: string) -> result<string, client-error>;

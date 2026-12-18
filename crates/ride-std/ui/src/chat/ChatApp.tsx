@@ -112,6 +112,23 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     [rpc, sdk],
   );
 
+  const deleteAgent = useCallback(
+    async (agent: AgentView) => {
+      try {
+        const removed = await rpc<string[]>({ op: 'delete_agent', id: agent.id });
+        const removedList = Array.isArray(removed) ? removed : [agent.id];
+        const currentId = selectedAgentRef.current;
+        if (currentId && (currentId === agent.id || removedList.includes(currentId))) {
+          await selectAgent(null);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), 'error');
+        throw err;
+      }
+    },
+    [rpc, selectAgent, showToast],
+  );
+
   const refreshActionSlots = useCallback(() => {
     void sdk.slots
       ?.list(CHAT_ACTION_SLOT_ID)
@@ -472,7 +489,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const openModelsSettings = useCallback(() => {
     void sdk.navigation.navigateModule(
-      'interface:ghcr.io/sheason2019/ride-api/workspace',
+      'interface:ghcr.io/sheason2019/ride-api/provider',
       '/models',
     );
   }, [sdk]);
@@ -780,6 +797,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         selectedAgentId={selectedAgentId}
         onSelectAgent={(id) => void selectAgent(id)}
         onNewAgent={() => void selectAgent(null)}
+        onDeleteAgent={deleteAgent}
       />
     </div>
   );

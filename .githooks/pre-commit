@@ -11,7 +11,7 @@
 #
 #   1. `cargo clippy --tests -- -D warnings` on the native crates (`ride-kernel`,
 #      `ride-ratatui`, `ride-cli`, `ride-tauri`).
-#   2. The same on the 11 wasm crates of `ride-std` / `ride-std-ext` (`wasm32-wasip2`).
+#   2. The same on the 10 wasm crates of `ride-std` / `ride-std-ext` (`wasm32-wasip2`).
 #   3. Copy-paste, via `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`
 #      across Rust and TypeScript/TSX sources.
 #   4. File length, in production lines (limit 1000; `frozen` debt ledger below).
@@ -35,10 +35,10 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- Rust: 6 ride-std + 5 ride-std-ext wasm crates --------------------------
-# Single invocation unifies dependency features once and checks all 11 crates in parallel.
+# ---- Rust: 5 ride-std + 5 ride-std-ext wasm crates --------------------------
+# Single invocation unifies dependency features once and checks all 10 crates in parallel.
 if ! out=$(cargo clippy \
-    -p ride-std-agent -p ride-std-provider -p ride-std-workspace \
+    -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
     -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources \
     -p ride-std-ext-time -p ride-std-ext-publish \
@@ -58,7 +58,6 @@ if command -v jscpd >/dev/null 2>&1; then
             crates/ride-kernel/src \
             crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
             crates/ride-std/ride-std-dispatch/src \
-            crates/ride-std/ride-std-workspace/src \
             crates/ride-std/ride-std-client/src \
             crates/ride-std/ride-std-chat/src \
             crates/ride-std-ext/ride-std-ext-subagents/src crates/ride-std-ext/ride-std-ext-persona/src \

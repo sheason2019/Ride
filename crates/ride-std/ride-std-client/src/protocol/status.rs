@@ -1,12 +1,52 @@
 //! Direct projections and extensions over the generated WIT agent/model
 //! types (`ride:std-agent/{events,api}`) onto `ride:std-client/view`.
 
-use crate::protocol::config::Model;
 pub use crate::ride::std_agent::api::{AgentChange, AgentView as AgentInfo};
 pub use crate::ride::std_agent::events::{Spent, Status};
+use crate::ride::std_provider::types::Effort;
 use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+mod effort_names {
+    use super::Effort;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(efforts: &[Effort], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(efforts.iter().map(|effort| effort.name()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Effort>, D::Error> {
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|name| {
+                Effort::from_name(name)
+                    .ok_or_else(|| serde::de::Error::custom(format!("unknown effort `{name}`")))
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "effort_names")]
+    pub effort: Vec<Effort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input: Vec<Modality>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Modality {
+    Text,
+    Image,
+}
 
 impl Eq for Spent {}
 

@@ -1,21 +1,20 @@
-//! Pure WIT `ride:ratatui@0.1.2` view controller for `ride-std-workspace` (`/workspace`).
+//! Pure WIT `ride:ratatui@0.1.2` modal view controller for `ride-std-chat` (`/agents`).
 
 use serde_json::{Value, json};
 
+use crate::model::{
+    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, DISPATCH_TARGET,
+    MachineEntry, MachinesReply, TOPIC_ACTIVE_AGENT, translate_agent_status,
+};
+use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
-    Dimension, FlexDirection, InputProps, Justify, KeyEvent, ListItem, LogLevel, RouteMode,
-    SurfaceTone, TextAlign, TextWrap, Tone, UiEvent,
+    Dimension, InputProps, Justify, KeyEvent, ListItem, LogLevel, SurfaceTone, TextAlign, TextWrap,
+    Tone, UiEvent,
 };
-
-use super::super::{
-    apply_list_frame_bg, box_style, mount_list_frame, pad_hv, parse_opt_string, rpc_json,
-    topic_set_json,
-};
-use super::model::{
-    CHAT_ROUTE, CLIENT_TARGET, DISPATCH_TARGET, MachineEntry, MachinesReply, TOPIC_ACTIVE_AGENT,
-    TOPIC_PENDING_MODEL, WorkspaceAgent, WorkspaceSnapshot, translate_state,
+use crate::ui::{
+    col, modal_list_frame, pad, parse_opt_string, row, rpc_json, text, topic_set_json,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -30,10 +29,10 @@ enum PanelMode {
     },
 }
 
-pub struct WorkspaceState {
-    mode: RouteMode,
+#[derive(Default)]
+pub struct AgentsModalState {
     stream_sub: Option<u64>,
-    agents: Vec<WorkspaceAgent>,
+    agents: Vec<AgentInfo>,
     machines: Vec<MachineEntry>,
     active_agent_id: Option<String>,
     pending_model: Option<String>,
@@ -42,36 +41,18 @@ pub struct WorkspaceState {
     create_name: String,
 }
 
-impl Default for WorkspaceState {
-    fn default() -> Self {
-        Self {
-            mode: RouteMode::Page,
-            stream_sub: None,
-            agents: Vec::new(),
-            machines: Vec::new(),
-            active_agent_id: None,
-            pending_model: None,
-            selected: 0,
-            panel: PanelMode::Browse,
-            create_name: String::new(),
-        }
-    }
-}
-
 enum KeyEffect {
     Unhandled,
     Redraw,
     FocusList,
     OpenCreate,
-    ReturnChat,
+    CloseModal,
     ActivateSelected,
     Refresh,
     Delete { id: String, name: String },
 }
 
 struct MountedDom {
-    root: Node,
-    header: Node,
     title_right: Node,
     list: Node,
     subpanel: Node,
@@ -80,37 +61,37 @@ struct MountedDom {
     machines_text: Node,
     keybar: Node,
     div_top: Node,
-    div_bot: Node,
 }
 
 impl MountedDom {
-    fn mount(surface: &Surface, bg: SurfaceTone) -> Self {
-        let (root, header, _title_left, title_right, list) = mount_list_frame(
+    fn mount(surface: &Surface) -> Self {
+        let (root, _title_left, title_right, list) = modal_list_frame(
             surface,
-            bg,
-            "工作区 · 会话",
+            "会话列表",
             "sessions-list",
             "暂无会话，按 n 新建。",
         );
 
-        let mut div_s = box_style(FlexDirection::Column);
+        let mut div_s = col();
         div_s.fg = Tone::Muted;
         let div_top = surface.create_divider(None, false, &div_s);
         let div_bot = surface.create_divider(None, false, &div_s);
 
-        let subpanel = surface.create_box(&box_style(FlexDirection::Column));
+        let subpanel = surface.create_box(&col());
 
-        let mut ftr_s = box_style(FlexDirection::Row);
+        let mut ftr_s = row();
         ftr_s.justify_content = Justify::SpaceBetween;
         ftr_s.height = Dimension::Cells(1);
-        ftr_s.padding = pad_hv(2, 0);
-        ftr_s.bg = bg;
+        ftr_s.padding = pad(2, 0);
+        ftr_s.bg = SurfaceTone::Elevated;
         let footer = surface.create_box(&ftr_s);
 
-        let mut m_s = box_style(FlexDirection::Column);
-        m_s.fg = Tone::Muted;
-        let machines_text = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &m_s);
-        let keybar = surface.create_text("", TextWrap::Wrap, TextAlign::Left, &m_s);
+        let machines_text = surface.create_text("", TextWrap::Truncate, TextAlign::Left, &{
+            let mut s = col();
+            s.fg = Tone::Muted;
+            s
+        });
+        let keybar = text(surface, "", Tone::Muted);
         footer.append_child(&machines_text);
         footer.append_child(&keybar);
 
@@ -120,8 +101,6 @@ impl MountedDom {
         surface.set_root(&root);
 
         Self {
-            root,
-            header,
             title_right,
             list,
             subpanel,
@@ -130,14 +109,10 @@ impl MountedDom {
             machines_text,
             keybar,
             div_top,
-            div_bot,
         }
     }
 
-    fn sync(&mut self, surface: &Surface, state: &WorkspaceState) {
-        let bg = state.surface_bg();
-        apply_list_frame_bg(&self.root, &self.header, &self.list, "sessions-list", bg);
-
+    fn sync(&mut self, surface: &Surface, state: &AgentsModalState) {
         self.title_right
             .set_text(&state.title_right(), TextWrap::Wrap, TextAlign::Left);
         let items = state.build_list_items();
@@ -147,7 +122,7 @@ impl MountedDom {
             Some("暂无会话，按 n 新建。"),
         );
 
-        self.sync_subpanel(surface, state, bg);
+        self.sync_subpanel(surface, state);
         self.machines_text.set_text(
             &state.machines_summary_text(),
             TextWrap::Truncate,
@@ -160,10 +135,9 @@ impl MountedDom {
         };
         self.keybar
             .set_text(keybar, TextWrap::Wrap, TextAlign::Left);
-        let _ = &self.div_bot;
     }
 
-    fn sync_subpanel(&mut self, surface: &Surface, state: &WorkspaceState, bg: SurfaceTone) {
+    fn sync_subpanel(&mut self, surface: &Surface, state: &AgentsModalState) {
         if self.rendered_panel.as_ref() == Some(&state.panel) {
             return;
         }
@@ -175,13 +149,13 @@ impl MountedDom {
             PanelMode::Browse => {}
             PanelMode::Creating => {
                 self.subpanel.append_child(&self.div_top);
-                let mut row_s = box_style(FlexDirection::Row);
+                let mut row_s = row();
                 row_s.height = Dimension::Cells(1);
-                row_s.padding = pad_hv(2, 0);
-                row_s.bg = bg;
-                let row = surface.create_box(&row_s);
+                row_s.padding = pad(2, 0);
+                row_s.bg = SurfaceTone::Elevated;
+                let line = surface.create_box(&row_s);
 
-                let mut lbl_s = box_style(FlexDirection::Column);
+                let mut lbl_s = col();
                 lbl_s.fg = Tone::Accent;
                 lbl_s.bold = true;
                 let lbl = surface.create_text(
@@ -191,7 +165,7 @@ impl MountedDom {
                     &lbl_s,
                 );
 
-                let mut in_s = box_style(FlexDirection::Column);
+                let mut in_s = col();
                 in_s.flex_grow = 1.0;
                 in_s.height = Dimension::Cells(1);
                 in_s.bg = SurfaceTone::Input;
@@ -208,81 +182,76 @@ impl MountedDom {
                     },
                     &in_s,
                 );
-                row.append_child(&lbl);
-                row.append_child(&input);
-                self.subpanel.append_child(&row);
+                line.append_child(&lbl);
+                line.append_child(&input);
+                self.subpanel.append_child(&line);
                 self.create_input = Some(input);
             }
             PanelMode::DeleteConfirm {
                 name, confirm_yes, ..
             } => {
                 self.subpanel.append_child(&self.div_top);
-                let mut row_s = box_style(FlexDirection::Row);
+                let mut row_s = row();
                 row_s.height = Dimension::Cells(1);
                 row_s.gap = 1;
-                row_s.padding = pad_hv(2, 0);
-                row_s.bg = bg;
-                let row = surface.create_box(&row_s);
+                row_s.padding = pad(2, 0);
+                row_s.bg = SurfaceTone::Elevated;
+                let line = surface.create_box(&row_s);
 
-                let mut ask_s = box_style(FlexDirection::Column);
+                let mut ask_s = col();
                 ask_s.fg = Tone::Warning;
                 ask_s.bold = true;
-                row.append_child(&surface.create_text(
+                line.append_child(&surface.create_text(
                     &format!("确认删除会话「{name}」？"),
                     TextWrap::Wrap,
                     TextAlign::Left,
                     &ask_s,
                 ));
 
-                let mut cancel_s = box_style(FlexDirection::Column);
+                let mut cancel_s = col();
                 cancel_s.bold = true;
                 (cancel_s.bg, cancel_s.fg) = if !confirm_yes {
                     (SurfaceTone::Cta, Tone::Inverse)
                 } else {
-                    (bg, Tone::Muted)
+                    (SurfaceTone::Elevated, Tone::Muted)
                 };
-                row.append_child(&surface.create_text(
+                line.append_child(&surface.create_text(
                     " 取消 ",
                     TextWrap::Wrap,
                     TextAlign::Left,
                     &cancel_s,
                 ));
 
-                let mut yes_s = box_style(FlexDirection::Column);
+                let mut yes_s = col();
                 yes_s.bold = true;
                 (yes_s.bg, yes_s.fg) = if *confirm_yes {
                     (SurfaceTone::Cta, Tone::Inverse)
                 } else {
-                    (bg, Tone::Error)
+                    (SurfaceTone::Elevated, Tone::Error)
                 };
-                row.append_child(&surface.create_text(
+                line.append_child(&surface.create_text(
                     " 确认删除 ",
                     TextWrap::Wrap,
                     TextAlign::Left,
                     &yes_s,
                 ));
-                self.subpanel.append_child(&row);
+                self.subpanel.append_child(&line);
             }
         }
     }
 }
 
 pub async fn run_surface(surface: Surface) {
-    let mut state = WorkspaceState::default();
+    let mut state = AgentsModalState::default();
     let mut dom: Option<MountedDom> = None;
     let mut events = surface.events().await;
     while let Some(ev) = events.next().await {
         let mut focus_list = false;
         let mut focus_input = false;
         let handled = match ev {
-            UiEvent::Mount(m) => {
-                state.mode = m.mode;
+            UiEvent::Mount(_) => {
                 if state.stream_sub.is_none()
-                    && let Ok(id) = surface.stream_open(
-                        CLIENT_TARGET,
-                        "ghcr.io/sheason2019/ride-api/client#stream",
-                        None,
-                    )
+                    && let Ok(id) = surface.stream_open(CLIENT_TARGET, CLIENT_STREAM, None)
                 {
                     state.stream_sub = Some(id);
                 }
@@ -298,9 +267,6 @@ pub async fn run_surface(surface: Surface) {
             UiEvent::TopicChanged((topic, payload_json)) => {
                 if topic == TOPIC_ACTIVE_AGENT {
                     state.active_agent_id = parse_opt_string(&payload_json);
-                    true
-                } else if topic == TOPIC_PENDING_MODEL {
-                    state.pending_model = parse_opt_string(&payload_json);
                     true
                 } else {
                     false
@@ -352,11 +318,13 @@ pub async fn run_surface(surface: Surface) {
                     KeyEffect::Unhandled | KeyEffect::Redraw => {}
                     KeyEffect::FocusList => focus_list = true,
                     KeyEffect::OpenCreate => focus_input = true,
-                    KeyEffect::ReturnChat => state.return_to_chat(&surface),
+                    KeyEffect::CloseModal => {
+                        let _ = surface.close_modal();
+                    }
                     KeyEffect::ActivateSelected => state.activate_selected(&surface),
                     KeyEffect::Refresh => {
                         state.refresh();
-                        surface.toast(LogLevel::Info, "工作区已刷新");
+                        surface.toast(LogLevel::Info, "会话列表已刷新");
                     }
                     KeyEffect::Delete { id, name } => state.execute_delete(&id, &name, &surface),
                 }
@@ -369,8 +337,7 @@ pub async fn run_surface(surface: Surface) {
             _ => false,
         };
         if handled {
-            let mounted =
-                dom.get_or_insert_with(|| MountedDom::mount(&surface, state.surface_bg()));
+            let mounted = dom.get_or_insert_with(|| MountedDom::mount(&surface));
             mounted.sync(&surface, &state);
             if focus_input && let Some(inp) = mounted.create_input.as_ref() {
                 surface.focus(inp);
@@ -383,16 +350,8 @@ pub async fn run_surface(surface: Surface) {
     }
 }
 
-impl WorkspaceState {
-    fn surface_bg(&self) -> SurfaceTone {
-        if self.mode == RouteMode::Modal {
-            SurfaceTone::Elevated
-        } else {
-            SurfaceTone::Canvas
-        }
-    }
-
-    fn top_level_agents(&self) -> Vec<&WorkspaceAgent> {
+impl AgentsModalState {
+    fn top_level_agents(&self) -> Vec<&AgentInfo> {
         self.agents
             .iter()
             .filter(|a| a.parent_id.is_none())
@@ -423,11 +382,12 @@ impl WorkspaceState {
             } else {
                 &agent.name
             };
-            let state_zh = translate_state(&agent.state_label);
-            let badge = if agent.time_label.is_empty() {
+            let state_zh = translate_agent_status(&agent.state_label);
+            let time = agent.time_label.as_deref().unwrap_or("");
+            let badge = if time.is_empty() {
                 state_zh.to_string()
             } else {
-                format!("{state_zh} · {}", agent.time_label)
+                format!("{state_zh} · {time}")
             };
             let mut label = name.to_string();
             if is_active {
@@ -473,8 +433,7 @@ impl WorkspaceState {
     }
 
     fn refresh(&mut self) {
-        if let Ok(snap) =
-            rpc_json::<_, WorkspaceSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
+        if let Ok(snap) = rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
         {
             self.agents = snap.agents;
             self.active_agent_id = snap.selected;
@@ -482,9 +441,7 @@ impl WorkspaceState {
         if let Ok(Some(raw)) = host::topic_get(TOPIC_ACTIVE_AGENT) {
             self.active_agent_id = parse_opt_string(&raw);
         }
-        if let Ok(Some(raw)) = host::topic_get(TOPIC_PENDING_MODEL) {
-            self.pending_model = parse_opt_string(&raw);
-        }
+        self.pending_model = pending_model::get();
         if let Ok((status, body)) = host::ext_http(DISPATCH_TARGET, "GET", "/machines", &[], &[])
             && (200..300).contains(&status)
             && let Ok(reply) = serde_json::from_slice::<MachinesReply>(&body)
@@ -495,14 +452,8 @@ impl WorkspaceState {
     }
 
     fn apply_stream(&mut self, payload_json: &str) -> bool {
-        let Ok(val) = serde_json::from_str::<Value>(payload_json) else {
-            return false;
-        };
-        if val.get("type").and_then(Value::as_str) == Some("agents")
-            && let Some(data) = val.get("data")
-            && let Ok(agents) = serde_json::from_value::<Vec<WorkspaceAgent>>(data.clone())
-        {
-            self.agents = agents;
+        if let Ok(ClientStreamEvent::Agents { data }) = serde_json::from_str(payload_json) {
+            self.agents = data;
             self.clamp_selection();
             return true;
         }
@@ -549,14 +500,7 @@ impl WorkspaceState {
                 (true, KeyEffect::Redraw)
             }
             "Enter" => (true, KeyEffect::ActivateSelected),
-            "Right" => (true, KeyEffect::ReturnChat),
-            "Esc" => {
-                if self.mode == RouteMode::Modal {
-                    (false, KeyEffect::Unhandled)
-                } else {
-                    (true, KeyEffect::ReturnChat)
-                }
-            }
+            "Right" => (true, KeyEffect::CloseModal),
             "n" => {
                 self.panel = PanelMode::Creating;
                 self.create_name.clear();
@@ -631,26 +575,15 @@ impl WorkspaceState {
         }
     }
 
-    fn return_to_chat(&self, surface: &Surface) {
-        match self.mode {
-            RouteMode::Modal => {
-                let _ = surface.close_modal();
-            }
-            RouteMode::Page | RouteMode::SplitPane => {
-                let _ = surface.navigate(CHAT_ROUTE, None);
-            }
-        }
-    }
-
     fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
         let model = self.pending_model.clone();
-        match rpc_json::<_, WorkspaceAgent>(
+        match rpc_json::<_, AgentInfo>(
             CLIENT_TARGET,
             &json!({ "op": "create_agent", "name": name, "model": model, "effort": null }),
         ) {
             Ok(agent) => {
                 if self.pending_model.take().is_some() {
-                    topic_set_json(surface, TOPIC_PENDING_MODEL, &Value::Null);
+                    pending_model::set(None);
                 }
                 let id = agent.id.clone();
                 let label = if agent.name.is_empty() {
@@ -674,7 +607,7 @@ impl WorkspaceState {
         let label = if agent.name.is_empty() {
             agent.id.clone()
         } else {
-            agent.name.clone()
+            agent.name
         };
         self.publish_and_finish(Some(agent.id), &format!("当前会话：{label}"), surface);
     }
@@ -684,28 +617,36 @@ impl WorkspaceState {
             Some(id) => {
                 let _ =
                     rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "select", "agent_id": id }));
-                topic_set_json(surface, TOPIC_ACTIVE_AGENT, id);
+                let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, id);
             }
             None => {
                 let _ = rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "unselect" }));
-                topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
+                let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
             }
         }
         self.active_agent_id = agent_id;
         surface.toast(LogLevel::Info, message);
-        self.return_to_chat(surface);
+        let _ = surface.close_modal();
     }
 
     fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
-        if let Err(err) =
-            rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "delete_agent", "id": id }))
+        let removed = match rpc_json::<_, Vec<String>>(
+            CLIENT_TARGET,
+            &json!({ "op": "delete_agent", "id": id }),
+        ) {
+            Ok(removed) => removed,
+            Err(err) => {
+                surface.toast(LogLevel::Error, &err);
+                return;
+            }
+        };
+        if self
+            .active_agent_id
+            .as_deref()
+            .is_some_and(|active| active == id || removed.iter().any(|r| r == active))
         {
-            surface.toast(LogLevel::Error, &err);
-            return;
-        }
-        if self.active_agent_id.as_deref() == Some(id) {
             self.active_agent_id = None;
-            topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
+            let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
         }
         surface.toast(LogLevel::Info, &format!("已删除 {name}"));
         self.refresh();
@@ -765,29 +706,26 @@ fn machine_display_label(m: &MachineEntry) -> Option<&str> {
 mod tests {
     use super::*;
 
-    fn sample_state() -> WorkspaceState {
-        WorkspaceState {
-            mode: RouteMode::Page,
+    fn sample_state() -> AgentsModalState {
+        AgentsModalState {
             agents: vec![
-                WorkspaceAgent {
+                AgentInfo {
                     id: "root-1".into(),
                     name: "主会话".into(),
                     description: Some("代码审计与重构".into()),
                     model: Some("gpt-5".into()),
                     parent_id: None,
                     state_label: "idle".into(),
-                    time_label: "2m".into(),
-                    context_label: None,
+                    time_label: Some("2m".into()),
+                    ..Default::default()
                 },
-                WorkspaceAgent {
+                AgentInfo {
                     id: "sub-1".into(),
                     name: "子任务".into(),
-                    description: None,
-                    model: None,
                     parent_id: Some("root-1".into()),
                     state_label: "answering".into(),
-                    time_label: "1s".into(),
-                    context_label: None,
+                    time_label: Some("1s".into()),
+                    ..Default::default()
                 },
             ],
             machines: vec![
@@ -810,15 +748,13 @@ mod tests {
     #[test]
     fn lists_only_top_level_sessions_with_description_trailing_new_and_compact_nodes() {
         let mut s = sample_state();
-        s.agents.push(WorkspaceAgent {
+        s.agents.push(AgentInfo {
             id: "root-2".into(),
             name: "次会话".into(),
             description: Some("次级描述".into()),
-            model: None,
-            parent_id: None,
             state_label: "idle".into(),
-            time_label: "5m".into(),
-            context_label: None,
+            time_label: Some("5m".into()),
+            ..Default::default()
         });
         let items = s.build_list_items();
         assert_eq!(items.len(), 3);
@@ -852,7 +788,6 @@ mod tests {
     #[test]
     fn creating_and_delete_confirm_esc_cancel_only_subform() {
         let mut s = sample_state();
-        s.mode = RouteMode::Modal;
 
         assert!(s.on_key(&key("n")).0);
         assert_eq!(s.panel, PanelMode::Creating);

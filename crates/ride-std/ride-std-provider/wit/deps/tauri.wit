@@ -1,0 +1,60 @@
+package ride:tauri@0.1.2;
+
+interface types {
+    enum trust-level {
+        trusted,
+        sandboxed,
+    }
+
+    enum render-mode {
+        esm,
+        iframe,
+    }
+
+    enum route-placement {
+        sidebar,
+        agent-action,
+        settings-tab,
+        slot,
+        hidden,
+    }
+
+    record i18n-entry {
+        lang: string,
+        text: string,
+    }
+
+    record route-spec {
+        path: string,
+        title: string,
+        title-i18n: list<i18n-entry>,
+        placement: route-placement,
+        icon: option<string>,
+        order: u32,
+        is-default: bool,
+        entry: string,
+        mode: render-mode,
+        trust: trust-level,
+    }
+
+    record slot-spec {
+        slot-id: string,
+        title: string,
+        title-i18n: list<i18n-entry>,
+        icon: option<string>,
+        route: string,
+        order: u32,
+    }
+}
+
+interface host {
+    use types.{route-spec, slot-spec};
+
+    register-route: func(spec: route-spec) -> result<_, string>;
+    register-slot: func(spec: slot-spec) -> result<_, string>;
+    register-topics: func(topics: list<string>) -> result<_, string>;
+}
+
+world tauri-host {
+    import host;
+}

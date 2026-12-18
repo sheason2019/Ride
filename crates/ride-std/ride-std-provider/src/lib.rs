@@ -25,51 +25,81 @@ wit_bindgen::generate!({
 use exports::ride::kernel::module_guest::Guest;
 use ride::kernel::bus::{Delivery, ModuleContext};
 use ride::kernel::sys::NodeRole;
+use ride::tauri::host as tauri_host;
+use ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub struct ProviderComponent;
 
 impl Guest for ProviderComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        if ctx.node_info().role != NodeRole::Center {
-            return Ok(());
+        match ctx.node_info().role {
+            NodeRole::Center => start_center(ctx).await,
+            NodeRole::Peer => start_peer(ctx).await,
         }
-        control::open_provider()?;
-
-        let channels = [
-            control::MODELS_STREAM,
-            control::RPC_CHANNEL,
-            network::LINK_GONE,
-            network::LINK_ERROR,
-            control::EXT_HTTP_CHANNEL,
-            control::MODULE_RPC_CHANNEL,
-            control::CATALOG_CHANNEL,
-            streams::STREAM_CHANNEL,
-            streams::CANCEL_CHANNEL,
-        ];
-        let mut subs = Vec::with_capacity(channels.len());
-        for ch in channels {
-            subs.push((ch, ctx.subscribe(ch.to_string()).await?));
-        }
-        for (ch, mut sub) in subs {
-            spawn_local(async move {
-                while let Some(d) = sub.next().await {
-                    spawn_local(async move {
-                        match dispatch(ch, &d).await {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
-                        }
-                    });
-                }
-            });
-        }
-        ctx.ready();
-        control::publish_models_changed().await;
-        ctx.wait_teardown().await;
-        control::retire().await;
-        streams::cancel_all();
-        Ok(())
     }
+}
+
+async fn start_peer(ctx: ModuleContext) -> Result<(), String> {
+    if !ctx.has_extension("ride:tauri@0.1.2") {
+        return Ok(());
+    }
+    tauri_host::register_route(&RouteSpec {
+        path: "/models".into(),
+        title: "Models".into(),
+        title_i18n: vec![I18nEntry {
+            lang: "zh".into(),
+            text: "模型".into(),
+        }],
+        placement: RoutePlacement::SettingsTab,
+        icon: Some("bot".into()),
+        order: 10,
+        is_default: false,
+        entry: "index.html".into(),
+        mode: RenderMode::Iframe,
+        trust: TrustLevel::Sandboxed,
+    })?;
+    ctx.ready();
+    ctx.wait_teardown().await;
+    Ok(())
+}
+
+async fn start_center(ctx: ModuleContext) -> Result<(), String> {
+    control::open_provider()?;
+
+    let channels = [
+        control::MODELS_STREAM,
+        control::RPC_CHANNEL,
+        network::LINK_GONE,
+        network::LINK_ERROR,
+        control::EXT_HTTP_CHANNEL,
+        control::MODULE_RPC_CHANNEL,
+        control::CATALOG_CHANNEL,
+        streams::STREAM_CHANNEL,
+        streams::CANCEL_CHANNEL,
+    ];
+    let mut subs = Vec::with_capacity(channels.len());
+    for ch in channels {
+        subs.push((ch, ctx.subscribe(ch.to_string()).await?));
+    }
+    for (ch, mut sub) in subs {
+        spawn_local(async move {
+            while let Some(d) = sub.next().await {
+                spawn_local(async move {
+                    match dispatch(ch, &d).await {
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
+                    }
+                });
+            }
+        });
+    }
+    ctx.ready();
+    control::publish_models_changed().await;
+    ctx.wait_teardown().await;
+    control::retire().await;
+    streams::cancel_all();
+    Ok(())
 }
 
 async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {

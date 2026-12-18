@@ -672,7 +672,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(tokens.some((tok) => /^border($|-(?!0$))/.test(tok))).toBe(false);
   });
 
-  it('keeps ride-std chat, workspace and models on borderless mosaic seams (stage 2)', () => {
+  it('keeps ride-std chat, machines and models on borderless mosaic seams (stage 2)', () => {
     const stdSrc = (rel: string) =>
       fs.readFileSync(
         path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src', rel),
@@ -725,12 +725,11 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(markdownCss).toContain('word-break: normal;');
     expect(markdownCss).toContain('white-space: nowrap;');
 
-    const workspace = stdSrc('workspace/WorkspaceApp.tsx');
-    expect(workspace).not.toContain('glass-pane-amethyst');
-    expect(workspace).not.toContain('<Card');
-    expect(workspace).toContain('glass-pane-mosaic');
-    expect(workspace).toContain('glass-mosaic-card');
-    expect(workspace).toContain('border-glass-lead-line');
+    const machines = stdSrc('dispatch/MachinesApp.tsx');
+    expect(machines).not.toContain('glass-pane-amethyst');
+    expect(machines).not.toContain('<Card');
+    expect(machines).toContain('glass-pane-mosaic');
+    expect(machines).toContain('glass-mosaic-card');
 
     const models = stdSrc('models/ModelsApp.tsx');
     expect(models).not.toContain('variant="outline"');

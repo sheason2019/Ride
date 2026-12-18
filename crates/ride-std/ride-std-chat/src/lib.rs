@@ -1,11 +1,14 @@
 //! Isomorphic `ride-std-chat` UI module (`/chat` for Tauri ESM/iframe & declarative TUI).
 
+mod agents_modal;
 mod composer;
 mod dom;
 mod help_card;
 mod history;
 mod inbox;
 mod model;
+mod models_modal;
+mod pending_model;
 mod row_render;
 mod status_bar;
 mod sub_agent_panel;
@@ -71,17 +74,27 @@ impl Guest for ChatComponent {
 }
 
 async fn mount_tui() -> Result<(), String> {
-    ratatui_host::register_topics(&[
-        "ride-std.active-agent".to_string(),
-        "ride-std.pending-model".to_string(),
-    ])?;
+    ratatui_host::register_topics(&["ride-std.active-agent".to_string()])?;
     ratatui_host::register_command(&CommandSpec {
         id: "chat.open".into(),
         label: "对话：打开会话".into(),
         route_path: "/chat".into(),
         presentation: Presentation::Page,
     })?;
-    let mut rx = ratatui_host::register_route(RouteSpec {
+    ratatui_host::register_command(&CommandSpec {
+        id: "workspace.switch_agent".into(),
+        label: "切换 Agent".into(),
+        route_path: "/agents".into(),
+        presentation: Presentation::Modal,
+    })?;
+    ratatui_host::register_command(&CommandSpec {
+        id: "models.select".into(),
+        label: "选择模型".into(),
+        route_path: "/models".into(),
+        presentation: Presentation::Modal,
+    })?;
+
+    let mut rx_chat = ratatui_host::register_route(RouteSpec {
         path: "/chat".into(),
         label: "对话".into(),
         placement: RoutePlacement::TopBar,
@@ -92,8 +105,40 @@ async fn mount_tui() -> Result<(), String> {
     })
     .await?;
     spawn_local(async move {
-        while let Some(surface) = rx.next().await {
+        while let Some(surface) = rx_chat.next().await {
             spawn_local(view::run_surface(surface));
+        }
+    });
+
+    let mut rx_agents = ratatui_host::register_route(RouteSpec {
+        path: "/agents".into(),
+        label: "会话".into(),
+        placement: RoutePlacement::Hidden,
+        presentation: Presentation::Modal,
+        order: 20,
+        is_default: false,
+        hide_chrome: false,
+    })
+    .await?;
+    spawn_local(async move {
+        while let Some(surface) = rx_agents.next().await {
+            spawn_local(agents_modal::run_surface(surface));
+        }
+    });
+
+    let mut rx_models = ratatui_host::register_route(RouteSpec {
+        path: "/models".into(),
+        label: "模型".into(),
+        placement: RoutePlacement::Hidden,
+        presentation: Presentation::Modal,
+        order: 30,
+        is_default: false,
+        hide_chrome: false,
+    })
+    .await?;
+    spawn_local(async move {
+        while let Some(surface) = rx_models.next().await {
+            spawn_local(models_modal::run_surface(surface));
         }
     });
     Ok(())

@@ -4,7 +4,6 @@ use crate::ImportSummary;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::session::{LiveStream, Session};
-use crate::protocol::config::{RideConfig, RideConfigPatch, SettingsFile};
 use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
 use crate::ride::std_agent::api::{
     ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
@@ -208,33 +207,6 @@ impl Agents {
 
     pub fn watch_models(&self) -> LiveStream<Vec<ModelEntry>> {
         self.session.live(MODELS_CHANNEL, String::new)
-    }
-
-    pub async fn config(&self) -> Result<RideConfig, ApiError> {
-        let RpcReply::Json(json) = self.session.provider_call(RpcOp::GetConfig).await?;
-        Ok(serde_json::from_str(&json)?)
-    }
-
-    pub async fn export_settings(&self) -> Result<String, ApiError> {
-        let config = self.config().await?;
-        SettingsFile::of(config).to_json().map_err(ApiError::Other)
-    }
-
-    pub async fn import_settings(&self, raw: &str) -> Result<Vec<ModelEntry>, ApiError> {
-        let config = SettingsFile::parse(raw).map_err(ApiError::Other)?;
-        self.replace_config(&config).await
-    }
-
-    pub async fn replace_config(&self, config: &RideConfig) -> Result<Vec<ModelEntry>, ApiError> {
-        let json = serde_json::to_string(config)?;
-        let RpcReply::Json(reply) = self.session.provider_call(RpcOp::PutConfig(json)).await?;
-        Ok(serde_json::from_str(&reply)?)
-    }
-
-    pub async fn save_config(&self, patch: &RideConfigPatch) -> Result<Vec<ModelEntry>, ApiError> {
-        let json = serde_json::to_string(patch)?;
-        let RpcReply::Json(reply) = self.session.provider_call(RpcOp::PatchConfig(json)).await?;
-        Ok(serde_json::from_str(&reply)?)
     }
 
     pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {

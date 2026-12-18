@@ -240,9 +240,6 @@ interface rpc {
     use types.{failure};
 
     variant rpc-op {
-        get-config,
-        put-config(string),
-        patch-config(string),
         reload-config,
     }
 

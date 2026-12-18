@@ -135,19 +135,6 @@ pub(crate) async fn handle_rpc(peer: String, text: String) {
 async fn dispatch_op(op: RpcOp) -> Result<RpcReply, Failure> {
     let ps = state()?;
     match op {
-        RpcOp::GetConfig => Ok(RpcReply::Json(to_json(&(*ps.config()))?)),
-        RpcOp::PutConfig(json) => {
-            let cfg = serde_json::from_str::<ProvidersConfig>(&json).map_err(bad_body)?;
-            let models = apply_config(&ps, cfg).await?;
-            Ok(RpcReply::Json(to_json(&models)?))
-        }
-        RpcOp::PatchConfig(json) => {
-            let patch = serde_json::from_str::<ProvidersConfigPatch>(&json).map_err(bad_body)?;
-            let mut cfg = (*ps.config()).clone();
-            patch.apply(&mut cfg);
-            let models = apply_config(&ps, cfg).await?;
-            Ok(RpcReply::Json(to_json(&models)?))
-        }
         RpcOp::ReloadConfig => {
             let cfg = load_config().map_err(invalid_request)?;
             ps.reload(cfg).await;
@@ -494,10 +481,6 @@ fn to_json<T: Serialize>(value: &T) -> Result<String, Failure> {
 
 fn invalid_request(message: impl Into<String>) -> Failure {
     failure_with_status("invalid_request", message, 400)
-}
-
-fn bad_body(err: impl std::fmt::Display) -> Failure {
-    failure_with_status("bad_body", format!("bad body: {err}"), 400)
 }
 
 fn failure_with_status(

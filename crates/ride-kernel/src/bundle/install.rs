@@ -206,6 +206,7 @@ impl ModuleLoader {
             &mut report.warnings,
         )
         .await;
+        self.prune_orphan_dependencies(bus).await;
         Ok(report)
     }
 
@@ -280,6 +281,7 @@ impl ModuleLoader {
             &mut report.warnings,
         )
         .await;
+        self.prune_orphan_dependencies(bus).await;
         Ok(report)
     }
 
@@ -363,6 +365,7 @@ impl ModuleLoader {
                         &mut report.warnings,
                     )
                     .await;
+                    self.prune_orphan_dependencies(bus).await;
                     return Ok(report);
                 }
                 if reference.trim().is_empty() {
@@ -455,6 +458,7 @@ impl ModuleLoader {
             &mut report.warnings,
         )
         .await;
+        self.prune_orphan_dependencies(bus).await;
         Ok(report)
     }
 

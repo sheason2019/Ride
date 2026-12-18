@@ -205,6 +205,81 @@ impl ModuleLoader {
             })
             .collect()
     }
+
+    /// Unmount and remove installed non-explicit (`explicit: false`) modules that
+    /// are no longer reachable from any explicit module's dependency graph.
+    /// Caller must already hold `self.lock`.
+    pub(super) async fn prune_orphan_dependencies(&self, bus: &crate::wasm::Bus) {
+        let Ok(states) = self.list() else {
+            return;
+        };
+        let mut manifests = Vec::with_capacity(states.len());
+        for state in &states {
+            let dirs = BundleDirs::new(&self.context.paths, &state.id);
+            match self.installed_manifest(&dirs) {
+                Ok(manifest) => manifests.push(Some(manifest)),
+                Err(_) if state.explicit => return,
+                Err(_) => manifests.push(None),
+            }
+        }
+
+        let mut reachable = HashSet::new();
+        let mut queue = VecDeque::new();
+        for (state, manifest) in states.iter().zip(manifests.iter()) {
+            if state.explicit
+                && reachable.insert(state.id.clone())
+                && let Some(manifest) = manifest
+            {
+                queue.push_back(manifest);
+            }
+        }
+
+        while let Some(manifest) = queue.pop_front() {
+            for dep in &manifest.dependencies {
+                match dep {
+                    PackageDependency::Package { package, .. } => {
+                        for (state, target_manifest) in states.iter().zip(manifests.iter()) {
+                            if state.id == *package
+                                && reachable.insert(state.id.clone())
+                                && let Some(m) = target_manifest
+                            {
+                                queue.push_back(m);
+                            }
+                        }
+                    }
+                    PackageDependency::Interface {
+                        interface, version, ..
+                    } => {
+                        for (state, target_manifest) in states.iter().zip(manifests.iter()) {
+                            if let Some(m) = target_manifest
+                                && m.provides
+                                    .iter()
+                                    .any(|p| provides_satisfies(p, interface, version))
+                                && reachable.insert(state.id.clone())
+                            {
+                                queue.push_back(m);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut removed_any = false;
+        for state in &states {
+            if state.explicit || reachable.contains(&state.id) {
+                continue;
+            }
+            let _ = super::lifecycle::unmount_module_id(bus, &state.id).await;
+            self.clear_module_fingerprint(&state.id);
+            let dirs = BundleDirs::new(&self.context.paths, &state.id);
+            let _ = std::fs::remove_dir_all(&dirs.root);
+            removed_any = true;
+        }
+        if removed_any {
+            self.bump_generation();
+        }
+    }
 }
 
 pub(super) fn provides_satisfies(
@@ -587,5 +662,126 @@ mod tests {
             dep.pending_permissions,
             vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
         );
+    }
+
+    #[tokio::test]
+    async fn prunes_unreachable_non_explicit_dependencies_on_meta_upgrade_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp.path().join("packages");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+
+        write_meta_oci_layout(
+            &pkg_dir.join("mod-kept.oci"),
+            json!({
+                "id": "ghcr.io/acme/mod-kept",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "provides": ["ghcr.io/acme/api/kept@0.1.0"],
+                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+            }),
+        );
+        write_meta_oci_layout(
+            &pkg_dir.join("mod-dropped.oci"),
+            json!({
+                "id": "ghcr.io/acme/mod-dropped",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "provides": ["ghcr.io/acme/api/dropped@0.1.0"],
+                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+            }),
+        );
+        write_meta_oci_layout(
+            &pkg_dir.join("mod-standalone.oci"),
+            json!({
+                "id": "ghcr.io/acme/mod-standalone",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+            }),
+        );
+        write_meta_oci_layout(
+            &pkg_dir.join("meta.oci"),
+            json!({
+                "id": "ghcr.io/acme/meta",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [
+                    {
+                        "interface": "ghcr.io/acme/api/kept",
+                        "version": "0.1.0",
+                        "default_impl": "ghcr.io/acme/mod-kept"
+                    },
+                    {
+                        "interface": "ghcr.io/acme/api/dropped",
+                        "version": "0.1.0",
+                        "default_impl": "ghcr.io/acme/mod-dropped"
+                    }
+                ]
+            }),
+        );
+
+        let (orch, loader) = setup_loader(&home);
+        loader
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-standalone.oci"), &[])
+            .await
+            .expect("install standalone");
+        loader
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("meta.oci"), &[])
+            .await
+            .expect("install meta v1");
+
+        let ids = |views: &[crate::bundle::BundleView]| -> Vec<String> {
+            views.iter().map(|v| v.id.clone()).collect()
+        };
+        let initial = loader.list_views().unwrap();
+        assert_eq!(
+            ids(&initial),
+            vec![
+                "ghcr.io/acme/meta",
+                "ghcr.io/acme/mod-dropped",
+                "ghcr.io/acme/mod-kept",
+                "ghcr.io/acme/mod-standalone",
+            ]
+        );
+
+        // Upgrade meta-package to drop `api/dropped`.
+        write_meta_oci_layout(
+            &pkg_dir.join("meta.oci"),
+            json!({
+                "id": "ghcr.io/acme/meta",
+                "version": "0.2.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [
+                    {
+                        "interface": "ghcr.io/acme/api/kept",
+                        "version": "0.1.0",
+                        "default_impl": "ghcr.io/acme/mod-kept"
+                    }
+                ]
+            }),
+        );
+        loader
+            .upgrade(&orch.bus(), "ghcr.io/acme/meta", &[])
+            .await
+            .expect("upgrade meta v2");
+
+        let after_upgrade = loader.list_views().unwrap();
+        assert_eq!(
+            ids(&after_upgrade),
+            vec![
+                "ghcr.io/acme/meta",
+                "ghcr.io/acme/mod-kept",
+                "ghcr.io/acme/mod-standalone",
+            ]
+        );
+
+        // Removing meta-package prunes `mod-kept` (`explicit: false`), keeps `mod-standalone` (`explicit: true`).
+        loader
+            .remove(&orch.bus(), "ghcr.io/acme/meta", false)
+            .await
+            .expect("remove meta");
+        let after_remove = loader.list_views().unwrap();
+        assert_eq!(ids(&after_remove), vec!["ghcr.io/acme/mod-standalone"]);
     }
 }

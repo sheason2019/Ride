@@ -18,11 +18,6 @@
       "interface": "ghcr.io/sheason2019/ride-api/dispatch",
       "version": "0.1.0",
       "default_impl": "ghcr.io/sheason2019/ride-std-dispatch"
-    },
-    {
-      "interface": "ghcr.io/sheason2019/ride-api/workspace",
-      "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-workspace"
     }
   ],
   "permissions": {
@@ -33,10 +28,9 @@
     "module_stream:interface:ghcr.io/sheason2019/ride-api/client",
     "ext_http:interface:ghcr.io/sheason2019/ride-api/client",
     "ext_http:interface:ghcr.io/sheason2019/ride-api/dispatch",
-    "ext_http:interface:ghcr.io/sheason2019/ride-api/workspace",
     "storage:self",
-    "topic:read:ride-std.*",
-    "topic:write:ride-std.*",
+    "topic:read:ride-std.active-agent",
+    "topic:write:ride-std.active-agent",
     "ui.toast",
     "ui.clipboard",
     "ui.pick_files",

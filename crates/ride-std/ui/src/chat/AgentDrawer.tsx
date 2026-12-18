@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
-import { Bot, Plus, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { cn, IconButton, MorphDrawer, ProgressRing } from '@ride/ui';
+import { Button, cn, Dialog, IconButton, MorphDrawer, ProgressRing } from '@ride/ui';
 import type { AgentView } from '../shared/types';
 
 export interface AgentDrawerProps {
@@ -11,6 +11,7 @@ export interface AgentDrawerProps {
   selectedAgentId: string | null;
   onSelectAgent: (agentId: string) => void;
   onNewAgent: () => void;
+  onDeleteAgent?: (agent: AgentView) => Promise<void>;
 }
 
 const PANEL_ID = 'ride-agent-drawer-panel';
@@ -56,13 +57,28 @@ export function AgentDrawer({
   selectedAgentId,
   onSelectAgent,
   onNewAgent,
+  onDeleteAgent,
 }: AgentDrawerProps) {
   const { t } = useTranslation();
+  const [deleteTarget, setDeleteTarget] = useState<AgentView | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const ordered = useMemo(() => orderAgentsTree(agents), [agents]);
   const anyBusy = agents.some((a) => a.busy);
   const close = () => onOpenChange(false);
 
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !onDeleteAgent) return;
+    setDeleting(true);
+    try {
+      await onDeleteAgent(deleteTarget);
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
+    <>
     <MorphDrawer
       open={open}
       onOpenChange={onOpenChange}
@@ -134,55 +150,97 @@ export function AgentDrawer({
             const active = agent.id === selectedAgentId;
             const meta = [agent.model, agent.time_label].filter(Boolean).join(' · ');
             return (
-              <button
+              <div
                 key={agent.id}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                data-testid={`agent-drawer-item-${agent.id}`}
-                onClick={() => {
-                  close();
-                  onSelectAgent(agent.id);
-                }}
-                style={depth > 0 ? { paddingLeft: `${12 + depth * 14}px` } : undefined}
-                className={cn(
-                  'ride-pressable-row flex w-full cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2 text-left outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
-                  active
-                    ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
-                    : 'text-foreground/85',
-                )}
+                style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
+                className="flex items-center gap-1"
               >
-                <span className="inline-flex shrink-0">
-                  {agent.busy ? (
-                    <ProgressRing size={15} />
-                  ) : (
-                    <Bot
-                      size={15}
-                      className={active ? 'text-primary' : 'text-muted-foreground'}
+                <button
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  data-testid={`agent-drawer-item-${agent.id}`}
+                  onClick={() => {
+                    close();
+                    onSelectAgent(agent.id);
+                  }}
+                  className={cn(
+                    'ride-pressable-row flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-2xl px-3 py-2 text-left outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+                    active
+                      ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
+                      : 'text-foreground/85',
+                  )}
+                >
+                  <span className="inline-flex shrink-0">
+                    {agent.busy ? (
+                      <ProgressRing size={15} />
+                    ) : (
+                      <Bot
+                        size={15}
+                        className={active ? 'text-primary' : 'text-muted-foreground'}
+                      />
+                    )}
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-sm leading-tight">{agent.name}</span>
+                    {meta && (
+                      <span className="truncate text-[11px] text-muted-foreground">{meta}</span>
+                    )}
+                  </span>
+                  {agent.failed ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-2 shrink-0 rounded-full bg-destructive"
                     />
-                  )}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm leading-tight">{agent.name}</span>
-                  {meta && (
-                    <span className="truncate text-[11px] text-muted-foreground">{meta}</span>
-                  )}
-                </span>
-                {agent.failed ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-2 shrink-0 rounded-full bg-destructive"
-                  />
-                ) : agent.interrupted ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-2 shrink-0 rounded-full bg-amber-500"
-                  />
-                ) : null}
-              </button>
+                  ) : agent.interrupted ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-2 shrink-0 rounded-full bg-amber-500"
+                    />
+                  ) : null}
+                </button>
+                {onDeleteAgent && (
+                  <IconButton
+                    variant="destructive"
+                    size="xs"
+                    label={t('deleteAgent')}
+                    data-testid={`delete-agent-${agent.id}`}
+                    onClick={() => setDeleteTarget(agent)}
+                  >
+                    <Trash2 size={14} />
+                  </IconButton>
+                )}
+              </div>
             );
           })
         )}
       </nav>
     </MorphDrawer>
+
+    <Dialog
+      open={deleteTarget !== null}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setDeleteTarget(null);
+      }}
+      title={t('deleteAgentTitle', { name: deleteTarget?.name ?? '' })}
+      description={t('deleteAgentBody')}
+      actions={
+        <>
+          <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
+            {t('cancel')}
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={deleting}
+            data-testid="confirm-delete-agent-btn"
+            onClick={() => void handleConfirmDelete()}
+          >
+            {t('delete')}
+          </Button>
+        </>
+      }
+    >
+      <div />
+    </Dialog>
+    </>
   );
 }

@@ -13,10 +13,9 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 ## 1. 三段顺序，以及为什么不能换
 
 ```
-① cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-       -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-       -p ride-std-chat \
-       -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+① cargo build --release -p ride-std-agent -p ride-std-provider \
+       -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
+       -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
        --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_*.wasm（8 个核心 + 4 个扩展 wasm + bundle.json + ui/）
            开发/测试热安装：运行 node scripts/package-ride-std.mjs --bundle all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（跑集成测试另可加 --stage-only）
@@ -41,10 +40,9 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 **实测**（Linux，本树）：
 
 ```sh
-cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+cargo build --release -p ride-std-agent -p ride-std-provider \
+    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ```
@@ -72,11 +70,10 @@ node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 8 个核心 + 4 个扩展模块 + bundle.json + ui/
-cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+# ① 5 个核心 + 5 个扩展模块 + module.json + ui/
+cargo build --release -p ride-std-agent -p ride-std-provider \
+    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
@@ -101,10 +98,9 @@ export ANDROID_NDK_HOME=$NDK_HOME
 ### 3.2 macOS（TUI / Tauri Desktop / iOS / Android）
 
 ```bash
-cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider \
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist \
-    -p ride-std-chat \
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time \
+cargo build --release -p ride-std-agent -p ride-std-provider \
+    -p ride-std-client -p ride-std-dispatch -p ride-std-chat \
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 cargo build --release -p ride-cli
@@ -167,11 +163,10 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 标准行为。
 
 ```powershell
-# ① 8 个核心 + 4 个扩展模块 + bundle.json + ui/
-cargo build --release -p ride-std-agent -p ride-std-instructions -p ride-std-provider `
-    -p ride-std-workspace -p ride-std-client -p ride-std-dispatch -p ride-std-persist `
-    -p ride-std-chat `
-    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time `
+# ① 5 个核心 + 5 个扩展模块 + module.json + ui/
+cargo build --release -p ride-std-agent -p ride-std-provider `
+    -p ride-std-client -p ride-std-dispatch -p ride-std-chat `
+    -p ride-std-ext-subagents -p ride-std-ext-persona -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish `
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
@@ -225,9 +220,6 @@ home=<目标 home>
 # 构建 wasm 并打包确定性 OCI Layout，再通过 ride bundle install 安装到目标 home：
 node scripts/package-ride-std.mjs --bundle all --format oci --verify-determinism --tag 0.2.0
 ride bundle install ./dist/ride-std.oci --home "$home" \
-    --approve ride-std-instructions:host_fs,host_env \
-    --approve ride-std-workspace:host_fs,host_env \
-    --approve ride-std-provider:host_net \
     --approve ride-std-dispatch:host_fs,host_exec,host_env
 # 如需可选扩展能力（人设记忆、外部输入源、时间戳、多子代理），按需安装 ride-std-ext：
 ride bundle install ./dist/ride-std-ext.oci --home "$home" \

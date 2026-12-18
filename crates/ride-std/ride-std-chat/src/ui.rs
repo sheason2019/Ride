@@ -72,16 +72,66 @@ pub fn text_trunc(surface: &Surface, content: &str, fg: Tone) -> Node {
     surface.create_text(content, TextWrap::Truncate, TextAlign::Left, &s)
 }
 
-pub fn span_bold(text: &str, fg: Tone) -> TextSpan {
+pub fn span(text: &str, fg: Tone, bold: bool) -> TextSpan {
     TextSpan {
         text: text.to_string(),
         fg,
         bg: SurfaceTone::Transparent,
-        bold: true,
+        bold,
         italic: false,
         dim: false,
         underline: false,
     }
+}
+
+pub fn span_bold(text: &str, fg: Tone) -> TextSpan {
+    span(text, fg, true)
+}
+
+pub fn parse_opt_string(payload_json: &str) -> Option<String> {
+    serde_json::from_str::<Option<String>>(payload_json)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+pub fn modal_list_frame(
+    surface: &Surface,
+    title_text: &str,
+    list_id: &str,
+    empty_text: &str,
+) -> (Node, Node, Node, Node) {
+    let bg = SurfaceTone::Elevated;
+    let mut root_s = col();
+    root_s.bg = bg;
+    root_s.flex_grow = 1.0;
+    let root = surface.create_box(&root_s);
+
+    let mut hdr_s = row();
+    hdr_s.bg = bg;
+    hdr_s.justify_content = Justify::SpaceBetween;
+    hdr_s.padding = pad(1, 0);
+    let header = surface.create_box(&hdr_s);
+
+    let mut tl_s = col();
+    tl_s.fg = Tone::Accent;
+    tl_s.bold = true;
+    let title_left = surface.create_text(title_text, TextWrap::Truncate, TextAlign::Left, &tl_s);
+
+    let title_right = text(surface, "", Tone::Muted);
+    header.append_child(&title_left);
+    header.append_child(&title_right);
+
+    let mut list_s = col();
+    list_s.bg = bg;
+    list_s.flex_grow = 1.0;
+    list_s.padding = pad(1, 0);
+    list_s.id = Some(list_id.into());
+    let list = surface.create_list(&[], None, Some(empty_text), &list_s);
+
+    root.append_child(&header);
+    root.append_child(&list);
+    (root, title_left, title_right, list)
 }
 
 pub fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(

@@ -4,10 +4,18 @@
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_provider.wasm",
+  "assets": "ui/provider",
   "provides": [
     "ghcr.io/sheason2019/ride-api/provider@0.1.0"
   ],
   "permissions": {
     "dangerous": []
-  }
+  },
+  "capabilities": [
+    "ext_http:self",
+    "ui.toast",
+    "ui.clipboard",
+    "ui.pick_files",
+    "layout.topbar"
+  ]
 }
