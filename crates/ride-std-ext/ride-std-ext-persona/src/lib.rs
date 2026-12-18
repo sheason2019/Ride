@@ -535,7 +535,10 @@ async fn http(d: &Delivery) -> Result<Vec<u8>, String> {
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let is_get = request.method.eq_ignore_ascii_case("GET");
     let is_put = request.method.eq_ignore_ascii_case("PUT");
-    let module_ok = request.module == "ride-std-ext-persona" || request.module == "persona";
+    let module_ok = matches!(
+        request.id.as_str(),
+        "ghcr.io/sheason2019/ride-std-ext-persona" | "ride-std-ext-persona" | "persona"
+    );
     if !module_ok
         || (!is_get && !is_put)
         || !request.path.starts_with("/agents/")

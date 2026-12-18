@@ -308,7 +308,7 @@ async fn settled(bus: &Bus, id: &str) {
 
 #[derive(Serialize)]
 struct ExtHttpRequestWire {
-    module: String,
+    id: String,
     method: String,
     path: String,
     query: Vec<(String, String)>,
@@ -329,7 +329,7 @@ async fn call_persona_http(
     body: Vec<u8>,
 ) -> (u16, serde_json::Value) {
     let req = ExtHttpRequestWire {
-        module: "persona".into(),
+        id: "ghcr.io/sheason2019/ride-std-ext-persona".into(),
         method: method.into(),
         path: path.into(),
         query: Vec::new(),

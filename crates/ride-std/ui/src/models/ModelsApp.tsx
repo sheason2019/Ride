@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ChevronDown,
   Download,
   Eye,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  Badge,
   Button,
   Chip,
   Dialog,
@@ -25,6 +27,7 @@ import {
   SelectValue,
   TextField,
   Textarea,
+  cn,
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
@@ -60,6 +63,8 @@ interface MetaReply {
   api_types: string[];
   default_api_type: string;
 }
+
+const PROVIDER_TARGET = 'self';
 
 function toDrafts(doc: ConfigDocument, defaultApiType: string): ProviderDraft[] {
   const providers = doc.providers ?? {};
@@ -179,7 +184,16 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   const [importText, setImportText] = useState('');
   const [importIssues, setImportIssues] = useState<string[]>([]);
 
-const PROVIDER_TARGET = 'self';
+  const updateProvider = (pIdx: number, updater: (p: ProviderDraft) => ProviderDraft) => {
+    setProviders((prev) => prev.map((item, i) => (i === pIdx ? updater(item) : item)));
+  };
+
+  const updateModel = (pIdx: number, mIdx: number, updater: (m: ModelDraft) => ModelDraft) => {
+    updateProvider(pIdx, (pItem) => ({
+      ...pItem,
+      models: pItem.models.map((mItem, mi) => (mi === mIdx ? updater(mItem) : mItem)),
+    }));
+  };
 
   const httpSelf = useCallback(
     async <Res = unknown,>(
@@ -435,12 +449,14 @@ const PROVIDER_TARGET = 'self';
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+      <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
         <ProgressRing size={18} />
         <span>{t('loadingModelConfig')}</span>
       </div>
     );
   }
+
+  const totalModels = providers.reduce((sum, p) => sum + p.models.length, 0);
 
   return (
     <SafeArea
@@ -452,190 +468,239 @@ const PROVIDER_TARGET = 'self';
       }
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
-    <div
-      data-testid="settings-models-tab"
-      className={
-        embedded
-          ? 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-2 pb-8'
-          : 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-4 pb-8 sm:pt-6'
-      }
-    >
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {!useTopBarFab && (
-          <div>
-            <div className="text-sm font-semibold text-foreground">{t('models')}</div>
-            <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
-          </div>
-        )}
-        <div className="ml-auto flex flex-wrap gap-x-2 gap-y-3">
-          <Button
-            variant="tonal"
-            size="xs"
-            onClick={() => void handleExport()}
-            data-testid="export-settings-btn"
-          >
-            <Download size={14} />
-            <span>{t('settingsExport')}</span>
-          </Button>
-          <Button
-            variant="tonal"
-            size="xs"
-            onClick={() => setImportOpen(true)}
-            data-testid="import-settings-btn"
-          >
-            <Upload size={14} />
-            <span>{t('settingsImport')}</span>
-          </Button>
-          <Button variant="tonal" size="xs" onClick={() => void handleReload()}>
-            <RefreshCw size={14} />
-            <span>{t('bundlesRefresh')}</span>
-          </Button>
-          {!useTopBarFab && (
-            <Button
-              variant="default"
-              size="xs"
-              data-testid="add-provider-btn"
-              onClick={addProvider}
-            >
-              <Plus size={14} />
-              <span>{t('addProvider')}</span>
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {error && (
-        <div className="glass-pane-mosaic overflow-hidden rounded-2xl">
-          <div className="glass-mosaic-rose px-4 py-3 text-sm text-destructive">{error}</div>
-        </div>
-      )}
-      {issues.length > 0 && (
-        <div
-          data-testid="config-issues-card"
-          className="glass-pane-mosaic overflow-hidden rounded-2xl"
-        >
-          <div className="glass-mosaic-rose px-4 py-3">
-            <div className="mb-1 text-sm font-medium text-destructive">Config issues</div>
-            {issues.map((issue, idx) => (
-              <div key={idx} className="text-xs text-foreground/85">
-                {issue}
+      <div
+        data-testid="settings-models-tab"
+        className={
+          embedded
+            ? 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-2 pb-8'
+            : 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-16 sm:px-8 sm:pt-6'
+        }
+      >
+        <div className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-1">
+            {useTopBarFab ? (
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                {t('providersSummary', { providers: providers.length, models: totalModels })}
+              </span>
+            ) : (
+              <div>
+                <div className="text-sm font-medium text-foreground">{t('models')}</div>
+                <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
               </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {providers.length === 0 ? (
-        <div className="glass-pane-card px-4 py-3 text-sm text-muted-foreground">
-          {t('noProviders')}
-        </div>
-      ) : (
-        providers.map((provider, pIdx) => {
-          const revealed = Boolean(revealedKeys[provider.idKey]);
-          return (
-            <div key={provider.idKey} className="glass-pane-mosaic overflow-hidden rounded-2xl">
-              <div className="glass-mosaic-card flex flex-col gap-3 px-5 py-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-foreground">
-                  {provider.name || t('untitledProvider')}
-                </span>
-                <IconButton
-                  variant="destructive"
-                  size="xs"
-                  label={t('deleteProvider')}
-                  onClick={() => setProviders((prev) => prev.filter((_, i) => i !== pIdx))}
-                >
-                  <Trash2 size={15} />
-                </IconButton>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <TextField
-                  label={t('providerName')}
-                  placeholder={t('providerNameHint')}
-                  value={provider.name}
-                  onChange={(e) =>
-                    setProviders((prev) =>
-                      prev.map((item, i) => (i === pIdx ? { ...item, name: e.target.value } : item)),
-                    )
-                  }
-                />
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-foreground/85">{t('protocol')}</span>
-                  <Select
-                    value={provider.apiType}
-                    onValueChange={(val) => {
-                      if (!val) return;
-                      setProviders((prev) =>
-                        prev.map((item, i) => (i === pIdx ? { ...item, apiType: val } : item)),
-                      );
-                    }}
-                  >
-                    <SelectTrigger aria-label={t('protocol')} className="h-10">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {apiTypes.map((type) => (
-                        <SelectItem key={type} value={type}>
-                          {type}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <TextField
-                  label={t('baseUrl')}
-                  value={provider.baseUrl}
-                  onChange={(e) =>
-                    setProviders((prev) =>
-                      prev.map((item, i) =>
-                        i === pIdx ? { ...item, baseUrl: e.target.value } : item,
-                      ),
-                    )
-                  }
-                />
-                <div className="flex items-end gap-1.5">
-                  <TextField
-                    label={t('apiKey')}
-                    type={revealed ? 'text' : 'password'}
-                    value={provider.apiKey}
-                    containerClassName="flex-1"
-                    onChange={(e) =>
-                      setProviders((prev) =>
-                        prev.map((item, i) =>
-                          i === pIdx ? { ...item, apiKey: e.target.value } : item,
-                        ),
-                      )
-                    }
-                  />
-                  <IconButton
-                    variant="ghost"
-                    size="default"
-                    label={revealed ? t('hideApiKey') : t('showApiKey')}
-                    onClick={() =>
-                      setRevealedKeys((prev) => ({ ...prev, [provider.idKey]: !revealed }))
-                    }
-                  >
-                    {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </IconButton>
-                </div>
-              </div>
-
-              <div className="mt-1 flex items-center justify-between">
-                <span className="text-xs font-semibold text-muted-foreground">
-                  {t('modelsCount', { count: provider.models.length })}
-                </span>
+            )}
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <Button
+                variant="tonal"
+                size="sm"
+                onClick={() => void handleExport()}
+                data-testid="export-settings-btn"
+              >
+                <Download size={13.5} />
+                <span>{t('settingsExport')}</span>
+              </Button>
+              <Button
+                variant="tonal"
+                size="sm"
+                onClick={() => setImportOpen(true)}
+                data-testid="import-settings-btn"
+              >
+                <Upload size={13.5} />
+                <span>{t('settingsImport')}</span>
+              </Button>
+              <IconButton
+                variant="tonal"
+                size="sm"
+                label={t('bundlesRefresh')}
+                onClick={() => void handleReload()}
+              >
+                <RefreshCw size={14} />
+              </IconButton>
+              {!useTopBarFab && (
                 <Button
-                  variant="tonal"
-                  size="xs"
-                  onClick={() => {
-                    const modelKey = `m-${Date.now()}`;
-                    setExpandedModels((prev) => ({ ...prev, [modelKey]: true }));
-                    setProviders((prev) =>
-                      prev.map((item, i) =>
-                        i === pIdx
-                          ? {
+                  variant="cobalt"
+                  size="sm"
+                  data-testid="add-provider-btn"
+                  onClick={addProvider}
+                >
+                  <Plus size={13.5} />
+                  <span>{t('addProvider')}</span>
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {error && (
+            <div role="alert" className="glass-pane-mosaic overflow-hidden rounded-2xl">
+              <div className="glass-mosaic-rose flex items-start justify-between gap-3 px-4 py-3.5">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <AlertCircle
+                    size={15}
+                    className="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400"
+                  />
+                  <div className="min-w-0 text-[13px] leading-relaxed text-foreground select-text">
+                    {error}
+                  </div>
+                </div>
+                <Button variant="tonal" size="xs" onClick={() => void load()}>
+                  <RefreshCw size={13} />
+                  <span>{t('bundlesRefresh')}</span>
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {issues.length > 0 && (
+            <div
+              data-testid="config-issues-card"
+              className="glass-pane-mosaic overflow-hidden rounded-2xl"
+            >
+              <div className="glass-mosaic-rose flex items-start gap-2.5 px-4 py-3.5">
+                <AlertCircle
+                  size={15}
+                  className="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1 text-sm font-medium text-destructive">Config issues</div>
+                  {issues.map((issue, idx) => (
+                    <div key={idx} className="text-xs leading-relaxed text-foreground/85">
+                      {issue}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {providers.length === 0 ? (
+            <div className="glass-pane-mosaic overflow-hidden rounded-2xl">
+              <div className="glass-mosaic-card flex flex-col items-center gap-3 px-6 py-10 text-center">
+                <span className="text-[13px] text-muted-foreground">{t('noProviders')}</span>
+                <Button variant="cobalt" size="sm" onClick={addProvider}>
+                  <Plus size={13.5} />
+                  <span>{t('addProvider')}</span>
+                </Button>
+              </div>
+            </div>
+          ) : (
+            providers.map((provider, pIdx) => {
+              const revealed = Boolean(revealedKeys[provider.idKey]);
+              const isConfigured = Boolean(provider.name.trim() && provider.baseUrl.trim());
+              return (
+                <section
+                  key={provider.idKey}
+                  className="glass-pane-mosaic overflow-hidden rounded-2xl"
+                >
+                  <div className="glass-mosaic-card min-w-0 divide-y divide-glass-lead-line-subtle">
+                    <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'size-1.5 shrink-0 rounded-full',
+                            isConfigured ? 'bg-emerald-500' : 'bg-amber-500',
+                          )}
+                        />
+                        <h2 className="m-0 truncate text-[14px] font-medium text-foreground">
+                          {provider.name || t('untitledProvider')}
+                        </h2>
+                        <Badge variant="secondary" className="shrink-0 font-mono text-[11px]">
+                          {provider.apiType}
+                        </Badge>
+                      </div>
+                      <IconButton
+                        variant="destructive"
+                        size="xs"
+                        label={t('deleteProvider')}
+                        onClick={() =>
+                          setProviders((prev) => prev.filter((_, i) => i !== pIdx))
+                        }
+                      >
+                        <Trash2 size={14} />
+                      </IconButton>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 px-4 py-3.5 sm:grid-cols-2">
+                      <TextField
+                        label={t('providerName')}
+                        placeholder={t('providerNameHint')}
+                        value={provider.name}
+                        onChange={(e) =>
+                          updateProvider(pIdx, (item) => ({ ...item, name: e.target.value }))
+                        }
+                      />
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-xs font-medium text-foreground/85">
+                          {t('protocol')}
+                        </span>
+                        <Select
+                          value={provider.apiType}
+                          onValueChange={(val) => {
+                            if (!val) return;
+                            updateProvider(pIdx, (item) => ({ ...item, apiType: val }));
+                          }}
+                        >
+                          <SelectTrigger aria-label={t('protocol')} className="h-10">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {apiTypes.map((type) => (
+                              <SelectItem key={type} value={type}>
+                                {type}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <TextField
+                        label={t('baseUrl')}
+                        value={provider.baseUrl}
+                        onChange={(e) =>
+                          updateProvider(pIdx, (item) => ({ ...item, baseUrl: e.target.value }))
+                        }
+                      />
+                      <div className="flex items-end gap-1.5">
+                        <TextField
+                          label={t('apiKey')}
+                          type={revealed ? 'text' : 'password'}
+                          value={provider.apiKey}
+                          containerClassName="flex-1"
+                          onChange={(e) =>
+                            updateProvider(pIdx, (item) => ({ ...item, apiKey: e.target.value }))
+                          }
+                        />
+                        <IconButton
+                          variant="tonal"
+                          size="default"
+                          label={revealed ? t('hideApiKey') : t('showApiKey')}
+                          onClick={() =>
+                            setRevealedKeys((prev) => ({
+                              ...prev,
+                              [provider.idKey]: !revealed,
+                            }))
+                          }
+                        >
+                          {revealed ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </IconButton>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col divide-y divide-glass-lead-line-subtle">
+                      <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-xs font-medium text-muted-foreground">
+                            {t('models')}
+                          </span>
+                          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                            {provider.models.length}
+                          </span>
+                        </div>
+                        <Button
+                          variant="cobalt"
+                          size="xs"
+                          onClick={() => {
+                            const modelKey = `m-${Date.now()}`;
+                            setExpandedModels((prev) => ({ ...prev, [modelKey]: true }));
+                            updateProvider(pIdx, (item) => ({
                               ...item,
                               models: [
                                 ...item.models,
@@ -649,287 +714,238 @@ const PROVIDER_TARGET = 'self';
                                   efforts: [],
                                 },
                               ],
-                            }
-                          : item,
-                      ),
-                    );
-                  }}
-                >
-                  <Plus size={14} />
-                  <span>{t('addModel')}</span>
-                </Button>
-              </div>
+                            }));
+                          }}
+                        >
+                          <Plus size={13} />
+                          <span>{t('addModel')}</span>
+                        </Button>
+                      </div>
 
-              {provider.models.map((m, mIdx) => {
-                const expanded = Boolean(expandedModels[m.idKey]);
-                return (
-                  <div
-                    key={m.idKey}
-                  data-testid={`model-entry-${m.idKey}`}
-                  className="flex flex-col overflow-hidden rounded-xl bg-glass-inset"
-                >
-                  <div className="ride-pressable-row flex items-center gap-1 px-2 py-1.5">
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      aria-label={`${expanded ? t('collapseModel') : t('expandModel')} ${m.name || t('modelName')}`}
-                      data-testid={`model-toggle-${m.idKey}`}
-                      onClick={() =>
-                        setExpandedModels((prev) => ({ ...prev, [m.idKey]: !expanded }))
-                      }
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
-                    >
-                      <span
-                        className="inline-flex items-center justify-center transition-transform duration-200 motion-reduce:transition-none"
-                        style={{ transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)' }}
-                      >
-                        <ChevronDown size={15} />
-                      </span>
-                      <span className="truncate text-sm font-medium text-foreground">
-                        {m.name || t('modelName')}
-                      </span>
-                      {m.id && (
-                        <span className="truncate text-xs text-muted-foreground">{m.id}</span>
-                      )}
-                      {m.efforts.length > 0 && (
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {m.efforts.join(' · ')}
-                        </span>
-                      )}
-                    </button>
-                    <IconButton
-                      variant="destructive"
-                      size="xs"
-                      label={t('deleteModel')}
-                      onClick={() =>
-                        setProviders((prev) =>
-                          prev.map((pItem, pi) =>
-                            pi === pIdx
-                              ? {
-                                  ...pItem,
-                                  models: pItem.models.filter((_, mi) => mi !== mIdx),
-                                }
-                              : pItem,
-                          ),
-                        )
-                      }
-                    >
-                      <Trash2 size={15} />
-                    </IconButton>
-                  </div>
-                  <PageTransition transitionKey={expanded ? 'open' : 'closed'} variant="drill">
-                    {expanded && (
-                    <div className="flex flex-col gap-2.5 border-t border-glass-lead-line-subtle px-3.5 pt-3 pb-3.5">
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                      <TextField
-                        label={t('modelName')}
-                        placeholder={t('modelNameHint')}
-                        value={m.name}
-                        onChange={(e) =>
-                          setProviders((prev) =>
-                            prev.map((pItem, pi) =>
-                              pi === pIdx
-                                ? {
-                                    ...pItem,
-                                    models: pItem.models.map((mItem, mi) =>
-                                      mi === mIdx ? { ...mItem, name: e.target.value } : mItem,
-                                    ),
-                                  }
-                                : pItem,
-                            ),
-                          )
-                        }
-                      />
-                      <TextField
-                        label={t('upstreamId')}
-                        placeholder={t('upstreamIdHint')}
-                        value={m.id}
-                        onChange={(e) =>
-                          setProviders((prev) =>
-                            prev.map((pItem, pi) =>
-                              pi === pIdx
-                                ? {
-                                    ...pItem,
-                                    models: pItem.models.map((mItem, mi) =>
-                                      mi === mIdx ? { ...mItem, id: e.target.value } : mItem,
-                                    ),
-                                  }
-                                : pItem,
-                            ),
-                          )
-                        }
-                      />
-                      <TextField
-                        label={t('contextWindow')}
-                        placeholder={t('contextWindowHint')}
-                        value={m.contextLength}
-                        onChange={(e) =>
-                          setProviders((prev) =>
-                            prev.map((pItem, pi) =>
-                              pi === pIdx
-                                ? {
-                                    ...pItem,
-                                    models: pItem.models.map((mItem, mi) =>
-                                      mi === mIdx
-                                        ? { ...mItem, contextLength: e.target.value }
-                                        : mItem,
-                                    ),
-                                  }
-                                : pItem,
-                            ),
-                          )
-                        }
-                      />
-                      <TextField
-                        label={t('maxOutputTokens')}
-                        placeholder={t('maxOutputHint')}
-                        value={m.maxOutputTokens}
-                        onChange={(e) =>
-                          setProviders((prev) =>
-                            prev.map((pItem, pi) =>
-                              pi === pIdx
-                                ? {
-                                    ...pItem,
-                                    models: pItem.models.map((mItem, mi) =>
-                                      mi === mIdx
-                                        ? { ...mItem, maxOutputTokens: e.target.value }
-                                        : mItem,
-                                    ),
-                                  }
-                                : pItem,
-                            ),
-                          )
-                        }
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {effortChoices.map((eff) => {
-                        const active = m.efforts.includes(eff);
+                      {provider.models.map((m, mIdx) => {
+                        const expanded = Boolean(expandedModels[m.idKey]);
                         return (
-                          <Chip
-                            key={eff}
-                            variant="filter"
-                            selected={active}
-                            onClick={() =>
-                              setProviders((prev) =>
-                                prev.map((pItem, pi) =>
-                                  pi === pIdx
-                                    ? {
-                                        ...pItem,
-                                        models: pItem.models.map((mItem, mi) =>
-                                          mi === mIdx
-                                            ? {
-                                                ...mItem,
-                                                efforts: active
-                                                  ? mItem.efforts.filter((x) => x !== eff)
-                                                  : [...mItem.efforts, eff],
-                                              }
-                                            : mItem,
-                                        ),
-                                      }
-                                    : pItem,
-                                ),
-                              )
-                            }
+                          <div
+                            key={m.idKey}
+                            data-testid={`model-entry-${m.idKey}`}
+                            className="flex flex-col"
                           >
-                            {eff}
-                          </Chip>
+                            <div className="ride-pressable-row flex min-h-[46px] items-center gap-1 px-3 py-1.5">
+                              <button
+                                type="button"
+                                aria-expanded={expanded}
+                                aria-label={`${expanded ? t('collapseModel') : t('expandModel')} ${m.name || t('modelName')}`}
+                                data-testid={`model-toggle-${m.idKey}`}
+                                onClick={() =>
+                                  setExpandedModels((prev) => ({ ...prev, [m.idKey]: !expanded }))
+                                }
+                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+                              >
+                                <span
+                                  className="inline-flex items-center justify-center text-muted-foreground transition-transform duration-200 motion-reduce:transition-none"
+                                  style={{ transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)' }}
+                                >
+                                  <ChevronDown size={15} />
+                                </span>
+                                <span className="truncate text-[13.5px] font-medium text-foreground">
+                                  {m.name || t('modelName')}
+                                </span>
+                                {m.id && (
+                                  <span className="truncate font-mono text-xs text-muted-foreground">
+                                    {m.id}
+                                  </span>
+                                )}
+                                {m.efforts.length > 0 && (
+                                  <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground">
+                                    {m.efforts.join(' · ')}
+                                  </span>
+                                )}
+                              </button>
+                              <IconButton
+                                variant="destructive"
+                                size="xs"
+                                label={t('deleteModel')}
+                                onClick={() =>
+                                  updateProvider(pIdx, (pItem) => ({
+                                    ...pItem,
+                                    models: pItem.models.filter((_, mi) => mi !== mIdx),
+                                  }))
+                                }
+                              >
+                                <Trash2 size={14} />
+                              </IconButton>
+                            </div>
+                            <PageTransition
+                              transitionKey={expanded ? 'open' : 'closed'}
+                              variant="drill"
+                            >
+                              {expanded && (
+                                <div className="flex flex-col gap-3 border-t border-glass-lead-line-subtle bg-glass-inset px-4 py-3.5">
+                                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <TextField
+                                      label={t('modelName')}
+                                      placeholder={t('modelNameHint')}
+                                      value={m.name}
+                                      onChange={(e) =>
+                                        updateModel(pIdx, mIdx, (mItem) => ({
+                                          ...mItem,
+                                          name: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                    <TextField
+                                      label={t('upstreamId')}
+                                      placeholder={t('upstreamIdHint')}
+                                      value={m.id}
+                                      onChange={(e) =>
+                                        updateModel(pIdx, mIdx, (mItem) => ({
+                                          ...mItem,
+                                          id: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                    <TextField
+                                      label={t('contextWindow')}
+                                      placeholder={t('contextWindowHint')}
+                                      value={m.contextLength}
+                                      onChange={(e) =>
+                                        updateModel(pIdx, mIdx, (mItem) => ({
+                                          ...mItem,
+                                          contextLength: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                    <TextField
+                                      label={t('maxOutputTokens')}
+                                      placeholder={t('maxOutputHint')}
+                                      value={m.maxOutputTokens}
+                                      onChange={(e) =>
+                                        updateModel(pIdx, mIdx, (mItem) => ({
+                                          ...mItem,
+                                          maxOutputTokens: e.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="mr-1 text-xs font-medium text-muted-foreground">
+                                      {t('thinkingEffort')}
+                                    </span>
+                                    {effortChoices.map((eff) => {
+                                      const active = m.efforts.includes(eff);
+                                      return (
+                                        <Chip
+                                          key={eff}
+                                          variant="filter"
+                                          selected={active}
+                                          onClick={() =>
+                                            updateModel(pIdx, mIdx, (mItem) => ({
+                                              ...mItem,
+                                              efforts: active
+                                                ? mItem.efforts.filter((x) => x !== eff)
+                                                : [...mItem.efforts, eff],
+                                            }))
+                                          }
+                                        >
+                                          {eff}
+                                        </Chip>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </PageTransition>
+                          </div>
                         );
                       })}
                     </div>
-                    </div>
-                    )}
-                  </PageTransition>
-                </div>
-                );
-              })}
-              </div>
-            </div>
-          );
-        })
-      )}
-
-      {!useTopBarFab && (
-        <div className="flex justify-end">
-          <Button
-            variant="default"
-            size="default"
-            disabled={saving}
-            data-testid="save-config-btn"
-            onClick={() => void handleSave()}
-          >
-            {saving ? t('saving') : t('save')}
-          </Button>
-        </div>
-      )}
-
-      <Dialog
-        open={exportText !== null}
-        onOpenChange={(open) => {
-          if (!open) setExportText(null);
-        }}
-        title={t('settingsExport')}
-        description={t('settingsSensitiveWarning')}
-        actions={
-          <>
-            <Button
-              variant="tonal"
-              onClick={() => {
-                if (exportText) {
-                  void sdk.ui.copyText(exportText);
-                }
-                showToast(t('errorDetailsCopied'), 'success');
-              }}
-            >
-              {t('copyErrorDetails')}
-            </Button>
-            <Button variant="tonal" onClick={() => setExportText(null)}>
-              {t('close')}
-            </Button>
-          </>
-        }
-      >
-        <Textarea readOnly value={exportText ?? ''} rows={10} className="font-mono text-xs" />
-      </Dialog>
-
-      <Dialog
-        open={importOpen}
-        onOpenChange={setImportOpen}
-        title={t('settingsImport')}
-        description={t('settingsImportConfirm')}
-        actions={
-          <>
-            <Button variant="tonal" onClick={() => setImportOpen(false)}>
-              {t('cancel')}
-            </Button>
-            <Button
-              variant="default"
-              size="default"
-              disabled={!importText.trim() || importIssues.length > 0}
-              data-testid="confirm-import-settings-btn"
-              onClick={() => void handleConfirmImport()}
-            >
-              {t('settingsImport')}
-            </Button>
-          </>
-        }
-      >
-        <div className="flex flex-col gap-2">
-          <Textarea
-            data-testid="import-settings-textarea"
-            rows={8}
-            value={importText}
-            onChange={(e) => void handleValidateImport(e.target.value)}
-            placeholder='{"providers": {...}}'
-            className="font-mono text-xs"
-          />
-          {importIssues.length > 0 && (
-            <div className="text-xs text-destructive">{importIssues.join('\n')}</div>
+                  </div>
+                </section>
+              );
+            })
           )}
+
+          {!useTopBarFab && (
+            <div className="flex justify-end">
+              <Button
+                variant="default"
+                size="default"
+                disabled={saving}
+                data-testid="save-config-btn"
+                onClick={() => void handleSave()}
+              >
+                {saving ? t('saving') : t('save')}
+              </Button>
+            </div>
+          )}
+
+          <Dialog
+            open={exportText !== null}
+            onOpenChange={(open) => {
+              if (!open) setExportText(null);
+            }}
+            title={t('settingsExport')}
+            description={t('settingsSensitiveWarning')}
+            actions={
+              <>
+                <Button
+                  variant="tonal"
+                  onClick={() => {
+                    if (exportText) {
+                      void sdk.ui.copyText(exportText);
+                    }
+                    showToast(t('errorDetailsCopied'), 'success');
+                  }}
+                >
+                  {t('copyErrorDetails')}
+                </Button>
+                <Button variant="tonal" onClick={() => setExportText(null)}>
+                  {t('close')}
+                </Button>
+              </>
+            }
+          >
+            <Textarea readOnly value={exportText ?? ''} rows={10} className="font-mono text-xs" />
+          </Dialog>
+
+          <Dialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            title={t('settingsImport')}
+            description={t('settingsImportConfirm')}
+            actions={
+              <>
+                <Button variant="tonal" onClick={() => setImportOpen(false)}>
+                  {t('cancel')}
+                </Button>
+                <Button
+                  variant="default"
+                  size="default"
+                  disabled={!importText.trim() || importIssues.length > 0}
+                  data-testid="confirm-import-settings-btn"
+                  onClick={() => void handleConfirmImport()}
+                >
+                  {t('settingsImport')}
+                </Button>
+              </>
+            }
+          >
+            <div className="flex flex-col gap-2">
+              <Textarea
+                data-testid="import-settings-textarea"
+                rows={8}
+                value={importText}
+                onChange={(e) => void handleValidateImport(e.target.value)}
+                placeholder='{"providers": {...}}'
+                className="font-mono text-xs"
+              />
+              {importIssues.length > 0 && (
+                <div className="text-xs text-destructive">{importIssues.join('\n')}</div>
+              )}
+            </div>
+          </Dialog>
         </div>
-      </Dialog>
       </div>
-    </div>
     </SafeArea>
   );
 }

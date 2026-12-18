@@ -306,7 +306,7 @@ describe('guest topBar declarations (stage 2 P3)', () => {
 
     await waitFor(() => {
       expect(harness.lastDecl()).toEqual({
-        title: 'Listed the machines',
+        title: 'Machines',
       });
     });
     const machinesSafeArea = screen

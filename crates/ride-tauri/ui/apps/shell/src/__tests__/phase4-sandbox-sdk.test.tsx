@@ -473,6 +473,12 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     await expect(
       guest.ext.http({ target: 'other/secret', method: 'GET', path: '/' }),
     ).rejects.toThrow(/capability denied \(ext_http:other\/secret\)/);
+
+    // Tauri Failure objects ({ code, message }) reject with `.message` instead of "[object Object]"
+    moduleExtHttp.mockRejectedValueOnce({ code: 'internal', message: 'provider route failed' });
+    await expect(
+      guest.ext.http({ target: 'self', method: 'GET', path: '/meta' }),
+    ).rejects.toThrow('provider route failed');
   });
 
   it('renders matching <ModuleSlotHost slotId="..." /> items sorted by (order, id) inside L2 iframes with slotParams', async () => {

@@ -72,7 +72,7 @@ impl Agents {
     pub async fn ext_http(&self, req: crate::ExtHttpCall) -> Result<crate::ExtHttpReply, ApiError> {
         use crate::ride::kernel::bus::{self, RequestOptions};
         let payload = serde_json::to_vec(&ExtHttpRequest {
-            module: req.module.clone(),
+            id: req.module.clone(),
             method: req.method,
             path: req.path,
             query: req.query,

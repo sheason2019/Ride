@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Monitor, RefreshCw } from 'lucide-react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Badge, IconButton, ProgressRing, SafeArea } from '@ride/ui';
+import { Badge, IconButton, ProgressRing, SafeArea, cn } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
 import type { MachineEntry } from '../shared/types';
 
@@ -40,7 +40,7 @@ export function MachinesApp({ sdk }: { sdk: RideModuleSdk }) {
 
   useEffect(() => {
     sdk.layout?.topBar?.setTopBar({
-      title: t('toolMachinesList'),
+      title: t('machines'),
     });
   }, [sdk, t]);
 
@@ -54,60 +54,80 @@ export function MachinesApp({ sdk }: { sdk: RideModuleSdk }) {
     >
       <div
         data-testid="machines-screen"
-        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-4 pb-8 sm:pt-6"
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-16 sm:px-8 sm:pt-6"
       >
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4">
+        <div className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
           <div className="glass-pane-mosaic overflow-hidden rounded-2xl">
             <section
               data-testid="workspace-machines-pane"
-              className="glass-mosaic-card flex flex-col gap-3 px-5 py-4"
+              className="glass-mosaic-card min-w-0 divide-y divide-glass-lead-line-subtle"
             >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Monitor size={17} className="text-primary" />
-                  <h2 className="m-0 text-sm font-semibold text-foreground">
-                    {t('toolMachinesList')}
-                  </h2>
+              <div className="flex min-w-0 items-center justify-between gap-2 px-4 py-3">
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <h2 className="m-0 text-sm font-medium text-foreground">{t('machines')}</h2>
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {machines.length}
+                  </span>
                 </div>
                 <IconButton
-                  variant="ghost"
-                  size="xs"
+                  variant="tonal"
+                  size="sm"
                   label={t('bundlesRefresh')}
                   data-testid="refresh-machines-btn"
+                  disabled={loading}
                   onClick={() => void loadMachines()}
                 >
-                  <RefreshCw size={15} />
+                  {loading ? <ProgressRing size={14} /> : <RefreshCw size={14} />}
                 </IconButton>
               </div>
 
-              {loading && <ProgressRing size={20} />}
-              {error && <div className="text-sm text-destructive">{error}</div>}
-              {!loading && !error && machines.length === 0 && (
-                <div className="text-sm text-muted-foreground">{t('daemonLocal')}</div>
-              )}
-              {machines.length > 0 && (
-                <div className="flex flex-col divide-y divide-glass-lead-line-subtle">
-                  {machines.map((m) => (
-                    <div
-                      key={m.id}
-                      data-testid={`machine-item-${m.id}`}
-                      className="flex items-center justify-between px-3.5 py-2.5"
-                    >
-                      <div>
-                        <div className="text-sm font-medium text-foreground">
-                          {m.name || m.host || m.id}
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          {[m.host, m.os, m.arch].filter(Boolean).join(' · ') || m.id}
-                        </div>
-                      </div>
-                      <Badge variant={m.online ? 'success' : 'secondary'}>
-                        {m.status || (m.online ? 'online' : 'offline')}
-                      </Badge>
-                    </div>
-                  ))}
+              {error && (
+                <div
+                  role="alert"
+                  className="glass-mosaic-rose flex items-start gap-2.5 px-4 py-3 text-[13px] text-foreground select-text"
+                >
+                  <AlertCircle
+                    size={15}
+                    className="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400"
+                  />
+                  <div className="min-w-0 flex-1 leading-relaxed">{error}</div>
                 </div>
               )}
+
+              {!loading && !error && machines.length === 0 && (
+                <div className="px-6 py-8 text-center text-[13px] text-muted-foreground">
+                  {t('machinesEmpty')}
+                </div>
+              )}
+
+              {machines.map((m) => (
+                <div
+                  key={m.id}
+                  data-testid={`machine-item-${m.id}`}
+                  className="ride-pressable-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        m.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500',
+                      )}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-[14px] font-medium text-foreground">
+                        {m.name || m.host || m.id}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                        {[m.host, m.os, m.arch].filter(Boolean).join(' · ') || m.id}
+                      </div>
+                    </div>
+                  </div>
+                  <Badge variant={m.online ? 'success' : 'secondary'} className="shrink-0">
+                    {m.status || (m.online ? 'online' : 'offline')}
+                  </Badge>
+                </div>
+              ))}
             </section>
           </div>
         </div>

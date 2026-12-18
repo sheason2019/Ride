@@ -513,4 +513,14 @@ mod tests {
         assert_eq!(encoded["id"], "req-1");
         assert_eq!(encoded["outcome"]["Ok"]["Json"], "[]");
     }
+
+    #[test]
+    fn ext_http_request_parses_kernel_wire_shape() {
+        let raw = br#"{"id":"ghcr.io/sheason2019/ride-std-provider","method":"GET","path":"/meta","query":[],"headers":[],"body":[]}"#;
+        let req: ExtHttpRequest =
+            serde_json::from_slice(raw).expect("kernel ext_http wire json parses");
+        assert_eq!(req.id, "ghcr.io/sheason2019/ride-std-provider");
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/meta");
+    }
 }

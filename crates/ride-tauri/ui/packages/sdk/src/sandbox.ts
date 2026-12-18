@@ -362,6 +362,20 @@ export interface SandboxChannelHandle {
   dispose: () => void;
 }
 
+export function formatSandboxError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'message' in err &&
+    typeof (err as { message?: unknown }).message === 'string' &&
+    (err as { message: string }).message.length > 0
+  ) {
+    return (err as { message: string }).message;
+  }
+  return String(err);
+}
+
 function sanitizeTargetPayload(
   payload: unknown,
   caller: CapabilityCaller,
@@ -535,7 +549,7 @@ export function attachSandboxChannel(opts: {
         channel.port1.postMessage({
           id: req.id,
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: formatSandboxError(err),
         } satisfies SandboxRpcResponse);
       }
       return;
@@ -569,7 +583,7 @@ export function attachSandboxChannel(opts: {
       channel.port1.postMessage({
         id: req.id,
         ok: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: formatSandboxError(err),
       } satisfies SandboxRpcResponse);
     }
   };
