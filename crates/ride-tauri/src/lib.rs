@@ -72,7 +72,12 @@ pub fn run() {
         }
         #[cfg(target_os = "linux")]
         start_linux_media_proxy(app.handle().clone());
-        let _ = app;
+        let boot_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(state) = boot_handle.try_state::<HostState>() {
+                commands::boot::ensure_booted(&state).await;
+            }
+        });
         Ok(())
     })
     .register_asynchronous_uri_scheme_protocol("ride-mod", |ctx, request, responder| {
@@ -98,9 +103,8 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
         commands::boot::boot_status,
-        commands::boot::boot_start,
+        commands::boot::boot_retry,
         commands::boot::subscribe_host_events,
-        commands::boot::declare_machine,
         commands::boot::prefs_load,
         commands::boot::prefs_save,
         commands::boot::window_action,

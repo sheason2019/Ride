@@ -391,6 +391,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
   it('ships native-vibrancy, web-blur and mobile-alpha tiers in the token snapshot', () => {
     const webLight = getThemeTokenSnapshot('light');
     expect(webLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.72)');
+    expect(webLight['--glass-pane-cobalt-bg']).toBe('rgb(209 226 255 / 0.80)');
+    expect(webLight['--glass-backdrop-scrim']).toBe('blur(20px)');
     expect(webLight['--glass-backdrop-enabled']).toBe('1');
     expect(webLight['--glass-backdrop-surface']).toBe('blur(20px) saturate(160%)');
     expect(webLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.88)');
@@ -398,12 +400,16 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
 
     const nativeLight = getThemeTokenSnapshot('light', { glassTier: 'native-vibrancy' });
     expect(nativeLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.42)');
+    expect(nativeLight['--glass-pane-cobalt-bg']).toBe('rgb(196 218 255 / 0.72)');
+    expect(nativeLight['--glass-backdrop-scrim']).toBe('blur(20px)');
     expect(nativeLight['--glass-pane-vellum-bg']).toBe('rgb(252 253 255 / 0.40)');
     expect(nativeLight['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(165%)');
     expect(nativeLight['--glass-backdrop-enabled']).toBe('1');
 
     const nativeDark = getThemeTokenSnapshot('dark', { nativeVibrancy: true });
     expect(nativeDark['--glass-pane-card-bg']).toBe('rgb(22 28 45 / 0.64)');
+    expect(nativeDark['--glass-pane-cobalt-bg']).toBe('rgb(34 66 126 / 0.68)');
+    expect(nativeDark['--glass-backdrop-scrim']).toBe('blur(20px)');
     expect(nativeDark['--ride-vibrancy-canvas-tint']).toBe('rgb(10 14 24 / 0.60)');
     expect(nativeDark['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(160%)');
 
@@ -413,6 +419,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(mobile['--glass-pane-card-backdrop']).toBe('none');
       expect(mobile['--glass-backdrop-surface']).toBe('none');
       expect(mobile['--glass-backdrop-cobalt']).toBe('none');
+      expect(mobile['--glass-backdrop-scrim']).toBe('none');
       expect(mobile['--glass-backdrop-pane-elevated']).toBe('none');
       expect(mobile['--glass-pane-card-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-card-bg']);
       // The floating drawer is the one surface that keeps a soft plain blur
@@ -442,7 +449,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     const bridge = {
       prefsLoad: vi.fn(),
       prefsSave: vi.fn(),
-      bootStart: vi.fn(),
+      bootStatus: vi.fn(),
       daemonSwitch: vi.fn(),
       daemonForget: vi.fn(),
       bundleInstallUrl: vi.fn(),

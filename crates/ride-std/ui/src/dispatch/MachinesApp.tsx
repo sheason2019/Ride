@@ -3,6 +3,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Badge, IconButton, ProgressRing, SafeArea, cn } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
+import { L2TopBar } from '../shared/L2TopBar';
 import type { MachineEntry } from '../shared/types';
 
 export function MachinesApp({ sdk }: { sdk: RideModuleSdk }) {
@@ -38,20 +39,17 @@ export function MachinesApp({ sdk }: { sdk: RideModuleSdk }) {
     void loadMachines();
   }, [loadMachines]);
 
-  useEffect(() => {
-    sdk.layout?.topBar?.setTopBar({
-      title: t('machines'),
-    });
-  }, [sdk, t]);
-
-  useEffect(() => () => sdk.layout?.topBar?.setTopBar(null), [sdk]);
-
   return (
     <SafeArea
       bottomInset="keyboard"
       minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
+      <L2TopBar
+        onBack={() => void sdk.navigation.goBack()}
+        backLabel={t('back')}
+        title={t('machines')}
+      />
       <div
         data-testid="machines-screen"
         className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-16 sm:px-8 sm:pt-6"

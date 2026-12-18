@@ -6,14 +6,16 @@ pub mod media;
 pub mod storage;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use ride_kernel::bundle::BundleView;
 use ride_kernel::{BundleSyncState, KernelRuntime};
 use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::error::Failure;
-use crate::ext_host::TauriRouteRegistry;
+use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
 use crate::protocol::media_proxy::{MediaProxyInfo, MediaProxyServer};
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,12 +25,19 @@ pub struct BootStatus {
     pub ui_module_count: usize,
     pub url: String,
     pub bundle_sync: BundleSyncState,
+    pub ui_modules: Vec<TauriUiModuleDto>,
+    pub bundles: Option<Vec<BundleView>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Failure>,
 }
 
 #[derive(Default)]
 pub struct HostState {
     client: RwLock<Option<KernelRuntime>>,
     tauri_registry: RwLock<Option<Arc<TauriRouteRegistry>>>,
+    boot_lock: tokio::sync::Mutex<()>,
+    boot_attempted: AtomicBool,
+    boot_error: RwLock<Option<Failure>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     module_streams: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -61,11 +70,28 @@ impl HostState {
     pub fn replace_client(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
         self.stop_event_stream();
         self.stop_all_module_streams();
+        *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = None;
         *self
             .tauri_registry
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(registry);
         *self.client.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
+        self.boot_attempted.store(true, Ordering::Release);
+    }
+
+    pub async fn lock_boot(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.boot_lock.lock().await
+    }
+
+    pub fn is_boot_attempted(&self) -> bool {
+        self.boot_attempted.load(Ordering::Acquire)
+    }
+
+    pub fn record_boot_failure(&self, err: Failure) {
+        if self.optional_client().is_none() {
+            *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = Some(err);
+        }
+        self.boot_attempted.store(true, Ordering::Release);
     }
 
     pub fn tauri_registry(&self) -> Option<Arc<TauriRouteRegistry>> {
@@ -77,25 +103,47 @@ impl HostState {
 
     pub fn boot_status_snapshot(&self) -> BootStatus {
         let Some(client) = self.optional_client() else {
+            let error = self
+                .boot_error
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let bundle_sync = match &error {
+                Some(err) => BundleSyncState::Error {
+                    message: err.message.clone(),
+                },
+                None => BundleSyncState::Connecting,
+            };
             return BootStatus {
                 ready: false,
                 connection_ready: false,
                 ui_module_count: 0,
                 url: String::new(),
-                bundle_sync: BundleSyncState::Connecting,
+                bundle_sync,
+                ui_modules: Vec::new(),
+                bundles: None,
+                error,
             };
         };
         let bundle_sync = client.sync_state().borrow().clone();
-        let ui_module_count = self
+        let ui_modules = self
             .tauri_registry()
-            .map(|r| r.collect_ui_modules(&client.current_modules()).len())
-            .unwrap_or(0);
+            .map(|r| r.collect_ui_modules(&client.current_modules()))
+            .unwrap_or_default();
+        let ui_module_count = ui_modules.len();
+        let bundles = client
+            .bundle_channel()
+            .ok()
+            .and_then(|ch| ch.watch().borrow().clone());
         BootStatus {
             ready: true,
             connection_ready: client.connection_ready(),
             ui_module_count,
             url: client.url().to_string(),
             bundle_sync,
+            ui_modules,
+            bundles,
+            error: None,
         }
     }
 
@@ -232,6 +280,25 @@ mod tests {
         assert_eq!(status.ui_module_count, 0);
         assert!(status.url.is_empty());
         assert_eq!(status.bundle_sync, BundleSyncState::Connecting);
+        assert!(status.ui_modules.is_empty());
+        assert!(status.bundles.is_none());
+        assert!(status.error.is_none());
+        assert!(!state.is_boot_attempted());
+
+        state.record_boot_failure(Failure::internal("daemon offline"));
+        assert!(state.is_boot_attempted());
+        let failed = state.boot_status_snapshot();
+        assert!(!failed.ready);
+        assert_eq!(
+            failed.bundle_sync,
+            BundleSyncState::Error {
+                message: "daemon offline".into()
+            }
+        );
+        assert_eq!(
+            failed.error.map(|err| err.message),
+            Some("daemon offline".to_string())
+        );
     }
 
     #[test]

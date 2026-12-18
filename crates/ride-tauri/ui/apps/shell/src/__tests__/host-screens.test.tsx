@@ -51,7 +51,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     prefsLoad: vi.fn().mockResolvedValue(prefs),
     prefsSave: vi.fn().mockResolvedValue(undefined),
-    bootStart: vi.fn().mockResolvedValue({
+    bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: false,
       ui_module_count: 0,
@@ -114,7 +114,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     };
     const bridge = makeBridge({
       prefsLoad: vi.fn().mockImplementation(async () => prefs),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
@@ -420,7 +420,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 1,
@@ -516,7 +516,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
@@ -564,7 +564,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
@@ -622,18 +622,24 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry in Detail view', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const bootStart = vi
-      .fn()
-      .mockRejectedValueOnce({ code: 'transport', message: 'connection refused' })
-      .mockResolvedValueOnce({
-        ready: true,
-        connection_ready: true,
-        ui_module_count: 0,
-        url: 'http://127.0.0.1:17433',
-        bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
-      });
+    const bootStatus = vi.fn().mockResolvedValue({
+      ready: false,
+      connection_ready: false,
+      ui_module_count: 0,
+      url: '',
+      bundle_sync: { phase: 'error', message: 'connection refused' },
+      error: { code: 'transport', message: 'connection refused' },
+    });
+    const bootRetry = vi.fn().mockResolvedValue({
+      ready: true,
+      connection_ready: true,
+      ui_module_count: 0,
+      url: 'http://127.0.0.1:17433',
+      bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+    });
     const bridge = makeBridge({
-      bootStart,
+      bootStatus,
+      bootRetry,
       uiModulesList: vi.fn().mockResolvedValue(sampleRideStdUiModules),
     });
 
@@ -642,6 +648,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
+    expect(bootStatus).toHaveBeenCalledWith();
+    expect(bootRetry).not.toHaveBeenCalled();
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
 
@@ -659,6 +667,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
     await waitFor(() => {
+      expect(bootRetry).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
       expect(screen.getByText('No modules are installed yet.')).toBeInTheDocument();
       expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
@@ -743,7 +752,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
     });
   });
@@ -1048,7 +1057,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
         ui_module_count: 0,
@@ -1105,15 +1114,16 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
-    expect(drawerPanel.querySelector('nav')).not.toHaveTextContent('Daemon');
+    await user.keyboard('{Control>}k{/Control}');
+    const palette = await screen.findByTestId('command-palette');
+    expect(palette).toHaveTextContent('Daemon 管理');
 
-    await user.click(screen.getByTestId('daemon-switch-btn'));
+    await user.click(screen.getByTestId('command-item-action:daemon'));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1146,7 +1156,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+      expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
@@ -1154,10 +1164,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       eventCb!({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+    });
+
+    await user.click(screen.getByTestId('not-found-home-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
 
     act(() => {
@@ -1199,7 +1213,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
@@ -1292,7 +1306,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
           current: '',
           token: '',
         }),
-        bootStart: vi.fn().mockResolvedValue({
+        bootStatus: vi.fn().mockResolvedValue({
           ready: true,
           connection_ready: false,
           ui_module_count: 0,
@@ -1616,7 +1630,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
         ui_module_count: 0,
@@ -1828,7 +1842,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         current: '',
         token: '',
       }),
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
@@ -1997,7 +2011,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     ];
 
     const bridge = makeBridge({
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
         ui_module_count: 1,

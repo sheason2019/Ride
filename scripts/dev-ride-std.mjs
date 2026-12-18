@@ -66,6 +66,7 @@ export function classifyChange(relPath, bundleTarget = "ride-std") {
   }
   if (
     rel.startsWith("crates/ride-std/ui/src/") ||
+    rel.startsWith("crates/ride-tauri/ui/packages/sdk/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/tokens/src/")
   ) {
@@ -270,6 +271,7 @@ function main() {
       ? [
           "crates/ride-std/ui/src",
           "crates/ride-std/ui/entries",
+          "crates/ride-tauri/ui/packages/sdk/src",
           "crates/ride-tauri/ui/packages/ui/src",
           "crates/ride-tauri/ui/packages/tokens/src",
         ]

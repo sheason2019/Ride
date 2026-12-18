@@ -38,6 +38,6 @@
     "ui.preview",
     "navigation",
     "slots:*",
-    "layout.topbar"
+    "preferences"
   ]
 }

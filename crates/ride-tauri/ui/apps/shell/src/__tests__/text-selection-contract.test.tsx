@@ -72,5 +72,8 @@ describe('shell text-selection contract (RID-75)', () => {
     expect(readSource('../../../../packages/ui/src/components/Chip.tsx')).toContain(
       'select-none',
     );
+    const topFab = readSource('../../../../packages/ui/src/components/TopFab.tsx');
+    expect(topFab).toContain('select-none');
+    expect(topFab).toContain('select-text');
   });
 });

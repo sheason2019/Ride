@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import {
   ArrowLeft,
   ChevronRight,
@@ -40,6 +41,7 @@ import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
+import { safeDecodeUriComponent } from '../state/moduleRoutes';
 import {
   DaemonExtensionsSection,
   INCOMPATIBLE_MESSAGE_PATTERN,
@@ -71,7 +73,6 @@ export interface DaemonScreenProps {
   onForgetDaemon: (url: string) => Promise<void>;
   onRefreshBundles: () => Promise<void>;
   onEnterWorkspace: () => void;
-  startAtDetail?: boolean;
 }
 
 type DaemonSubView = 'list' | 'detail' | 'module';
@@ -129,10 +130,11 @@ export function DaemonScreen({
   onForgetDaemon,
   onRefreshBundles,
   onEnterWorkspace,
-  startAtDetail = false,
 }: DaemonScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { platform, windowState } = useDesktopWindowChrome();
   const isMobile = platform === 'ios' || platform === 'android';
   const mgr = useBundleManager({
@@ -142,8 +144,27 @@ export function DaemonScreen({
     versionKey: remoteUrl || url,
   });
 
-  const [subView, setSubView] = useState<DaemonSubView>(startAtDetail ? 'detail' : 'list');
-  const [moduleStack, setModuleStack] = useState<string[]>([]);
+  const { subView, activeModuleId, parentStack } = useMemo(() => {
+    const pathname = location.pathname;
+    const rawParents = (location.state as { parentStack?: string[] } | null)?.parentStack;
+    const parents = Array.isArray(rawParents) ? rawParents : [];
+    if (pathname.startsWith('/daemon/modules/')) {
+      const rawId = pathname.slice('/daemon/modules/'.length);
+      if (rawId) {
+        return {
+          subView: 'module' as DaemonSubView,
+          activeModuleId: safeDecodeUriComponent(rawId),
+          parentStack: parents,
+        };
+      }
+      return { subView: 'detail' as DaemonSubView, activeModuleId: null, parentStack: [] };
+    }
+    if (pathname === '/daemon/detail') {
+      return { subView: 'detail' as DaemonSubView, activeModuleId: null, parentStack: [] };
+    }
+    return { subView: 'list' as DaemonSubView, activeModuleId: null, parentStack: [] };
+  }, [location.pathname, location.state]);
+
   const [drillDirection, setDrillDirection] = useState(1);
   const [actionBusy, setActionBusy] = useState(false);
   const [switchingUrl, setSwitchingUrl] = useState<string | null>(null);
@@ -282,51 +303,41 @@ export function DaemonScreen({
 
   const openDetail = () => {
     setDrillDirection(1);
-    setModuleStack([]);
-    setSubView('detail');
+    navigate('/daemon/detail');
   };
 
   const backToList = () => {
     setDrillDirection(-1);
-    setModuleStack([]);
-    setSubView('list');
+    navigate('/daemon');
   };
 
   const openModule = (moduleId: string) => {
+    if (activeModuleId === moduleId) return;
     setDrillDirection(1);
-    setModuleStack((prev) =>
-      prev[prev.length - 1] === moduleId ? prev : [...prev, moduleId],
-    );
-    setSubView('module');
+    const nextParents =
+      subView === 'module' && activeModuleId ? [...parentStack, activeModuleId] : [];
+    navigate(`/daemon/modules/${encodeURIComponent(moduleId)}`, {
+      state: { parentStack: nextParents },
+    });
   };
 
   const backFromModule = () => {
     setDrillDirection(-1);
-    if (moduleStack.length <= 1) {
-      setModuleStack([]);
-      setSubView('detail');
-    } else {
-      setModuleStack((prev) => prev.slice(0, -1));
+    const validParents = parentStack.filter((id) => bundles.some((b) => b.id === id));
+    if (validParents.length === 0) {
+      navigate('/daemon/detail');
+      return;
     }
+    const prevId = validParents[validParents.length - 1];
+    navigate(`/daemon/modules/${encodeURIComponent(prevId)}`, {
+      state: { parentStack: validParents.slice(0, -1) },
+    });
   };
 
-  const activeModuleId = moduleStack[moduleStack.length - 1] ?? null;
   const activeModuleBundle = useMemo(
     () => (activeModuleId ? (bundles.find((b) => b.id === activeModuleId) ?? null) : null),
     [activeModuleId, bundles],
   );
-
-  useEffect(() => {
-    if (subView !== 'module') return;
-    const valid = moduleStack.filter((id) => bundles.some((b) => b.id === id));
-    if (valid.length === 0) {
-      setDrillDirection(-1);
-      setModuleStack([]);
-      setSubView('detail');
-    } else if (valid.length !== moduleStack.length) {
-      setModuleStack(valid);
-    }
-  }, [bundles, moduleStack, subView]);
 
   useBackHandler(
     () => {

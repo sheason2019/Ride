@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { HashRouter, useLocation, useNavigate } from 'react-router';
 import { AnimatePresence, LazyMotion, MotionConfig, useIsPresent } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
@@ -17,13 +18,16 @@ const loadMotionFeatures = () => import('./lib/motionFeatures').then((mod) => mo
 import {
   createHostModuleSdk,
   detectPlatform,
+  normalizeGuestSubPath,
   type HostSlotAdapter,
+  type NavigationRouteItem,
+  type NavigationStateSnapshot,
+  type PreferencesSnapshot,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
   type SandboxShortcutEvent,
   type SlotEntry,
-  type TopBarDeclaration,
 } from '@ride/sdk';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
@@ -34,14 +38,15 @@ import { L2SandboxHost } from './microfrontends/L2SandboxHost';
 import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
 import { SandboxPoolContext, SandboxPoolManager } from './microfrontends/SandboxPoolManager';
 import { DaemonScreen } from './screens/DaemonScreen';
+import { NotFoundScreen } from './screens/NotFoundScreen';
 import type { HostBridge } from './state/hostBridge';
 import {
-  findActiveModuleRoute,
-  makeModuleRouteKey,
+  makeAppPathFromNav,
+  makeModuleAppPath,
   normalizeRoutePath,
-  parseModuleNavKey,
   resolveAppRouteTarget,
   resolveModuleByTarget,
+  safeDecodeUriComponent,
 } from './state/moduleRoutes';
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
@@ -88,6 +93,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const shell = useHostShell(bridge);
+  const location = useLocation();
+  const navigate = useNavigate();
   const breakpoint = useBreakpoint();
   const themeState = useTheme(shell.theme);
   const insets = useViewportInsets();
@@ -103,17 +110,41 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const handleChromeTopChange = useCallback((px: number) => {
     setChromeTopPx((prev) => (prev === px ? prev : px));
   }, []);
-  // Per-slot top-bar declarations: keep-alive guest iframes are not
-  // remounted on return, so their setTopBar effect does not re-fire.
-  // Switching nav must therefore never clear another slot's declaration;
-  // entries drop only on explicit setTopBar(null), slot disposal, or
-  // daemon reset below.
-  const [topBarDecls, setTopBarDecls] = useState<Record<string, TopBarDeclaration | null>>({});
-  const topActionListenersRef = useRef(new Map<string, Set<(actionId: string) => void>>());
-  const activeTopBarIdentityRef = useRef('');
 
-  const showDaemonScreen =
-    !shell.connectionReady || shell.daemonPageOpen || !shell.hasAvailableRoutes;
+  const activeModuleView = useMemo(() => {
+    if (!shell.connectionReady) return null;
+    const loc = shell.workspaceLoc;
+    if (!loc) return null;
+    const mod = shell.uiModules.find((m) => m.id === loc.moduleId);
+    if (!mod) return null;
+    const override = moduleRouteParams[mod.id];
+    const matchesRoute =
+      override &&
+      (override.path === loc.pathOnly ||
+        override.path.startsWith(loc.pathOnly === '/' ? '/' : `${loc.pathOnly}/`));
+    return {
+      mod,
+      subPath: loc.subPath,
+      routeParams: matchesRoute ? override.params : {},
+    };
+  }, [shell.connectionReady, shell.workspaceLoc, shell.uiModules, moduleRouteParams]);
+
+  const viewKind = useMemo<'daemon' | 'workspace' | 'not-found'>(() => {
+    const p = location.pathname;
+    if (p === '/' || p === '/daemon' || p === '/daemon/detail') {
+      return 'daemon';
+    }
+    if (p.startsWith('/daemon/modules/')) {
+      const rawId = p.slice('/daemon/modules/'.length);
+      if (!rawId || rawId.includes('/')) return 'not-found';
+      const modId = safeDecodeUriComponent(rawId);
+      return shell.bundles.some((b) => b.id === modId) ? 'daemon' : 'not-found';
+    }
+    if (shell.workspaceLoc) {
+      return activeModuleView ? 'workspace' : 'not-found';
+    }
+    return 'not-found';
+  }, [location.pathname, shell.bundles, shell.workspaceLoc, activeModuleView]);
 
   const pendingBundleCount = useMemo(
     () => shell.bundles.filter((b) => hasPendingApprovals(b)).length,
@@ -161,7 +192,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const handleGlobalShortcut = useCallback(
     (e: Pick<SandboxShortcutEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
-      if (showDaemonScreen) return false;
+      if (viewKind !== 'workspace') return false;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
       const lower = e.key.toLowerCase();
       if (lower === 'k') {
@@ -178,11 +209,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       }
       return false;
     },
-    [showDaemonScreen, shell],
+    [viewKind, shell],
   );
 
   useEffect(() => {
-    if (showDaemonScreen) {
+    if (viewKind !== 'workspace') {
       setCommandPaletteOpen(false);
       setActiveSlotDrawer(null);
       return;
@@ -195,7 +226,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showDaemonScreen, handleGlobalShortcut]);
+  }, [viewKind, handleGlobalShortcut]);
 
   useEffect(() => installRideBackHandler(), []);
 
@@ -208,14 +239,27 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   );
 
   // Bottom of the back stack: unwind workspace nav to its default route, then
-  // back to the daemon page. At the daemon list root this returns false so
-  // the native side backgrounds the app instead.
+  // back to the daemon page. At DaemonScreen or NotFoundScreen this yields to
+  // their own registered handlers.
   useBackHandler(() => {
-    if (showDaemonScreen) {
+    if (viewKind !== 'workspace') {
       return false;
     }
-    if (shell.defaultNav && shell.activeNav !== shell.defaultNav) {
-      shell.setActiveNav(shell.defaultNav);
+    const allNavRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
+    const defaultAppPath = shell.defaultNav
+      ? makeAppPathFromNav(shell.defaultNav, allNavRoutes)
+      : null;
+    const currentAppPath = `${location.pathname}${location.search}`;
+    if (
+      shell.defaultNav &&
+      (shell.activeNav !== shell.defaultNav ||
+        (defaultAppPath !== null && currentAppPath !== defaultAppPath))
+    ) {
+      if (defaultAppPath) {
+        navigate(defaultAppPath);
+      } else {
+        shell.setActiveNav(shell.defaultNav);
+      }
       return true;
     }
     shell.openDaemonPage();
@@ -254,6 +298,56 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     ],
   );
 
+  const daemonLabel = shell.remoteUrl || t('daemonLocal');
+
+  const navigationState: NavigationStateSnapshot = useMemo(() => {
+    const mapRoute = (
+      r: (typeof shell.sidebarRoutes)[number],
+      placement: 'sidebar' | 'settings_tab',
+    ): NavigationRouteItem => ({
+      key: r.key,
+      appPath: makeModuleAppPath(r.id, r.path),
+      moduleId: r.id,
+      path: r.path,
+      title: r.title,
+      titleI18n: r.titleI18n ?? undefined,
+      placement,
+      icon: r.icon,
+      order: r.order,
+      isDefault: r.isDefault,
+    });
+    return {
+      routes: [
+        ...shell.sidebarRoutes.map((r) => mapRoute(r, 'sidebar')),
+        ...shell.settingsRoutes.map((r) => mapRoute(r, 'settings_tab')),
+      ],
+      activeAppPath: `${location.pathname}${location.search}`,
+      activeNavKey: shell.activeNav,
+      daemonLabel,
+      daemonReady: shell.ready,
+      connectionReady: shell.connectionReady,
+      pendingBundleCount,
+    };
+  }, [
+    shell.sidebarRoutes,
+    shell.settingsRoutes,
+    shell.activeNav,
+    shell.ready,
+    shell.connectionReady,
+    location.pathname,
+    location.search,
+    daemonLabel,
+    pendingBundleCount,
+  ]);
+
+  const preferencesSnapshot: PreferencesSnapshot = useMemo(
+    () => ({
+      theme: shell.theme,
+      locale: shell.locale,
+    }),
+    [shell.theme, shell.locale],
+  );
+
   const platform = detectPlatform();
   const isMobile = platform === 'ios' || platform === 'android';
   // Mobile retains all three Tier-2 guests so page transitions cross-fade
@@ -268,6 +362,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       baseContext: moduleContext,
       platform,
       chromeTop: chromeTopPx,
+      navigationState,
+      preferences: preferencesSnapshot,
     });
   }
   const poolManager = poolManagerRef.current;
@@ -283,8 +379,19 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       baseContext: moduleContext,
       platform,
       chromeTop: chromeTopPx,
+      navigationState,
+      preferences: preferencesSnapshot,
     });
-  }, [poolManager, themeSnapshot, i18n.language, moduleContext, platform, chromeTopPx]);
+  }, [
+    poolManager,
+    themeSnapshot,
+    i18n.language,
+    moduleContext,
+    platform,
+    chromeTopPx,
+    navigationState,
+    preferencesSnapshot,
+  ]);
 
   useEffect(() => {
     poolManager.reconcileModules(shell.uiModules);
@@ -325,7 +432,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       poolManager.resetForDaemonSwitch();
       setModuleRouteParams({});
       setActiveSlotDrawer(null);
-      setTopBarDecls({});
     }
   }, [poolManager, shell.url]);
 
@@ -333,7 +439,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (!shell.connectionReady) {
       poolManager.resetForDaemonSwitch();
       setActiveSlotDrawer(null);
-      setTopBarDecls({});
     }
   }, [poolManager, shell.connectionReady]);
 
@@ -343,31 +448,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     };
   }, [poolManager]);
 
-  // A declaration lives and dies with its slot: hot reload, reconcile
-  // replacement, eviction, or an iframe reload clears that slot's entry
-  // at once instead of leaving a stale title/FAB whose clicks go nowhere.
-  // Nav switches do NOT clear entries — keep-alive slots are not
-  // remounted on return, so their setTopBar effect never re-fires.
-  useEffect(
-    () =>
-      poolManager.onSlotDisposed((slot) => {
-        const identity = `${slot.mod.id}::${slot.scope}`;
-        setTopBarDecls((prev) => {
-          if (!(identity in prev)) return prev;
-          const next = { ...prev };
-          delete next[identity];
-          return next;
-        });
-      }),
-    [poolManager],
-  );
-
   const themeListenersRef = useRef(new Set<(snap: RideThemeSnapshot) => void>());
   const contextListenersRef = useRef(new Set<(ctx: RideModuleContext) => void>());
+  const navStateListenersRef = useRef(new Set<(state: NavigationStateSnapshot) => void>());
+  const prefsListenersRef = useRef(new Set<(prefs: PreferencesSnapshot) => void>());
   const latestThemeRef = useRef(themeSnapshot);
   const latestContextRef = useRef(moduleContext);
+  const latestNavStateRef = useRef(navigationState);
+  const latestPrefsRef = useRef(preferencesSnapshot);
   latestThemeRef.current = themeSnapshot;
   latestContextRef.current = moduleContext;
+  latestNavStateRef.current = navigationState;
+  latestPrefsRef.current = preferencesSnapshot;
 
   useEffect(() => {
     for (const cb of themeListenersRef.current) cb(themeSnapshot);
@@ -376,6 +468,14 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useEffect(() => {
     for (const cb of contextListenersRef.current) cb(moduleContext);
   }, [moduleContext]);
+
+  useEffect(() => {
+    for (const cb of navStateListenersRef.current) cb(navigationState);
+  }, [navigationState]);
+
+  useEffect(() => {
+    for (const cb of prefsListenersRef.current) cb(preferencesSnapshot);
+  }, [preferencesSnapshot]);
 
   const slotAdapter: HostSlotAdapter = useMemo(
     () => ({
@@ -411,34 +511,35 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       path = '/',
       params: Record<string, unknown> = {},
     ) => {
-      const cleanPath = normalizeRoutePath(path);
+      const cleanSubPath = normalizeGuestSubPath(path);
+      const qIdx = cleanSubPath.indexOf('?');
+      const cleanPathOnly = normalizeRoutePath(qIdx < 0 ? cleanSubPath : cleanSubPath.slice(0, qIdx));
       const resolvedMod = resolveModuleByTarget(target, shell.uiModules);
       const canonicalId = resolvedMod?.id ?? target;
       setModuleRouteParams((prev) => ({
         ...prev,
-        [canonicalId]: { path: cleanPath, params },
+        [canonicalId]: { path: cleanPathOnly, params },
       }));
-      const targetAppPath = `/m/${encodeURIComponent(canonicalId)}${cleanPath === '/' ? '' : cleanPath}`;
+      const targetAppPath = makeModuleAppPath(canonicalId, cleanSubPath);
       const resolved = resolveAppRouteTarget(
         targetAppPath,
         shell.sidebarRoutes,
         shell.settingsRoutes,
         shell.defaultNav,
       );
-      shell.enterWorkspace();
       if (resolved?.kind === 'nav') {
-        shell.setActiveNav(resolved.nav);
+        navigate(resolved.appPath);
         return;
       }
       if (resolved?.kind === 'daemon') {
-        shell.openDaemonPage(Boolean(resolved.openDetail));
+        shell.openDaemonPage(Boolean(resolved.openDetail), resolved.moduleId);
         return;
       }
       if (resolvedMod) {
-        shell.setActiveNav(makeModuleRouteKey(resolvedMod.id, cleanPath));
+        navigate(targetAppPath);
       }
     },
-    [shell],
+    [shell, navigate],
   );
 
   const createSdkForModule = useCallback(
@@ -500,6 +601,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           themeListenersRef.current.add(cb);
           return () => themeListenersRef.current.delete(cb);
         },
+        initialSubPath: routePath,
+        onPushSubPath: (nextSubPath, pushOpts) => {
+          if (scope !== 'main') return;
+          navigate(makeModuleAppPath(moduleId, nextSubPath), {
+            replace: Boolean(pushOpts?.replace),
+          });
+        },
         navigateApp: async (targetRoute) => {
           const resolved = resolveAppRouteTarget(
             targetRoute,
@@ -507,26 +615,51 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             shell.settingsRoutes,
             shell.defaultNav,
           );
-          if (!resolved || !shell.connectionReady) {
-            shell.openDaemonPage(Boolean(resolved?.kind === 'daemon' && resolved.openDetail));
+          if (!resolved) {
+            navigate(normalizeRoutePath(targetRoute));
             return;
           }
           if (resolved.kind === 'daemon') {
-            shell.openDaemonPage(Boolean(resolved.openDetail));
+            shell.openDaemonPage(Boolean(resolved.openDetail), resolved.moduleId);
             return;
           }
-          shell.enterWorkspace();
-          shell.setActiveNav(resolved.nav);
+          navigate(resolved.appPath);
         },
         navigateModule,
         goBack: async () => {
-          if (shell.connectionReady && shell.defaultNav) {
-            shell.enterWorkspace();
-            shell.setActiveNav(shell.defaultNav);
+          const allRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
+          const defaultRoute = shell.defaultNav
+            ? (allRoutes.find((r) => r.key === shell.defaultNav) ?? null)
+            : null;
+          const warmDefaultSlot = defaultRoute
+            ? poolManager.getSlots('main').find((s) => s.mod.id === defaultRoute.id)
+            : undefined;
+          const appPath = defaultRoute
+            ? makeModuleAppPath(defaultRoute.id, warmDefaultSlot?.subPath ?? defaultRoute.path)
+            : null;
+          const currentAppPath = `${location.pathname}${location.search}`;
+          const alreadyOnDefault = Boolean(
+            defaultRoute && shell.workspaceLoc?.moduleId === defaultRoute.id,
+          );
+          if (shell.connectionReady && appPath && !alreadyOnDefault && currentAppPath !== appPath) {
+            navigate(appPath);
           } else {
             shell.openDaemonPage();
           }
         },
+        getNavigationState: () => latestNavStateRef.current,
+        subscribeNavigationState: (cb) => {
+          navStateListenersRef.current.add(cb);
+          return () => navStateListenersRef.current.delete(cb);
+        },
+        openCommandPalette: () => setCommandPaletteOpen(true),
+        getPreferences: () => latestPrefsRef.current,
+        subscribePreferences: (cb) => {
+          prefsListenersRef.current.add(cb);
+          return () => prefsListenersRef.current.delete(cb);
+        },
+        setThemePreference: (theme) => shell.setTheme(theme),
+        setLocalePreference: (locale) => shell.setLocale(locale),
         toast: (msg, sev) => showToast(msg, sev),
         pickFiles: shell.bridge.pickFiles,
         previewImage: async (src, alt) => {
@@ -539,93 +672,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           left: insetsRef.current.left,
         }),
         getKeyboardHeight: () => insetsRef.current.ime,
-        setTopBar: (decl) => {
-          setTopBarDecls((prev) => ({ ...prev, [`${moduleId}::${scope}`]: decl }));
-        },
-        registerTopActionHandler: (cb) => {
-          const identity = `${moduleId}::${scope}`;
-          let listeners = topActionListenersRef.current.get(identity);
-          if (!listeners) {
-            listeners = new Set();
-            topActionListenersRef.current.set(identity, listeners);
-          }
-          listeners.add(cb);
-          return () => {
-            listeners.delete(cb);
-          };
-        },
         platform: detectPlatform(),
         locale: i18n.language,
       }),
-    [shell, poolManager, slotAdapter, navigateModule, showToast, i18n.language],
+    [shell, poolManager, slotAdapter, navigateModule, showToast, i18n.language, navigate, location.pathname, location.search],
   );
-
-  const daemonLabel = shell.remoteUrl || t('daemonLocal');
-
-  const activeModuleView = useMemo(() => {
-    if (!shell.activeNav) return null;
-    const allNavRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
-    const match = findActiveModuleRoute(shell.activeNav, allNavRoutes);
-    if (match) {
-      const override = moduleRouteParams[match.id];
-      const matchesRoute =
-        override &&
-        (override.path === match.path ||
-          override.path.startsWith(match.path === '/' ? '/' : `${match.path}/`));
-      return {
-        mod: match.mod,
-        subPath: matchesRoute ? override.path : match.path,
-        routeParams: matchesRoute ? override.params : {},
-      };
-    }
-    const parsed = parseModuleNavKey(shell.activeNav);
-    if (!parsed) return null;
-    const mod = shell.uiModules.find((m) => m.id === parsed.id);
-    if (!mod) return null;
-    const override = moduleRouteParams[mod.id];
-    return {
-      mod,
-      subPath: override?.path ?? parsed.path ?? '/',
-      routeParams: override?.params ?? {},
-    };
-  }, [shell.activeNav, shell.sidebarRoutes, shell.settingsRoutes, shell.uiModules, moduleRouteParams]);
-
-  const activeTopBarIdentity = activeModuleView
-    ? `${activeModuleView.mod.id}::main`
-    : '';
-  useEffect(() => {
-    activeTopBarIdentityRef.current = activeTopBarIdentity;
-  }, [activeTopBarIdentity]);
-
-  const dispatchTopAction = useCallback(
-    (actionId: string) => {
-      const identity = activeTopBarIdentityRef.current;
-      if (!identity) return;
-      const sepIdx = identity.lastIndexOf('::');
-      const modId = sepIdx >= 0 ? identity.slice(0, sepIdx) : identity;
-      const slots = poolManager
-        .getSlots()
-        .filter((s) => s.mod.id === modId);
-      const slot = slots.find((s) => s.scope === 'main');
-      const listeners = topActionListenersRef.current.get(identity);
-      if (!slot && !listeners?.size) {
-        // The declaring guest is gone; drop its stale declaration.
-        setTopBarDecls((prev) => {
-          if (!(identity in prev)) return prev;
-          const next = { ...prev };
-          delete next[identity];
-          return next;
-        });
-        return;
-      }
-      slot?.channel?.pushTopAction(actionId);
-      listeners?.forEach((cb) => cb(actionId));
-    },
-    [poolManager],
-  );
-
-  const activeTopBarDecl =
-    activeTopBarIdentity ? (topBarDecls[activeTopBarIdentity] ?? null) : null;
 
   const activeSlotTarget = useMemo(() => {
     if (!activeSlotDrawer) return null;
@@ -666,7 +717,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         <div aria-hidden="true" className="ride-ambient-canvas" />
 
         <AnimatePresence initial={false}>
-          {showDaemonScreen ? (
+          {viewKind === 'daemon' ? (
             <TierLayer key="tier-1-daemon">
               <DaemonScreen
                 bridge={shell.bridge}
@@ -685,18 +736,19 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 locale={shell.locale}
                 onChangeTheme={(theme) => void shell.setTheme(theme)}
                 onChangeLocale={(locale) => void shell.setLocale(locale)}
-                onRetryBoot={shell.boot}
+                onRetryBoot={shell.retryBoot}
                 onRetrySync={shell.retrySync}
                 onSwitchDaemon={shell.switchDaemon}
                 onForgetDaemon={shell.forgetDaemon}
                 onRefreshBundles={shell.refreshBundles}
                 onEnterWorkspace={shell.enterWorkspace}
-                startAtDetail={
-                  shell.daemonStartAtDetail ||
-                  (shell.connectionReady &&
-                    shell.hasEnteredWorkspace &&
-                    !shell.hasAvailableRoutes)
-                }
+              />
+            </TierLayer>
+          ) : viewKind === 'not-found' ? (
+            <TierLayer key="tier-not-found">
+              <NotFoundScreen
+                currentPath={`${location.pathname}${location.search}`}
+                onGoHome={() => shell.openDaemonPage(false)}
               />
             </TierLayer>
           ) : (
@@ -704,22 +756,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               <ResponsiveScaffold
                 renderWindowChrome={false}
                 breakpoint={breakpoint}
-                activeNav={shell.activeNav}
-                onSelectNav={shell.setActiveNav}
-                topBar={activeTopBarDecl}
-                onTopAction={dispatchTopAction}
                 onChromeTopChange={handleChromeTopChange}
-                daemonLabel={daemonLabel}
-                daemonReady={shell.ready}
-                connectionReady={shell.connectionReady}
-                onOpenDaemonPage={shell.openDaemonPage}
-                uiModules={shell.uiModules}
-                pendingBundleCount={pendingBundleCount}
-                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-                theme={shell.theme}
-                locale={shell.locale}
-                onChangeTheme={(theme) => void shell.setTheme(theme)}
-                onChangeLocale={(locale) => void shell.setLocale(locale)}
               >
                 <div
                   data-testid="host-ready-screen"
@@ -755,7 +792,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           )}
         </AnimatePresence>
 
-        {!showDaemonScreen && (
+        {viewKind === 'workspace' && (
           <>
             <CommandPalette
               open={commandPaletteOpen}
@@ -827,7 +864,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           </>
         )}
 
-        <DesktopWindowChromeOverlay fallbackTestId={showDaemonScreen ? 'daemon-drag-region' : undefined} />
+        <DesktopWindowChromeOverlay fallbackTestId={viewKind !== 'workspace' ? 'daemon-drag-region' : undefined} />
       </div>
     </SandboxPoolContext.Provider>
   );
@@ -839,7 +876,9 @@ export function App({ bridge }: { bridge?: HostBridge }) {
       <LazyMotion features={loadMotionFeatures} strict>
         <TooltipProvider>
           <ToastProvider>
-            <ShellInner bridge={bridge} />
+            <HashRouter>
+              <ShellInner bridge={bridge} />
+            </HashRouter>
           </ToastProvider>
         </TooltipProvider>
       </LazyMotion>

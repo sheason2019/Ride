@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -7,6 +7,7 @@ import {
   EyeOff,
   Plus,
   RefreshCw,
+  Save,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -27,10 +28,12 @@ import {
   SelectValue,
   TextField,
   Textarea,
+  TopFab,
   cn,
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
+import { L2TopBar } from '../shared/L2TopBar';
 import type {
   ConfigDocument,
   ConfigModelSpec,
@@ -175,7 +178,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const dirty = savedSnapshot !== null && providersSnapshot(providers) !== savedSnapshot;
   const embedded = isEmbeddedScope(scope);
-  const useTopBarFab = !embedded && sdk.layout?.topBar !== undefined;
+  const useTopBarFab = !embedded;
   const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
 
@@ -343,9 +346,6 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   };
 
-  const saveRef = useRef(handleSave);
-  saveRef.current = handleSave;
-
   const handleReload = async () => {
     try {
       const reply = await httpSelf<{ summary: string }>('POST', '/config/reload');
@@ -414,45 +414,29 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     };
   }, [sdk]);
 
-  useEffect(() => {
-    if (!useTopBarFab || loading) return;
-    sdk.layout?.topBar?.setTopBar(
-      dirty
-        ? {
-            title: t('models'),
-            primaryAction: { id: 'models:save', label: t('save'), icon: 'save' },
-          }
-        : {
-            title: t('models'),
-            primaryAction: {
-              id: 'models:add-provider',
-              label: t('addProvider'),
-              icon: 'plus',
-            },
-          },
-    );
-  }, [sdk, useTopBarFab, loading, dirty, t]);
-
-  useEffect(() => () => sdk.layout?.topBar?.setTopBar(null), [sdk]);
-
-  useEffect(
-    () =>
-      sdk.layout?.topBar?.onTopAction((actionId) => {
-        if (actionId === 'models:add-provider') {
-          addProvider();
-        } else if (actionId === 'models:save') {
-          void saveRef.current();
-        }
-      }),
-    [sdk, addProvider],
-  );
-
   if (loading) {
     return (
-      <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
-        <ProgressRing size={18} />
-        <span>{t('loadingModelConfig')}</span>
-      </div>
+      <SafeArea
+        bottomInset="keyboard"
+        minimum={
+          useTopBarFab
+            ? { top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }
+            : undefined
+        }
+        className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+      >
+        {useTopBarFab && (
+          <L2TopBar
+            onBack={() => void sdk.navigation.goBack()}
+            backLabel={t('back')}
+            title={t('models')}
+          />
+        )}
+        <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
+          <ProgressRing size={18} />
+          <span>{t('loadingModelConfig')}</span>
+        </div>
+      </SafeArea>
     );
   }
 
@@ -468,6 +452,25 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       }
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
+      {useTopBarFab && (
+        <L2TopBar
+          onBack={() => void sdk.navigation.goBack()}
+          backLabel={t('back')}
+          title={t('models')}
+          right={
+            <TopFab
+              shape="round"
+              label={dirty ? t('save') : t('addProvider')}
+              data-testid="top-fab-action"
+              data-action-id={dirty ? 'models:save' : 'models:add-provider'}
+              disabled={saving}
+              onClick={() => (dirty ? void handleSave() : addProvider())}
+            >
+              {dirty ? <Save size={20} strokeWidth={1.75} /> : <Plus size={20} strokeWidth={1.75} />}
+            </TopFab>
+          }
+        />
+      )}
       <div
         data-testid="settings-models-tab"
         className={

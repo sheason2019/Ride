@@ -31,12 +31,25 @@ export function createBrowserFallbackBridge(): HostBridge {
         prefs = { ...prefs, locale: value };
       }
     },
-    async bootStart(url) {
+    async bootStatus() {
       return {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: url ?? 'http://127.0.0.1:17433',
+        url: prefs.current || 'http://127.0.0.1:17433',
+        bundle_sync: {
+          phase: 'ready',
+          module_count: 0,
+          ui_module_count: 0,
+        },
+      };
+    },
+    async bootRetry() {
+      return {
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: prefs.current || 'http://127.0.0.1:17433',
         bundle_sync: {
           phase: 'ready',
           module_count: 0,

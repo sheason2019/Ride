@@ -17,7 +17,7 @@
   },
   "capabilities": [
     "ext_http:self",
-    "layout.topbar",
+    "navigation",
     "ui.toast"
   ]
 }

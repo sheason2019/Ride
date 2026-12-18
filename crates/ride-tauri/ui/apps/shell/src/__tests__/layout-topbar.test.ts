@@ -4,10 +4,11 @@ import {
   attachSandboxChannel,
   createHostModuleSdk,
   createSandboxClientSdk,
+  type NavigationStateSnapshot,
+  type PreferencesSnapshot,
   type RideModuleContext,
   type RideThemeSnapshot,
   type SandboxRpcRequest,
-  type TopBarDeclaration,
 } from '@ride/sdk';
 
 function makeTheme(): RideThemeSnapshot {
@@ -27,27 +28,30 @@ function makeContext(): RideModuleContext {
   };
 }
 
-const DECL: TopBarDeclaration = {
-  title: 'Agent Alpha',
-  primaryAction: { id: 'chat:new', label: 'New chat', icon: 'plus' },
-};
+function makeNavState(activeNavKey = 'mod:local/notes:/'): NavigationStateSnapshot {
+  return {
+    routes: [
+      {
+        key: 'mod:local/notes:/',
+        appPath: '/m/local%2Fnotes',
+        moduleId: 'local/notes',
+        path: '/',
+        title: 'Notes',
+        placement: 'sidebar',
+        isDefault: true,
+      },
+    ],
+    activeAppPath: '/m/local%2Fnotes',
+    activeNavKey,
+    daemonLabel: 'This device',
+    daemonReady: true,
+    connectionReady: true,
+    pendingBundleCount: 0,
+  };
+}
 
-function makeHostSdk(capabilities: string[], sink = vi.fn(), register = vi.fn(), scope?: string) {
-  return createHostModuleSdk({
-    moduleId: 'local/notes',
-    scope,
-    capabilities,
-    setTopBar: sink,
-    registerTopActionHandler: register,
-    getContext: async () => makeContext(),
-    subscribeContext: () => () => {},
-    getThemeSnapshot: makeTheme,
-    onThemeChange: () => () => {},
-    navigateApp: async () => {},
-    toast: () => {},
-    platform: 'android',
-    locale: 'en',
-  });
+function makePrefs(theme: PreferencesSnapshot['theme'] = 'light'): PreferencesSnapshot {
+  return { theme, locale: 'en' };
 }
 
 function makeFakeIframe() {
@@ -68,64 +72,97 @@ function makeFakeIframe() {
   return iframe;
 }
 
-describe('layout.topBar host SDK (direct modules)', () => {
-  it('forwards declarations to the sink and registers action handlers when capability is declared', () => {
-    const sink = vi.fn();
-    const handlers = new Set<(actionId: string) => void>();
-    const register = vi.fn((cb: (actionId: string) => void) => {
-      handlers.add(cb);
-      return () => {
-        handlers.delete(cb);
-      };
+describe('navigation state & preferences host SDK', () => {
+  it('exposes navigation state, subscribeState, openCommandPalette, and preferences when capability-gated', async () => {
+    const navListeners = new Set<(s: NavigationStateSnapshot) => void>();
+    const prefListeners = new Set<(p: PreferencesSnapshot) => void>();
+    const openCommandPalette = vi.fn();
+    const setThemePreference = vi.fn().mockResolvedValue(undefined);
+    const setLocalePreference = vi.fn().mockResolvedValue(undefined);
+
+    const sdk = createHostModuleSdk({
+      moduleId: 'local/notes',
+      capabilities: ['navigation', 'preferences'],
+      getNavigationState: () => makeNavState(),
+      subscribeNavigationState: (cb) => {
+        navListeners.add(cb);
+        return () => navListeners.delete(cb);
+      },
+      openCommandPalette,
+      getPreferences: () => makePrefs('light'),
+      subscribePreferences: (cb) => {
+        prefListeners.add(cb);
+        return () => prefListeners.delete(cb);
+      },
+      setThemePreference,
+      setLocalePreference,
+      getContext: async () => makeContext(),
+      subscribeContext: () => () => {},
+      getThemeSnapshot: makeTheme,
+      onThemeChange: () => () => {},
+      navigateApp: async () => {},
+      toast: () => {},
+      platform: 'android',
+      locale: 'en',
     });
-    const sdk = makeHostSdk(['layout.topbar'], sink, register);
 
-    sdk.layout.topBar?.setTopBar(DECL);
-    expect(sink).toHaveBeenCalledWith(DECL);
-    sdk.layout.topBar?.setTopBar(null);
-    expect(sink).toHaveBeenLastCalledWith(null);
+    expect((sdk.layout as Record<string, unknown>).topBar).toBeUndefined();
+    expect(await sdk.navigation.getState?.()).toEqual(makeNavState());
 
-    const seen: string[] = [];
-    const unsubscribe = sdk.layout.topBar?.onTopAction((id) => seen.push(id)) ?? (() => {});
-    expect(register).toHaveBeenCalledTimes(1);
-    handlers.forEach((cb) => cb('chat:new'));
-    expect(seen).toEqual(['chat:new']);
-    unsubscribe();
-    expect(handlers.size).toBe(0);
+    const seenNav: NavigationStateSnapshot[] = [];
+    const unsubNav = sdk.navigation.subscribeState?.((s) => seenNav.push(s)) ?? (() => {});
+    expect(seenNav).toHaveLength(1);
+    navListeners.forEach((cb) => cb(makeNavState('mod:local/other:/')));
+    expect(seenNav.at(-1)?.activeNavKey).toBe('mod:local/other:/');
+    unsubNav();
+
+    await sdk.navigation.openCommandPalette?.();
+    expect(openCommandPalette).toHaveBeenCalledTimes(1);
+
+    expect(await sdk.preferences?.get()).toEqual(makePrefs('light'));
+    await sdk.preferences?.setTheme('dark');
+    await sdk.preferences?.setLocale('zh');
+    expect(setThemePreference).toHaveBeenCalledWith('dark');
+    expect(setLocalePreference).toHaveBeenCalledWith('zh');
+
+    const seenPrefs: PreferencesSnapshot[] = [];
+    const unsubPrefs = sdk.preferences?.subscribe((p) => seenPrefs.push(p)) ?? (() => {});
+    prefListeners.forEach((cb) => cb(makePrefs('dark')));
+    expect(seenPrefs.at(-1)?.theme).toBe('dark');
+    unsubPrefs();
   });
 
-  it('drops declarations and action handlers from non-main scopes but accepts main', () => {
-    for (const scope of ['settings', 'slot-drawer:chat-actions', 'slot:foo:demo/notes:/']) {
-      const sink = vi.fn();
-      const register = vi.fn(() => () => {});
-      const sdk = makeHostSdk(['layout.topbar'], sink, register, scope);
-      sdk.layout.topBar?.setTopBar(DECL);
-      sdk.layout.topBar?.setTopBar(null);
-      const unsubscribe = sdk.layout.topBar?.onTopAction(() => {}) ?? (() => {});
-      unsubscribe();
-      expect(sink).not.toHaveBeenCalled();
-      expect(register).not.toHaveBeenCalled();
-    }
+  it('denies navigation.getState / openCommandPalette / preferences without declared capabilities', async () => {
+    const sdk = createHostModuleSdk({
+      moduleId: 'local/notes',
+      capabilities: [],
+      getContext: async () => makeContext(),
+      subscribeContext: () => () => {},
+      getThemeSnapshot: makeTheme,
+      onThemeChange: () => () => {},
+      navigateApp: async () => {},
+      toast: () => {},
+      platform: 'android',
+      locale: 'en',
+    });
 
-    const mainSink = vi.fn();
-    const mainSdk = makeHostSdk(['layout.topbar'], mainSink, vi.fn(() => () => {}), 'main');
-    mainSdk.layout.topBar?.setTopBar(DECL);
-    expect(mainSink).toHaveBeenCalledWith(DECL);
-  });
-
-  it('denies setTopBar/onTopAction without the layout.topbar capability', () => {
-    const sdk = makeHostSdk([]);
-    expect(() => sdk.layout.topBar?.setTopBar(DECL)).toThrow(
-      'capability denied (layout.topbar) for module local/notes',
+    await expect(sdk.navigation.getState?.()).rejects.toThrow(
+      'capability denied (navigation) for module local/notes',
     );
-    expect(() => sdk.layout.topBar?.onTopAction(() => {})).toThrow(
-      'capability denied (layout.topbar) for module local/notes',
+    await expect(sdk.navigation.openCommandPalette?.()).rejects.toThrow(
+      'capability denied (navigation) for module local/notes',
+    );
+    await expect(sdk.preferences?.get()).rejects.toThrow(
+      'capability denied (preferences) for module local/notes',
+    );
+    await expect(sdk.preferences?.setTheme('dark')).rejects.toThrow(
+      'capability denied (preferences) for module local/notes',
     );
   });
 });
 
-describe('layout.topBar sandbox channel (iframe guests)', () => {
-  it('routes guest declarations to the host request handler and host clicks back to the guest', async () => {
+describe('navigation state & preferences sandbox channel', () => {
+  it('syncs init snapshot + pushed updates for nav-state and preferences and routes RPC calls', async () => {
     const requests: SandboxRpcRequest[] = [];
     const iframe = makeFakeIframe();
     const sdkPromise = createSandboxClientSdk();
@@ -133,40 +170,53 @@ describe('layout.topBar sandbox channel (iframe guests)', () => {
       iframe,
       id: 'local/notes',
       storageKey: 'local_notes--000000000000',
-      capabilities: ['layout.topbar'],
+      capabilities: ['navigation', 'preferences'],
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',
       locale: 'en',
+      navigationState: makeNavState(),
+      preferences: makePrefs('light'),
       onRequest: vi.fn(async (req: SandboxRpcRequest) => {
         requests.push(req);
-        return null;
+        return req.kind === 'navigation:getState' ? makeNavState() : null;
       }),
     });
     const clientSdk = await sdkPromise;
 
-    clientSdk.layout.topBar?.setTopBar(DECL);
-    await waitFor(() => {
-      expect(requests).toHaveLength(1);
-    });
-    expect(requests[0].kind).toBe('layout:setTopBar');
-    expect(requests[0].payload).toEqual({ decl: DECL });
+    const seenNav: NavigationStateSnapshot[] = [];
+    const unsubNav = clientSdk.navigation.subscribeState?.((s) => seenNav.push(s)) ?? (() => {});
+    expect(seenNav).toEqual([makeNavState()]);
 
-    const seen: string[] = [];
-    const unsubscribe = clientSdk.layout.topBar?.onTopAction((id) => seen.push(id)) ?? (() => {});
-    channel.pushTopAction('chat:new');
+    const updatedNav = makeNavState('mod:local/updated:/');
+    channel.pushNavigationState(updatedNav);
     await waitFor(() => {
-      expect(seen).toEqual(['chat:new']);
+      expect(seenNav.at(-1)).toEqual(updatedNav);
     });
+    unsubNav();
 
-    unsubscribe();
-    channel.pushTopAction('chat:new');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(seen).toEqual(['chat:new']);
+    const seenPrefs: PreferencesSnapshot[] = [];
+    const unsubPrefs = clientSdk.preferences?.subscribe((p) => seenPrefs.push(p)) ?? (() => {});
+    expect(seenPrefs).toEqual([makePrefs('light')]);
+
+    channel.pushPreferences({ theme: 'dark', locale: 'zh' });
+    await waitFor(() => {
+      expect(seenPrefs.at(-1)).toEqual({ theme: 'dark', locale: 'zh' });
+    });
+    unsubPrefs();
+
+    await clientSdk.navigation.openCommandPalette?.();
+    await clientSdk.preferences?.setTheme('dark');
+    await clientSdk.preferences?.setLocale('zh');
+    expect(requests.map((r) => r.kind)).toEqual([
+      'navigation:openCommandPalette',
+      'preferences:setTheme',
+      'preferences:setLocale',
+    ]);
     channel.dispose();
   });
 
-  it('never reaches the host handler without the layout.topbar capability', async () => {
+  it('denies sandbox RPCs without declared navigation / preferences capabilities', async () => {
     const onRequest = vi.fn().mockResolvedValue(null);
     const iframe = makeFakeIframe();
     const sdkPromise = createSandboxClientSdk();
@@ -183,8 +233,18 @@ describe('layout.topBar sandbox channel (iframe guests)', () => {
     });
     const clientSdk = await sdkPromise;
 
-    clientSdk.layout.topBar?.setTopBar(DECL);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await expect(clientSdk.navigation.getState?.()).rejects.toThrow(
+      'capability denied (navigation) for module local/notes',
+    );
+    await expect(clientSdk.preferences?.setTheme('dark')).rejects.toThrow(
+      'capability denied (preferences) for module local/notes',
+    );
+    expect(() => clientSdk.navigation.subscribeState?.(() => {})).toThrow(
+      'capability denied (navigation) for module local/notes',
+    );
+    expect(() => clientSdk.preferences?.subscribe(() => {})).toThrow(
+      'capability denied (preferences) for module local/notes',
+    );
     expect(onRequest).not.toHaveBeenCalled();
     channel.dispose();
   });

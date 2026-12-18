@@ -1,16 +1,19 @@
+import type { ThemePreference } from '@ride/tokens';
 import type {
   GlassTier,
+  LocalePreference,
   MediaProxyInfo,
   ModuleStreamEvent,
+  NavigationStateSnapshot,
   PickedFileMeta,
   PlatformName,
+  PreferencesSnapshot,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
   SandboxShortcutEvent,
   SlotEntry,
   SystemInsets,
-  TopBarDeclaration,
 } from './types';
 
 import {
@@ -18,6 +21,7 @@ import {
   normalizeSystemInsets,
   sameSystemInsets,
 } from './insets';
+import { createSubPathController } from './navigation';
 
 export {
   applyRemainingInsets,
@@ -42,6 +46,8 @@ export interface SandboxInitPayload {
   nativeVibrancy?: boolean;
   glassTier?: GlassTier;
   subPath: string;
+  navigationState?: NavigationStateSnapshot;
+  preferences?: PreferencesSnapshot;
   /** First-frame remaining insets + host chromeTop; later updates use ride:insets. */
   insets?: SystemInsets; chromeTop?: number; keyboardAnimating?: boolean;
 }
@@ -98,7 +104,7 @@ function matchesTopicPattern(pattern: string, topic: string): boolean {
   return pattern === topic;
 }
 
-function extractTopicName(payload: unknown): string {
+export function extractTopicName(payload: unknown): string {
   if (
     typeof payload === 'object' &&
     payload !== null &&
@@ -200,6 +206,7 @@ export function requiredCapability(
       return `topic:write:${topic || '*'}`;
     }
     case 'context:get':
+    case 'navigation:pushSubPath':
       return null;
     case 'ui:toast':
       return 'ui.toast';
@@ -218,8 +225,13 @@ export function requiredCapability(
     case 'navigation:navigateApp':
     case 'navigation:navigateModule':
     case 'navigation:goBack':
+    case 'navigation:getState':
+    case 'navigation:openCommandPalette':
       return 'navigation';
-    case 'layout:setTopBar': return 'layout.topbar';
+    case 'preferences:get':
+    case 'preferences:setTheme':
+    case 'preferences:setLocale':
+      return 'preferences';
     default:
       return `unknown:${kind}`;
   }
@@ -268,7 +280,8 @@ export function isCapabilityAllowed(
     kind === 'module:streamUnsubscribe' ||
     kind === 'media:size' ||
     kind === 'media:streamInfo' ||
-    kind === 'context:get'
+    kind === 'context:get' ||
+    kind === 'navigation:pushSubPath'
   ) {
     return true;
   }
@@ -351,303 +364,11 @@ export class TopicBroker {
   }
 }
 
-export interface SandboxChannelHandle {
-  pushTheme: (snapshot: RideThemeSnapshot) => void;
-  pushContext: (context: RideModuleContext) => void;
-  pushLocale: (locale: string) => void;
-  pushSubPath: (subPath: string) => void;
-  pushTopic: (topic: string, value: unknown) => void;
-  pushInsets: (insets: SystemInsets, chromeTop?: number, keyboardAnimating?: boolean) => void;
-  pushTopAction: (actionId: string) => void;
-  dispose: () => void;
-}
-
-export function formatSandboxError(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (
-    typeof err === 'object' &&
-    err !== null &&
-    'message' in err &&
-    typeof (err as { message?: unknown }).message === 'string' &&
-    (err as { message: string }).message.length > 0
-  ) {
-    return (err as { message: string }).message;
-  }
-  return String(err);
-}
-
-function sanitizeTargetPayload(
-  payload: unknown,
-  caller: CapabilityCaller,
-): Record<string, unknown> {
-  const base =
-    typeof payload === 'object' && payload !== null
-      ? { ...(payload as Record<string, unknown>) }
-      : {};
-  delete base.caller;
-  const target = parseModuleTarget(base, caller);
-  base.target = target.target;
-  return base;
-}
-
-/**
- * Host-side L2 sandbox iframe MessageChannel handshake helper.
- * Transfers `port2` once on iframe load and enforces capability allowlists.
- */
-export function attachSandboxChannel(opts: {
-  iframe: HTMLIFrameElement;
-  id: string;
-  storageKey: string;
-  capabilities: string[];
-  sharedContextTopics?: string[];
-  entryRelPath?: string;
-  entryUrl?: string;
-  themeSnapshot: RideThemeSnapshot;
-  context: RideModuleContext;
-  platform: PlatformName;
-  locale: string;
-  nativeVibrancy?: boolean;
-  glassTier?: GlassTier;
-  subPath?: string;
-  insets?: SystemInsets;
-  chromeTop?: number;
-  keyboardAnimating?: boolean;
-  topicBroker?: TopicBroker;
-  onStreamSubscribe?: (
-    req: {
-      target?: string;
-      channel: string;
-      filter?: unknown;
-    },
-    onEvent: (event: ModuleStreamEvent) => void,
-  ) => Promise<() => void>;
-  onShortcut?: (shortcut: SandboxShortcutEvent) => void;
-  onRequest: (req: SandboxRpcRequest) => Promise<unknown>;
-}): SandboxChannelHandle {
-  const channel = new MessageChannel();
-  // sharedContextTopics is the manifest's declaration of which topics are
-  // shared with this module, so reading them needs no separate duplicate
-  // topic:read declaration (ride-std-workspace declares the shared
-  // active-agent topic and subscribes to it at boot).
-  const capabilities = [
-    ...new Set([
-      ...opts.capabilities,
-      ...(opts.sharedContextTopics ?? []).map((topic) => `topic:read:${topic}`),
-    ]),
-  ];
-  const allowed = new Set(capabilities);
-  const caller: CapabilityCaller = {
-    id: opts.id,
-    sharedContextTopics: opts.sharedContextTopics,
-  };
-  const topicUnsubs = new Map<string, () => void>();
-  const streamUnsubs = new Map<string, () => void>();
-
-  channel.port1.onmessage = async (event: MessageEvent) => {
-    const data = event.data as
-      | SandboxRpcRequest
-      | { type: 'ride:shortcut'; shortcut?: SandboxShortcutEvent }
-      | undefined;
-    if (!data) return;
-
-    if ('type' in data && data.type === 'ride:shortcut' && data.shortcut) {
-      opts.onShortcut?.(data.shortcut);
-      return;
-    }
-
-    if (!('id' in data) || typeof data.id !== 'number') return;
-    const req = data as SandboxRpcRequest;
-
-    if (!isCapabilityAllowed(allowed, req.kind, req.payload, caller)) {
-      const missing = requiredCapability(req.kind, req.payload, caller) ?? req.kind;
-      channel.port1.postMessage({
-        id: req.id,
-        ok: false,
-        error: `capability denied (${missing}) for module ${opts.id}`,
-      } satisfies SandboxRpcResponse);
-      return;
-    }
-
-    if (opts.topicBroker) {
-      if (req.kind === 'topics:get') {
-        const topic = extractTopicName(req.payload);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: opts.topicBroker.get(topic),
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-      if (req.kind === 'topics:publish') {
-        const topic = extractTopicName(req.payload);
-        const value =
-          typeof req.payload === 'object' && req.payload !== null
-            ? (req.payload as { value?: unknown }).value
-            : undefined;
-        opts.topicBroker.publish(topic, value);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: null,
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-      if (req.kind === 'topics:subscribe') {
-        const topic = extractTopicName(req.payload);
-        if (!topicUnsubs.has(topic)) {
-          const unsub = opts.topicBroker.subscribe(topic, (t, val) => {
-            channel.port1.postMessage({ type: 'ride:topic', topic: t, value: val });
-          });
-          topicUnsubs.set(topic, unsub);
-        }
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: null,
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-      if (req.kind === 'topics:unsubscribe') {
-        const topic = extractTopicName(req.payload);
-        topicUnsubs.get(topic)?.();
-        topicUnsubs.delete(topic);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: null,
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-    }
-
-    if (req.kind === 'module:streamSubscribe' && opts.onStreamSubscribe) {
-      const sanitized = sanitizeTargetPayload(req.payload, caller) as {
-        target?: string;
-        channel?: string;
-        filter?: unknown;
-        localId?: string;
-      };
-      const localId = sanitized.localId || `stream-${req.id}`;
-      try {
-        const unsub = await opts.onStreamSubscribe(
-          {
-            target: sanitized.target,
-            channel: String(sanitized.channel ?? ''),
-            filter: sanitized.filter,
-          },
-          (ev) => {
-            channel.port1.postMessage({ type: 'ride:stream', streamId: localId, event: ev });
-          },
-        );
-        streamUnsubs.set(localId, unsub);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: localId,
-        } satisfies SandboxRpcResponse);
-      } catch (err) {
-        channel.port1.postMessage({
-          id: req.id,
-          ok: false,
-          error: formatSandboxError(err),
-        } satisfies SandboxRpcResponse);
-      }
-      return;
-    }
-
-    if (req.kind === 'module:streamUnsubscribe' && opts.onStreamSubscribe) {
-      const p = (req.payload ?? {}) as { localId?: string; streamId?: string };
-      const id = p.localId || p.streamId || '';
-      const unsub = streamUnsubs.get(id);
-      if (unsub) {
-        streamUnsubs.delete(id);
-        unsub();
-      }
-      channel.port1.postMessage({
-        id: req.id,
-        ok: true,
-        result: null,
-      } satisfies SandboxRpcResponse);
-      return;
-    }
-
-    const sanitizedReq =
-      req.kind === 'ext:http' || req.kind === 'module:rpc'
-        ? { ...req, payload: sanitizeTargetPayload(req.payload, caller) }
-        : req;
-
-    try {
-      const result = await opts.onRequest(sanitizedReq);
-      channel.port1.postMessage({ id: req.id, ok: true, result } satisfies SandboxRpcResponse);
-    } catch (err) {
-      channel.port1.postMessage({
-        id: req.id,
-        ok: false,
-        error: formatSandboxError(err),
-      } satisfies SandboxRpcResponse);
-    }
-  };
-
-  const initPayload: SandboxInitPayload = {
-    type: 'ride:init',
-    id: opts.id,
-    storageKey: opts.storageKey,
-    capabilities,
-    sharedContextTopics: opts.sharedContextTopics,
-    entryRelPath: opts.entryRelPath,
-    entryUrl: opts.entryUrl,
-    themeSnapshot: opts.themeSnapshot,
-    context: opts.context,
-    platform: opts.platform,
-    locale: opts.locale,
-    nativeVibrancy: opts.nativeVibrancy ?? opts.context.nativeVibrancy,
-    glassTier: opts.glassTier ?? opts.themeSnapshot.glassTier ?? opts.context.glassTier,
-    subPath: opts.subPath ?? '/',
-    insets: opts.insets ? normalizeSystemInsets(opts.insets) : undefined,
-    chromeTop: opts.chromeTop,
-    keyboardAnimating: opts.keyboardAnimating ?? false,
-  };
-
-  opts.iframe.contentWindow?.postMessage(initPayload, '*', [channel.port2]);
-
-  return {
-    pushTheme(snapshot) {
-      channel.port1.postMessage({ type: 'ride:theme', snapshot });
-    },
-    pushContext(context) {
-      channel.port1.postMessage({ type: 'ride:context', context });
-    },
-    pushLocale(locale) {
-      channel.port1.postMessage({ type: 'ride:locale', locale });
-    },
-    pushSubPath(subPath) {
-      channel.port1.postMessage({ type: 'ride:subpath', subPath });
-    },
-    pushTopic(topic, value) {
-      channel.port1.postMessage({ type: 'ride:topic', topic, value });
-    },
-    pushInsets(insets, chromeTop, keyboardAnimating) {
-      channel.port1.postMessage({ type: 'ride:insets', insets: normalizeSystemInsets(insets), chromeTop, keyboardAnimating });
-    },
-    pushTopAction(actionId) { channel.port1.postMessage({ type: 'ride:top-action', actionId }); },
-    dispose() {
-      for (const unsub of topicUnsubs.values()) {
-        unsub();
-      }
-      topicUnsubs.clear();
-      for (const unsub of streamUnsubs.values()) {
-        unsub();
-      }
-      streamUnsubs.clear();
-      try {
-        channel.port1.postMessage({ type: 'ride:dispose' });
-      } catch {
-        // ignore if port already closed
-      }
-      channel.port1.close();
-    },
-  };
-}
+export {
+  attachSandboxChannel,
+  formatSandboxError,
+  type SandboxChannelHandle,
+} from './sandboxChannel';
 
 export function applyThemeTokenSnapshot(snapshot: RideThemeSnapshot, root?: HTMLElement): void {
   const target = root ?? (typeof document !== 'undefined' ? document.documentElement : null);
@@ -699,7 +420,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       };
       let currentContext = data.context;
       let currentLocale = data.locale;
-      let subPath = data.subPath || '/';
+      let currentNavState = data.navigationState;
+      let currentPreferences = data.preferences;
       let currentInsets = normalizeSystemInsets(data.insets); let currentChromeTop = data.chromeTop; let currentKeyboardAnimating = data.keyboardAnimating === true; let lastNotifiedInsets = currentInsets; let lastNotifiedChromeTop = currentChromeTop;
       const declared = new Set(data.capabilities);
       const caller: CapabilityCaller = {
@@ -715,7 +437,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
       const topicListeners = new Map<string, Set<(value: unknown) => void>>();
       const streamListeners = new Map<string, (ev: ModuleStreamEvent) => void>();
       const insetListeners = new Set<(insets: SystemInsets) => void>();
-      const topActionListeners = new Set<(actionId: string) => void>();
+      const navStateListeners = new Set<(state: NavigationStateSnapshot) => void>();
+      const preferencesListeners = new Set<(prefs: PreferencesSnapshot) => void>();
 
       applyThemeTokenSnapshot(currentTheme);
       // The theme snapshot carries inset variable expressions; the pushed
@@ -756,7 +479,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           | { type: 'ride:topic'; topic: string; value: unknown }
           | { type: 'ride:stream'; streamId: string; event: ModuleStreamEvent }
           | { type: 'ride:insets'; insets: SystemInsets; chromeTop?: number; keyboardAnimating?: boolean }
-          | { type: 'ride:top-action'; actionId: string }
+          | { type: 'ride:nav-state'; state: NavigationStateSnapshot }
+          | { type: 'ride:preferences'; prefs: PreferencesSnapshot }
           | { type: 'ride:dispose' }
           | undefined;
         if (!payload) return;
@@ -764,7 +488,8 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           if (typeof window !== 'undefined') {
             window.removeEventListener('keydown', onKeyDown);
           }
-          streamListeners.clear(); topActionListeners.clear();
+          subPaths.dispose();
+          streamListeners.clear(); navStateListeners.clear(); preferencesListeners.clear();
           return;
         }
         if ('id' in payload && typeof payload.id === 'number') {
@@ -784,8 +509,12 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
             applyThemeTokenSnapshot(currentTheme);
             applyRemainingInsets(currentInsets, undefined, currentChromeTop);
             for (const cb of themeListeners) cb(currentTheme);
-          } else if (payload.type === 'ride:top-action') {
-            for (const cb of topActionListeners) cb(payload.actionId);
+          } else if (payload.type === 'ride:nav-state') {
+            currentNavState = payload.state;
+            for (const cb of navStateListeners) cb(currentNavState);
+          } else if (payload.type === 'ride:preferences') {
+            currentPreferences = payload.prefs;
+            for (const cb of preferencesListeners) cb(currentPreferences);
           } else if (payload.type === 'ride:insets') {
             const next = normalizeSystemInsets(payload.insets); const nextChromeTop = payload.chromeTop ?? currentChromeTop; const nextAnimating = payload.keyboardAnimating ?? currentKeyboardAnimating;
             if (!sameSystemInsets(next, currentInsets) || nextChromeTop !== currentChromeTop || nextAnimating !== currentKeyboardAnimating) {
@@ -804,7 +533,7 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           } else if (payload.type === 'ride:locale') {
             currentLocale = payload.locale;
           } else if (payload.type === 'ride:subpath') {
-            subPath = payload.subPath || '/';
+            subPaths.applyHostSubPath(payload.subPath || '/');
           } else if (payload.type === 'ride:topic') {
             const set = topicListeners.get(payload.topic);
             if (set) {
@@ -826,6 +555,17 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           });
           port.postMessage({ id, kind, payload } satisfies SandboxRpcRequest);
         });
+
+      const subPaths = createSubPathController({
+        initialSubPath: data.subPath || '/',
+        bindChildFrame: true,
+        onEmit: (next, pushOpts) => {
+          void call('navigation:pushSubPath', {
+            subPath: next,
+            replace: Boolean(pushOpts?.replace),
+          }).catch(() => {});
+        },
+      });
 
       const sdk: RideModuleSdk = {
         ext: {
@@ -917,14 +657,48 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           },
         },
         navigation: {
-          getSubPath: () => subPath,
-          pushSubPath: (next) => {
-            subPath = next;
-          },
+          getSubPath: subPaths.getSubPath,
+          pushSubPath: subPaths.pushSubPath,
+          subscribeSubPath: subPaths.subscribeSubPath,
           navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
           navigateModule: (target, path = '/', params = {}) =>
             call('navigation:navigateModule', { target, path, params }),
           goBack: () => call('navigation:goBack'),
+          getState: () => call<NavigationStateSnapshot>('navigation:getState'),
+          subscribeState: (cb) => {
+            if (!isCapabilityAllowed(declared, 'navigation:getState', undefined, caller)) {
+              throw new Error(`capability denied (navigation) for module ${data.id}`);
+            }
+            navStateListeners.add(cb);
+            if (currentNavState) cb(currentNavState);
+            else {
+              void call<NavigationStateSnapshot>('navigation:getState').then((s) => {
+                if (!currentNavState) currentNavState = s;
+                if (navStateListeners.has(cb)) cb(currentNavState);
+              }).catch(() => {});
+            }
+            return () => navStateListeners.delete(cb);
+          },
+          openCommandPalette: () => call('navigation:openCommandPalette'),
+        },
+        preferences: {
+          get: () => call<PreferencesSnapshot>('preferences:get'),
+          setTheme: (theme: ThemePreference) => call('preferences:setTheme', { theme }),
+          setLocale: (locale: LocalePreference) => call('preferences:setLocale', { locale }),
+          subscribe: (cb) => {
+            if (!isCapabilityAllowed(declared, 'preferences:get', undefined, caller)) {
+              throw new Error(`capability denied (preferences) for module ${data.id}`);
+            }
+            preferencesListeners.add(cb);
+            if (currentPreferences) cb(currentPreferences);
+            else {
+              void call<PreferencesSnapshot>('preferences:get').then((p) => {
+                if (!currentPreferences) currentPreferences = p;
+                if (preferencesListeners.has(cb)) cb(currentPreferences);
+              }).catch(() => {});
+            }
+            return () => preferencesListeners.delete(cb);
+          },
         },
         ui: {
           toast: (message, severity) => {
@@ -952,10 +726,6 @@ export function createSandboxClientSdk(): Promise<RideModuleSdk> {
           },
           getPlatform: () => data.platform,
           getLocale: () => currentLocale,
-          topBar: {
-            setTopBar: (decl: TopBarDeclaration | null) => void call('layout:setTopBar', { decl }).catch(() => {}),
-            onTopAction: (cb: (actionId: string) => void) => { topActionListeners.add(cb); return () => topActionListeners.delete(cb); },
-          },
         },
       };
       resolve(sdk);

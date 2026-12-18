@@ -17,6 +17,9 @@ describe('TopFab', () => {
     );
     const fab = screen.getByRole('button', { name: 'New chat' });
     expect(fab).toHaveAttribute('data-shape', 'round');
+    expect(fab.className).toContain('pointer-events-auto');
+    expect(fab.className).toContain('select-none');
+    expect(fab.className).not.toContain('select-text');
     expect(fab.className).toContain('glass-pane-card');
     expect(fab.className).toContain('text-foreground');
     expect(fab.className).not.toContain('glass-pane-cobalt');
@@ -59,6 +62,12 @@ describe('TopFab', () => {
     );
     const capsule = screen.getByTestId('title-capsule');
     expect(capsule.tagName).toBe('SPAN');
+    expect(capsule).toHaveAttribute('title', 'Workspace');
+    expect(capsule.className).toContain('pointer-events-auto');
+    expect(capsule.className).toContain('select-text');
+    expect(capsule.className).toContain('cursor-text');
+    expect(capsule.className).not.toContain('select-none');
+    expect(capsule.className).not.toContain('ride-pressable');
     expect(screen.queryByRole('button', { name: 'Workspace' })).not.toBeInTheDocument();
   });
 

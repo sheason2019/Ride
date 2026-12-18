@@ -185,6 +185,17 @@ function isStreamSubscribeAllowed(declared, opts, caller) {
   return isTargetCallAllowed(declared, ['module_stream'], opts, caller);
 }
 
+function normalizeSubPath(raw) {
+  let trimmed = String(raw || '').trim();
+  if (trimmed.startsWith('#')) trimmed = trimmed.slice(1).trim();
+  if (!trimmed || trimmed === '/') return '/';
+  const qIdx = trimmed.indexOf('?');
+  const pathPart = qIdx < 0 ? trimmed : trimmed.slice(0, qIdx);
+  const queryPart = qIdx < 0 ? '' : trimmed.slice(qIdx);
+  const cleanPath = !pathPart || pathPart === '/' ? '/' : pathPart.startsWith('/') ? pathPart : `/${pathPart}`;
+  return `${cleanPath}${queryPart === '?' ? '' : queryPart}`;
+}
+
 function createGuestSdk(port, data) {
   let nextId = 1;
   let currentTheme = {
@@ -199,7 +210,9 @@ function createGuestSdk(port, data) {
   };
   let currentContext = data.context;
   let currentLocale = data.locale;
-  let subPath = data.subPath || '/';
+  let currentNavState = data.navigationState;
+  let currentPreferences = data.preferences;
+  let subPath = normalizeSubPath(data.subPath || '/');
   const declared = new Set(Array.isArray(data.capabilities) ? data.capabilities : []);
   const caller = {
     id: data.id,
@@ -208,10 +221,12 @@ function createGuestSdk(port, data) {
   const pending = new Map();
   const themeListeners = new Set();
   const contextListeners = new Set();
+  const subPathListeners = new Set();
   const topicListeners = new Map();
   const streamListeners = new Map();
   const insetListeners = new Set();
-  const topActionListeners = new Set();
+  const navStateListeners = new Set();
+  const preferencesListeners = new Set();
   let nextStreamSeq = 1;
   let currentInsets = normalizeInsets(data.insets);
   let currentChromeTop = data.chromeTop;
@@ -242,6 +257,30 @@ function createGuestSdk(port, data) {
       }
     }
   };
+  const call = (kind, payload) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      port.postMessage({ id, kind, payload });
+    });
+
+  const isChildFrame = typeof window !== 'undefined' && window.parent !== window;
+  const onHashChange = () => {
+    try {
+      const next = normalizeSubPath(window.location.hash || '/');
+      if (next !== subPath) {
+        subPath = next;
+        for (const cb of subPathListeners) cb(subPath);
+        void call('navigation:pushSubPath', { subPath: next, replace: true }).catch(() => {});
+      }
+    } catch {
+      // opaque-origin sandboxed frames may restrict location access
+    }
+  };
+  if (isChildFrame) {
+    window.addEventListener('hashchange', onHashChange);
+  }
+
   window.addEventListener('keydown', onKeyDown);
 
   port.onmessage = (msg) => {
@@ -249,8 +288,11 @@ function createGuestSdk(port, data) {
     if (!payload) return;
     if (payload.type === 'ride:dispose') {
       window.removeEventListener('keydown', onKeyDown);
+      if (isChildFrame) window.removeEventListener('hashchange', onHashChange);
+      subPathListeners.clear();
       streamListeners.clear();
-      topActionListeners.clear();
+      navStateListeners.clear();
+      preferencesListeners.clear();
       if (typeof mountedCleanup === 'function') {
         mountedCleanup();
         mountedCleanup = null;
@@ -273,8 +315,12 @@ function createGuestSdk(port, data) {
       applyTokens(currentTheme);
       applyRemainingInsets(currentInsets, currentChromeTop);
       for (const cb of themeListeners) cb(currentTheme);
-    } else if (payload.type === 'ride:top-action') {
-      for (const cb of topActionListeners) cb(payload.actionId);
+    } else if (payload.type === 'ride:nav-state') {
+      currentNavState = payload.state;
+      for (const cb of navStateListeners) cb(currentNavState);
+    } else if (payload.type === 'ride:preferences') {
+      currentPreferences = payload.prefs;
+      for (const cb of preferencesListeners) cb(currentPreferences);
     } else if (payload.type === 'ride:insets') {
       const next = normalizeInsets(payload.insets);
       const nextChromeTop = payload.chromeTop ?? currentChromeTop;
@@ -307,7 +353,11 @@ function createGuestSdk(port, data) {
     } else if (payload.type === 'ride:locale') {
       currentLocale = payload.locale;
     } else if (payload.type === 'ride:subpath') {
-      subPath = payload.subPath || '/';
+      const next = normalizeSubPath(payload.subPath || '/');
+      if (next !== subPath) {
+        subPath = next;
+        for (const cb of subPathListeners) cb(subPath);
+      }
     } else if (payload.type === 'ride:topic') {
       const set = topicListeners.get(payload.topic);
       if (set) {
@@ -318,13 +368,6 @@ function createGuestSdk(port, data) {
       if (cb) cb(payload.event);
     }
   };
-
-  const call = (kind, payload) =>
-    new Promise((resolve, reject) => {
-      const id = nextId++;
-      pending.set(id, { resolve, reject });
-      port.postMessage({ id, kind, payload });
-    });
 
   return {
     ext: {
@@ -408,13 +451,61 @@ function createGuestSdk(port, data) {
     },
     navigation: {
       getSubPath: () => subPath,
-      pushSubPath: (next) => {
+      pushSubPath: (nextRaw, pushOpts) => {
+        const next = normalizeSubPath(nextRaw);
+        if (next === subPath && !pushOpts?.replace) return;
         subPath = next;
+        for (const cb of subPathListeners) cb(subPath);
+        void call('navigation:pushSubPath', {
+          subPath: next,
+          replace: Boolean(pushOpts?.replace),
+        }).catch(() => {});
+      },
+      subscribeSubPath: (cb) => {
+        subPathListeners.add(cb);
+        return () => {
+          subPathListeners.delete(cb);
+        };
       },
       navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
       navigateModule: (target, path = '/', params = {}) =>
         call('navigation:navigateModule', { target, path, params }),
       goBack: () => call('navigation:goBack'),
+      getState: () => call('navigation:getState'),
+      subscribeState: (cb) => {
+        if (!declared.has('*') && !declared.has('navigation')) {
+          throw new Error(`capability denied (navigation) for module ${data.id}`);
+        }
+        navStateListeners.add(cb);
+        if (currentNavState) cb(currentNavState);
+        else {
+          void call('navigation:getState').then((s) => {
+            if (!currentNavState) currentNavState = s;
+            if (navStateListeners.has(cb)) cb(currentNavState);
+          }).catch(() => {});
+        }
+        return () => navStateListeners.delete(cb);
+      },
+      openCommandPalette: () => call('navigation:openCommandPalette'),
+    },
+    preferences: {
+      get: () => call('preferences:get'),
+      setTheme: (theme) => call('preferences:setTheme', { theme }),
+      setLocale: (locale) => call('preferences:setLocale', { locale }),
+      subscribe: (cb) => {
+        if (!declared.has('*') && !declared.has('preferences')) {
+          throw new Error(`capability denied (preferences) for module ${data.id}`);
+        }
+        preferencesListeners.add(cb);
+        if (currentPreferences) cb(currentPreferences);
+        else {
+          void call('preferences:get').then((p) => {
+            if (!currentPreferences) currentPreferences = p;
+            if (preferencesListeners.has(cb)) cb(currentPreferences);
+          }).catch(() => {});
+        }
+        return () => preferencesListeners.delete(cb);
+      },
     },
     ui: {
       toast: (message, severity) => {
@@ -435,15 +526,6 @@ function createGuestSdk(port, data) {
       },
       getPlatform: () => data.platform,
       getLocale: () => currentLocale,
-      topBar: {
-        setTopBar: (decl) => {
-          void call('layout:setTopBar', { decl }).catch(() => {});
-        },
-        onTopAction: (cb) => {
-          topActionListeners.add(cb);
-          return () => topActionListeners.delete(cb);
-        },
-      },
     },
   };
 }
@@ -1103,21 +1185,31 @@ mod tests {
             }
         }
         let guest_markers = [
-            "layout:setTopBar",
-            "ride:top-action",
+            "navigation:getState",
+            "navigation:openCommandPalette",
+            "ride:nav-state",
+            "preferences:get",
+            "preferences:setTheme",
+            "preferences:setLocale",
+            "ride:preferences",
             "ride:dispose",
             "chromeTop",
             "keyboardAnimating",
         ];
         // The guest delegates capability naming to requiredCapability; its
         // markers are pinned there, not in the guest body itself.
-        let capability_markers = ["module_stream:", "topic:read:"];
+        let capability_markers = [
+            "module_stream:",
+            "topic:read:",
+            "preferences:setTheme",
+            "navigation:openCommandPalette",
+        ];
         let inset_markers = ["--ride-chrome-top", "data-keyboard-animating"];
         let wrapper_markers: Vec<&str> = guest_markers
             .iter()
             .chain(capability_markers.iter())
             .chain(inset_markers.iter())
-            .chain(["onTopAction", "defaultPrevented", "k === 'k'"].iter())
+            .chain(["openCommandPalette", "defaultPrevented", "k === 'k'"].iter())
             .copied()
             .collect();
         assert_all(L2_ESM_WRAPPER_JS_BODY, &wrapper_markers, "esm wrapper");

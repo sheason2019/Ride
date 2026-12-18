@@ -2,10 +2,21 @@ import { useState } from 'react';
 import { Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
-import { IconButton, Popover, PopoverContent, PopoverTrigger, SafeArea, Tooltip, TooltipContent, TooltipTrigger } from '@ride/ui';
+import {
+  IconButton,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  PreferenceRadioGroup,
+  SafeArea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  getLocaleOptions,
+  getThemeOptions,
+} from '@ride/ui';
 import type { LocalePreference } from '../i18n';
 import { useBackHandler } from '../state/backStack';
-import { PreferenceRadioGroup, getLocaleOptions, getThemeOptions } from './PreferenceMenus';
 
 export function DaemonAppSettingsButton({
   theme,

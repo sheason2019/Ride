@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.round
@@ -83,7 +84,16 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun persistMachineIdentifier() {
+    runCatching {
+      val dir = File(filesDir, ".ride")
+      dir.mkdirs()
+      File(dir, "machine-id").writeText(resolveMachineIdentifier())
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
+    persistMachineIdentifier()
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     requestLocalNetworkPermissionForDev()

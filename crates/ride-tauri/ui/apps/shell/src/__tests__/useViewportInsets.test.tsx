@@ -289,14 +289,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     const { rerender } = render(
       <RideMotionProvider>
         <ToastProvider>
-          <ResponsiveScaffold
-            breakpoint="compact"
-            activeNav="mod:local/mod-0:/0"
-            onSelectNav={vi.fn()}
-            daemonLabel="Local"
-            onOpenDaemonPage={vi.fn()}
-            uiModules={manyModules}
-          >
+          <ResponsiveScaffold breakpoint="compact">
             <div>Body</div>
             <L2SandboxHost
               scope="main"
@@ -321,17 +314,14 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
       </RideMotionProvider>,
     );
 
-    // The floating FAB row is the only shell chrome: it pads itself into
-    // the top/side system insets and leaves the rest of the viewport
-    // pointer-transparent. No rail, bottom bar, or compact header remains.
-    const fabBar = screen.getByTestId('top-fab-bar');
-    expect(fabBar.className).toContain('absolute');
-    expect(fabBar.style.paddingTop).toContain('--inset-top');
-    expect(fabBar.style.paddingLeft).toContain('--inset-left');
-    expect(fabBar.style.paddingRight).toContain('--inset-right');
+    // Host Shell Tier-2 is a pure full-bleed container: no rail, bottom bar,
+    // compact header, or host top-fab-bar (navigation & top bars live inside L2).
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
     expect(screen.queryByTestId('compact-header')).not.toBeInTheDocument();
+    expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('72px');
 
     // Edge-to-edge: <main> and its content wrapper carry no inset padding
     // at all — full-bleed content scrolls under the FAB row, and guests
@@ -382,27 +372,19 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     const lightboxSafeArea = lightbox.querySelector('[data-slot="safe-area"]') as HTMLElement;
     expect(lightboxSafeArea.style.paddingBottom).toContain('--inset-bottom');
 
-    // Expanded widths render the same FAB row (no rail at any breakpoint)
+    // Expanded widths remain a pure container with no host rail or FAB bar
     rerender(
       <RideMotionProvider>
         <ToastProvider>
-          <ResponsiveScaffold
-            breakpoint="expanded"
-            activeNav="mod:b/mod-0:/0"
-            onSelectNav={vi.fn()}
-            daemonLabel="Local"
-            onOpenDaemonPage={vi.fn()}
-          >
+          <ResponsiveScaffold breakpoint="expanded">
             <div>Body</div>
           </ResponsiveScaffold>
         </ToastProvider>
       </RideMotionProvider>,
     );
-    const fabBar2 = screen.getByTestId('top-fab-bar');
-    expect(fabBar2.style.paddingLeft).toContain('--inset-left');
-    expect(fabBar2.style.paddingTop).toContain('--inset-top');
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
-    expect(screen.getByTestId('top-fab-drawer-trigger')).toBeInTheDocument();
+    expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
   });
 
 });

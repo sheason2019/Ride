@@ -482,29 +482,35 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     );
   });
 
-  it('host-drops layout:setTopBar from settings/slot scopes but accepts it from main', async () => {
-    const decl = {
-      title: 'Guest Title',
-      primaryAction: { id: 'notes:new', label: 'New note', icon: 'plus' },
-    };
-    for (const scope of ['settings', 'slot-drawer:notes-actions', 'main']) {
+  it('enforces navigation and preferences capabilities across sandbox scopes', async () => {
+    const openCommandPalette = vi.fn();
+    const setThemePreference = vi.fn().mockResolvedValue(undefined);
+    for (const [caps, expectedDenied] of [
+      [['navigation'], 'preferences'],
+      [['preferences'], 'navigation'],
+    ] as const) {
       const sdk = makeMockSdk();
-      const setTopBar = vi.fn();
-      sdk.layout.topBar = { setTopBar, onTopAction: () => () => {} };
-      const mod = makeSandboxMod('notes-topbar', ['layout.topbar']);
+      sdk.navigation.openCommandPalette = openCommandPalette;
+      sdk.preferences = {
+        get: async () => ({ theme: 'light', locale: 'en' }),
+        setTheme: setThemePreference,
+        setLocale: async () => {},
+        subscribe: () => () => {},
+      };
+      const mod = makeSandboxMod('notes-cap', [...caps]);
       const { unmount } = render(
         <L2SandboxHost
-          scope={scope}
+          scope="main"
           mod={mod}
           sdk={sdk}
           context={makeContext({
-            moduleIdentity: { id: 'local/notes-topbar', storageKey: 'notes-topbar' },
+            moduleIdentity: { id: 'local/notes-cap', storageKey: 'notes-cap' },
           })}
           themeSnapshot={makeTheme('light')}
           isCompact={false}
         />,
       );
-      const iframe = screen.getByTestId('l2-sandbox-iframe-notes-topbar') as HTMLIFrameElement;
+      const iframe = screen.getByTestId('l2-sandbox-iframe-notes-cap') as HTMLIFrameElement;
       const guestPromise = createSandboxClientSdk();
       Object.defineProperty(iframe, 'contentWindow', {
         configurable: true,
@@ -521,16 +527,20 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       });
       fireEvent.load(iframe);
       const guestSdk = await guestPromise;
-      guestSdk.layout.topBar?.setTopBar(decl);
-      if (scope === 'main') {
-        await waitFor(() => {
-          expect(setTopBar).toHaveBeenCalledWith(decl);
-        });
+      if (expectedDenied === 'preferences') {
+        await guestSdk.navigation.openCommandPalette?.();
+        await expect(guestSdk.preferences?.setTheme('dark')).rejects.toThrow(
+          /capability denied \(preferences\)/,
+        );
       } else {
-        await new Promise((resolve) => setTimeout(resolve, 30));
-        expect(setTopBar).not.toHaveBeenCalled();
+        await guestSdk.preferences?.setTheme('dark');
+        await expect(guestSdk.navigation.openCommandPalette?.()).rejects.toThrow(
+          /capability denied \(navigation\)/,
+        );
       }
       unmount();
     }
+    expect(openCommandPalette).toHaveBeenCalledTimes(1);
+    expect(setThemePreference).toHaveBeenCalledWith('dark');
   });
 });

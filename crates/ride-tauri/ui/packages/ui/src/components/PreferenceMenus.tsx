@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
 import { Monitor, Moon, Sun } from 'lucide-react';
-import { SlidingPill, cn, useSlidingPill } from '@ride/ui';
 import type { ThemePreference } from '@ride/tokens';
-import type { LocalePreference } from '../i18n';
+import { cn } from '../lib/utils';
+import { SlidingPill, useSlidingPill } from './Segmented';
+
+export type PreferenceLocale = 'system' | 'en' | 'zh';
 
 export type PreferenceOption<T extends string> = {
   value: T;
@@ -10,7 +12,9 @@ export type PreferenceOption<T extends string> = {
   Icon?: typeof Monitor;
 };
 
-export function getThemeOptions(t: (k: string) => string): ReadonlyArray<PreferenceOption<ThemePreference> & { Icon: typeof Monitor }> {
+export function getThemeOptions(
+  t: (k: string) => string,
+): ReadonlyArray<PreferenceOption<ThemePreference> & { Icon: typeof Monitor }> {
   return [
     { value: 'system', label: t('followSystem'), Icon: Monitor },
     { value: 'light', label: t('themeLight'), Icon: Sun },
@@ -21,7 +25,7 @@ export function getThemeOptions(t: (k: string) => string): ReadonlyArray<Prefere
 export function getLocaleOptions(
   t: (k: string) => string,
   localizedNames = false,
-): ReadonlyArray<PreferenceOption<LocalePreference>> {
+): ReadonlyArray<PreferenceOption<PreferenceLocale>> {
   return [
     { value: 'system', label: t('followSystem') },
     ...(localizedNames

@@ -819,7 +819,13 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return { status: 404, headers: {}, body: {} };
     });
 
-    const modelsSdk = makeSdk({ ext: { http: modelsHttp } });
+    const modelsSdk = makeSdk({
+      ext: { http: modelsHttp },
+      context: {
+        get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
+        subscribe: () => () => {},
+      },
+    });
 
     render(
       <ToastProvider>

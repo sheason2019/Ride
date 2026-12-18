@@ -1,10 +1,12 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { createSubPathController } from './navigation';
 import {
   isCapabilityAllowed,
   parseModuleTarget,
   requiredCapability,
   type TopicBroker,
 } from './sandbox';
+import type { ThemePreference } from '@ride/tokens';
 import type {
   BootStatus,
   BundleCatalogConfig,
@@ -13,10 +15,13 @@ import type {
   BundleView,
   ExtHttpReply,
   HostEventFrame,
+  LocalePreference,
   MediaProxyInfo,
   ModuleStreamEvent,
+  NavigationStateSnapshot,
   PickedFileMeta,
   PlatformName,
+  PreferencesSnapshot,
   PrefsSnapshot,
   RemoteBundlePreview,
   RideModuleContext,
@@ -25,7 +30,6 @@ import type {
   SlotEntry,
   SyncedUiModule,
   SystemInsets,
-  TopBarDeclaration,
 } from './types';
 
 export const L2_ESM_WRAPPER_HTML = '__ride_l2_esm__.html';
@@ -190,9 +194,7 @@ function decodeStorageValue<T>(raw: string | null): T | null {
 
 export const hostApi = {
   bootStatus: () => invoke<BootStatus>('boot_status'),
-  bootStart: (url?: string | null, token?: string | null) =>
-    invoke<BootStatus>('boot_start', { url: url ?? null, token: token ?? null }),
-  declareMachine: (identifier: string) => invoke<void>('declare_machine', { identifier }),
+  bootRetry: () => invoke<BootStatus>('boot_retry'),
   prefsLoad: () => invoke<PrefsSnapshot>('prefs_load'),
   prefsSave: (name: string, value: string) => invoke<void>('prefs_save', { name, value }),
   windowAction: (
@@ -366,7 +368,7 @@ export interface HostSlotAdapter {
 
 export function createHostModuleSdk(opts: {
   moduleId: string;
-  /** Host mount scope; only absent/`main` may drive the shell top bar. */
+  /** Host mount scope; absent/`main` owns main-route sub-path sync. */
   scope?: string;
   capabilities?: string[];
   sharedContextTopics?: string[];
@@ -412,6 +414,8 @@ export function createHostModuleSdk(opts: {
   subscribeContext: (cb: (ctx: RideModuleContext) => void) => () => void;
   getThemeSnapshot: () => RideThemeSnapshot;
   onThemeChange: (cb: (snapshot: RideThemeSnapshot) => void) => () => void;
+  initialSubPath?: string;
+  onPushSubPath?: (subPath: string, opts?: { replace?: boolean }) => void;
   navigateApp: (route: string) => Promise<void>;
   navigateModule?: (
     target: string,
@@ -426,15 +430,24 @@ export function createHostModuleSdk(opts: {
   getSafeAreaInsets?: () => { top: number; right: number; bottom: number; left: number };
   getKeyboardHeight?: () => number;
   subscribeInsets?: (cb: (insets: SystemInsets) => void) => () => void;
-  /** Sink for `layout.topBar.setTopBar` declarations from this module. */
-  setTopBar?: (decl: TopBarDeclaration | null) => void;
-  /** Registry hook for `layout.topBar.onTopAction` handlers (direct,
-   *  in-shell modules); sandbox guests receive clicks over the channel. */
-  registerTopActionHandler?: (cb: (actionId: string) => void) => () => void;
+  getNavigationState?: () => NavigationStateSnapshot;
+  subscribeNavigationState?: (cb: (state: NavigationStateSnapshot) => void) => () => void;
+  openCommandPalette?: () => void | Promise<void>;
+  getPreferences?: () => PreferencesSnapshot;
+  subscribePreferences?: (cb: (prefs: PreferencesSnapshot) => void) => () => void;
+  setThemePreference?: (theme: ThemePreference) => void | Promise<void>;
+  setLocalePreference?: (locale: LocalePreference) => void | Promise<void>;
   platform: PlatformName;
   locale: string;
 }): RideModuleSdk {
-  let subPath = '/';
+  const subPaths = createSubPathController({
+    initialSubPath: opts.initialSubPath,
+    onEmit: (next, pushOpts) => {
+      if (opts.scope === undefined || opts.scope === 'main') {
+        opts.onPushSubPath?.(next, pushOpts);
+      }
+    },
+  });
   const doModuleExtHttp = opts.moduleExtHttp ?? hostApi.moduleExtHttp;
   const doModuleRpc = opts.moduleRpc ?? hostApi.moduleRpc;
   const doStreamSubscribe = opts.moduleStreamSubscribe ?? hostApi.moduleStreamSubscribe;
@@ -606,10 +619,9 @@ export function createHostModuleSdk(opts: {
       onChange: opts.onThemeChange,
     },
     navigation: {
-      getSubPath: () => subPath,
-      pushSubPath: (next) => {
-        subPath = next;
-      },
+      getSubPath: subPaths.getSubPath,
+      pushSubPath: subPaths.pushSubPath,
+      subscribeSubPath: subPaths.subscribeSubPath,
       navigateApp: async (route) => {
         assertCapability('navigation:navigateApp', { targetRoute: route });
         return opts.navigateApp(route);
@@ -629,6 +641,58 @@ export function createHostModuleSdk(opts: {
           return opts.goBack();
         }
         if (typeof window !== 'undefined') window.history.back();
+      },
+      getState: async () => {
+        assertCapability('navigation:getState');
+        return (
+          opts.getNavigationState?.() ?? {
+            routes: [],
+            activeAppPath: '/',
+            activeNavKey: null,
+            daemonLabel: '',
+            daemonReady: true,
+            connectionReady: true,
+            pendingBundleCount: 0,
+          }
+        );
+      },
+      subscribeState: (cb) => {
+        assertCapability('navigation:getState');
+        const initial =
+          opts.getNavigationState?.() ?? {
+            routes: [],
+            activeAppPath: '/',
+            activeNavKey: null,
+            daemonLabel: '',
+            daemonReady: true,
+            connectionReady: true,
+            pendingBundleCount: 0,
+          };
+        cb(initial);
+        return opts.subscribeNavigationState ? opts.subscribeNavigationState(cb) : () => {};
+      },
+      openCommandPalette: async () => {
+        assertCapability('navigation:openCommandPalette');
+        await opts.openCommandPalette?.();
+      },
+    },
+    preferences: {
+      get: async () => {
+        assertCapability('preferences:get');
+        return opts.getPreferences?.() ?? { theme: 'system', locale: 'system' };
+      },
+      setTheme: async (theme) => {
+        assertCapability('preferences:setTheme', { theme });
+        await opts.setThemePreference?.(theme);
+      },
+      setLocale: async (locale) => {
+        assertCapability('preferences:setLocale', { locale });
+        await opts.setLocalePreference?.(locale);
+      },
+      subscribe: (cb) => {
+        assertCapability('preferences:get');
+        cb(opts.getPreferences?.() ?? { theme: 'system', locale: 'system' });
+        return opts.subscribePreferences ? opts.subscribePreferences(cb) : () => {};
       },
     },
     ui: {
@@ -672,25 +736,6 @@ export function createHostModuleSdk(opts: {
       },
       getPlatform: () => opts.platform,
       getLocale: () => opts.locale,
-      topBar: {
-        setTopBar: (decl) => {
-          assertCapability('layout:setTopBar', { decl });
-          if (opts.scope !== undefined && opts.scope !== 'main') return;
-          opts.setTopBar?.(decl);
-        },
-        onTopAction: (cb) => {
-          assertCapability('layout:setTopBar', {});
-          if (opts.scope !== undefined && opts.scope !== 'main') {
-            return () => {};
-          }
-          if (opts.registerTopActionHandler) {
-            return opts.registerTopActionHandler(cb);
-          }
-          // No host dispatch channel wired: actions cannot arrive, so
-          // the registration is a no-op rather than a dead listener set.
-          return () => {};
-        },
-      },
     },
   };
 }

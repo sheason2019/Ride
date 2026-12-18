@@ -33,7 +33,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       token: '',
     }),
     prefsSave: resolved(undefined),
-    bootStart: resolved({
+    bootStatus: resolved({
       ready: true,
       connection_ready: true,
       ui_module_count: 1,

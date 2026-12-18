@@ -52,7 +52,8 @@ pub fn host_machine_code() -> String {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let raw = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
         .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok());
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| std::fs::read_to_string(RidePaths::default().root().join("machine-id")).ok());
 
     let Some(trimmed) = raw
         .map(|s| s.trim().to_string())

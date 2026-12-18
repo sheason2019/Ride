@@ -16,6 +16,6 @@
     "ui.toast",
     "ui.clipboard",
     "ui.pick_files",
-    "layout.topbar"
+    "navigation"
   ]
 }

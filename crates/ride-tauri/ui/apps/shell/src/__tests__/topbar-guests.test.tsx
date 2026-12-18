@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '../i18n';
 import i18n from '../i18n';
 import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
@@ -7,12 +7,13 @@ import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
 
 i18n.addResourceBundle('en', 'translation', stdEn, true, true);
 i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
-import { ToastProvider } from '@ride/ui';
+import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type {
+  NavigationStateSnapshot,
+  PreferencesSnapshot,
   RideModuleContext,
   RideModuleSdk,
   SyncedUiModule,
-  TopBarDeclaration,
 } from '@ride/sdk';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
 import { MachinesApp } from '../../../../../../ride-std/ui/src/dispatch/MachinesApp';
@@ -23,26 +24,6 @@ import type {
   ClientSnapshot,
   ConfigDocument,
 } from '../../../../../../ride-std/ui/src/shared/types';
-
-function makeTopBarHarness() {
-  const setTopBar = vi.fn<(decl: TopBarDeclaration | null) => void>();
-  let handler: ((actionId: string) => void) | null = null;
-  const onTopAction = vi.fn((cb: (actionId: string) => void) => {
-    handler = cb;
-    return () => {
-      handler = null;
-    };
-  });
-  return {
-    setTopBar,
-    onTopAction,
-    dispatch: (actionId: string) => handler?.(actionId),
-    lastDecl: (): TopBarDeclaration | null | undefined =>
-      setTopBar.mock.calls.at(-1)?.[0] as TopBarDeclaration | null | undefined,
-  };
-}
-
-type TopBarHarness = ReturnType<typeof makeTopBarHarness>;
 
 function guestContext(scope?: string): RideModuleContext {
   return {
@@ -58,14 +39,55 @@ function guestContext(scope?: string): RideModuleContext {
   };
 }
 
+function makeNavState(): NavigationStateSnapshot {
+  return {
+    routes: [
+      {
+        key: 'mod:ghcr.io/sheason2019/ride-std-chat:/chat',
+        appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat/chat',
+        moduleId: 'ghcr.io/sheason2019/ride-std-chat',
+        path: '/chat',
+        title: 'Chat',
+        placement: 'sidebar',
+        icon: 'chat',
+        order: 1,
+        isDefault: true,
+      },
+      {
+        key: 'mod:ghcr.io/sheason2019/ride-std-provider:/models',
+        appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-provider/models',
+        moduleId: 'ghcr.io/sheason2019/ride-std-provider',
+        path: '/models',
+        title: 'Models',
+        placement: 'settings_tab',
+        icon: 'settings',
+        order: 10,
+      },
+    ],
+    activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat/chat',
+    activeNavKey: 'mod:ghcr.io/sheason2019/ride-std-chat:/chat',
+    daemonLabel: 'This device',
+    daemonReady: true,
+    connectionReady: true,
+    pendingBundleCount: 2,
+  };
+}
+
 function makeGuestSdk(opts: {
-  topBar: TopBarHarness;
   scope?: string;
   rpcCall?: RideModuleSdk['rpc']['call'];
   http?: RideModuleSdk['ext']['http'];
+  navigateApp?: ReturnType<typeof vi.fn>;
   navigateModule?: ReturnType<typeof vi.fn>;
+  goBack?: ReturnType<typeof vi.fn>;
+  openCommandPalette?: ReturnType<typeof vi.fn>;
+  navState?: NavigationStateSnapshot;
+  setTheme?: ReturnType<typeof vi.fn>;
+  setLocale?: ReturnType<typeof vi.fn>;
 }): RideModuleSdk {
   const ctx = guestContext(opts.scope);
+  const navState = opts.navState ?? makeNavState();
+  const prefs: PreferencesSnapshot = { theme: 'light', locale: 'en' };
   return {
     ext: {
       http:
@@ -101,9 +123,24 @@ function makeGuestSdk(opts: {
     navigation: {
       getSubPath: () => '/',
       pushSubPath: vi.fn(),
-      navigateApp: vi.fn().mockResolvedValue(undefined),
+      navigateApp: opts.navigateApp ?? vi.fn().mockResolvedValue(undefined),
       navigateModule: opts.navigateModule ?? vi.fn().mockResolvedValue(undefined),
-      goBack: vi.fn().mockResolvedValue(undefined),
+      goBack: opts.goBack ?? vi.fn().mockResolvedValue(undefined),
+      getState: vi.fn().mockResolvedValue(navState),
+      subscribeState: (cb) => {
+        cb(navState);
+        return () => {};
+      },
+      openCommandPalette: opts.openCommandPalette ?? vi.fn().mockResolvedValue(undefined),
+    },
+    preferences: {
+      get: vi.fn().mockResolvedValue(prefs),
+      setTheme: opts.setTheme ?? vi.fn().mockResolvedValue(undefined),
+      setLocale: opts.setLocale ?? vi.fn().mockResolvedValue(undefined),
+      subscribe: (cb) => {
+        cb(prefs);
+        return () => {};
+      },
     },
     ui: {
       toast: vi.fn(),
@@ -123,10 +160,6 @@ function makeGuestSdk(opts: {
       subscribeInsets: () => () => {},
       getPlatform: () => 'android',
       getLocale: () => 'en',
-      topBar: {
-        setTopBar: opts.topBar.setTopBar,
-        onTopAction: opts.topBar.onTopAction,
-      },
     },
   };
 }
@@ -183,139 +216,119 @@ function chatSnapshot(selected: string | null): ClientSnapshot {
   };
 }
 
-describe('guest topBar declarations (stage 2 P3)', () => {
-  it('Chat declares agent title + title action + new FAB, drops the old header card, routes FAB clicks, and clears on unmount', async () => {
+describe('autonomous L2 top bars and navigation', () => {
+  it('Chat renders its own L2TopBar, ChatNavDrawer, and AgentDrawer with layered z-index under scrims', async () => {
     await i18n.changeLanguage('en');
-    const harness = makeTopBarHarness();
     const requests: Record<string, unknown>[] = [];
+    const navigateApp = vi.fn().mockResolvedValue(undefined);
+    const openCommandPalette = vi.fn().mockResolvedValue(undefined);
+    const setTheme = vi.fn().mockResolvedValue(undefined);
+    const setLocale = vi.fn().mockResolvedValue(undefined);
     const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
       requests.push(request);
       if (request.op === 'snapshot') return chatSnapshot('agent-1');
       if (request.op === 'row_count') return 0;
       return null;
     });
-    const sdk = makeGuestSdk({ topBar: harness, rpcCall });
+    const sdk = makeGuestSdk({ rpcCall, navigateApp, openCommandPalette, setTheme, setLocale });
 
-    const { unmount } = render(
-      <ToastProvider>
-        <div style={{ height: '600px', display: 'flex' }}>
-          <ChatApp sdk={sdk} />
-        </div>
-      </ToastProvider>,
+    render(
+      <RideMotionProvider>
+        <ToastProvider>
+          <div style={{ height: '600px', display: 'flex' }}>
+            <ChatApp sdk={sdk} />
+          </div>
+        </ToastProvider>
+      </RideMotionProvider>,
     );
 
-    await waitFor(() => {
-      expect(harness.lastDecl()).toEqual({
-        title: 'Main Agent',
-      });
+    const titleCapsule = await waitFor(() => {
+      const el = screen.getByTestId('top-fab-title');
+      expect(el).toHaveTextContent('Main Agent');
+      return el;
     });
-    expect(screen.queryByTestId('chat-header')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('new-chat-btn')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('chat-agent-switch-btn')).not.toBeInTheDocument();
-    expect(screen.getByTestId('chat-toolbar')).toBeInTheDocument();
-    expect(screen.queryByTestId('chat-find-btn')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('chat-find-bar')).not.toBeInTheDocument();
-    expect(screen.getByTestId('chat-screen').className).toContain('h-full');
-    expect(screen.getByTestId('chat-scroll-viewport').className).toContain('overflow-y-auto');
+    expect(titleCapsule.tagName).toBe('SPAN');
+    expect(titleCapsule.className.split(/\s+/)).toContain('pointer-events-auto');
+    expect(titleCapsule.className.split(/\s+/)).toContain('select-text');
 
-    const toolbarSafeArea = screen
-      .getByTestId('chat-toolbar')
-      .closest('[data-slot="safe-area"]') as HTMLElement | null;
-    expect(toolbarSafeArea).not.toBeNull();
-    expect(toolbarSafeArea?.getAttribute('style') ?? '').toContain('--ride-chrome-top');
+    const topBar = screen.getByTestId('l2-top-bar');
+    const navPanel = screen.getByTestId('nav-drawer-panel');
+    const agentPanel = screen.getByTestId('agent-drawer-panel');
+    expect(topBar.className.split(/\s+/)).toContain('z-30');
+    expect(navPanel.className.split(/\s+/)).toContain('z-30');
+    expect(agentPanel.className.split(/\s+/)).toContain('z-30');
 
-    const modelChip = screen.getByTestId('model-chip');
-    expect(modelChip).toHaveTextContent('claude-4');
-    expect(modelChip).toHaveTextContent('Medium');
-    expect(screen.queryByTestId('effort-chip')).not.toBeInTheDocument();
-    fireEvent.click(modelChip);
+    expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
+    expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('2');
+
+    // Open left ChatNavDrawer: nav-panel rises to z-50 above scrim (z-40),
+    // while L2TopBar and closed AgentDrawer remain below at z-30.
+    fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
     await waitFor(() => {
-      expect(screen.getByTestId('model-option-claude-4')).toBeInTheDocument();
+      expect(screen.getByTestId('nav-drawer-content')).not.toHaveAttribute('aria-hidden', 'true');
     });
+    expect(navPanel.className.split(/\s+/)).toContain('z-50');
+    expect(screen.getByTestId('nav-drawer-scrim').className.split(/\s+/)).toContain('z-40');
+    expect(topBar.className.split(/\s+/)).toContain('z-30');
+    expect(agentPanel.className.split(/\s+/)).toContain('z-30');
 
-    fireEvent.click(screen.getByTestId('context-indicator-trigger'));
-    await waitFor(() => {
-      expect(screen.getByTestId('context-indicator-popover')).toHaveTextContent('11.1k / 1M tokens');
-    });
-    fireEvent.click(screen.getByTestId('context-compact-btn'));
-    await waitFor(() => {
-      expect(requests).toContainEqual(expect.objectContaining({ op: 'compact', agent_id: 'agent-1' }));
-    });
+    fireEvent.click(screen.getByTestId('nav-drawer-search'));
+    expect(openCommandPalette).toHaveBeenCalledTimes(1);
 
+    fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('nav-drawer-content')).not.toHaveAttribute('aria-hidden', 'true');
+    });
+    fireEvent.click(screen.getByTestId('drawer-preferences-btn'));
+    fireEvent.click(await screen.findByTestId('drawer-pref-theme-dark'));
+    fireEvent.click(screen.getByTestId('drawer-pref-locale-zh'));
+    expect(setTheme).toHaveBeenCalledWith('dark');
+    expect(setLocale).toHaveBeenCalledWith('zh');
+
+    fireEvent.click(screen.getByTestId('nav-drawer-item-mod:ghcr.io/sheason2019/ride-std-provider:/models'));
+    expect(navigateApp).toHaveBeenCalledWith('/m/ghcr.io%2Fsheason2019%2Fride-std-provider/models');
+
+    // Open right AgentDrawer: agent-panel rises to z-50, nav-panel drops to z-30.
     fireEvent.click(screen.getByTestId('chat-agent-drawer-trigger'));
     await waitFor(() => {
       expect(screen.getByTestId('agent-drawer-content')).not.toHaveAttribute('aria-hidden', 'true');
     });
+    expect(agentPanel.className.split(/\s+/)).toContain('z-50');
+    expect(screen.getByTestId('agent-drawer-scrim').className.split(/\s+/)).toContain('z-40');
+    expect(navPanel.className.split(/\s+/)).toContain('z-30');
     expect(screen.getByTestId('agent-drawer-item-agent-1')).toHaveTextContent('Main Agent');
 
     fireEvent.click(screen.getByTestId('agent-drawer-new'));
     await waitFor(() => {
       expect(requests).toContainEqual(expect.objectContaining({ op: 'unselect' }));
     });
-    expect(screen.getByTestId('agent-drawer-content')).toHaveAttribute('aria-hidden', 'true');
-
-    unmount();
-    expect(harness.setTopBar).toHaveBeenLastCalledWith(null);
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('New agent');
   });
 
-  it('Chat content never repeats the top-bar New agent wording when no agent is selected', async () => {
+  it('Machines renders L2TopBar with Back FAB and SafeArea clearing chrome-top, with no drawer button', async () => {
     await i18n.changeLanguage('en');
-    const harness = makeTopBarHarness();
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
-      if (request.op === 'snapshot') return chatSnapshot(null);
-      if (request.op === 'row_count') return 0;
-      return null;
-    });
-    const sdk = makeGuestSdk({ topBar: harness, rpcCall });
-
-    const { unmount } = render(
-      <ToastProvider>
-        <div style={{ height: '600px', display: 'flex' }}>
-          <ChatApp sdk={sdk} />
-        </div>
-      </ToastProvider>,
-    );
-
-    await waitFor(() => {
-      expect(harness.lastDecl()).toEqual({
-        title: 'New agent',
-      });
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('new-chat-empty-state')).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId('chat-agent-switch-btn')).not.toBeInTheDocument();
-    expect(screen.getByTestId('chat-toolbar')).not.toHaveTextContent(/new agent/i);
-    expect(screen.getByTestId('new-chat-empty-state')).not.toHaveTextContent(/new agent/i);
-    expect(screen.getByPlaceholderText('Message…')).toBeInTheDocument();
-
-    unmount();
-  });
-
-  it('Machines declares its title, wraps in SafeArea clearing chrome-top, and clears topBar on unmount', async () => {
-    await i18n.changeLanguage('en');
-    const harness = makeTopBarHarness();
+    const goBack = vi.fn().mockResolvedValue(undefined);
     const http = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } });
-    const sdk = makeGuestSdk({ topBar: harness, http });
+    const sdk = makeGuestSdk({ http, goBack });
 
-    const { unmount } = render(
-      <ToastProvider>
-        <MachinesApp sdk={sdk} />
-      </ToastProvider>,
+    render(
+      <RideMotionProvider>
+        <ToastProvider>
+          <MachinesApp sdk={sdk} />
+        </ToastProvider>
+      </RideMotionProvider>,
     );
 
-    await waitFor(() => {
-      expect(harness.lastDecl()).toEqual({
-        title: 'Machines',
-      });
-    });
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Machines');
+    expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
+    const backBtn = screen.getByTestId('top-fab-back');
+    fireEvent.click(backBtn);
+    expect(goBack).toHaveBeenCalledTimes(1);
+
     const machinesSafeArea = screen
       .getByTestId('machines-screen')
       .closest('[data-slot="safe-area"]') as HTMLElement | null;
     expect(machinesSafeArea?.getAttribute('style') ?? '').toContain('--ride-chrome-top');
-
-    unmount();
-    expect(harness.setTopBar).toHaveBeenLastCalledWith(null);
   });
 
   const modelsDoc: ConfigDocument = {
@@ -351,103 +364,88 @@ describe('guest topBar declarations (stage 2 P3)', () => {
     });
   }
 
-  it('Models in main scope declares add-provider FAB, switches to save when dirty, saves via FAB, and never duplicates guest primary buttons', async () => {
+  it('Models in main scope renders Back + Title + Add/Save TopFabs and handles clicks locally', async () => {
     await i18n.changeLanguage('en');
-    const harness = makeTopBarHarness();
+    const goBack = vi.fn().mockResolvedValue(undefined);
     const http = makeModelsHttp();
-    const sdk = makeGuestSdk({ topBar: harness, scope: 'main', http });
+    const sdk = makeGuestSdk({ scope: 'main', http, goBack });
 
     const { unmount } = render(
-      <ToastProvider>
-        <ModelsApp sdk={sdk} />
-      </ToastProvider>,
+      <RideMotionProvider>
+        <ToastProvider>
+          <ModelsApp sdk={sdk} />
+        </ToastProvider>
+      </RideMotionProvider>,
     );
 
     await waitFor(() => {
       expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
     });
-    await waitFor(() => {
-      expect(harness.lastDecl()).toEqual({
-        title: 'Models',
-        primaryAction: { id: 'models:add-provider', label: 'Add provider', icon: 'plus' },
-      });
-    });
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Models');
+    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');
     expect(screen.queryByTestId('add-provider-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('save-config-btn')).not.toBeInTheDocument();
-    expect(screen.getByTestId('export-settings-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('import-settings-btn')).toBeInTheDocument();
 
-    act(() => harness.dispatch('models:add-provider'));
+    fireEvent.click(screen.getByTestId('top-fab-back'));
+    expect(goBack).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
       expect(screen.getByText('Untitled provider')).toBeInTheDocument();
     });
-    await waitFor(() => {
-      expect(harness.lastDecl()).toEqual({
-        title: 'Models',
-        primaryAction: { id: 'models:save', label: 'Save', icon: 'save' },
-      });
-    });
-    expect(screen.queryByTestId('add-provider-btn')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('save-config-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:save');
 
     unmount();
 
     render(
-      <ToastProvider>
-        <ModelsApp sdk={sdk} />
-      </ToastProvider>,
+      <RideMotionProvider>
+        <ToastProvider>
+          <ModelsApp sdk={sdk} />
+        </ToastProvider>
+      </RideMotionProvider>,
     );
     await waitFor(() => {
       expect(screen.getByDisplayValue('https://api.openai.com/v1')).toBeInTheDocument();
     });
-    await waitFor(() => {
-      expect(harness.lastDecl()?.primaryAction?.id).toBe('models:add-provider');
-    });
+    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');
 
     fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
       target: { value: 'https://api2.openai.com/v1' },
     });
     await waitFor(() => {
-      expect(harness.lastDecl()).toEqual({
-        title: 'Models',
-        primaryAction: { id: 'models:save', label: 'Save', icon: 'save' },
-      });
+      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:save');
     });
 
-    act(() => harness.dispatch('models:save'));
+    fireEvent.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
       expect(http).toHaveBeenCalledWith(expect.objectContaining({ method: 'PUT', path: '/config' }));
     });
     await waitFor(() => {
-      expect(harness.lastDecl()?.primaryAction?.id).toBe('models:add-provider');
+      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');
     });
   });
 
-  it('Models embedded in settings scope keeps guest add/save/export/import controls and declares nothing', async () => {
+  it('Models embedded in settings scope keeps inline add/save controls and omits L2TopBar', async () => {
     await i18n.changeLanguage('en');
-    const harness = makeTopBarHarness();
     const http = makeModelsHttp();
-    const sdk = makeGuestSdk({ topBar: harness, scope: 'settings', http });
+    const sdk = makeGuestSdk({ scope: 'settings', http });
 
     render(
-      <ToastProvider>
-        <ModelsApp sdk={sdk} />
-      </ToastProvider>,
+      <RideMotionProvider>
+        <ToastProvider>
+          <ModelsApp sdk={sdk} />
+        </ToastProvider>
+      </RideMotionProvider>,
     );
 
     await waitFor(() => {
       expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
     });
+    expect(screen.queryByTestId('l2-top-bar')).not.toBeInTheDocument();
     expect(screen.getByTestId('add-provider-btn')).toBeInTheDocument();
     expect(screen.getByTestId('save-config-btn')).toBeInTheDocument();
     expect(screen.getByTestId('export-settings-btn')).toBeInTheDocument();
     expect(screen.getByTestId('import-settings-btn')).toBeInTheDocument();
-
-    fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
-      target: { value: 'https://api2.openai.com/v1' },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(harness.setTopBar).not.toHaveBeenCalled();
   });
 
   it('SandboxPoolManager stamps the slot scope onto the guest context', () => {

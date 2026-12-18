@@ -1,13 +1,32 @@
+import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+
+const tokensCssPath = path.resolve(import.meta.dirname, '../../packages/tokens/src/tokens.css');
 
 // Set by the Tauri CLI for `dev --host <lan-ip>` (real-device debugging);
 // unset on desktop, where Vite keeps its default localhost bind.
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'ride-tokens-raw-reload',
+      configureServer(server) {
+        server.watcher.add(tokensCssPath);
+      },
+      handleHotUpdate({ file, server }) {
+        if (path.resolve(file) === tokensCssPath) {
+          server.ws.send({ type: 'full-reload' });
+          return [];
+        }
+        return undefined;
+      },
+    },
+  ],
   clearScreen: false,
   server: {
     host: host || false,

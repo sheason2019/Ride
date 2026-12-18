@@ -147,3 +147,10 @@ export {
   CollapsibleTrigger,
   CollapsibleContent,
 } from './components/collapsible';
+export {
+  PreferenceRadioGroup,
+  getThemeOptions,
+  getLocaleOptions,
+  type PreferenceLocale,
+  type PreferenceOption,
+} from './components/PreferenceMenus';

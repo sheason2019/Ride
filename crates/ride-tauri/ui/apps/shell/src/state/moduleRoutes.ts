@@ -1,4 +1,5 @@
 import type { ModuleUiPlacement, SyncedUiModule } from '@ride/sdk';
+import { normalizeGuestSubPath } from '@ride/sdk';
 
 export type ModuleRouteKey = `mod:${string}:${string}`;
 export type NavDestination = ModuleRouteKey | `mod:${string}`;
@@ -28,9 +29,70 @@ export function makeModuleRouteKey(id: string, routePath: string): ModuleRouteKe
 }
 
 export function makeModuleAppPath(id: string, routePath: string): string {
-  const cleanPath = normalizeRoutePath(routePath);
+  const cleanSubPath = normalizeGuestSubPath(routePath);
+  const qIdx = cleanSubPath.indexOf('?');
+  const pathPart = qIdx < 0 ? cleanSubPath : cleanSubPath.slice(0, qIdx);
+  const queryPart = qIdx < 0 ? '' : cleanSubPath.slice(qIdx);
   const encodedId = encodeURIComponent(id);
-  return cleanPath === '/' ? `/m/${encodedId}` : `/m/${encodedId}${cleanPath}`;
+  const base = pathPart === '/' ? `/m/${encodedId}` : `/m/${encodedId}${pathPart}`;
+  return `${base}${queryPart}`;
+}
+
+export function safeDecodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function parseWorkspaceLocation(
+  pathname: string,
+  search = '',
+): { moduleId: string; pathOnly: string; subPath: string } | null {
+  if (!pathname.startsWith('/m/')) return null;
+  const rest = pathname.slice(3);
+  if (!rest) return null;
+  const slashIdx = rest.indexOf('/');
+  const rawId = slashIdx < 0 ? rest : rest.slice(0, slashIdx);
+  if (!rawId) return null;
+  const moduleId = safeDecodeUriComponent(rawId);
+  const pathOnly = slashIdx < 0 ? '/' : normalizeRoutePath(rest.slice(slashIdx));
+  const cleanSearch =
+    search && search !== '?' ? (search.startsWith('?') ? search : `?${search}`) : '';
+  return {
+    moduleId,
+    pathOnly,
+    subPath: `${pathOnly}${cleanSearch}`,
+  };
+}
+
+export function makeAppPathFromNav(
+  nav: NavDestination,
+  allRoutes: ResolvedModuleRoute[],
+): string | null {
+  const match = findActiveModuleRoute(nav, allRoutes);
+  if (match) return match.appPath;
+  const parsed = parseModuleNavKey(nav);
+  if (parsed) return makeModuleAppPath(parsed.id, parsed.path ?? '/');
+  return null;
+}
+
+export function matchNavForWorkspaceLocation(
+  moduleId: string,
+  pathOnly: string,
+  allRoutes: ResolvedModuleRoute[],
+): NavDestination {
+  const modRoutes = allRoutes.filter((r) => r.id === moduleId);
+  const exact = modRoutes.find((r) => r.path === pathOnly);
+  if (exact) return exact.key;
+  const prefixMatches = modRoutes
+    .filter((r) => r.path !== '/' && pathOnly.startsWith(`${r.path}/`))
+    .sort((a, b) => b.path.length - a.path.length);
+  if (prefixMatches.length > 0) return prefixMatches[0].key;
+  const root = modRoutes.find((r) => r.path === '/');
+  if (root) return root.key;
+  return modRoutes[0]?.key ?? makeModuleRouteKey(moduleId, pathOnly);
 }
 
 export function resolveModuleByTarget(
@@ -160,44 +222,75 @@ export function resolveAppRouteTarget(
   settingsRoutes: ResolvedModuleRoute[],
   defaultNav: NavDestination | null,
 ):
-  | { kind: 'daemon'; openDetail?: boolean }
-  | { kind: 'nav'; nav: NavDestination }
+  | { kind: 'daemon'; openDetail?: boolean; moduleId?: string }
+  | { kind: 'nav'; nav: NavDestination; appPath: string }
   | null {
   const raw = targetRoute.trim();
+  const allRoutes = [...sidebarRoutes, ...settingsRoutes];
   if (!raw || raw === '/') {
-    return defaultNav ? { kind: 'nav', nav: defaultNav } : { kind: 'daemon' };
+    if (defaultNav) {
+      const appPath = makeAppPathFromNav(defaultNav, allRoutes);
+      if (appPath) return { kind: 'nav', nav: defaultNav, appPath };
+    }
+    return { kind: 'daemon' };
   }
   if (raw === '/daemon') {
     return { kind: 'daemon' };
   }
-  if (raw === '/settings/bundles') {
+  if (raw === '/daemon/detail' || raw === '/settings/bundles') {
+    return { kind: 'daemon', openDetail: true };
+  }
+  if (raw.startsWith('/daemon/modules/')) {
+    const rawModId = raw.slice('/daemon/modules/'.length);
+    if (rawModId) {
+      return {
+        kind: 'daemon',
+        openDetail: true,
+        moduleId: safeDecodeUriComponent(rawModId),
+      };
+    }
     return { kind: 'daemon', openDetail: true };
   }
   if (raw === '/settings') {
     if (settingsRoutes.length > 0) {
-      return { kind: 'nav', nav: settingsRoutes[0].key };
+      return {
+        kind: 'nav',
+        nav: settingsRoutes[0].key,
+        appPath: settingsRoutes[0].appPath,
+      };
     }
     return { kind: 'daemon', openDetail: true };
   }
   if (raw.startsWith('/m/')) {
-    const rest = raw.slice(3);
+    const qIdx = raw.indexOf('?');
+    const pathOnlyRaw = qIdx < 0 ? raw : raw.slice(0, qIdx);
+    const queryPart = qIdx < 0 ? '' : raw.slice(qIdx);
+    const rest = pathOnlyRaw.slice(3);
     const slashIdx = rest.indexOf('/');
     const rawTarget = slashIdx < 0 ? rest : rest.slice(0, slashIdx);
     const rawSubPath = slashIdx < 0 ? '/' : `/${rest.slice(slashIdx + 1)}`;
     if (rawTarget) {
-      const target = decodeURIComponent(rawTarget);
-      const subPath = normalizeRoutePath(rawSubPath);
+      const target = safeDecodeUriComponent(rawTarget);
+      const cleanPathOnly = normalizeRoutePath(rawSubPath);
+      const subPathWithQuery = `${cleanPathOnly}${queryPart === '?' ? '' : queryPart}`;
       const iface = target.startsWith('interface:') ? target.slice('interface:'.length) : null;
       const matchesMod = (r: ResolvedModuleRoute) =>
         iface
           ? (r.mod.provides ?? []).some((p) => p === iface || p.startsWith(`${iface}@`))
           : r.id === target;
       const matchIn = (routes: ResolvedModuleRoute[]) =>
-        routes.find((r) => matchesMod(r) && r.path === subPath) ??
-        (subPath === '/' ? routes.find((r) => matchesMod(r)) : undefined);
+        routes.find((r) => matchesMod(r) && r.path === cleanPathOnly) ??
+        routes.find(
+          (r) => matchesMod(r) && r.path !== '/' && cleanPathOnly.startsWith(`${r.path}/`),
+        ) ??
+        routes.find((r) => matchesMod(r));
       const matched = matchIn(sidebarRoutes) ?? matchIn(settingsRoutes);
       if (matched) {
-        return { kind: 'nav', nav: matched.key };
+        return {
+          kind: 'nav',
+          nav: matched.key,
+          appPath: makeModuleAppPath(matched.id, subPathWithQuery),
+        };
       }
     }
   }

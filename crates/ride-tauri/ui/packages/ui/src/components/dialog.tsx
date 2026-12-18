@@ -93,7 +93,12 @@ export const DialogTrigger = BaseDialog.Trigger;
 export const DialogPortal = BaseDialog.Portal;
 export const DialogClose = BaseDialog.Close;
 
-export function DialogOverlay({ className, ...props }: BaseDialog.Backdrop.Props) {
+export function DialogOverlay({
+  className,
+  ...props
+}: Omit<BaseDialog.Backdrop.Props, 'className'> & {
+  className?: string;
+}) {
   const shouldReduceMotion = usePrefersReducedMotion();
 
   return (

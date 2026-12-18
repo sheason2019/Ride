@@ -15,9 +15,11 @@ export interface DaemonEntry {
   last_used: string;
 }
 
+export type LocalePreference = 'system' | 'en' | 'zh';
+
 export interface PrefsSnapshot {
   theme: ThemePreference | '';
-  locale: 'system' | 'en' | 'zh' | '';
+  locale: LocalePreference | '';
   daemons: DaemonEntry[];
   current: string;
   token: string;
@@ -29,6 +31,9 @@ export interface BootStatus {
   ui_module_count?: number;
   url: string;
   bundle_sync: BundleSyncState;
+  ui_modules?: SyncedUiModule[];
+  bundles?: BundleView[] | null;
+  error?: HostFailure | null;
 }
 
 export type ConnectionState =
@@ -287,27 +292,32 @@ export interface SandboxShortcutEvent {
   altKey: boolean;
 }
 
-/** Declarative declaration for the shell's floating top bar (center title
- *  capsule + right primary-action FAB). Icon is a name token the shell maps
- *  to a glyph — functions/JSX never cross the sandbox boundary. */
-export interface TopBarPrimaryAction {
-  id: string;
-  label: string;
-  icon: string;
+export interface NavigationRouteItem {
+  key: string;
+  appPath: string;
+  moduleId: string;
+  path: string;
+  title: string;
+  titleI18n?: Record<string, string>;
+  placement: 'sidebar' | 'settings_tab';
+  icon?: string | null;
+  order?: number;
+  isDefault?: boolean;
 }
 
-export interface TopBarDeclaration {
-  title?: string;
-  primaryAction?: TopBarPrimaryAction | null;
+export interface NavigationStateSnapshot {
+  routes: NavigationRouteItem[];
+  activeAppPath: string;
+  activeNavKey: string | null;
+  daemonLabel: string;
+  daemonReady: boolean;
+  connectionReady: boolean;
+  pendingBundleCount: number;
 }
 
-export interface RideLayoutTopBar {
-  /** Declare or clear (`null`) this module's top-bar contribution. The
-   *  latest declaration wins; the host clears it on route switch/unmount. */
-  setTopBar(decl: TopBarDeclaration | null): void;
-  /** Register a handler for host FAB clicks (`ride:top-action` in a
-   *  sandbox). Returns the unsubscribe function. */
-  onTopAction(cb: (actionId: string) => void): () => void;
+export interface PreferencesSnapshot {
+  theme: ThemePreference;
+  locale: LocalePreference;
 }
 
 export interface PickedFileMeta {
@@ -381,7 +391,8 @@ export interface RideModuleSdk {
   };
   navigation: {
     getSubPath(): string;
-    pushSubPath(subPath: string): void;
+    pushSubPath(subPath: string, opts?: { replace?: boolean }): void;
+    subscribeSubPath?(cb: (subPath: string) => void): () => void;
     navigateApp(targetRoute: string): Promise<void>;
     navigateModule(
       target: string,
@@ -389,6 +400,15 @@ export interface RideModuleSdk {
       params?: Record<string, unknown>,
     ): Promise<void>;
     goBack(): Promise<void>;
+    getState?(): Promise<NavigationStateSnapshot>;
+    subscribeState?(cb: (state: NavigationStateSnapshot) => void): () => void;
+    openCommandPalette?(): Promise<void>;
+  };
+  preferences?: {
+    get(): Promise<PreferencesSnapshot>;
+    setTheme(theme: ThemePreference): Promise<void>;
+    setLocale(locale: LocalePreference): Promise<void>;
+    subscribe(cb: (prefs: PreferencesSnapshot) => void): () => void;
   };
   ui: {
     toast(message: string, severity?: 'info' | 'success' | 'warning' | 'error'): void;
@@ -408,8 +428,5 @@ export interface RideModuleSdk {
     subscribeInsets(cb: (insets: SystemInsets) => void): () => void;
     getPlatform(): PlatformName;
     getLocale(): string;
-    /** Optional declarative top-bar contribution; absent on modules that
-     *  do not declare the `layout.topbar` capability. */
-    topBar?: RideLayoutTopBar;
   };
 }

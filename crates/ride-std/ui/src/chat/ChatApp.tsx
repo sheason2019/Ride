@@ -32,8 +32,10 @@ import {
   type SlashCommand,
 } from '../shared/types';
 import { AgentDrawer } from './AgentDrawer';
+import { ChatNavDrawer } from './ChatNavDrawer';
 import { ChatRow } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
+import { L2TopBar } from '../shared/L2TopBar';
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
 
@@ -71,6 +73,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     effort?: string | null;
   } | null>(null);
 
+  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [screenDragging, setScreenDragging] = useState(false);
   const [actionSlots, setActionSlots] = useState<SlotEntry[]>([]);
@@ -215,10 +218,10 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const topBarTitle = selectedAgent ? selectedAgent.name : t('newAgent');
 
   useEffect(() => {
-    sdk.layout.topBar?.setTopBar({ title: topBarTitle });
-  }, [sdk, topBarTitle]);
-
-  useEffect(() => () => sdk.layout.topBar?.setTopBar(null), [sdk]);
+    if (navDrawerOpen || agentDrawerOpen) {
+      window.getSelection?.()?.removeAllRanges();
+    }
+  }, [navDrawerOpen, agentDrawerOpen]);
 
   const pendingForSelected =
     selectedAgentId && pendingModelChange?.agentId === selectedAgentId ? pendingModelChange : null;
@@ -790,9 +793,23 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         </div>
       </SafeArea>
 
+      <L2TopBar title={topBarTitle} />
+
+      <ChatNavDrawer
+        sdk={sdk}
+        open={navDrawerOpen}
+        onOpenChange={(next) => {
+          setNavDrawerOpen(next);
+          if (next) setAgentDrawerOpen(false);
+        }}
+      />
+
       <AgentDrawer
         open={agentDrawerOpen}
-        onOpenChange={setAgentDrawerOpen}
+        onOpenChange={(next) => {
+          setAgentDrawerOpen(next);
+          if (next) setNavDrawerOpen(false);
+        }}
         agents={agents}
         selectedAgentId={selectedAgentId}
         onSelectAgent={(id) => void selectAgent(id)}

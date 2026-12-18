@@ -6,7 +6,9 @@ import {
   type HostSlotAdapter,
   type MediaProxyInfo,
   type ModuleStreamEvent,
+  type NavigationStateSnapshot,
   type PlatformName,
+  type PreferencesSnapshot,
   type RideModuleContext,
   type RideThemeSnapshot,
   type SandboxChannelHandle,
@@ -36,6 +38,8 @@ export interface SandboxEnvironmentState {
   platform: PlatformName;
   /** Host floating FAB-row height pushed to guests as chromeTop. */
   chromeTop?: number;
+  navigationState?: NavigationStateSnapshot;
+  preferences?: PreferencesSnapshot;
 }
 
 export function dispatchWindowShortcut(shortcut: SandboxShortcutEvent): void {
@@ -58,7 +62,6 @@ export class SandboxPoolManager {
   private pool: SandboxLruPool<SandboxSlot>;
   readonly topicBroker = new TopicBroker();
   private listeners = new Set<() => void>();
-  private slotDisposedListeners = new Set<(slot: SandboxSlot) => void>();
   private mountCounter = 0;
   private snapshotCache = new Map<string, SandboxSlot[]>();
   private env: SandboxEnvironmentState;
@@ -67,7 +70,6 @@ export class SandboxPoolManager {
     this.env = initialEnv;
     this.pool = new SandboxLruPool<SandboxSlot>(maxSize, (evicted) => {
       evicted.value.channel?.dispose();
-      this.notifySlotDisposed(evicted.value);
     });
   }
 
@@ -82,22 +84,6 @@ export class SandboxPoolManager {
     this.snapshotCache.clear();
     for (const cb of this.listeners) {
       cb();
-    }
-  }
-
-  /** Fired when a slot leaves the pool (evict/replace/reconcile/clear) or its
-   *  iframe channel is torn down for a reload, so owners can drop per-slot
-   *  declarations (e.g. the main top bar) instead of showing stale actions. */
-  onSlotDisposed = (cb: (slot: SandboxSlot) => void): (() => void) => {
-    this.slotDisposedListeners.add(cb);
-    return () => {
-      this.slotDisposedListeners.delete(cb);
-    };
-  };
-
-  notifySlotDisposed(slot: SandboxSlot): void {
-    for (const cb of this.slotDisposedListeners) {
-      cb(slot);
     }
   }
 
@@ -145,6 +131,13 @@ export class SandboxPoolManager {
     };
   }
 
+  updateSlotSubPath(key: string, subPath: string): void {
+    const existing = this.pool.get(key);
+    if (!existing) return;
+    existing.value.subPath = subPath;
+    this.pool.updateSubPath(key, subPath);
+  }
+
   activate(opts: {
     key: string;
     scope: string;
@@ -164,11 +157,14 @@ export class SandboxPoolManager {
       existing.value.mod.ui_sha256 === opts.mod.ui_sha256
     ) {
       const slot = existing.value;
+      const subPathChanged = slot.subPath !== opts.subPath;
       slot.mod = opts.mod;
       slot.subPath = opts.subPath;
       slot.routeParams = routeParams;
       this.pool.updateSubPath(opts.key, opts.subPath);
-      slot.channel?.pushSubPath(opts.subPath);
+      if (subPathChanged) {
+        slot.channel?.pushSubPath(opts.subPath);
+      }
       slot.channel?.pushContext(this.buildSlotContext(slot));
       return slot;
     }
@@ -253,9 +249,21 @@ export class SandboxPoolManager {
       this.env.themeSnapshot.glassTier !== next.themeSnapshot.glassTier;
     const localeChanged = this.env.locale !== next.locale;
     const chromeTopChanged = this.env.chromeTop !== next.chromeTop;
+    const navStateChanged =
+      next.navigationState !== undefined &&
+      (this.env.navigationState !== next.navigationState &&
+        JSON.stringify(this.env.navigationState) !== JSON.stringify(next.navigationState));
+    const prefsChanged =
+      next.preferences !== undefined &&
+      (this.env.preferences?.theme !== next.preferences.theme ||
+        this.env.preferences?.locale !== next.preferences.locale);
     const ctxChanged =
       this.env.baseContext !== next.baseContext || themeChanged || localeChanged;
-    this.env = next;
+    this.env = {
+      ...next,
+      navigationState: next.navigationState ?? this.env.navigationState,
+      preferences: next.preferences ?? this.env.preferences,
+    };
     for (const entry of this.pool.values()) {
       const slot = entry.value;
       if (themeChanged) {
@@ -272,6 +280,12 @@ export class SandboxPoolManager {
       if (chromeTopChanged && slot.lastInsets) {
         slot.channel?.pushInsets(slot.lastInsets, next.chromeTop);
       }
+      if (navStateChanged && next.navigationState) {
+        slot.channel?.pushNavigationState(next.navigationState);
+      }
+      if (prefsChanged && next.preferences) {
+        slot.channel?.pushPreferences(next.preferences);
+      }
     }
   }
 
@@ -280,7 +294,6 @@ export class SandboxPoolManager {
     this.topicBroker.clear();
     this.snapshotCache.clear();
     this.listeners.clear();
-    this.slotDisposedListeners.clear();
   }
 }
 

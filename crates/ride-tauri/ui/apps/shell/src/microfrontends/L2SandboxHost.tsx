@@ -6,7 +6,9 @@ import {
   detectPlatform,
   hostApi,
   isTauriEnvironment,
+  normalizeGuestSubPath,
   normalizeSystemInsets,
+  type LocalePreference,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
@@ -15,6 +17,7 @@ import {
   type SyncedUiModule,
   type SystemInsets,
 } from '@ride/sdk';
+import type { ThemePreference } from '@ride/tokens';
 import { cn } from '@ride/ui';
 import { ViewLayer } from '../components/ViewLayer';
 import { dispatchWindowShortcut, SandboxPoolManager, useSandboxPool, type SandboxSlot } from './SandboxPoolManager';
@@ -491,6 +494,15 @@ export function L2SandboxHost({
         }
         return null;
       }
+      case 'navigation:pushSubPath': {
+        const p = (req.payload ?? {}) as { subPath?: string; replace?: boolean };
+        const next = normalizeGuestSubPath(p.subPath ?? '/');
+        manager.updateSlotSubPath(slot.key, next);
+        if (slot.scope === 'main') {
+          currentSdk.navigation.pushSubPath(next, { replace: p.replace });
+        }
+        return null;
+      }
       case 'navigation:navigateApp': {
         const p = req.payload as { targetRoute: string };
         await currentSdk.navigation.navigateApp(p.targetRoute);
@@ -508,14 +520,35 @@ export function L2SandboxHost({
       case 'navigation:goBack':
         await currentSdk.navigation.goBack();
         return null;
-      case 'layout:setTopBar': {
-        // Host-side contract: only the main-scope slot may drive the shell
-        // top bar; settings/slot embeddings must never overwrite it.
-        if (slot.scope !== 'main') {
-          return null;
-        }
-        const p = req.payload as { decl?: Parameters<NonNullable<RideModuleSdk['layout']['topBar']>['setTopBar']>[0] };
-        currentSdk.layout.topBar?.setTopBar(p.decl ?? null);
+      case 'navigation:getState':
+        return (
+          (await currentSdk.navigation.getState?.()) ??
+          manager.getEnvironment().navigationState ?? {
+            routes: [],
+            activeAppPath: '/',
+            activeNavKey: null,
+            daemonLabel: '',
+            daemonReady: true,
+            connectionReady: true,
+            pendingBundleCount: 0,
+          }
+        );
+      case 'navigation:openCommandPalette':
+        await currentSdk.navigation.openCommandPalette?.();
+        return null;
+      case 'preferences:get':
+        return (
+          (await currentSdk.preferences?.get()) ??
+          manager.getEnvironment().preferences ?? { theme: 'system', locale: 'system' }
+        );
+      case 'preferences:setTheme': {
+        const p = req.payload as { theme: ThemePreference };
+        await currentSdk.preferences?.setTheme(p.theme);
+        return null;
+      }
+      case 'preferences:setLocale': {
+        const p = req.payload as { locale: LocalePreference };
+        await currentSdk.preferences?.setLocale(p.locale);
         return null;
       }
       default:
@@ -570,13 +603,9 @@ export function L2SandboxHost({
                 next.add(frameKey);
                 return next;
               });
-              if (slot.channel) {
-                // Iframe reload: the previous guest is gone, so its top-bar
-                // declaration must not outlive it.
-                manager.notifySlotDisposed(slot);
-              }
               slot.channel?.dispose();
               const initialRemaining = computeSlotRemaining(slot.key);
+              const env = manager.getEnvironment();
               slot.channel = attachSandboxChannel({
                 iframe: event.currentTarget,
                 id: slot.mod.id,
@@ -590,15 +619,17 @@ export function L2SandboxHost({
                 platform,
                 locale:
                   sdkRef.current?.layout.getLocale() ??
-                  manager.getEnvironment().locale ??
+                  env.locale ??
                   'en',
                 nativeVibrancy:
                   themeRef.current.nativeVibrancy ??
-                  manager.getEnvironment().baseContext.nativeVibrancy,
+                  env.baseContext.nativeVibrancy,
                 glassTier:
                   themeRef.current.glassTier ??
-                  manager.getEnvironment().baseContext.glassTier,
+                  env.baseContext.glassTier,
                 subPath: slot.subPath,
+                navigationState: env.navigationState,
+                preferences: env.preferences,
                 insets: initialRemaining ?? undefined,
                 chromeTop: chromeTopRef.current,
                 keyboardAnimating: keyboardAnimatingRef.current,

@@ -20,7 +20,8 @@ import type {
 export interface HostBridge {
   prefsLoad(): Promise<PrefsSnapshot>;
   prefsSave(name: string, value: string): Promise<void>;
-  bootStart(url?: string | null, token?: string | null): Promise<BootStatus>;
+  bootStatus(): Promise<BootStatus>;
+  bootRetry?(): Promise<BootStatus>;
   daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
   daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
@@ -102,7 +103,8 @@ function createBrowserDevStub(): HostBridge {
   return {
     prefsLoad: async () => ({ ...DEFAULT_PREFS }),
     prefsSave: async () => {},
-    bootStart: async (url) => unavailable(url),
+    bootStatus: async () => unavailable(),
+    bootRetry: async () => unavailable(),
     daemonSwitch: async (url) => unavailable(url),
     daemonForget: async () => [],
     bundleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
@@ -121,7 +123,8 @@ export function createTauriBridge(): HostBridge {
   return {
     prefsLoad: () => hostApi.prefsLoad(),
     prefsSave: (name, value) => hostApi.prefsSave(name, value),
-    bootStart: (url, token) => hostApi.bootStart(url, token),
+    bootStatus: () => hostApi.bootStatus(),
+    bootRetry: () => hostApi.bootRetry(),
     daemonSwitch: (url, secret) => hostApi.daemonSwitch(url, secret),
     daemonReconnect: () => hostApi.daemonReconnect(),
     daemonForget: (url) => hostApi.daemonForget(url),

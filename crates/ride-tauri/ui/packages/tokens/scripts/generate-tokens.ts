@@ -92,8 +92,8 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-field-focus-bg', 'rgb(255 255 255 / 0.88)'],
   ['--glass-field-border', 'rgb(15 23 42 / 0.11)'],
   ['--glass-inset-bg', 'rgb(15 23 42 / 0.028)'],
-  ['--glass-scrim-bg', 'rgb(10 15 28 / 0.28)'],
-  ['--glass-backdrop-scrim', 'blur(4px)'],
+  ['--glass-scrim-bg', 'rgb(10 15 28 / 0.32)'],
+  ['--glass-backdrop-scrim', 'blur(20px)'],
 
   // Glass backdrop tiers (Light): utilities reference these so the
   // mobile-alpha tier can switch every blur off with one override block.
@@ -123,9 +123,9 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-pane-canvas-border', 'rgb(15 23 42 / 0.07)'],
   ['--glass-pane-canvas-fallback', '#f5f7fc'],
 
-  ['--glass-pane-cobalt-bg', 'rgb(235 242 254 / 0.54)'],
-  ['--glass-pane-cobalt-border', 'rgb(37 99 235 / 0.15)'],
-  ['--glass-pane-cobalt-fallback', '#eaf0fd'],
+  ['--glass-pane-cobalt-bg', 'rgb(209 226 255 / 0.80)'],
+  ['--glass-pane-cobalt-border', 'rgb(37 99 235 / 0.22)'],
+  ['--glass-pane-cobalt-fallback', '#d8e6fe'],
 
   ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.66)'],
   ['--glass-pane-vellum-border', 'rgb(15 23 42 / 0.10)'],
@@ -236,8 +236,8 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-field-focus-bg', 'rgb(20 27 46 / 0.72)'],
   ['--glass-field-border', 'rgb(255 255 255 / 0.12)'],
   ['--glass-inset-bg', 'rgb(255 255 255 / 0.035)'],
-  ['--glass-scrim-bg', 'rgb(4 7 15 / 0.48)'],
-  ['--glass-backdrop-scrim', 'blur(4px)'],
+  ['--glass-scrim-bg', 'rgb(4 7 15 / 0.52)'],
+  ['--glass-backdrop-scrim', 'blur(20px)'],
 
   ['--glass-backdrop-enabled', '1'],
   ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
@@ -263,9 +263,9 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-pane-canvas-border', 'rgb(255 255 255 / 0.085)'],
   ['--glass-pane-canvas-fallback', '#0a0d14'],
 
-  ['--glass-pane-cobalt-bg', 'rgb(18 32 60 / 0.56)'],
-  ['--glass-pane-cobalt-border', 'rgb(147 197 253 / 0.18)'],
-  ['--glass-pane-cobalt-fallback', '#111a2e'],
+  ['--glass-pane-cobalt-bg', 'rgb(30 58 110 / 0.72)'],
+  ['--glass-pane-cobalt-border', 'rgb(147 197 253 / 0.24)'],
+  ['--glass-pane-cobalt-fallback', '#182c51'],
 
   ['--glass-pane-vellum-bg', 'rgb(18 22 34 / 0.64)'],
   ['--glass-pane-vellum-border', 'rgb(255 255 255 / 0.11)'],
@@ -331,7 +331,7 @@ const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
   ['--glass-surface-bg', 'rgb(252 253 255 / 0.38)'],
   ['--glass-elevated-bg', 'rgb(255 255 255 / 0.86)'],
   ['--glass-pane-canvas-bg', 'rgb(255 255 255 / 0.03)'],
-  ['--glass-pane-cobalt-bg', 'rgb(226 238 255 / 0.38)'],
+  ['--glass-pane-cobalt-bg', 'rgb(196 218 255 / 0.72)'],
   ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.40)'],
   ['--glass-control-hover-bg', 'rgb(15 23 42 / 0.105)'],
   ['--glass-control-active-bg', 'rgb(15 23 42 / 0.165)'],
@@ -357,7 +357,7 @@ const VIBRANCY_DARK_VARS: Array<[string, string]> = [
   ['--glass-surface-bg', 'rgb(22 28 44 / 0.56)'],
   ['--glass-elevated-bg', 'rgb(18 23 36 / 0.88)'],
   ['--glass-pane-canvas-bg', 'rgb(10 14 24 / 0.06)'],
-  ['--glass-pane-cobalt-bg', 'rgb(24 46 86 / 0.52)'],
+  ['--glass-pane-cobalt-bg', 'rgb(34 66 126 / 0.68)'],
   ['--glass-pane-vellum-bg', 'rgb(18 23 36 / 0.48)'],
   ['--glass-control-hover-bg', 'rgb(255 255 255 / 0.135)'],
   ['--glass-control-active-bg', 'rgb(255 255 255 / 0.20)'],
@@ -433,12 +433,14 @@ assertContrast('light.foreground', lightMap['--foreground'], lightMap['--backgro
 assertContrast('light.muted-foreground', lightMap['--muted-foreground'], lightMap['--glass-pane-card-fallback'], 4.5);
 assertContrast('light.md-primary', lightMap['--md-sys-color-on-primary'], lightMap['--md-sys-color-primary'], 4.5);
 assertContrast('light.md-secondary-container', lightMap['--md-sys-color-on-secondary-container'], lightMap['--md-sys-color-secondary-container'], 4.5);
+assertContrast('light.cobalt-fallback', lightMap['--md-sys-color-on-secondary-container'], lightMap['--glass-pane-cobalt-fallback'], 7.0);
 assertContrast('light.md-surface', lightMap['--md-sys-color-on-surface'], lightMap['--md-sys-color-surface'], 4.5);
 assertContrast('light.error', lightChecks.onError, lightChecks.error, 4.5);
 assertContrast('dark.foreground', darkMap['--foreground'], darkMap['--glass-pane-card-fallback'], 4.5);
 assertContrast('dark.muted-foreground', darkMap['--muted-foreground'], darkMap['--glass-pane-card-fallback'], 4.5);
 assertContrast('dark.md-primary', darkMap['--md-sys-color-on-primary'], darkMap['--md-sys-color-primary'], 4.5);
 assertContrast('dark.md-secondary-container', darkMap['--md-sys-color-on-secondary-container'], darkMap['--md-sys-color-secondary-container'], 4.5);
+assertContrast('dark.cobalt-fallback', darkMap['--md-sys-color-on-secondary-container'], darkMap['--glass-pane-cobalt-fallback'], 7.0);
 assertContrast('dark.md-surface', darkMap['--md-sys-color-on-surface'], darkMap['--md-sys-color-surface'], 4.5);
 assertContrast('dark.error', darkChecks.onError, darkChecks.error, 4.5);
 

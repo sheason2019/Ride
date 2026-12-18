@@ -25,7 +25,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     prefsLoad: vi.fn().mockResolvedValue(prefs),
     prefsSave: vi.fn().mockResolvedValue(undefined),
-    bootStart: vi.fn().mockResolvedValue({
+    bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
@@ -124,44 +124,41 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
-    expect(drawerPanel).not.toHaveTextContent('Chat');
-    expect(drawerPanel).not.toHaveTextContent('Workspace');
-    expect(drawerPanel).not.toHaveTextContent('New agent');
-    expect(drawerPanel).not.toHaveTextContent('Settings');
-
-    await user.click(screen.getByTestId('nav-drawer-close'));
-    const drawerContent = screen.getByTestId('nav-drawer-content');
     await waitFor(() => {
-      expect(drawerContent.style.visibility).toBe('hidden');
+      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
     });
-    expect(drawerPanel).toBeInTheDocument();
-    expect(drawerContent).toHaveAttribute('inert');
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
 
     // Command palette omits chat/workspace/new-agent when no legacy engine is active
     await user.keyboard('{Control>}k{/Control}');
     await waitFor(() => {
       expect(screen.getByTestId('command-palette')).toBeInTheDocument();
     });
+    const palette = screen.getByTestId('command-palette');
+    expect(within(palette).queryByRole('option', { name: 'Chat' })).not.toBeInTheDocument();
+    expect(within(palette).queryByRole('option', { name: 'Workspace' })).not.toBeInTheDocument();
+    expect(within(palette).queryByRole('option', { name: 'New agent' })).not.toBeInTheDocument();
+    expect(within(palette).queryByRole('option', { name: 'Settings' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('command-item-nav:chat')).not.toBeInTheDocument();
     expect(screen.queryByTestId('command-item-nav:workspace')).not.toBeInTheDocument();
     expect(screen.queryByTestId('command-item-action:new-chat')).not.toBeInTheDocument();
     expect(screen.queryByTestId('command-item-nav:settings')).not.toBeInTheDocument();
     await user.keyboard('{Escape}');
 
-    // Disabling the last extension leaves no reachable route: the shell
-    // returns straight to the current daemon's detail page (no empty
-    // workspace page), where bundles are managed inline.
+    // Disabling the last extension leaves the route unmounted at its current URL:
+    // render the 404 screen until the user explicitly returns home.
     act(() => {
       eventCb!({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
-      expect(screen.getByTestId('daemon-extensions-card')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('not-found-home-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
     });
   });
 
@@ -295,24 +292,24 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const latestSdk = await connectIframe(betaIframe);
     expect(latestSdk.navigation.getSubPath()).toBe('/index');
 
-    // Sidebar ordering by (order, id, path) + secondary settings_tab route:
+    // Sidebar ordering by (order, id, path) + secondary settings_tab route
+    // exposed both in CommandPalette and in L2 navigationState:
     // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Alpha Prefs
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
-    const navButtons = within(drawerPanel)
-      .getAllByRole('button')
-      .filter((btn) =>
-        ['贝塔次页', '阿尔法主页', '贝塔默认页', '阿尔法设置'].includes(btn.textContent ?? ''),
+    await user.keyboard('{Control>}k{/Control}');
+    const palette1 = await screen.findByTestId('command-palette');
+    const navButtons = within(palette1)
+      .getAllByRole('option')
+      .map((opt) => opt.textContent ?? '')
+      .filter((txt) =>
+        ['贝塔次页', '阿尔法主页', '贝塔默认页', '阿尔法设置'].some((t) => txt.includes(t)),
       );
-    expect(navButtons.map((b) => b.textContent)).toEqual([
+    expect(navButtons.map((t) => ['贝塔次页', '阿尔法主页', '贝塔默认页', '阿尔法设置'].find((k) => t.includes(k)))).toEqual([
       '贝塔次页',
       '阿尔法主页',
       '贝塔默认页',
       '阿尔法设置',
     ]);
-    expect(drawerPanel).not.toHaveTextContent('设置\n');
-    expect(drawerPanel).not.toHaveTextContent('对话');
-    expect(drawerPanel).not.toHaveTextContent('工作区');
+    await user.keyboard('{Escape}');
 
     // Navigate to Alpha Main via /m/<encoded-id><route.path> SDK navigation over MessageChannel
     await act(async () => {
@@ -354,10 +351,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       );
     });
 
-    // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
-    await user.click(
-      within(screen.getByTestId('nav-drawer-panel')).getByRole('button', { name: '阿尔法主页' }),
-    );
+    // Navigate back to Alpha Main via CommandPalette so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
+    await user.keyboard('{Control>}k{/Control}');
+    await user.click(await screen.findByTestId('command-item-mod:alpha/shared-name:/index'));
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
       const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
@@ -384,27 +380,36 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       );
     });
 
-    // Disabling alpha/shared-name falls back deterministically to Beta Default (is_default: true)
+    // Disabling alpha/shared-name puts its current URL in 404 without overwriting the URL;
+    // re-enabling it mounts the iframe back in-place, and disabling all modules renders 404 until
+    // the user clicks "Back to home".
     act(() => {
       eventCb!({ type: 'ui_modules', data: [uiModules[1]] });
     });
     await waitFor(() => {
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+    });
+
+    act(() => {
+      eventCb!({ type: 'ui_modules', data: uiModules });
+    });
+    await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const el = within(mainHost).getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
+      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
       expect(
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://beta-shared-name/__ride_l2_esm__.html?v=sha-beta',
+        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
       );
     });
 
-    // Disabling all modules returns straight to the Daemon detail page
     act(() => {
       eventCb!({ type: 'ui_modules', data: [] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
@@ -430,7 +435,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       },
     ];
     const bridge = makeBridge({
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
         ui_module_count: 0,
@@ -589,9 +594,10 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       expect(sdk.navigation.getSubPath()).toBe('/models');
     });
 
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    const drawerPanel = await screen.findByTestId('nav-drawer-panel');
-    await user.click(within(drawerPanel).getByRole('button', { name: '工作区' }));
+    await user.keyboard('{Control>}k{/Control}');
+    await user.click(
+      await screen.findByTestId('command-item-mod:ghcr.io/sheason2019/ride-std-workspace:/workspace'),
+    );
     await waitFor(() => {
       expect(sdk.navigation.getSubPath()).toBe('/workspace');
     });

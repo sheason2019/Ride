@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { HashRouter } from 'react-router';
 import '../i18n';
 import type { HostEventFrame, PrefsSnapshot, SyncedUiModule } from '@ride/sdk';
 import type { HostBridge } from '../state/hostBridge';
@@ -38,7 +39,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     prefsLoad: vi.fn().mockResolvedValue(prefs),
     prefsSave: vi.fn().mockResolvedValue(undefined),
-    bootStart: vi.fn().mockResolvedValue({
+    bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
@@ -74,7 +75,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       }),
     });
 
-    const { result } = renderHook(() => useHostShell(bridge));
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
 
     await waitFor(() => {
       expect(result.current.booting).toBe(false);
@@ -83,7 +84,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     expect(result.current.ready).toBe(true);
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
+    expect(window.location.hash).toBe('#/daemon');
     expect(result.current.activeNav).toBeNull();
     expect(result.current.hasAvailableRoutes).toBe(false);
     expect(result.current.canEnterWorkspace).toBe(false);
@@ -104,14 +105,14 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
 
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
+    expect(window.location.hash).toBe('#/daemon');
 
     act(() => {
       result.current.enterWorkspace();
     });
 
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
+    expect(window.location.hash).toBe('#/daemon');
     expect(result.current.activeNav).toBeNull();
 
     act(() => {
@@ -130,7 +131,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
 
     expect(result.current.daemonPageOpen).toBe(false);
-    expect(result.current.hasEnteredWorkspace).toBe(true);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
   });
 
   it('counts settings_tab routes as enterable and returns to the daemon detail start when all routes disappear inside Tier-2', async () => {
@@ -161,7 +162,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       }),
     });
 
-    const { result } = renderHook(() => useHostShell(bridge));
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
 
     await waitFor(() => {
       expect(result.current.connectionReady).toBe(true);
@@ -184,27 +185,34 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       result.current.enterWorkspace();
     });
     expect(result.current.daemonPageOpen).toBe(false);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
 
     act(() => {
       emit?.({ type: 'ui_modules', data: [] });
     });
 
-    await waitFor(() => {
-      expect(result.current.daemonPageOpen).toBe(true);
-    });
+    // Unmounted routes stay at their exact URL rather than redirecting back to Tier-1.
+    expect(result.current.daemonPageOpen).toBe(false);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
     expect(result.current.activeNav).toBeNull();
     expect(result.current.hasAvailableRoutes).toBe(false);
 
-    // Routes returning must not auto-re-enter Tier-2 (no re-entry loop),
-    // and the remembered module route was cleared on the way out.
+    // Routes returning keep the current workspace URL intact and restore activeNav.
     act(() => {
       emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
     });
-    expect(result.current.daemonPageOpen).toBe(true);
+    expect(result.current.daemonPageOpen).toBe(false);
     expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
 
-    // Selecting a settings_tab route keeps it active across refreshes while present,
-    // then returns to Tier-1 if all routes vanish.
+    // Explicit return to Tier-1 stays on Tier-1 even when routes change or return.
+    act(() => {
+      result.current.openDaemonPage();
+    });
+    expect(result.current.daemonPageOpen).toBe(true);
+    expect(window.location.hash).toBe('#/daemon');
+
+    // Selecting a settings_tab route keeps its URL when all routes vanish, and
+    // returning manually to Tier-1 later elects the default route cleanly once routes return.
     act(() => {
       result.current.enterWorkspace();
     });
@@ -215,16 +223,14 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     act(() => {
       emit?.({ type: 'ui_modules', data: [] });
     });
-    await waitFor(() => {
-      expect(result.current.daemonPageOpen).toBe(true);
-    });
+    expect(window.location.hash).toBe('#/m/local%2Fsettings-mod/prefs');
     expect(result.current.hasAvailableRoutes).toBe(false);
   });
 
   it('stays on Tier-1 Daemon page after cold boot Ready/Connected with installed bundles and keeps Tier-1 stable across background reconnect', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
-      bootStart: vi.fn().mockResolvedValue({
+      bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
         ui_module_count: 0,
@@ -237,7 +243,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       }),
     });
 
-    const { result } = renderHook(() => useHostShell(bridge));
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
 
     await waitFor(() => {
       expect(result.current.booting).toBe(false);
@@ -267,7 +273,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
 
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
+    expect(window.location.hash).toBe('#/daemon');
     expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
 
     // Explicit enter moves to Tier-2
@@ -275,7 +281,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       result.current.enterWorkspace();
     });
     expect(result.current.daemonPageOpen).toBe(false);
-    expect(result.current.hasEnteredWorkspace).toBe(true);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
 
     // Explicit return to Tier-1 stays on Tier-1 even when connection/sync events replay
     act(() => {
@@ -299,7 +305,8 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
     expect(result.current.daemonPageOpen).toBe(true);
 
-    // Disconnecting from Tier-2 returns to Tier-1 and stays there after background reconnect
+    // Disconnecting from Tier-2 keeps the current URL (rendered as 404 in App) rather
+    // than force-pushing back to Tier-1; explicitly returning to Tier-1 stays there across reconnects.
     act(() => {
       result.current.enterWorkspace();
     });
@@ -309,9 +316,10 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       emit?.({ type: 'connection_state', data: { phase: 'disconnected' } });
     });
     expect(result.current.connectionReady).toBe(false);
-    expect(result.current.daemonPageOpen).toBe(true);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
 
     act(() => {
+      result.current.openDaemonPage();
       emit?.({
         type: 'connection_state',
         data: {
@@ -323,6 +331,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.daemonPageOpen).toBe(true);
+    expect(window.location.hash).toBe('#/daemon');
   });
 
   it('guards enterWorkspace when connectionReady is false and keeps Tier-1 open across daemonSwitch until user enters', async () => {
@@ -341,7 +350,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       }),
     });
 
-    const { result } = renderHook(() => useHostShell(bridge));
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
     await waitFor(() => {
       expect(result.current.booting).toBe(false);
     });
@@ -350,7 +359,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       result.current.enterWorkspace();
     });
     expect(result.current.daemonPageOpen).toBe(false);
-    expect(result.current.hasEnteredWorkspace).toBe(true);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
 
     await act(async () => {
       const err = await result.current.switchDaemon('https://remote.example', null);
@@ -358,7 +367,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
 
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
+    expect(window.location.hash).toBe('#/daemon');
     expect(result.current.connectionReady).toBe(false);
 
     // enterWorkspace is a no-op until connectionReady becomes true
@@ -366,7 +375,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       result.current.enterWorkspace();
     });
     expect(result.current.daemonPageOpen).toBe(true);
-    expect(result.current.hasEnteredWorkspace).toBe(false);
+    expect(window.location.hash).toBe('#/daemon');
 
     act(() => {
       emit?.({
@@ -381,6 +390,63 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       result.current.enterWorkspace();
     });
     expect(result.current.daemonPageOpen).toBe(false);
-    expect(result.current.hasEnteredWorkspace).toBe(true);
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+  });
+
+  it('queries zero-arg bootStatus on mount without subscribing when unready, then invokes bootRetry only on explicit retryBoot', async () => {
+    const bootStatus = vi.fn().mockResolvedValue({
+      ready: false,
+      connection_ready: false,
+      ui_module_count: 0,
+      url: '',
+      bundle_sync: { phase: 'error', message: 'daemon offline' },
+      error: { code: 'transport', message: 'daemon offline' },
+    });
+    const bootRetry = vi.fn().mockResolvedValue({
+      ready: true,
+      connection_ready: true,
+      ui_module_count: 1,
+      url: 'http://127.0.0.1:17433',
+      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+      ui_modules: [sampleModule],
+    });
+    const subscribeHostEvents = vi.fn().mockResolvedValue(undefined);
+    const bridge = makeBridge({
+      prefsLoad: vi.fn().mockResolvedValue({
+        theme: 'light',
+        locale: 'en',
+        daemons: [],
+        current: 'https://remote.example',
+        token: 'secret-tok',
+      }),
+      bootStatus,
+      bootRetry,
+      uiModulesList: vi.fn().mockResolvedValue([sampleModule]),
+      subscribeHostEvents,
+    });
+
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
+
+    await waitFor(() => {
+      expect(result.current.booting).toBe(false);
+    });
+
+    expect(bootStatus).toHaveBeenCalledTimes(1);
+    expect(bootStatus).toHaveBeenCalledWith();
+    expect(bootRetry).not.toHaveBeenCalled();
+    expect(subscribeHostEvents).not.toHaveBeenCalled();
+    expect(result.current.ready).toBe(false);
+    expect(result.current.error).toEqual({ code: 'transport', message: 'daemon offline' });
+
+    await act(async () => {
+      await result.current.retryBoot();
+    });
+
+    expect(bootRetry).toHaveBeenCalledTimes(1);
+    expect(bootRetry).toHaveBeenCalledWith();
+    expect(subscribeHostEvents).toHaveBeenCalledTimes(1);
+    expect(result.current.ready).toBe(true);
+    expect(result.current.error).toBeNull();
+    expect(result.current.uiModules).toEqual([sampleModule]);
   });
 });

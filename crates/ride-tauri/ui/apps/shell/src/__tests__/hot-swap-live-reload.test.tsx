@@ -10,10 +10,11 @@ import {
   resolveL2ModuleEntry,
   type BundleView,
   type HostEventFrame,
+  type NavigationStateSnapshot,
   type PrefsSnapshot,
   type SyncedUiModule,
 } from '@ride/sdk';
-import { SandboxPoolManager, type SandboxSlot } from '../microfrontends/SandboxPoolManager';
+import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
 
 function makeMod(
   id: string,
@@ -63,7 +64,7 @@ function makeBridge(
   return {
     prefsLoad: vi.fn().mockResolvedValue(prefs),
     prefsSave: vi.fn().mockResolvedValue(undefined),
-    bootStart: vi.fn().mockResolvedValue({
+    bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: initialMods.length,
@@ -183,7 +184,8 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushSubPath: vi.fn(),
       pushTopic: vi.fn(),
       pushInsets: vi.fn(),
-      pushTopAction: vi.fn(),
+      pushNavigationState: vi.fn(),
+      pushPreferences: vi.fn(),
       dispose: disposeA,
     };
     slotB1.channel = {
@@ -193,7 +195,8 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushSubPath: vi.fn(),
       pushTopic: vi.fn(),
       pushInsets: vi.fn(),
-      pushTopAction: vi.fn(),
+      pushNavigationState: vi.fn(),
+      pushPreferences: vi.fn(),
       dispose: vi.fn(),
     };
     manager.topicBroker.publish('ride-std.active-agent', { agentId: 'agent-42' });
@@ -241,34 +244,35 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
         nativeVibrancy: false,
       },
     });
-    const disposed: SandboxSlot[] = [];
-    const unsubscribe = manager.onSlotDisposed((slot) => disposed.push(slot));
-
     const v1 = makeMod('demo/notes', '0.1.0', 'sha-1', 'Notes');
     const slotV1 = manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v1, subPath: '/' });
+    expect(manager.getSlots('main')).toEqual([slotV1]);
     const v2 = makeMod('demo/notes', '0.2.0', 'sha-2', 'Notes');
     manager.reconcileModules([v2]);
-    expect(disposed).toEqual([slotV1]);
     expect(manager.getSlots('main')).toHaveLength(0);
 
-    const slotV2 = manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v2, subPath: '/' });
+    manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v2, subPath: '/' });
+    expect(manager.getSlots('main')).toHaveLength(1);
     const v3 = makeMod('demo/notes', '0.3.0', 'sha-3', 'Notes');
     manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v3, subPath: '/' });
-    expect(disposed).toEqual([slotV1, slotV2]);
+    expect(manager.getSlots('main')[0].mod.version).toBe('0.3.0');
 
-    unsubscribe();
     manager.resetForDaemonSwitch();
-    expect(disposed).toEqual([slotV1, slotV2]);
+    expect(manager.getSlots('main')).toHaveLength(0);
     manager.dispose();
   });
 
-  it('keeps Layer 2 alive on bundle_modules_updated + runtime sync warning and updates routes cleanly', async () => {
+  it('keeps Layer 2 alive on bundle_modules_updated + runtime sync warning and updates guest navigationState', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
-    const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+      capabilities: ['context.read', 'navigation'],
+    });
+    const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta V1', {
+      capabilities: ['context.read', 'navigation'],
+    });
     const bridge = makeBridge([alphaV1, betaV1], (cb) => {
       eventCb = cb;
     });
@@ -284,14 +288,37 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
 
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    await waitFor(() => {
-      expect(screen.getByTestId('nav-drawer-panel')).toHaveTextContent('Alpha V1');
-    });
+    const alphaIframe = await waitFor(() =>
+      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+    );
+    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
+
+    const connectIframe = async (iframe: HTMLIFrameElement) => {
+      const sdkPromise = createSandboxClientSdk();
+      Object.defineProperty(iframe, 'contentWindow', {
+        configurable: true,
+        value: {
+          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+            window.dispatchEvent(
+              new MessageEvent('message', {
+                data,
+                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+              }),
+            );
+          },
+        },
+      });
+      fireEvent.load(iframe);
+      return sdkPromise;
+    };
+
+    const alphaSdk = await connectIframe(alphaIframe);
+    const latestNav: { current: NavigationStateSnapshot | null } = { current: null };
+    alphaSdk.navigation.subscribeState?.((s) => {
+      latestNav.current = s;
+    });
+    expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
 
     // Runtime bundle_sync error must NOT kick user back to Layer 1 BootScreen
     act(() => {
@@ -301,9 +328,23 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       });
     });
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
-    expect(screen.getByTestId('nav-drawer-panel')).toHaveTextContent('Alpha V1');
+    expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
 
-    // Disable alpha via bundle_modules_updated while keeping beta -> switches cleanly without BootScreen
+    // Switch to Beta V1 via SDK navigateApp, then disable alpha via bundle_modules_updated -> stays in Layer 2 cleanly
+    const betaRoute = latestNav.current!.routes.find((r) => r.title === 'Beta V1')!;
+    await act(async () => {
+      await alphaSdk.navigation.navigateApp(betaRoute.appPath);
+    });
+    const betaIframe = await waitFor(() =>
+      screen.getByTestId('l2-sandbox-iframe-beta') as HTMLIFrameElement,
+    );
+    const betaSdk = await connectIframe(betaIframe);
+    const betaNav: { current: NavigationStateSnapshot | null } = { current: null };
+    betaSdk.navigation.subscribeState?.((s) => {
+      betaNav.current = s;
+    });
+    expect(betaNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
+
     act(() => {
       eventCb?.({
         type: 'bundle_modules_updated',
@@ -318,84 +359,20 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('nav-drawer-panel')).not.toHaveTextContent('Alpha V1');
+      expect(betaNav.current?.routes.map((r) => r.title)).not.toContain('Alpha V1');
     });
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
-    expect(screen.getByTestId('nav-drawer-panel')).toHaveTextContent('Beta V1');
+    expect(betaNav.current?.routes.map((r) => r.title)).toContain('Beta V1');
   });
 
-  it('clears the main top-bar declaration as soon as the declaring iframe hot-reloads', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-      capabilities: ['context.read', 'layout.topbar'],
-    });
-    const bridge = makeBridge([alphaV1], (cb) => {
-      eventCb = cb;
-    });
-
-    render(<App bridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBeInTheDocument();
-    });
-
-    const iframe = screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement;
-    const guestPromise = createSandboxClientSdk();
-    Object.defineProperty(iframe, 'contentWindow', {
-      configurable: true,
-      value: {
-        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-            }),
-          );
-        },
-      },
-    });
-    fireEvent.load(iframe);
-    const guestSdk = await guestPromise;
-
-    guestSdk.layout.topBar?.setTopBar({
-      title: 'Agent Alpha',
-      primaryAction: { id: 'alpha:new', label: 'New alpha', icon: 'plus' },
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Agent Alpha');
-    });
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'alpha:new');
-
-    const alphaV2 = makeMod('alpha-bundle/alpha', '0.2.0', 'sha-a-2', 'Alpha V1', {
-      capabilities: ['context.read', 'layout.topbar'],
-    });
-    act(() => {
-      eventCb?.({ type: 'ui_modules', data: [alphaV2] });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Alpha V1');
-    });
-    expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
-  });
-
-  it('restores the warm slot top-bar declaration on nav round-trip without re-declaring', async () => {
+  it('reuses the warm slot iframe on nav round-trip', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const alpha = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha', {
-      capabilities: ['context.read', 'layout.topbar'],
+      capabilities: ['context.read', 'navigation'],
     });
     const beta = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta', {
-      capabilities: ['context.read', 'layout.topbar'],
+      capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alpha, beta], () => {});
 
@@ -433,51 +410,38 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     };
 
     const { iframe: alphaIframe, guestSdk: alphaSdk } = await handshake('alpha');
-    alphaSdk.layout.topBar?.setTopBar({
-      title: 'Agent Alpha',
-      primaryAction: { id: 'alpha:new', label: 'New alpha', icon: 'plus' },
+    const alphaNav: { current: NavigationStateSnapshot | null } = { current: null };
+    alphaSdk.navigation.subscribeState?.((s) => {
+      alphaNav.current = s;
     });
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Agent Alpha');
-    });
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'alpha:new');
+    expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-bundle/alpha:/main');
 
-    // Switch to beta and declare its own top bar.
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    await user.click(await screen.findByTestId('nav-drawer-item-mod:beta-bundle/beta:/main'));
+    // Switch to beta via SDK navigation.
+    await act(async () => {
+      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('beta-bundle/beta')}/main`);
+    });
     await waitFor(() => {
       expect(screen.getByTestId('l2-sandbox-iframe-beta')).toBeInTheDocument();
     });
     const { guestSdk: betaSdk } = await handshake('beta');
-    betaSdk.layout.topBar?.setTopBar({
-      title: 'Beta Title',
-      primaryAction: { id: 'beta:new', label: 'New beta', icon: 'plus' },
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Beta Title');
-    });
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'beta:new');
 
-    // Round-trip back to alpha: the warm iframe is reused as-is (same
-    // DOM node, no reload, no second setTopBar call), yet its title
-    // capsule and primary FAB must come back exactly as declared.
-    await user.click(screen.getByTestId('top-fab-drawer-trigger'));
-    await user.click(await screen.findByTestId('nav-drawer-item-mod:alpha-bundle/alpha:/main'));
+    // Round-trip back to alpha: the warm iframe DOM node is reused as-is.
+    await act(async () => {
+      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha-bundle/alpha')}/main`);
+    });
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Agent Alpha');
+      expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-bundle/alpha:/main');
     });
     expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBe(alphaIframe);
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'alpha:new');
-    // Display-only capsule restored without dropdown chevron.
-    expect(screen.getByTestId('top-fab-title').tagName).toBe('SPAN');
-    expect(screen.getByTestId('top-fab-title').querySelector('svg')).toBeNull();
   });
 
-  it('guides a newly pending bundle from toast to approval and back again', async () => {
+  it('guides a newly pending bundle from toast to approval and pushes pending count to guests', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+      capabilities: ['context.read', 'navigation'],
+    });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -497,10 +461,6 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     const calm = view('calm-bundle', { enabled: true, pending_permissions: [] });
     const oldRisky = view('old-risky');
     const agentRisky = view('agent-risky');
-    // The boot/refresh syncs re-read this list; keeping it in step with the
-    // pushed frames means a late sync can never resurrect a stale listing
-    // (and with it a second, duplicate toast). It starts as the listing
-    // the boot sync loads, which already contains old-risky pending.
     let bundlesNow: BundleView[] = [oldRisky];
     vi.mocked(bridge.bundlesList).mockImplementation(async () => bundlesNow);
     const pushBundles = (list: BundleView[]) => {
@@ -519,30 +479,49 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+    const alphaIframe = await waitFor(() =>
+      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+    );
+    const sdkPromise = createSandboxClientSdk();
+    Object.defineProperty(alphaIframe, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+            }),
+          );
+        },
+      },
+    });
+    fireEvent.load(alphaIframe);
+    const guestSdk = await sdkPromise;
+    const navState: { current: NavigationStateSnapshot | null } = { current: null };
+    guestSdk.navigation.subscribeState?.((s) => {
+      navState.current = s;
     });
 
     // A bundle already pending when the shell loaded is the baseline:
-    // badged, but no toast announcing it as news.
+    // counted in navigationState, with no toast announcing it as news.
     pushBundles([oldRisky]);
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
+      expect(navState.current?.pendingBundleCount).toBe(1);
     });
     expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
 
     // A bundle published at runtime announces itself with a Review action,
-    // and the pending count shows on the FAB dot and the daemon drawer row.
+    // and the pending count pushes to L2 navigationState.
     pushBundles([calm, oldRisky, agentRisky]);
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
-    expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('2');
+    expect(navState.current?.pendingBundleCount).toBe(2);
 
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
 
-    // Pending bundles keep their cards accessible in Daemon Detail for approval.
     const riskyCard = screen.getByTestId('daemon-bundle-row-agent-risky');
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
     await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
@@ -572,10 +551,9 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
-      expect(screen.queryByTestId('top-fab-pending-dot')).not.toBeInTheDocument();
+      expect(navState.current?.pendingBundleCount).toBe(0);
     });
-    expect(screen.queryByTestId('nav-badge-daemon')).not.toBeInTheDocument();
-    expect(screen.getByTestId('nav-drawer-panel')).toHaveTextContent('Agent Risky');
+    expect(navState.current?.routes.map((r) => r.title)).toContain('Agent Risky');
 
     // A second pending bundle re-toasts, and Review jumps back to Daemon Detail.
     pushBundles([
@@ -585,8 +563,6 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       view('second-risky'),
     ]);
     expect(await screen.findByText(/second-risky 已安装/)).toBeInTheDocument();
-    // The first toast may still be animating out with its own button, so
-    // click the action inside this toast specifically.
     const secondToast = screen
       .getByText(/second-risky 已安装/)
       .closest('[data-slot="toast"]') as HTMLElement;
@@ -601,7 +577,9 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+      capabilities: ['context.read', 'navigation'],
+    });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -627,20 +605,36 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+    const alphaIframe = await waitFor(() =>
+      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+    );
+    const sdkPromise = createSandboxClientSdk();
+    Object.defineProperty(alphaIframe, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+            }),
+          );
+        },
+      },
+    });
+    fireEvent.load(alphaIframe);
+    const guestSdk = await sdkPromise;
+    const navState: { current: NavigationStateSnapshot | null } = { current: null };
+    guestSdk.navigation.subscribeState?.((s) => {
+      navState.current = s;
     });
 
-    // The boot sync loaded an empty listing: that empty list is the
-    // baseline, so the first runtime publish toasts instead of being
-    // swallowed as "already pending at load".
-    expect(screen.queryByTestId('top-fab-pending-dot')).not.toBeInTheDocument();
+    expect(navState.current?.pendingBundleCount).toBe(0);
     act(() => {
       eventCb?.({ type: 'bundles', data: [firstRisky] });
     });
     expect(await screen.findByText(/first-risky 已安装/)).toBeInTheDocument();
-    expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('1');
+    expect(navState.current?.pendingBundleCount).toBe(1);
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-bundle-row-first-risky')).toBeInTheDocument();
@@ -651,12 +645,12 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1');
+    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+      capabilities: ['context.read', 'navigation'],
+    });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
-    // No listing has loaded yet: the sync reads come back empty-handed,
-    // so only event frames can establish (or not) the baseline.
     vi.mocked(bridge.bundlesList).mockResolvedValue(null as never);
     const view = (id: string): BundleView => ({
       id,
@@ -680,13 +674,30 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-bar')).toBeInTheDocument();
+    const alphaIframe = await waitFor(() =>
+      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+    );
+    const sdkPromise = createSandboxClientSdk();
+    Object.defineProperty(alphaIframe, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+            }),
+          );
+        },
+      },
+    });
+    fireEvent.load(alphaIframe);
+    const guestSdk = await sdkPromise;
+    const navState: { current: NavigationStateSnapshot | null } = { current: null };
+    guestSdk.navigation.subscribeState?.((s) => {
+      navState.current = s;
     });
 
-    // The socket watch's initial `None` frame must not count as a loaded
-    // empty listing; the first real listing (already pending) baselines
-    // silently, and only the next arrival toasts.
     act(() => {
       eventCb?.({ type: 'bundles', data: null });
     });
@@ -694,7 +705,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       eventCb?.({ type: 'bundles', data: [view('old-risky')] });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
+      expect(navState.current?.pendingBundleCount).toBe(1);
     });
     expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
 

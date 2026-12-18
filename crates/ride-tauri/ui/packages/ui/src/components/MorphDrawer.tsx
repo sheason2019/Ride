@@ -194,7 +194,7 @@ export function MorphDrawer({
         transition={scrimTransition}
         onClick={close}
         className={cn(
-          'glass-scrim fixed -inset-2 z-40',
+          'glass-scrim fixed -inset-6 z-40',
           open ? 'pointer-events-auto' : 'pointer-events-none',
         )}
         style={{ visibility: contentVisibility, willChange: 'opacity' }}
@@ -207,7 +207,10 @@ export function MorphDrawer({
         animate={containerAnimate}
         transition={morphTransition}
         onKeyDown={onPanelKeyDown}
-        className="glass-pane-drawer pointer-events-auto fixed z-50 overflow-hidden text-foreground"
+        className={cn(
+          'glass-pane-drawer pointer-events-auto fixed overflow-hidden text-foreground',
+          open ? 'z-50' : 'z-30',
+        )}
         style={{
           top: TOP_EXPR,
           ...(side === 'right'

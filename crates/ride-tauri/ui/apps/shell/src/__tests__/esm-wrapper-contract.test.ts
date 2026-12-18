@@ -60,13 +60,23 @@ describe('esm wrapper / sandbox sdk parity contract', () => {
   );
 
   const guestMarkers = [
-    'layout:setTopBar',
-    'ride:top-action',
+    'navigation:getState',
+    'navigation:openCommandPalette',
+    'ride:nav-state',
+    'preferences:get',
+    'preferences:setTheme',
+    'preferences:setLocale',
+    'ride:preferences',
     'ride:dispose',
     'chromeTop',
     'keyboardAnimating',
   ];
-  const capabilityMarkers = ['module_stream:', 'topic:read:'];
+  const capabilityMarkers = [
+    'module_stream:',
+    'topic:read:',
+    'preferences:setTheme',
+    'navigation:openCommandPalette',
+  ];
   const insetMarkers = ['--ride-chrome-top', 'data-keyboard-animating'];
 
   it('createSandboxClientSdk keeps the guest parity surface', () => {
@@ -89,7 +99,7 @@ describe('esm wrapper / sandbox sdk parity contract', () => {
       ...guestMarkers,
       ...capabilityMarkers,
       ...insetMarkers,
-      'onTopAction',
+      'openCommandPalette',
       'defaultPrevented',
       "k === 'k'",
     ]) {

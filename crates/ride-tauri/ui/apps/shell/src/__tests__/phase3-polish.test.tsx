@@ -35,7 +35,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       token: '',
     }),
     prefsSave: vi.fn().mockResolvedValue(undefined),
-    bootStart: vi.fn().mockResolvedValue({
+    bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 2,

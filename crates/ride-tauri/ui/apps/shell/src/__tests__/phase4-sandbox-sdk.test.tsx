@@ -79,7 +79,7 @@ function makeShellBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     ...fallback,
     prefsLoad: vi.fn().mockResolvedValue(prefs),
-    bootStart: vi.fn().mockResolvedValue({
+    bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 2,
@@ -712,21 +712,30 @@ describe('Phase 4 Uniform L2 Sandbox Runtime, Scoped @ride/sdk & ModuleSlotHost'
     expect(screen.getByTestId('l2-sandbox-iframe-mod-alpha')).toBe(alphaFrame);
 
     // Upgrading mod-beta evicts old mod-beta slot; disabling mod-alpha evicts mod-alpha slot
+    // and shows 404 until navigating to the upgraded mod-beta route
     act(() => {
       eventCb!({ type: 'ui_modules', data: [makeMod('mod-beta', '0.2.0', 20, true)] });
     });
     await waitFor(() => {
       expect(screen.queryByTestId('l2-sandbox-iframe-mod-alpha')).not.toBeInTheDocument();
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
     });
-    const upgradedBetaFrame = screen.getByTestId('l2-sandbox-iframe-mod-beta') as HTMLIFrameElement;
+    act(() => {
+      window.location.hash = '#/m/local%2Fmod-beta/mod-beta';
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    const upgradedBetaFrame = (await screen.findByTestId(
+      'l2-sandbox-iframe-mod-beta',
+    )) as HTMLIFrameElement;
     expect(upgradedBetaFrame).not.toBe(betaFrame);
 
-    // Switching Daemon resets the entire global LRU pool
+    // Disconnecting drops the active workspace slots
     act(() => {
       eventCb!({ type: 'connection_state', data: { phase: 'disconnected' } });
     });
     await waitFor(() => {
       expect(screen.queryByTestId('l2-sandbox-iframe-mod-beta')).not.toBeInTheDocument();
+      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
     });
   });
 });

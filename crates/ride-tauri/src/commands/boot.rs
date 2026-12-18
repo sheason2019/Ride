@@ -23,23 +23,34 @@ pub struct SystemInsets {
 }
 
 #[tauri::command]
-pub fn boot_status(state: State<'_, HostState>) -> BootStatus {
-    state.boot_status_snapshot()
+pub async fn boot_status(state: State<'_, HostState>) -> Result<BootStatus, Failure> {
+    Ok(ensure_booted(&state).await)
 }
 
-pub async fn connect_client(
-    state: &HostState,
+async fn resolve_target(
     url: Option<String>,
     token: Option<String>,
-) -> Result<BootStatus, Failure> {
+) -> Result<(String, Option<String>), Failure> {
     let base = match url {
         Some(url) if !url.trim().is_empty() => url.trim().to_string(),
         _ => KernelRuntime::ensure_embedded().await?,
     };
+    let clean_token = token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    Ok((base, clean_token))
+}
+
+async fn connect_client_locked(
+    state: &HostState,
+    url: Option<String>,
+    token: Option<String>,
+) -> Result<BootStatus, Failure> {
+    let (base, clean_token) = resolve_target(url, token).await?;
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let mut cfg = KernelConfig::peer(base).with_extensions(vec![ext]);
-    if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
+    if let Some(ref token) = clean_token {
         cfg = cfg.with_token(token);
     }
     let client = KernelRuntime::start(cfg).await?;
@@ -48,13 +59,57 @@ pub async fn connect_client(
     Ok(state.boot_status_snapshot())
 }
 
-#[tauri::command]
-pub async fn boot_start(
-    state: State<'_, HostState>,
+pub async fn connect_client(
+    state: &HostState,
     url: Option<String>,
     token: Option<String>,
 ) -> Result<BootStatus, Failure> {
-    connect_client(&state, url, token).await
+    let _guard = state.lock_boot().await;
+    connect_client_locked(state, url, token).await
+}
+
+fn prefs_target() -> Result<(Option<String>, Option<String>), Failure> {
+    let prefs = prefs::load_prefs()?;
+    let url = (!prefs.current.trim().is_empty()).then_some(prefs.current);
+    let token = (!prefs.token.trim().is_empty()).then_some(prefs.token);
+    Ok((url, token))
+}
+
+pub async fn ensure_booted(state: &HostState) -> BootStatus {
+    if state.is_boot_attempted() {
+        return state.boot_status_snapshot();
+    }
+    let _guard = state.lock_boot().await;
+    if state.is_boot_attempted() {
+        return state.boot_status_snapshot();
+    }
+    let outcome = match prefs_target() {
+        Ok((url, token)) => connect_client_locked(state, url, token).await,
+        Err(err) => Err(err),
+    };
+    match outcome {
+        Ok(status) => status,
+        Err(err) => {
+            state.record_boot_failure(err);
+            state.boot_status_snapshot()
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failure> {
+    let _guard = state.lock_boot().await;
+    if state.optional_client().is_some() {
+        return Ok(state.boot_status_snapshot());
+    }
+    let (url, token) = prefs_target()?;
+    match connect_client_locked(&state, url, token).await {
+        Ok(status) => Ok(status),
+        Err(err) => {
+            state.record_boot_failure(err.clone());
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -66,15 +121,11 @@ pub async fn subscribe_host_events(
     let registry = state
         .tauri_registry()
         .unwrap_or_else(|| Arc::new(TauriRouteRegistry::new()));
+    state.stop_all_module_streams();
     let (stop_tx, stop_rx) = watch::channel(false);
     let handles = spawn_host_event_stream(client, registry, on_event, stop_rx);
     state.set_event_stream(stop_tx, handles);
     Ok(())
-}
-
-#[tauri::command]
-pub fn declare_machine(identifier: String) {
-    ride_kernel::declare_machine(identifier);
 }
 
 #[tauri::command]
