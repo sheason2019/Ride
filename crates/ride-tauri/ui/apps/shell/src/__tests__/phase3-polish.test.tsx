@@ -8,18 +8,20 @@ import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
 
 i18n.addResourceBundle('en', 'translation', stdEn, true, true);
 i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
-import { ToastProvider } from '@ride/ui';
+import { ImageLightbox, ToastProvider } from '@ride/ui';
 import {
+  createSandboxClientSdk,
   mediaAssetUrl,
-  modAssetUrl,
   setMediaStreamProxy,
-  type HostEventFrame,
   type RideModuleContext,
   type RideModuleSdk,
-  type SyncedUiModule,
 } from '@ride/sdk';
+import {
+  modAssetUrl,
+  type HostEventFrame,
+  type SyncedUiModule,
+} from '../state/hostApi';
 import { App } from '../App';
-import { ImageLightbox } from '../components/ImageLightbox';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
 import type { HostBridge } from '../state/hostBridge';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
@@ -64,7 +66,6 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 
 function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
   return {
-    daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
     moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
     routePath: '/',
@@ -85,28 +86,12 @@ function makeSdk(
     ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
     rpc: { call: vi.fn().mockResolvedValue({}) },
     stream: { subscribe: () => () => {} },
-    storage: {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-      remove: vi.fn().mockResolvedValue(undefined),
-      keys: vi.fn().mockResolvedValue([]),
-    },
-    topics: {
-      get: vi.fn().mockResolvedValue(undefined),
-      publish: vi.fn().mockResolvedValue(undefined),
-      subscribe: () => () => {},
-    },
-    slots: {
-      list: vi.fn().mockResolvedValue([]),
-      open: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-    },
     context: {
       get: vi.fn().mockResolvedValue(ctx),
       subscribe: () => () => {},
     },
     theme: {
-      getSnapshot: () => ({ mode: 'light', tokens: {} }),
+      getSnapshot: () => ({ mode: 'light' }),
       onChange: () => () => {},
     },
     navigation: {
@@ -116,22 +101,18 @@ function makeSdk(
       navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
     },
-    ui: {
-      toast: vi.fn(),
-      copyText: vi.fn().mockResolvedValue(undefined),
-      openUrl: vi.fn().mockResolvedValue(undefined),
-      pickFiles: vi.fn().mockResolvedValue([]),
-      previewImage: vi.fn().mockResolvedValue(undefined),
-    },
     media: {
-      uploadPath: vi.fn().mockResolvedValue('asset:images/path.png'),
-      size: vi.fn().mockResolvedValue([640, 480]),
       streamInfo: vi.fn().mockResolvedValue(null),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
       getKeyboardHeight: () => 0,
-      subscribeInsets: (cb: (i: { top: number; right: number; bottom: number; left: number; ime: number }) => void) => { cb({ top: 0, right: 0, bottom: 0, left: 0, ime: 0 }); return () => {}; },
+      getWindowChromeTop: () => 0,
+      isKeyboardAnimating: () => false,
+      subscribeInsets: (cb) => {
+        cb({ top: 0, right: 0, bottom: 0, left: 0, ime: 0 }, { windowChromeTop: 0, keyboardAnimating: false });
+        return () => {};
+      },
       getPlatform: () => platform,
       getLocale: () => 'en',
     },
@@ -145,11 +126,9 @@ function makeSandboxMod(module: string, order = 10, isDefault = false): SyncedUi
     storage_key: module,
     version: '0.1.0',
     ui: {
-      trust: 'sandboxed',
-      mode: 'iframe',
       assets: 'ui',
       entry: 'ui/index.html',
-      capabilities: ['agent.read'],
+      capabilities: ['agent.read', 'navigation'],
       routes: [
         {
           path: `/${module}`,
@@ -244,35 +223,38 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
   });
 
   it('retains up to three mobile guests and evicts only the least-recently-used beyond that', async () => {
-    const sdk = makeSdk('android');
-    const ctx = makeContext();
-    const renderMod = (mod: ReturnType<typeof makeSandboxMod>) => (
-      <L2SandboxHost
-        mod={mod}
-        sdk={sdk}
-        context={ctx}
-        themeSnapshot={{ mode: 'light', tokens: {} }}
-        isCompact={false}
-      />
-    );
+    const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Android');
+    try {
+      const ctx = makeContext();
+      const renderMod = (mod: ReturnType<typeof makeSandboxMod>) => (
+        <L2SandboxHost
+          mod={mod}
+          context={ctx}
+          themeSnapshot={{ mode: 'light' }}
+          isCompact={false}
+        />
+      );
 
-    const { rerender } = render(renderMod(makeSandboxMod('mod-a')));
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
+      const { rerender } = render(renderMod(makeSandboxMod('mod-a')));
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
 
-    rerender(renderMod(makeSandboxMod('mod-b')));
-    rerender(renderMod(makeSandboxMod('mod-c')));
-    // All three Tier-2 guests stay warm across page switches.
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
+      rerender(renderMod(makeSandboxMod('mod-b')));
+      rerender(renderMod(makeSandboxMod('mod-c')));
+      // All three Tier-2 guests stay warm across page switches.
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
 
-    rerender(renderMod(makeSandboxMod('mod-d')));
-    await waitFor(() => {
-      expect(screen.queryByTestId('l2-sandbox-iframe-mod-a')).not.toBeInTheDocument();
-    });
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-d')).toBeInTheDocument();
+      rerender(renderMod(makeSandboxMod('mod-d')));
+      await waitFor(() => {
+        expect(screen.queryByTestId('l2-sandbox-iframe-mod-a')).not.toBeInTheDocument();
+      });
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
+      expect(screen.getByTestId('l2-sandbox-iframe-mod-d')).toBeInTheDocument();
+    } finally {
+      uaSpy.mockRestore();
+    }
   });
 
   it('supports ImageLightbox zoom controls, keyboard +/-/0 shortcuts, and Esc dismissal', async () => {
@@ -363,7 +345,6 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     };
 
     const interruptCalls: string[] = [];
-    const previewImage = vi.fn().mockResolvedValue(undefined);
     const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
       if (request.op === 'snapshot') return snapshot;
       if (request.op === 'prompt_at') return row;
@@ -377,13 +358,6 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
 
     const sdk = makeSdk('macos', {
       rpc: { call: rpcCall },
-      ui: {
-        toast: vi.fn(),
-        copyText: vi.fn().mockResolvedValue(undefined),
-        openUrl: vi.fn().mockResolvedValue(undefined),
-        pickFiles: vi.fn().mockResolvedValue([]),
-        previewImage,
-      },
     });
 
     render(
@@ -418,7 +392,11 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     });
 
     await user.click(screen.getByAltText('dropped.png'));
-    expect(previewImage).toHaveBeenCalledWith('ride-media://agent-1/images/drop.png', 'dropped.png');
+    expect(await screen.findByTestId('image-lightbox')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('image-lightbox')).not.toBeInTheDocument();
+    });
 
     fireEvent.keyDown(window, { key: 'f', metaKey: true });
     fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
@@ -429,7 +407,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     expect(interruptCalls).toEqual(['agent-1']);
   });
 
-  it('opens CommandPalette via Cmd/Ctrl+K, drives mobile CSS insets via visualViewport/ride:insets, and unwinds Android predictive back stack', async () => {
+  it('drives mobile CSS insets via visualViewport/ride:insets and unwinds Android predictive back stack', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const uiModules = [makeSandboxMod('chat-mod', 10, true), makeSandboxMod('workspace-mod', 20, false)];
@@ -466,31 +444,39 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
     expect(document.documentElement.style.getPropertyValue('--safe-area-bottom')).toBe('34px');
     expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('312px');
 
-    // Cmd/Ctrl+K opens CommandPalette, filters dynamic module route, and executes navigation
+    // Cmd/Ctrl+K no longer opens CommandPalette
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
 
-    const paletteInput = screen.getByTestId('command-palette-input');
-    await user.type(paletteInput, 'workspace-mod');
-    await user.click(screen.getByTestId('command-item-mod:local/workspace-mod:/workspace-mod'));
+    // Navigate from chat-mod to workspace-mod via guest SDK navigation
+    const chatFrame = screen.getByTestId('l2-sandbox-iframe-chat-mod') as HTMLIFrameElement;
+    const chatSdkPromise = createSandboxClientSdk();
+    Object.defineProperty(chatFrame, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+            }),
+          );
+        },
+      },
+    });
+    fireEvent.load(chatFrame);
+    const chatSdk = await chatSdkPromise;
+    await act(async () => {
+      await chatSdk.navigation.navigateApp('/m/local%2Fworkspace-mod/workspace-mod');
+    });
     await waitFor(() => {
-      expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-workspace-mod')).toBeInTheDocument();
     });
 
-    // Android predictive back callback unwinds palette -> non-default route -> default
+    // Android predictive back callback unwinds non-default route -> default
     // route -> daemon page -> returns false at the daemon list root
     const win = window as unknown as { __rideHandleBack?: () => boolean };
     expect(typeof win.__rideHandleBack).toBe('function');
-
-    fireEvent.keyDown(window, { key: 'k', metaKey: true });
-    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
-    act(() => {
-      expect(win.__rideHandleBack!()).toBe(true);
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
-    });
 
     act(() => {
       expect(win.__rideHandleBack!()).toBe(true);

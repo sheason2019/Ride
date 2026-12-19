@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { hostApi, isTauriEnvironment, type SystemInsets } from '@ride/sdk';
+import type { SystemInsets } from '@ride/sdk';
+import { hostApi, isTauriEnvironment } from './hostApi';
 
 const ZERO_INSETS: SystemInsets = { top: 0, right: 0, bottom: 0, left: 0, ime: 0 };
 

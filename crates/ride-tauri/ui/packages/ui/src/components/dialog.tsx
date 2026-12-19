@@ -107,7 +107,7 @@ export function DialogOverlay({
       data-slot="dialog-overlay"
       hidden={false}
       forceRender
-      className="fixed inset-0 z-50 data-[closed]:pointer-events-none"
+      className="fixed inset-0 z-[55] data-[closed]:pointer-events-none"
       {...props}
     >
       <m.div
@@ -158,7 +158,7 @@ export function DialogContent({
             key="dialog-viewport"
             data-slot="dialog-viewport"
             className={cn(
-              'ride-dialog-viewport pointer-events-none fixed inset-0 z-50 flex justify-center',
+              'ride-dialog-viewport pointer-events-none fixed inset-0 z-[55] flex justify-center',
               placement === 'top' ? 'ride-dialog-viewport-top items-start' : 'items-center',
             )}
           >

@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import {
-  detectPlatform,
-  setMediaStreamProxy,
-  type BootStatus,
-  type BundleCatalogConfig,
-  type BundleModulesUpdatedEvent,
-  type BundleSyncState,
-  type BundleView,
-  type DaemonEntry,
-  type HostEventFrame,
-  type HostFailure,
-  type SyncedUiModule,
-} from '@ride/sdk';
+import type {
+  BootStatus,
+  BundleCatalogConfig,
+  BundleModulesUpdatedEvent,
+  BundleSyncState,
+  BundleView,
+  DaemonEntry,
+  HostEventFrame,
+  HostFailure,
+  SyncedUiModule,
+} from './hostTypes';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
@@ -343,10 +341,6 @@ export function useHostShell(customBridge?: HostBridge) {
   const boot = useCallback(
     () =>
       runBootAttempt(async () => {
-        if (detectPlatform() === 'linux' && bridge.mediaStreamInfo) {
-          const proxyInfo = await bridge.mediaStreamInfo().catch(() => null);
-          setMediaStreamProxy(proxyInfo);
-        }
         const [prefs, status] = await Promise.all([bridge.prefsLoad(), bridge.bootStatus()]);
         const themePref: ThemePreference =
           prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';

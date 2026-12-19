@@ -28,6 +28,13 @@ export interface MorphDrawerProps {
 const FAB_SIZE_PX = 48;
 const TOP_EXPR =
   'calc(var(--ride-top-bar-offset, calc(var(--ride-chrome-top, 72px) - var(--ride-top-fab-size, 48px) - var(--ride-top-bar-pad, 12px))) + var(--inset-top, 0px))';
+const TOP_LAYER_OPEN_SELECTOR = [
+  '[data-slot="context-menu-content"][data-open]',
+  '[data-slot="dropdown-menu-content"][data-open]',
+  '[data-slot="popover-content"][data-open]',
+  '[data-slot="select-content"][data-open]',
+  '[data-slot="dialog-content"][data-open]',
+].join(', ');
 
 /**
  * Single-surface morphing drawer shared across the shell's top-left nav FAB
@@ -55,8 +62,58 @@ export function MorphDrawer({
   const contentRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const wasOpenRef = useRef(false);
+  const suppressScrimClickRef = useRef(false);
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const handleScrimClick = useCallback(() => {
+    if (suppressScrimClickRef.current || document.querySelector(TOP_LAYER_OPEN_SELECTOR)) {
+      suppressScrimClickRef.current = false;
+      return;
+    }
+    close();
+  }, [close]);
+
+  useEffect(() => {
+    if (!open) {
+      suppressScrimClickRef.current = false;
+      return;
+    }
+    let clearTimer: ReturnType<typeof setTimeout> | undefined;
+    const onPointerOrMouseDown = (e: Event) => {
+      if (document.querySelector(TOP_LAYER_OPEN_SELECTOR)) {
+        suppressScrimClickRef.current = true;
+      } else if (e.type === 'pointerdown') {
+        suppressScrimClickRef.current = false;
+      }
+    };
+    const onClickCapture = () => {
+      if (document.querySelector(TOP_LAYER_OPEN_SELECTOR)) {
+        suppressScrimClickRef.current = true;
+      }
+    };
+    const onPressEndCapture = () => {
+      if (!suppressScrimClickRef.current) return;
+      if (clearTimer !== undefined) clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => {
+        suppressScrimClickRef.current = false;
+      }, 0);
+    };
+    window.addEventListener('pointerdown', onPointerOrMouseDown, true);
+    window.addEventListener('mousedown', onPointerOrMouseDown, true);
+    window.addEventListener('click', onClickCapture, true);
+    window.addEventListener('pointerup', onPressEndCapture, true);
+    window.addEventListener('mouseup', onPressEndCapture, true);
+    window.addEventListener('pointercancel', onPressEndCapture, true);
+    return () => {
+      if (clearTimer !== undefined) clearTimeout(clearTimer);
+      window.removeEventListener('pointerdown', onPointerOrMouseDown, true);
+      window.removeEventListener('mousedown', onPointerOrMouseDown, true);
+      window.removeEventListener('click', onClickCapture, true);
+      window.removeEventListener('pointerup', onPressEndCapture, true);
+      window.removeEventListener('mouseup', onPressEndCapture, true);
+      window.removeEventListener('pointercancel', onPressEndCapture, true);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -194,7 +251,7 @@ export function MorphDrawer({
         initial={false}
         animate={{ opacity: open ? 1 : 0 }}
         transition={scrimTransition}
-        onClick={close}
+        onClick={handleScrimClick}
         className={cn(
           'glass-scrim fixed -inset-6 z-40',
           open ? 'pointer-events-auto' : 'pointer-events-none',

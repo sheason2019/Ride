@@ -5,14 +5,13 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
+import { createSandboxClientSdk, type RideModuleSdk } from '@ride/sdk';
 import type {
   BundleView,
   HostEventFrame,
   PrefsSnapshot,
-  RideModuleSdk,
   SyncedUiModule,
-} from '@ride/sdk';
-import { createSandboxClientSdk } from '@ride/sdk';
+} from '../state/hostTypes';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const prefs: PrefsSnapshot = {
@@ -86,8 +85,6 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       storage_key: 'local_temp-mod',
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
         assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],
@@ -130,21 +127,9 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
 
-    // Command palette omits chat/workspace/new-agent when no legacy engine is active
+    // Cmd/Ctrl+K does not open a command palette
     await user.keyboard('{Control>}k{/Control}');
-    await waitFor(() => {
-      expect(screen.getByTestId('command-palette')).toBeInTheDocument();
-    });
-    const palette = screen.getByTestId('command-palette');
-    expect(within(palette).queryByRole('option', { name: 'Chat' })).not.toBeInTheDocument();
-    expect(within(palette).queryByRole('option', { name: 'Workspace' })).not.toBeInTheDocument();
-    expect(within(palette).queryByRole('option', { name: 'New agent' })).not.toBeInTheDocument();
-    expect(within(palette).queryByRole('option', { name: 'Settings' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('command-item-nav:chat')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('command-item-nav:workspace')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('command-item-action:new-chat')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('command-item-nav:settings')).not.toBeInTheDocument();
-    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
 
     // Disabling the last extension leaves the route unmounted at its current URL:
     // render the 404 screen until the user explicitly returns home.
@@ -192,10 +177,8 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         storage_key: 'alpha-shared-name',
         version: '0.1.0',
         ui: {
-          trust: 'trusted',
-          mode: 'esm',
-          assets: 'ui',
-          entry: 'ui/entry.js',
+            assets: 'ui',
+          entry: 'ui/index.html',
           capabilities: ['navigation'],
           routes: [
             {
@@ -224,10 +207,8 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         storage_key: 'beta-shared-name',
         version: '0.1.0',
         ui: {
-          trust: 'trusted',
-          mode: 'esm',
-          assets: 'ui',
-          entry: 'ui/entry.js',
+            assets: 'ui',
+          entry: 'ui/index.html',
           capabilities: ['navigation'],
           routes: [
             {
@@ -284,32 +265,26 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     const betaIframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://beta-shared-name/__ride_l2_esm__.html?v=sha-beta',
+        'ride-mod://beta-shared-name/index.html?v=sha-beta',
       );
-      expect(el.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(el.getAttribute('sandbox')).toBe(
+        'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
+      );
       return el;
     });
     const latestSdk = await connectIframe(betaIframe);
     expect(latestSdk.navigation.getSubPath()).toBe('/index');
 
     // Sidebar ordering by (order, id, path) + secondary settings_tab route
-    // exposed both in CommandPalette and in L2 navigationState:
+    // exposed in L2 navigationState:
     // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Alpha Prefs
-    await user.keyboard('{Control>}k{/Control}');
-    const palette1 = await screen.findByTestId('command-palette');
-    const navButtons = within(palette1)
-      .getAllByRole('option')
-      .map((opt) => opt.textContent ?? '')
-      .filter((txt) =>
-        ['贝塔次页', '阿尔法主页', '贝塔默认页', '阿尔法设置'].some((t) => txt.includes(t)),
-      );
-    expect(navButtons.map((t) => ['贝塔次页', '阿尔法主页', '贝塔默认页', '阿尔法设置'].find((k) => t.includes(k)))).toEqual([
+    const navState = await latestSdk.navigation.getState!();
+    expect(navState.routes.map((r) => r.titleI18n?.zh ?? r.title)).toEqual([
       '贝塔次页',
       '阿尔法主页',
       '贝塔默认页',
       '阿尔法设置',
     ]);
-    await user.keyboard('{Escape}');
 
     // Navigate to Alpha Main via /m/<encoded-id><route.path> SDK navigation over MessageChannel
     await act(async () => {
@@ -321,24 +296,14 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
+        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
-    // CommandPalette includes dynamic sidebar & settings_tab items
-    await user.keyboard('{Control>}k{/Control}');
-    await waitFor(() => {
-      expect(screen.getByTestId('command-palette')).toBeInTheDocument();
+    // Navigating to dynamic settings_tab route opens that route directly in the main L2 guest host
+    await act(async () => {
+      await latestSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/prefs`);
     });
-    expect(
-      screen.getByTestId('command-item-mod:alpha/shared-name:/index'),
-    ).toHaveTextContent('阿尔法主页');
-    expect(
-      screen.getByTestId('command-item-mod:alpha/shared-name:/prefs'),
-    ).toHaveTextContent('阿尔法设置');
-
-    // Selecting dynamic settings_tab item opens that route directly in the main L2 guest host
-    await user.click(screen.getByTestId('command-item-mod:alpha/shared-name:/prefs'));
     await waitFor(() => {
       expect(screen.queryByTestId('settings-screen')).not.toBeInTheDocument();
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
@@ -347,13 +312,14 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
+        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
-    // Navigate back to Alpha Main via CommandPalette so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
-    await user.keyboard('{Control>}k{/Control}');
-    await user.click(await screen.findByTestId('command-item-mod:alpha/shared-name:/index'));
+    // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
+    await act(async () => {
+      await latestSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
+    });
     await waitFor(() => {
       const mainHost = screen.getByTestId('l2-sandbox-host-main');
       const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
@@ -361,7 +327,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
+        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -376,7 +342,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
+        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -401,7 +367,7 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/__ride_l2_esm__.html?v=sha-alpha',
+        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -523,8 +489,6 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       provides: ['ghcr.io/sheason2019/ride-api/workspace@0.1.0'],
       ui_sha256: 'sha-ws',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
         assets: 'ui/workspace',
         entry: 'ui/workspace/index.html',
         capabilities: ['navigation'],
@@ -594,10 +558,11 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
       expect(sdk.navigation.getSubPath()).toBe('/models');
     });
 
-    await user.keyboard('{Control>}k{/Control}');
-    await user.click(
-      await screen.findByTestId('command-item-mod:ghcr.io/sheason2019/ride-std-workspace:/workspace'),
-    );
+    await act(async () => {
+      await sdk.navigation.navigateApp(
+        `/m/${encodeURIComponent('ghcr.io/sheason2019/ride-std-workspace')}/workspace`,
+      );
+    });
     await waitFor(() => {
       expect(sdk.navigation.getSubPath()).toBe('/workspace');
     });

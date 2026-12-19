@@ -35,10 +35,6 @@ export function classifyChange(relPath, bundleTarget = "ride-std") {
   const active = new Set(resolveModuleTargets(bundleTarget));
   const keepActive = (list) => list.filter((m) => active.has(m));
 
-  if (rel.startsWith("crates/ride-std-ext/ride-std-ext-persona/ui/")) {
-    const mods = keepActive(["ride-std-ext-persona"]);
-    return mods.length ? { modules: mods, uiTargets: [], metaOnly: true, wasmCrates: [] } : null;
-  }
   if (
     rel.startsWith("crates/ride-std/ui/src/chat/") ||
     rel.startsWith("crates/ride-std/ui/entries/chat/")
@@ -264,9 +260,6 @@ function main() {
 
   const watchRoots = [
     ...targetModules.map((m) => MODULE_CONFIGS[m].manifestPath),
-    ...(targetModules.includes("ride-std-ext-persona")
-      ? ["crates/ride-std-ext/ride-std-ext-persona/ui"]
-      : []),
     ...(targetModules.some((m) => Boolean(MODULE_CONFIGS[m]?.uiTarget))
       ? [
           "crates/ride-std/ui/src",

@@ -1,34 +1,30 @@
-import type {
-  GlassTier,
-  ModuleStreamEvent,
-  NavigationStateSnapshot,
-  PlatformName,
-  PreferencesSnapshot,
-  RideModuleContext,
-  RideThemeSnapshot,
-  SandboxShortcutEvent,
-  SystemInsets,
-} from './types';
-import { normalizeSystemInsets } from './insets';
 import {
-  extractTopicName,
   isCapabilityAllowed,
+  normalizeSystemInsets,
   parseModuleTarget,
   requiredCapability,
   type CapabilityCaller,
+  type ModuleStreamEvent,
+  type NavigationStateSnapshot,
+  type PlatformName,
+  type PreferencesSnapshot,
+  type RideModuleContext,
+  type RideThemeSnapshot,
   type SandboxInitPayload,
   type SandboxRpcRequest,
   type SandboxRpcResponse,
-  type TopicBroker,
-} from './sandbox';
+  type SystemInsets,
+} from '@ride/sdk';
 
 export interface SandboxChannelHandle {
   pushTheme: (snapshot: RideThemeSnapshot) => void;
   pushContext: (context: RideModuleContext) => void;
-  pushLocale: (locale: string) => void;
   pushSubPath: (subPath: string) => void;
-  pushTopic: (topic: string, value: unknown) => void;
-  pushInsets: (insets: SystemInsets, chromeTop?: number, keyboardAnimating?: boolean) => void;
+  pushInsets: (
+    insets: SystemInsets,
+    keyboardAnimating?: boolean,
+    windowChromeTop?: number,
+  ) => void;
   pushNavigationState: (state: NavigationStateSnapshot) => void;
   pushPreferences: (prefs: PreferencesSnapshot) => void;
   dispose: () => void;
@@ -71,22 +67,15 @@ export function attachSandboxChannel(opts: {
   id: string;
   storageKey: string;
   capabilities: string[];
-  sharedContextTopics?: string[];
-  entryRelPath?: string;
-  entryUrl?: string;
   themeSnapshot: RideThemeSnapshot;
   context: RideModuleContext;
   platform: PlatformName;
-  locale: string;
-  nativeVibrancy?: boolean;
-  glassTier?: GlassTier;
   subPath?: string;
   navigationState?: NavigationStateSnapshot;
   preferences?: PreferencesSnapshot;
   insets?: SystemInsets;
-  chromeTop?: number;
+  windowChromeTop?: number;
   keyboardAnimating?: boolean;
-  topicBroker?: TopicBroker;
   onStreamSubscribe?: (
     req: {
       target?: string;
@@ -95,41 +84,18 @@ export function attachSandboxChannel(opts: {
     },
     onEvent: (event: ModuleStreamEvent) => void,
   ) => Promise<() => void>;
-  onShortcut?: (shortcut: SandboxShortcutEvent) => void;
   onRequest: (req: SandboxRpcRequest) => Promise<unknown>;
 }): SandboxChannelHandle {
   const channel = new MessageChannel();
-  // sharedContextTopics is the manifest's declaration of which topics are
-  // shared with this module, so reading them needs no separate duplicate
-  // topic:read declaration.
-  const capabilities = [
-    ...new Set([
-      ...opts.capabilities,
-      ...(opts.sharedContextTopics ?? []).map((topic) => `topic:read:${topic}`),
-    ]),
-  ];
+  const capabilities = [...new Set(opts.capabilities)];
   const allowed = new Set(capabilities);
-  const caller: CapabilityCaller = {
-    id: opts.id,
-    sharedContextTopics: opts.sharedContextTopics,
-  };
-  const topicUnsubs = new Map<string, () => void>();
+  const caller: CapabilityCaller = { id: opts.id };
   const streamUnsubs = new Map<string, () => void>();
 
   channel.port1.onmessage = async (event: MessageEvent) => {
-    const data = event.data as
-      | SandboxRpcRequest
-      | { type: 'ride:shortcut'; shortcut?: SandboxShortcutEvent }
-      | undefined;
-    if (!data) return;
-
-    if ('type' in data && data.type === 'ride:shortcut' && data.shortcut) {
-      opts.onShortcut?.(data.shortcut);
-      return;
-    }
-
-    if (!('id' in data) || typeof data.id !== 'number') return;
-    const req = data as SandboxRpcRequest;
+    const data = event.data as SandboxRpcRequest | undefined;
+    if (!data || !('id' in data) || typeof data.id !== 'number') return;
+    const req = data;
 
     if (!isCapabilityAllowed(allowed, req.kind, req.payload, caller)) {
       const missing = requiredCapability(req.kind, req.payload, caller) ?? req.kind;
@@ -139,58 +105,6 @@ export function attachSandboxChannel(opts: {
         error: `capability denied (${missing}) for module ${opts.id}`,
       } satisfies SandboxRpcResponse);
       return;
-    }
-
-    if (opts.topicBroker) {
-      if (req.kind === 'topics:get') {
-        const topic = extractTopicName(req.payload);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: opts.topicBroker.get(topic),
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-      if (req.kind === 'topics:publish') {
-        const topic = extractTopicName(req.payload);
-        const value =
-          typeof req.payload === 'object' && req.payload !== null
-            ? (req.payload as { value?: unknown }).value
-            : undefined;
-        opts.topicBroker.publish(topic, value);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: null,
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-      if (req.kind === 'topics:subscribe') {
-        const topic = extractTopicName(req.payload);
-        if (!topicUnsubs.has(topic)) {
-          const unsub = opts.topicBroker.subscribe(topic, (t, val) => {
-            channel.port1.postMessage({ type: 'ride:topic', topic: t, value: val });
-          });
-          topicUnsubs.set(topic, unsub);
-        }
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: null,
-        } satisfies SandboxRpcResponse);
-        return;
-      }
-      if (req.kind === 'topics:unsubscribe') {
-        const topic = extractTopicName(req.payload);
-        topicUnsubs.get(topic)?.();
-        topicUnsubs.delete(topic);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: null,
-        } satisfies SandboxRpcResponse);
-        return;
-      }
     }
 
     if (req.kind === 'module:streamSubscribe' && opts.onStreamSubscribe) {
@@ -266,20 +180,18 @@ export function attachSandboxChannel(opts: {
     id: opts.id,
     storageKey: opts.storageKey,
     capabilities,
-    sharedContextTopics: opts.sharedContextTopics,
-    entryRelPath: opts.entryRelPath,
-    entryUrl: opts.entryUrl,
-    themeSnapshot: opts.themeSnapshot,
+    themeSnapshot: {
+      mode: opts.themeSnapshot.mode,
+      nativeVibrancy: opts.themeSnapshot.nativeVibrancy,
+      glassTier: opts.themeSnapshot.glassTier,
+    },
     context: opts.context,
     platform: opts.platform,
-    locale: opts.locale,
-    nativeVibrancy: opts.nativeVibrancy ?? opts.context.nativeVibrancy,
-    glassTier: opts.glassTier ?? opts.themeSnapshot.glassTier ?? opts.context.glassTier,
     subPath: opts.subPath ?? '/',
     navigationState: opts.navigationState,
     preferences: opts.preferences,
     insets: opts.insets ? normalizeSystemInsets(opts.insets) : undefined,
-    chromeTop: opts.chromeTop,
+    windowChromeTop: opts.windowChromeTop,
     keyboardAnimating: opts.keyboardAnimating ?? false,
   };
 
@@ -287,22 +199,28 @@ export function attachSandboxChannel(opts: {
 
   return {
     pushTheme(snapshot) {
-      channel.port1.postMessage({ type: 'ride:theme', snapshot });
+      channel.port1.postMessage({
+        type: 'ride:theme',
+        snapshot: {
+          mode: snapshot.mode,
+          nativeVibrancy: snapshot.nativeVibrancy,
+          glassTier: snapshot.glassTier,
+        },
+      });
     },
     pushContext(context) {
       channel.port1.postMessage({ type: 'ride:context', context });
     },
-    pushLocale(locale) {
-      channel.port1.postMessage({ type: 'ride:locale', locale });
-    },
     pushSubPath(subPath) {
       channel.port1.postMessage({ type: 'ride:subpath', subPath });
     },
-    pushTopic(topic, value) {
-      channel.port1.postMessage({ type: 'ride:topic', topic, value });
-    },
-    pushInsets(insets, chromeTop, keyboardAnimating) {
-      channel.port1.postMessage({ type: 'ride:insets', insets: normalizeSystemInsets(insets), chromeTop, keyboardAnimating });
+    pushInsets(insets, keyboardAnimating, windowChromeTop) {
+      channel.port1.postMessage({
+        type: 'ride:insets',
+        insets: normalizeSystemInsets(insets),
+        keyboardAnimating,
+        windowChromeTop,
+      });
     },
     pushNavigationState(state) {
       channel.port1.postMessage({ type: 'ride:nav-state', state });
@@ -311,10 +229,6 @@ export function attachSandboxChannel(opts: {
       channel.port1.postMessage({ type: 'ride:preferences', prefs });
     },
     dispose() {
-      for (const unsub of topicUnsubs.values()) {
-        unsub();
-      }
-      topicUnsubs.clear();
       for (const unsub of streamUnsubs.values()) {
         unsub();
       }

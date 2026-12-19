@@ -7,16 +7,15 @@ import {
   RideMotionProvider,
   VIEW_SWITCH_TRANSITION,
 } from '@ride/ui';
-import type { RideModuleContext, RideThemeSnapshot, SyncedUiModule } from '@ride/sdk';
-import { createHostModuleSdk } from '@ride/sdk';
+import type { RideModuleContext, RideThemeSnapshot } from '@ride/sdk';
+import type { SyncedUiModule } from '../state/hostTypes';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
 import { ViewLayer } from '../components/ViewLayer';
 
-const themeSnapshot: RideThemeSnapshot = { mode: 'light', tokens: {} };
+const themeSnapshot: RideThemeSnapshot = { mode: 'light' };
 
 function makeContext(id: string): RideModuleContext {
   return {
-    daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
     moduleIdentity: { id },
     routePath: '/',
@@ -33,29 +32,12 @@ function makeMod(id: string): SyncedUiModule {
     storage_key: id,
     version: '0.1.0',
     ui: {
-      trust: 'sandboxed',
-      mode: 'iframe',
       assets: 'ui',
       entry: 'ui/index.html',
       routes: [{ path: '/', title: id, placement: 'sidebar' }],
       capabilities: ['context.read'],
     },
   };
-}
-
-function makeSdk(id: string) {
-  return createHostModuleSdk({
-    moduleId: id,
-    capabilities: ['context.read'],
-    getContext: async () => makeContext(id),
-    subscribeContext: () => () => {},
-    getThemeSnapshot: () => themeSnapshot,
-    onThemeChange: () => () => {},
-    navigateApp: async () => {},
-    toast: vi.fn(),
-    platform: 'macos',
-    locale: 'en',
-  });
 }
 
 function fireLoad(iframe: HTMLIFrameElement) {
@@ -263,7 +245,6 @@ describe('L2SandboxHost slot page transitions', () => {
       <RideMotionProvider>
         <L2SandboxHost
           mod={makeMod(module)}
-          sdk={makeSdk(module)}
           context={makeContext(module)}
           themeSnapshot={themeSnapshot}
           isCompact={false}

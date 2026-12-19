@@ -57,6 +57,27 @@ pub fn token_for(url: &str) -> Result<Option<String>, Failure> {
         .filter(|token| !token.is_empty()))
 }
 
+pub fn gui_connect_id() -> String {
+    gui_connect_id_in(&root())
+}
+
+fn gui_connect_id_in(root: &Path) -> String {
+    if let Ok(Some(existing)) = read(root, "connect_id")
+        && (4..=32).contains(&existing.len())
+        && existing.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return existing;
+    }
+    let generated: String = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect();
+    let _ = write(root, "connect_id", &generated);
+    generated
+}
+
 fn root() -> PathBuf {
     ride_kernel::RidePaths::default().root().to_path_buf()
 }
@@ -303,6 +324,17 @@ mod tests {
         let loaded = load_in(&root).unwrap();
         assert_eq!(loaded.theme, "dark");
         assert_eq!(loaded.locale, "zh");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gui_connect_id_persists_stable_id_across_calls() {
+        let root = temp_root();
+        let first = gui_connect_id_in(&root);
+        assert_eq!(first.len(), 8);
+        assert!(first.chars().all(|c| c.is_ascii_alphanumeric()));
+        let second = gui_connect_id_in(&root);
+        assert_eq!(second, first);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

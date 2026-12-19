@@ -554,19 +554,26 @@ impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasS
         self_: Resource<HostModuleContext>,
         channel: String,
     ) -> Result<StreamReader<Resource<HostDelivery>>, String> {
-        let (channels, resolved) = accessor.with(|mut access| {
+        let (channels, resolved, initial_machines) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
             let resolved = crate::bundle::resolve_listen_channel(&channel, &caller.0);
             let allowed = resolved
                 .as_ref()
                 .is_ok_and(|ch| super::manifest::is_allowed_guest_subscribe(ch));
+            let initial_machines = if state.bus.role() == NodeRole::Center
+                && resolved.as_deref() == Ok(crate::wasm::MACHINE_JOIN_CHANNEL)
+            {
+                state.connections.connected_machines()
+            } else {
+                Vec::new()
+            };
             let channels = state
                 .table
                 .get(&self_)
                 .map(|ctx| Arc::clone(&ctx.channels))
                 .map_err(|_| "module-context is no longer valid".to_string());
-            (channels, resolved.map(|ch| (ch, allowed)))
+            (channels, resolved.map(|ch| (ch, allowed)), initial_machines)
         });
         let channels = channels?;
         let (channel, allowed) = resolved?;
@@ -576,6 +583,20 @@ impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasS
             ));
         }
         let (tx, rx) = mpsc::unbounded_channel();
+        for (peer_uid, identity) in initial_machines {
+            if let Ok(payload) = serde_json::to_vec(&identity) {
+                let (reply, _) = tokio::sync::oneshot::channel();
+                let _ = tx.send(PendingDelivery {
+                    meta: DeliveryMeta {
+                        channel: crate::wasm::MACHINE_JOIN_CHANNEL.to_string(),
+                        caller: ModuleKey::host("kernel"),
+                        peer: Some(peer_uid),
+                    },
+                    payload,
+                    reply,
+                });
+            }
+        }
         if channels.ready_done.load(Ordering::Acquire) {
             let mut active = channels
                 .active_subs

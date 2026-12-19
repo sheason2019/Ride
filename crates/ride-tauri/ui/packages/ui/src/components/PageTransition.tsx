@@ -53,9 +53,6 @@ export function PageTransition({
         key={transitionKey}
         className={cn(drill && 'overflow-hidden', className)}
         style={{ willChange: 'opacity, transform' }}
-        onAnimationComplete={() => {
-          window.dispatchEvent(new Event('ride:layout-rect-settled'));
-        }}
         initial={
           drill
             ? { opacity: 0, height: 0 }

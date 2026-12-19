@@ -9,7 +9,7 @@ import { App } from '../App';
 import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
 import { looksLikeOciSpec } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '@ride/sdk';
+import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '../state/hostTypes';
 
 const sampleRideStdUiModules: SyncedUiModule[] = [
   {
@@ -18,8 +18,6 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
     version: '0.1.0',
     provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
     ui: {
-      trust: 'trusted',
-      mode: 'iframe',
       assets: 'ui/chat',
       entry: 'ui/chat/index.html',
       capabilities: ['context.read', 'rpc:self', 'stream:self'],
@@ -1119,11 +1117,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
     });
 
-    await user.keyboard('{Control>}k{/Control}');
-    const palette = await screen.findByTestId('command-palette');
-    expect(palette).toHaveTextContent('Daemon 管理');
-
-    await user.click(screen.getByTestId('command-item-action:daemon'));
+    const win = window as unknown as { __rideHandleBack?: () => boolean };
+    act(() => {
+      expect(win.__rideHandleBack!()).toBe(true);
+    });
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1788,8 +1785,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         storage_key: 'starter-chat',
         version: '0.1.0',
         ui: {
-          trust: 'sandboxed' as const,
-          mode: 'esm' as const,
+          mode: 'iframe' as const,
           assets: 'ui/chat',
           entry: 'ui/chat/entry.js',
           routes: [

@@ -51,6 +51,7 @@ pub struct KernelConfig {
     pub exclusive_lock: bool,
     pub credential: Option<ClientCredential>,
     pub allow_takeover: bool,
+    pub connect_id: Option<String>,
     pub extensions: Vec<Arc<dyn HostExtension>>,
 }
 
@@ -72,6 +73,7 @@ impl KernelConfig {
             exclusive_lock: false,
             credential: None,
             allow_takeover: false,
+            connect_id: None,
             extensions: Vec::new(),
         }
     }
@@ -113,6 +115,7 @@ impl KernelConfig {
             exclusive_lock: false,
             credential: None,
             allow_takeover: true,
+            connect_id: None,
             extensions: Vec::new(),
         }
     }
@@ -184,6 +187,12 @@ impl KernelConfig {
         self.extensions = extensions;
         self
     }
+
+    pub fn with_connect_id(mut self, connect_id: impl Into<String>) -> Self {
+        let cid = connect_id.into().trim().to_string();
+        self.connect_id = (!cid.is_empty()).then_some(cid);
+        self
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -252,6 +261,9 @@ impl Drop for KernelRuntimeInner {
     fn drop(&mut self) {
         match &self.mode {
             RuntimeMode::Center(center) => {
+                if let Some(loader) = self.orchestrator.bus().loader() {
+                    loader.shutdown_live_watchers();
+                }
                 center.server.0.abort();
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                     let orchestrator = self.orchestrator.clone();
@@ -281,6 +293,7 @@ pub(crate) async fn boot_orchestrator(
     paths: &RidePaths,
     role: NodeRole,
     peer_auth: Option<(ClientCredential, bool)>,
+    connect_id: Option<String>,
     extensions: Vec<Arc<dyn HostExtension>>,
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?.clone().with_extensions(extensions);
@@ -292,15 +305,20 @@ pub(crate) async fn boot_orchestrator(
     let orchestrator = Orchestrator::for_role(role).with_loader(loader.clone());
     match peer_auth {
         Some((cred, allow_takeover)) => {
-            orchestrator.init_connections(Some(cred), allow_takeover.then(|| paths.clone()));
+            orchestrator.init_connections_with_id(
+                Some(cred),
+                allow_takeover.then(|| paths.clone()),
+                connect_id,
+            );
             init_boot_modules(&orchestrator, false).await?;
         }
         None => {
-            orchestrator.init_connections(None, None);
+            orchestrator.init_connections_with_id(None, None, connect_id);
             if let Err(err) = loader.mount_installed(&orchestrator) {
                 eprintln!("warning: {err}");
             }
             init_boot_modules(&orchestrator, true).await?;
+            loader.start_installed_live_watchers(&orchestrator);
         }
     }
     Ok(orchestrator)
@@ -357,6 +375,14 @@ impl KernelRuntime {
 
     pub fn bus(&self) -> &Bus {
         &self.inner.bus
+    }
+
+    pub fn shutdown(&self) {
+        if matches!(self.inner.mode, RuntimeMode::Peer(_))
+            && let Some(connections) = self.inner.orchestrator.connections()
+        {
+            connections.shutdown();
+        }
     }
 
     pub fn paths(&self) -> &RidePaths {

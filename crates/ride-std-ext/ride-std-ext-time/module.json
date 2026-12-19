@@ -1,6 +1,6 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-time",
-  "version": "0.1.2-dev.1",
+  "version": "0.1.2-dev.2",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_time.wasm",
   "provides": [

@@ -1,21 +1,19 @@
 import { open } from '@tauri-apps/plugin-dialog';
-import { hostApi, isTauriEnvironment } from '@ride/sdk';
-import type {
-  BootStatus,
-  BundleCatalogConfig,
-  BundleReport,
-  BundleSyncState,
-  BundleView,
-  ExtHttpReply,
-  HostEventFrame,
-  HostFailure,
-  MediaProxyInfo,
-  ModuleStreamEvent,
-  PickedFileMeta,
-  PrefsSnapshot,
-  RemoteBundlePreview,
-  SyncedUiModule,
-} from '@ride/sdk';
+import type { ExtHttpReply, MediaProxyInfo, ModuleStreamEvent } from '@ride/sdk';
+import {
+  hostApi,
+  isTauriEnvironment,
+  type BootStatus,
+  type BundleCatalogConfig,
+  type BundleReport,
+  type BundleSyncState,
+  type BundleView,
+  type HostEventFrame,
+  type HostFailure,
+  type PrefsSnapshot,
+  type RemoteBundlePreview,
+  type SyncedUiModule,
+} from './hostApi';
 
 export interface HostBridge {
   prefsLoad(): Promise<PrefsSnapshot>;
@@ -41,7 +39,6 @@ export interface HostBridge {
   syncBundles(): Promise<BundleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
   pickBundleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
-  pickFiles?(opts?: { multiple?: boolean; accept?: string[] }): Promise<PickedFileMeta[]>;
 
   moduleExtHttp?<Res = unknown>(
     caller: string,
@@ -66,21 +63,6 @@ export interface HostBridge {
   ): Promise<string>;
   moduleStreamUnsubscribe?(streamId: string): Promise<boolean>;
 
-  moduleStorageGet?(id: string, key: string): Promise<string | null>;
-  moduleStorageSet?(id: string, key: string, value: string): Promise<void>;
-  moduleStorageRemove?(id: string, key: string): Promise<void>;
-  moduleStorageKeys?(id: string): Promise<string[]>;
-
-  uploadMediaPath?(
-    scope: string,
-    path: string,
-    target?: string,
-  ): Promise<string>;
-  mediaSize?(
-    scope: string,
-    path: string,
-    target?: string,
-  ): Promise<[number, number] | null>;
   mediaStreamInfo?(): Promise<MediaProxyInfo | null>;
 }
 
@@ -151,22 +133,6 @@ export function createTauriBridge(): HostBridge {
       if (!selected || Array.isArray(selected)) return null;
       return { path: selected };
     },
-    async pickFiles(opts) {
-      const extensions = opts?.accept
-        ?.map((a) => a.trim().replace(/^\./, ''))
-        .filter((a) => a && !a.includes('/'));
-      const selected = await open({
-        multiple: Boolean(opts?.multiple),
-        filters:
-          extensions && extensions.length > 0 ? [{ name: 'Files', extensions }] : undefined,
-      });
-      if (!selected) return [];
-      const paths = Array.isArray(selected) ? selected : [selected];
-      return paths.map((p) => ({
-        path: p,
-        name: p.split(/[/\\]/).pop() || p,
-      }));
-    },
     moduleExtHttp: (
       caller,
       target,
@@ -200,12 +166,6 @@ export function createTauriBridge(): HostBridge {
         filter,
       ),
     moduleStreamUnsubscribe: (streamId) => hostApi.moduleStreamUnsubscribe(streamId),
-    moduleStorageGet: (id, key) => hostApi.moduleStorageGet(id, key),
-    moduleStorageSet: (id, key, value) => hostApi.moduleStorageSet(id, key, value),
-    moduleStorageRemove: (id, key) => hostApi.moduleStorageRemove(id, key),
-    moduleStorageKeys: (id) => hostApi.moduleStorageKeys(id),
-    uploadMediaPath: (scope, path, target) => hostApi.uploadMediaPath(scope, path, target),
-    mediaSize: (scope, path, target) => hostApi.mediaSize(scope, path, target),
     mediaStreamInfo: () => hostApi.mediaStreamInfo(),
   };
 }

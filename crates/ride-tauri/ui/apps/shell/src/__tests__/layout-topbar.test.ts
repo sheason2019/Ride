@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
 import {
-  attachSandboxChannel,
-  createHostModuleSdk,
   createSandboxClientSdk,
   type NavigationStateSnapshot,
   type PreferencesSnapshot,
@@ -10,14 +8,14 @@ import {
   type RideThemeSnapshot,
   type SandboxRpcRequest,
 } from '@ride/sdk';
+import { attachSandboxChannel } from '../microfrontends/sandboxChannel';
 
 function makeTheme(): RideThemeSnapshot {
-  return { mode: 'light', nativeVibrancy: false, tokens: {} };
+  return { mode: 'light', nativeVibrancy: false };
 }
 
 function makeContext(): RideModuleContext {
   return {
-    daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
     moduleIdentity: { id: 'local/notes' },
     routePath: '/',
@@ -72,95 +70,6 @@ function makeFakeIframe() {
   return iframe;
 }
 
-describe('navigation state & preferences host SDK', () => {
-  it('exposes navigation state, subscribeState, openCommandPalette, and preferences when capability-gated', async () => {
-    const navListeners = new Set<(s: NavigationStateSnapshot) => void>();
-    const prefListeners = new Set<(p: PreferencesSnapshot) => void>();
-    const openCommandPalette = vi.fn();
-    const setThemePreference = vi.fn().mockResolvedValue(undefined);
-    const setLocalePreference = vi.fn().mockResolvedValue(undefined);
-
-    const sdk = createHostModuleSdk({
-      moduleId: 'local/notes',
-      capabilities: ['navigation', 'preferences'],
-      getNavigationState: () => makeNavState(),
-      subscribeNavigationState: (cb) => {
-        navListeners.add(cb);
-        return () => navListeners.delete(cb);
-      },
-      openCommandPalette,
-      getPreferences: () => makePrefs('light'),
-      subscribePreferences: (cb) => {
-        prefListeners.add(cb);
-        return () => prefListeners.delete(cb);
-      },
-      setThemePreference,
-      setLocalePreference,
-      getContext: async () => makeContext(),
-      subscribeContext: () => () => {},
-      getThemeSnapshot: makeTheme,
-      onThemeChange: () => () => {},
-      navigateApp: async () => {},
-      toast: () => {},
-      platform: 'android',
-      locale: 'en',
-    });
-
-    expect((sdk.layout as Record<string, unknown>).topBar).toBeUndefined();
-    expect(await sdk.navigation.getState?.()).toEqual(makeNavState());
-
-    const seenNav: NavigationStateSnapshot[] = [];
-    const unsubNav = sdk.navigation.subscribeState?.((s) => seenNav.push(s)) ?? (() => {});
-    expect(seenNav).toHaveLength(1);
-    navListeners.forEach((cb) => cb(makeNavState('mod:local/other:/')));
-    expect(seenNav.at(-1)?.activeNavKey).toBe('mod:local/other:/');
-    unsubNav();
-
-    await sdk.navigation.openCommandPalette?.();
-    expect(openCommandPalette).toHaveBeenCalledTimes(1);
-
-    expect(await sdk.preferences?.get()).toEqual(makePrefs('light'));
-    await sdk.preferences?.setTheme('dark');
-    await sdk.preferences?.setLocale('zh');
-    expect(setThemePreference).toHaveBeenCalledWith('dark');
-    expect(setLocalePreference).toHaveBeenCalledWith('zh');
-
-    const seenPrefs: PreferencesSnapshot[] = [];
-    const unsubPrefs = sdk.preferences?.subscribe((p) => seenPrefs.push(p)) ?? (() => {});
-    prefListeners.forEach((cb) => cb(makePrefs('dark')));
-    expect(seenPrefs.at(-1)?.theme).toBe('dark');
-    unsubPrefs();
-  });
-
-  it('denies navigation.getState / openCommandPalette / preferences without declared capabilities', async () => {
-    const sdk = createHostModuleSdk({
-      moduleId: 'local/notes',
-      capabilities: [],
-      getContext: async () => makeContext(),
-      subscribeContext: () => () => {},
-      getThemeSnapshot: makeTheme,
-      onThemeChange: () => () => {},
-      navigateApp: async () => {},
-      toast: () => {},
-      platform: 'android',
-      locale: 'en',
-    });
-
-    await expect(sdk.navigation.getState?.()).rejects.toThrow(
-      'capability denied (navigation) for module local/notes',
-    );
-    await expect(sdk.navigation.openCommandPalette?.()).rejects.toThrow(
-      'capability denied (navigation) for module local/notes',
-    );
-    await expect(sdk.preferences?.get()).rejects.toThrow(
-      'capability denied (preferences) for module local/notes',
-    );
-    await expect(sdk.preferences?.setTheme('dark')).rejects.toThrow(
-      'capability denied (preferences) for module local/notes',
-    );
-  });
-});
-
 describe('navigation state & preferences sandbox channel', () => {
   it('syncs init snapshot + pushed updates for nav-state and preferences and routes RPC calls', async () => {
     const requests: SandboxRpcRequest[] = [];
@@ -174,7 +83,6 @@ describe('navigation state & preferences sandbox channel', () => {
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',
-      locale: 'en',
       navigationState: makeNavState(),
       preferences: makePrefs('light'),
       onRequest: vi.fn(async (req: SandboxRpcRequest) => {
@@ -205,11 +113,9 @@ describe('navigation state & preferences sandbox channel', () => {
     });
     unsubPrefs();
 
-    await clientSdk.navigation.openCommandPalette?.();
     await clientSdk.preferences?.setTheme('dark');
     await clientSdk.preferences?.setLocale('zh');
     expect(requests.map((r) => r.kind)).toEqual([
-      'navigation:openCommandPalette',
       'preferences:setTheme',
       'preferences:setLocale',
     ]);
@@ -228,7 +134,6 @@ describe('navigation state & preferences sandbox channel', () => {
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',
-      locale: 'en',
       onRequest,
     });
     const clientSdk = await sdkPromise;

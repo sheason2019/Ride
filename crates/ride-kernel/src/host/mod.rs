@@ -73,6 +73,18 @@ fn fold_machine_id(raw: &str) -> String {
     format!("{hash:032x}").chars().take(6).collect()
 }
 
+pub fn host_working_dir() -> String {
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    #[cfg(target_os = "android")]
+    if cwd.is_empty() || cwd == "/" {
+        return default_home_dir().display().to_string();
+    }
+    cwd
+}
+
 pub const DEFAULT_PORT: u16 = 17433;
 
 pub fn local_url(port: u16) -> String {

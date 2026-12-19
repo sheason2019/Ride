@@ -5,15 +5,18 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
+import {
+  bindChildFrameHashSync,
+  createSandboxClientSdk,
+  type RideModuleSdk,
+} from '@ride/sdk';
 import type {
   BootStatus,
   BundleView,
   HostEventFrame,
   PrefsSnapshot,
-  RideModuleSdk,
   SyncedUiModule,
-} from '@ride/sdk';
-import { bindChildFrameHashSync, createSandboxClientSdk } from '@ride/sdk';
+} from '../state/hostTypes';
 
 function deferred<T>() {
   let resolve!: (val: T) => void;
@@ -105,8 +108,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       storage_key: 'demo-provider--abc123',
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
         assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],
@@ -226,8 +227,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       storage_key: 'local_workspace-app',
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
         assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],
@@ -327,8 +326,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       storage_key: 'demo-provider--abc123',
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
         assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],
@@ -377,8 +374,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       storage_key: 'demo-provider--abc123',
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
         assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],

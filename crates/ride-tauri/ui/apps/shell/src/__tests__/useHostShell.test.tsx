@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { HashRouter } from 'react-router';
 import '../i18n';
-import type { HostEventFrame, PrefsSnapshot, SyncedUiModule } from '@ride/sdk';
+import type { HostEventFrame, PrefsSnapshot, SyncedUiModule } from '../state/hostTypes';
 import type { HostBridge } from '../state/hostBridge';
 import { useHostShell } from '../state/useHostShell';
 
@@ -11,8 +11,6 @@ const sampleModule: SyncedUiModule = {
   storage_key: 'local_demo-mod',
   version: '0.1.0',
   ui: {
-    trust: 'sandboxed',
-    mode: 'iframe',
     assets: 'ui',
     entry: 'ui/index.html',
     capabilities: ['context.read'],
@@ -141,9 +139,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       storage_key: 'local_settings-mod',
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed',
-        mode: 'iframe',
-        assets: 'ui',
+            assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],
         routes: [

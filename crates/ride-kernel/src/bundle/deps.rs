@@ -361,6 +361,7 @@ mod tests {
     use crate::wasm::PROTOCOL_VERSION;
     use crate::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
     use serde_json::json;
+    use std::sync::Arc;
 
     fn write_meta_oci_layout(layout_dir: &Path, metadata_json: serde_json::Value) {
         let metadata_bytes = serde_json::to_vec_pretty(&metadata_json).unwrap();
@@ -421,11 +422,15 @@ mod tests {
         .unwrap();
     }
 
-    fn setup_loader(root: &Path) -> (Orchestrator, ModuleLoader) {
+    fn setup_loader(root: &Path) -> (Orchestrator, Arc<ModuleLoader>) {
         let paths = RidePaths::new(root);
         let runtime = WasmRuntime::new().unwrap();
         let orch = Orchestrator::new();
-        let loader = ModuleLoader::new(LoaderContext::new(runtime, paths, NodeRole::Center));
+        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths,
+            NodeRole::Center,
+        )));
         (orch, loader)
     }
 

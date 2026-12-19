@@ -1,37 +1,31 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import * as rideSdk from '@ride/sdk';
 import {
-  attachSandboxChannel,
-  createHostModuleSdk,
   createSandboxClientSdk,
   isCapabilityAllowed,
-  SandboxLruPool,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
-  type SyncedUiModule,
 } from '@ride/sdk';
-import { ToastProvider } from '@ride/ui';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore JS microfrontend entry verified directly in Vitest
-import * as personaEntry from '../../../../../../ride-std-ext/ride-std-ext-persona/ui/entry.js';
+import { attachSandboxChannel } from '../microfrontends/sandboxChannel';
+import { SandboxLruPool } from '../microfrontends/sandboxPool';
+import type { L2HostAdapter } from '../microfrontends/SandboxPoolManager';
+import type { SyncedUiModule } from '../state/hostTypes';
 
 function makeTheme(mode: 'light' | 'dark' = 'light', nativeVibrancy = false): RideThemeSnapshot {
   return {
     mode,
     nativeVibrancy,
-    tokens: {
-      '--md-sys-color-primary': mode === 'dark' ? '#d0bcff' : '#6750a4',
-      '--md-sys-color-surface': mode === 'dark' ? '#141218' : '#fef7ff',
-    },
   };
 }
 
 function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
   return {
-    daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
     moduleIdentity: { id: 'local/notes', storageKey: 'local_notes' },
     routePath: '/',
@@ -43,69 +37,12 @@ function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleCont
   };
 }
 
-function makeMockSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
-  const ctx = makeContext();
-  return {
-    ext: {
-      http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }),
-    },
-    rpc: {
-      call: vi.fn().mockResolvedValue({}),
-    },
-    storage: {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-      remove: vi.fn().mockResolvedValue(undefined),
-      keys: vi.fn().mockResolvedValue([]),
-    },
-    topics: {
-      get: vi.fn().mockResolvedValue(undefined),
-      publish: vi.fn().mockResolvedValue(undefined),
-      subscribe: () => () => {},
-    },
-    context: {
-      get: vi.fn().mockResolvedValue(ctx),
-      subscribe: vi.fn().mockImplementation((cb) => {
-        cb(ctx);
-        return () => {};
-      }),
-    },
-    theme: {
-      getSnapshot: () => makeTheme('light'),
-      onChange: () => () => {},
-    },
-    navigation: {
-      getSubPath: () => '/',
-      pushSubPath: vi.fn(),
-      navigateApp: vi.fn().mockResolvedValue(undefined),
-      navigateModule: vi.fn().mockResolvedValue(undefined),
-      goBack: vi.fn().mockResolvedValue(undefined),
-    },
-    ui: {
-      toast: vi.fn(),
-      copyText: vi.fn().mockResolvedValue(undefined),
-      openUrl: vi.fn().mockResolvedValue(undefined),
-      pickFiles: vi.fn().mockResolvedValue([]),
-    },
-    layout: {
-      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
-      getKeyboardHeight: () => 0,
-      subscribeInsets: (cb: (i: { top: number; right: number; bottom: number; left: number; ime: number }) => void) => { cb({ top: 0, right: 0, bottom: 0, left: 0, ime: 0 }); return () => {}; },
-      getPlatform: () => 'macos',
-      getLocale: () => 'en',
-    },
-    ...overrides,
-  };
-}
-
 function makeSandboxMod(module: string, capabilities: string[]): SyncedUiModule {
   return {
     id: `local/${module}`,
     storage_key: module,
     version: '0.1.0',
     ui: {
-      trust: 'sandboxed',
-      mode: 'iframe',
       assets: 'ui',
       entry: 'ui/index.html',
       capabilities,
@@ -144,15 +81,13 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       themeSnapshot: makeTheme('light', true),
       context: makeContext({ nativeVibrancy: true }),
       platform: 'macos',
-      locale: 'en',
       onRequest,
     });
 
     const clientSdk = await sdkPromise;
-    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
-    expect(document.documentElement.dataset.nativeVibrancy).toBe('true');
-    expect(document.documentElement.style.backgroundColor).toBe('transparent');
-    expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#6750a4');
+    expect(clientSdk.theme.getSnapshot()).toMatchObject(makeTheme('light', true));
+    expect(document.documentElement.getAttribute('data-theme')).toBeNull();
+    expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
 
     const allowedReply = await clientSdk.ext.http({
       target: 'local/notes',
@@ -165,21 +100,16 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     await expect(
       clientSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/machines' }),
     ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
-
-    await expect(clientSdk.ui.copyText('secret')).rejects.toThrow(
-      /capability denied \(ui\.clipboard\)/,
-    );
     expect(onRequest).toHaveBeenCalledTimes(1);
 
     const themeSpy = vi.fn();
     clientSdk.theme.onChange(themeSpy);
     channel.pushTheme(makeTheme('dark', false));
     await waitFor(() => {
-      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
-      expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
-      expect(document.documentElement.style.getPropertyValue('--md-sys-color-primary')).toBe('#d0bcff');
+      expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark', false));
     });
-    expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark', false));
+    expect(clientSdk.theme.getSnapshot()).toMatchObject(makeTheme('dark', false));
+    expect(document.documentElement.getAttribute('data-theme')).toBeNull();
 
     channel.dispose();
   });
@@ -201,8 +131,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(pool.keys()).toEqual(['c/three']);
   });
 
-  it('mounts L2SandboxHost iframe with sandbox="allow-scripts" (never allow-same-origin) and enforces compact LRU=2', async () => {
-    const sdk = makeMockSdk();
+  it('mounts L2SandboxHost iframe with sandbox allowlist (never allow-same-origin) and enforces compact LRU=2', async () => {
     const ctx = makeContext();
     const modA = makeSandboxMod('mod-a', ['context.read']);
     const modB = makeSandboxMod('mod-b', ['context.read']);
@@ -211,7 +140,6 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     const { rerender } = render(
       <L2SandboxHost
         mod={modA}
-        sdk={sdk}
         context={ctx}
         themeSnapshot={makeTheme('light')}
         isCompact={true}
@@ -219,7 +147,10 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     );
 
     const frameA = screen.getByTestId('l2-sandbox-iframe-mod-a') as HTMLIFrameElement;
-    expect(frameA.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frameA.getAttribute('sandbox')).toBe(
+      'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
+    );
+    expect(frameA.getAttribute('allow')).toBe('clipboard-write');
     expect(frameA.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(frameA.style.backgroundColor).toBe('transparent');
     fireEvent.load(frameA);
@@ -227,7 +158,6 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     rerender(
       <L2SandboxHost
         mod={modB}
-        sdk={sdk}
         context={ctx}
         themeSnapshot={makeTheme('light')}
         isCompact={true}
@@ -239,7 +169,6 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     rerender(
       <L2SandboxHost
         mod={modC}
-        sdk={sdk}
         context={ctx}
         themeSnapshot={makeTheme('light')}
         isCompact={true}
@@ -252,85 +181,96 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
   });
 
-  it('uniformly mounts trust=trusted mode=esm modules (ride-std-persona) inside L2 sandboxed iframe and executes over MessageChannel', async () => {
+  it('mounts iframe modules inside L2 sandbox and executes ext:http over MessageChannel', async () => {
     const user = userEvent.setup();
-    let stored = {
-      agent_id: 'agent-1',
-      name: 'Iris',
-      description: 'Systems Architect',
-      avatar: 'asset:avatars/iris.png',
-      persona: { text: 'Initial persona', updated_at: '2026-12-07T00:00:00Z' },
-    };
+    let stored = { text: 'Initial note' };
 
-    const toast = vi.fn();
-    const http = vi.fn().mockImplementation(async (opts: { method: string; path: string; body?: Record<string, unknown> }) => {
-      if (opts.method === 'GET' && opts.path === '/agents/agent-1/self') {
-        return { status: 200, headers: {}, body: stored };
-      }
-      if (opts.method === 'PUT' && opts.path === '/agents/agent-1/self') {
-        stored = {
-          ...stored,
-          name: String(opts.body?.name ?? stored.name),
-          description: String(opts.body?.description ?? stored.description),
-          persona: { text: String(opts.body?.text ?? ''), updated_at: '2026-12-07T01:00:00Z' },
-        };
-        return { status: 200, headers: {}, body: stored };
-      }
-      return { status: 404, headers: {}, body: { error: 'not found' } };
-    });
+    const moduleExtHttp = vi
+      .fn()
+      .mockImplementation(
+        async (
+          _caller: string,
+          _target: string,
+          method: string,
+          path: string,
+          _query?: Record<string, string>,
+          body?: Record<string, unknown>,
+        ) => {
+          if (method === 'GET' && path === '/notes/1') {
+            return { status: 200, headers: {}, body: stored };
+          }
+          if (method === 'PUT' && path === '/notes/1') {
+            stored = { text: String(body?.text ?? '') };
+            return { status: 200, headers: {}, body: stored };
+          }
+          return { status: 404, headers: {}, body: { error: 'not found' } };
+        },
+      );
 
-    const hostSdk = makeMockSdk({
-      ext: { http },
-      ui: {
-        toast,
-        copyText: vi.fn(),
-        openUrl: vi.fn(),
-        pickFiles: vi.fn(),
-      },
-    });
-
-    const personaMod: SyncedUiModule = {
-      id: 'ghcr.io/sheason2019/ride-std-ext-persona',
-      storage_key: 'ride-std-ext-persona',
+    const notesMod: SyncedUiModule = {
+      id: 'local/esm-notes',
+      storage_key: 'esm-notes',
       version: '0.1.0',
-      provides: ['ghcr.io/sheason2019/ride-api/persona@0.1.0'],
       ui: {
-        trust: 'trusted',
-        mode: 'esm',
-        assets: 'ui/persona',
-        entry: 'ui/persona/entry.js',
-        capabilities: ['context.read', 'ext_http:self', 'ui.toast'],
-        routes: [{ path: '/persona', title: 'Persona', placement: 'agent_action', icon: 'user' }],
+        assets: 'ui',
+        entry: 'ui/index.html',
+        capabilities: ['context.read', 'ext_http:self'],
+        routes: [{ path: '/notes', title: 'Notes', placement: 'sidebar', order: 30 }],
       },
       ui_sha256: 'abc',
       cache_dir: null,
     };
 
+    const guestMount = (container: HTMLElement, sdk: RideModuleSdk) => {
+      const textEl = document.createElement('div');
+      textEl.dataset.testid = 'esm-note-text';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.testid = 'esm-note-save-btn';
+      btn.textContent = 'Save';
+      btn.addEventListener('click', () => {
+        void sdk.ext
+          .http<{ text: string }>({
+            target: 'self',
+            method: 'PUT',
+            path: '/notes/1',
+            body: { text: 'Updated note' },
+          })
+          .then((res) => {
+            textEl.textContent = res.body.text;
+          });
+      });
+      container.append(textEl, btn);
+      void sdk.ext
+        .http<{ text: string }>({ target: 'self', method: 'GET', path: '/notes/1' })
+        .then((res) => {
+          textEl.textContent = res.body.text;
+        });
+      return () => {
+        container.innerHTML = '';
+      };
+    };
+
     render(
-      <ToastProvider>
-        <L2SandboxHost
-          mod={personaMod}
-          sdk={hostSdk}
-          context={makeContext({
-            moduleIdentity: {
-              id: 'ghcr.io/sheason2019/ride-std-ext-persona',
-              storageKey: 'ride-std-ext-persona',
-            },
-            routeParams: { agentId: 'agent-1' },
-          })}
-          themeSnapshot={makeTheme('light')}
-          isCompact={false}
-        />
-      </ToastProvider>,
+      <L2SandboxHost
+        mod={notesMod}
+        host={{ moduleExtHttp }}
+        context={makeContext({
+          moduleIdentity: {
+            id: 'local/esm-notes',
+            storageKey: 'esm-notes',
+          },
+        })}
+        themeSnapshot={makeTheme('light')}
+        isCompact={false}
+      />,
     );
 
-    // Must mount inside L2 sandboxed iframe via __ride_l2_esm__.html (ZERO L1 DOM root)
-    expect(screen.queryByTestId('l1-module-root-ride-std-persona')).not.toBeInTheDocument();
-    const iframe = screen.getByTestId('l2-sandbox-iframe-ride-std-ext-persona') as HTMLIFrameElement;
-    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
-    expect(iframe.getAttribute('src')).toBe(
-      'ride-mod://ride-std-ext-persona/__ride_l2_esm__.html?v=abc',
+    const iframe = screen.getByTestId('l2-sandbox-iframe-esm-notes') as HTMLIFrameElement;
+    expect(iframe.getAttribute('sandbox')).toBe(
+      'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
     );
+    expect(iframe.getAttribute('src')).toBe('ride-mod://esm-notes/index.html?v=abc');
 
     const guestSdkPromise = createSandboxClientSdk();
     Object.defineProperty(iframe, 'contentWindow', {
@@ -351,39 +291,31 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
 
     const guestRoot = document.createElement('div');
     document.body.appendChild(guestRoot);
-    const cleanup = personaEntry.mount(guestRoot, guestSdk);
+    const cleanup = guestMount(guestRoot, guestSdk);
 
     await waitFor(() => {
-      expect(screen.getByTestId('persona-name')).toHaveTextContent('Iris');
-      expect(screen.getByTestId('persona-text')).toHaveTextContent('Initial persona');
+      expect(screen.getByTestId('esm-note-text')).toHaveTextContent('Initial note');
     });
 
-    const img = screen.getByAltText('Iris') as HTMLImageElement;
-    expect(img.getAttribute('src')).toBe('ride-media://agent-1/avatars/iris.png');
-
-    await user.click(screen.getByTestId('persona-edit-btn'));
-    const textArea = screen.getByTestId('persona-edit-form').querySelector('textarea[name="text"]') as HTMLTextAreaElement;
-    await user.clear(textArea);
-    await user.type(textArea, 'Updated sharp persona');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByTestId('esm-note-save-btn'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('persona-text')).toHaveTextContent('Updated sharp persona');
+      expect(screen.getByTestId('esm-note-text')).toHaveTextContent('Updated note');
     });
-    expect(toast).toHaveBeenCalledWith('Persona updated', 'success');
-    expect(http).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: 'ghcr.io/sheason2019/ride-std-ext-persona',
-        method: 'PUT',
-        path: '/agents/agent-1/self',
-      }),
+    expect(moduleExtHttp).toHaveBeenCalledWith(
+      'local/esm-notes',
+      'local/esm-notes',
+      'PUT',
+      '/notes/1',
+      {},
+      { text: 'Updated note' },
     );
 
-    cleanup?.();
+    cleanup();
     guestRoot.remove();
   });
 
-  it('prevents ext_http:self privilege escalation across modules in both sandbox and host SDKs', async () => {
+  it('prevents ext_http:self privilege escalation across modules in sandbox channel', async () => {
     const selfOnly = new Set(['ext_http:self']);
     const caller = { id: 'local/notes' };
 
@@ -428,7 +360,6 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       themeSnapshot: makeTheme('light'),
       context: makeContext(),
       platform: 'macos',
-      locale: 'en',
       onRequest,
     });
     const clientSdk = await sdkPromise;
@@ -446,63 +377,20 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
     expect(onRequest).toHaveBeenCalledTimes(1);
     channel.dispose();
-
-    const moduleExtHttpSpy = vi
-      .fn()
-      .mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
-    const hostSdk = createHostModuleSdk({
-      moduleId: 'local/notes',
-      capabilities: ['ext_http:self', 'context.read'],
-      moduleExtHttp: moduleExtHttpSpy,
-      getContext: async () => makeContext(),
-      subscribeContext: () => () => {},
-      getThemeSnapshot: () => makeTheme('light'),
-      onThemeChange: () => () => {},
-      navigateApp: async () => {},
-      toast: vi.fn(),
-      platform: 'macos',
-      locale: 'en',
-    });
-
-    await hostSdk.ext.http({ target: 'self', method: 'GET', path: '/mine' });
-    expect(moduleExtHttpSpy).toHaveBeenCalledWith(
-      'local/notes',
-      'local/notes',
-      'GET',
-      '/mine',
-      {},
-      undefined,
-    );
-
-    await expect(
-      hostSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/other' }),
-    ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
-    await expect(hostSdk.ui.copyText('nope')).rejects.toThrow(
-      /capability denied \(ui\.clipboard\)/,
-    );
   });
 
-  it('enforces navigation and preferences capabilities across sandbox scopes', async () => {
-    const openCommandPalette = vi.fn();
+  it('enforces navigation and preferences capabilities on L2SandboxHost', async () => {
     const setThemePreference = vi.fn().mockResolvedValue(undefined);
+    const host: L2HostAdapter = { setThemePreference };
     for (const [caps, expectedDenied] of [
       [['navigation'], 'preferences'],
       [['preferences'], 'navigation'],
     ] as const) {
-      const sdk = makeMockSdk();
-      sdk.navigation.openCommandPalette = openCommandPalette;
-      sdk.preferences = {
-        get: async () => ({ theme: 'light', locale: 'en' }),
-        setTheme: setThemePreference,
-        setLocale: async () => {},
-        subscribe: () => () => {},
-      };
       const mod = makeSandboxMod('notes-cap', [...caps]);
       const { unmount } = render(
         <L2SandboxHost
-          scope="main"
           mod={mod}
-          sdk={sdk}
+          host={host}
           context={makeContext({
             moduleIdentity: { id: 'local/notes-cap', storageKey: 'notes-cap' },
           })}
@@ -528,19 +416,42 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       fireEvent.load(iframe);
       const guestSdk = await guestPromise;
       if (expectedDenied === 'preferences') {
-        await guestSdk.navigation.openCommandPalette?.();
+        await expect(guestSdk.navigation.getState?.()).resolves.toMatchObject({
+          activeAppPath: '/',
+        });
         await expect(guestSdk.preferences?.setTheme('dark')).rejects.toThrow(
           /capability denied \(preferences\)/,
         );
       } else {
         await guestSdk.preferences?.setTheme('dark');
-        await expect(guestSdk.navigation.openCommandPalette?.()).rejects.toThrow(
+        await expect(guestSdk.navigation.getState?.()).rejects.toThrow(
           /capability denied \(navigation\)/,
         );
       }
       unmount();
     }
-    expect(openCommandPalette).toHaveBeenCalledTimes(1);
     expect(setThemePreference).toHaveBeenCalledWith('dark');
+  });
+
+  it('keeps @ride/sdk zero-dependency and free of host-only exports', () => {
+    const sdkPkgPath = path.resolve(import.meta.dirname, '../../../../packages/sdk/package.json');
+    const sdkPkg = JSON.parse(fs.readFileSync(sdkPkgPath, 'utf8')) as {
+      dependencies?: Record<string, string>;
+    };
+    expect(sdkPkg.dependencies).toBeUndefined();
+    for (const forbidden of [
+      'hostApi',
+      'isTauriEnvironment',
+      'decodeHostEventPayload',
+      'attachSandboxChannel',
+      'formatSandboxError',
+      'SandboxLruPool',
+      'modAssetUrl',
+      'entryRelToAssets',
+      'isAllowedRemoteUiUrl',
+      'resolveL2ModuleEntry',
+    ]) {
+      expect(forbidden in rideSdk).toBe(false);
+    }
   });
 });

@@ -48,7 +48,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
     }
   });
 
-  it('renders a single macOS traffic-light drag strip and computes --ride-chrome-top', async () => {
+  it('renders a single macOS traffic-light drag strip and reports windowChromeTopPx', async () => {
     await i18n.changeLanguage('en');
     const win = window as unknown as {
       __TAURI_INTERNALS__?: { invoke: unknown; transformCallback?: unknown; unregisterCallback?: unknown };
@@ -69,7 +69,11 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
     });
 
     try {
-      const { container, unmount } = renderScaffold({ breakpoint: 'large' });
+      const onWindowChromeTopChange = vi.fn();
+      const { container, unmount } = renderScaffold({
+        breakpoint: 'large',
+        onWindowChromeTopChange,
+      });
       await waitFor(() => {
         expect(screen.getByTestId('macos-traffic-light-spacer')).toBeInTheDocument();
       });
@@ -86,8 +90,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(scaffoldRoot.className).toContain('border-0!');
       expect(mainEl).not.toContainElement(spacer);
       expect(mainEl.style.contain).toBe('layout');
-      expect(mainEl.style.getPropertyValue('--ride-top-bar-offset')).toBe('36px');
-      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('96px');
+      expect(onWindowChromeTopChange).toHaveBeenCalledWith(36);
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('main-drag-region')).not.toBeInTheDocument();
@@ -122,7 +125,11 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
     });
 
     try {
-      const { container, rerender, unmount } = renderScaffold({ breakpoint: 'large' });
+      const onWindowChromeTopChange = vi.fn();
+      const { container, rerender, unmount } = renderScaffold({
+        breakpoint: 'large',
+        onWindowChromeTopChange,
+      });
       const titlebar = await screen.findByTestId('desktop-titlebar');
       expect(titlebar.className).toContain('fixed');
       expect(titlebar.className).toContain('inset-x-0');
@@ -137,7 +144,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(titlebar.textContent).toBe('');
       const mainEl = container.querySelector('main[data-slot="scaffold-main"]') as HTMLElement;
       expect(mainEl).not.toContainElement(titlebar);
-      expect(mainEl.style.getPropertyValue('--ride-top-bar-offset')).toBe('48px');
+      expect(onWindowChromeTopChange).toHaveBeenCalledWith(36);
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       const minBtn = screen.getByTestId('window-minimize-btn');
       const maxBtn = screen.getByTestId('window-maximize-btn');
@@ -150,7 +157,6 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(closeBtn.className).toContain('hover:bg-[#e81123]');
       expect(closeBtn.className).toContain('hover:text-white');
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('108px');
 
       Object.defineProperty(Navigator.prototype, 'userAgent', {
         configurable: true,
@@ -158,10 +164,11 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       });
       rerender(<div>remounted below</div>);
       unmount();
-      renderScaffold({ breakpoint: 'compact' });
+      const onMobileChromeTopChange = vi.fn();
+      renderScaffold({ breakpoint: 'compact', onWindowChromeTopChange: onMobileChromeTopChange });
       expect(screen.queryByTestId('desktop-titlebar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-      expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('72px');
+      expect(onMobileChromeTopChange).toHaveBeenCalledWith(0);
     } finally {
       if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
       else win.__TAURI_INTERNALS__ = prevTauri;

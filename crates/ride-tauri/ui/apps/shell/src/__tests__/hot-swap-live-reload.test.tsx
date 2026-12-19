@@ -7,13 +7,17 @@ import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import {
   createSandboxClientSdk,
+  type NavigationStateSnapshot,
+} from '@ride/sdk';
+import {
+  isAllowedRemoteUiUrl,
   resolveL2ModuleEntry,
   type BundleView,
   type HostEventFrame,
-  type NavigationStateSnapshot,
   type PrefsSnapshot,
   type SyncedUiModule,
-} from '@ride/sdk';
+} from '../state/hostApi';
+import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
 import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
 
 function makeMod(
@@ -30,12 +34,9 @@ function makeMod(
     version,
     ui_sha256: uiSha,
     ui: {
-      trust: 'sandboxed',
-      mode: 'esm',
       assets: 'ui',
-      entry: 'ui/entry.js',
-      capabilities: ['context.read', 'topic:read:*', 'topic:write:*'],
-      shared_context_topics: ['ride-std.active-agent'],
+      entry: 'ui/index.html',
+      capabilities: ['context.read'],
       routes: [
         {
           path: '/main',
@@ -44,7 +45,6 @@ function makeMod(
           is_default: id === 'alpha-bundle/alpha',
         },
       ],
-      slots: [],
       ...extra,
     },
   };
@@ -105,51 +105,28 @@ function makeBridge(
 }
 
 describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
-  it('appends ?v=<ui_sha256> to both iframeSrc and entryUrl for cache isolation', () => {
+  it('appends ?v=<ui_sha256> to iframeSrc for cache isolation', () => {
     const modV1 = makeMod('ghcr.io/sheason2019/ride-std-ext-persona', '0.1.0', 'sha256-v1', 'Persona', {}, 'ride-std-ext-persona--abc123');
-    const resolvedMac = resolveL2ModuleEntry(modV1, 'macos');
-    expect(resolvedMac.iframeSrc).toBe(
-      'ride-mod://ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
+    expect(resolveL2ModuleEntry(modV1, 'macos').iframeSrc).toBe(
+      'ride-mod://ride-std-ext-persona--abc123/index.html?v=sha256-v1',
     );
-    expect(resolvedMac.entryUrl).toBe(
-      'ride-mod://ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
+    expect(resolveL2ModuleEntry(modV1, 'windows').iframeSrc).toBe(
+      'https://ride-mod.localhost/ride-std-ext-persona--abc123/index.html?v=sha256-v1',
     );
-    const resolvedWin = resolveL2ModuleEntry(modV1, 'windows');
-    expect(resolvedWin.iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
+    expect(resolveL2ModuleEntry(modV1, 'android', 'http://tauri.localhost').iframeSrc).toBe(
+      'http://ride-mod.localhost/ride-std-ext-persona--abc123/index.html?v=sha256-v1',
     );
-    expect(resolvedWin.entryUrl).toBe(
-      'https://ride-mod.localhost/ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
-    );
-
-    const resolvedAndroidDev = resolveL2ModuleEntry(modV1, 'android', 'http://tauri.localhost');
-    expect(resolvedAndroidDev.iframeSrc).toBe(
-      'http://ride-mod.localhost/ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
-    );
-    expect(resolvedAndroidDev.entryUrl).toBe(
-      'http://ride-mod.localhost/ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
-    );
-
-    const resolvedAndroidRelease = resolveL2ModuleEntry(
-      modV1,
-      'android',
-      'https://tauri.localhost',
-    );
-    expect(resolvedAndroidRelease.iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std-ext-persona--abc123/__ride_l2_esm__.html?v=sha256-v1',
-    );
-    expect(resolvedAndroidRelease.entryUrl).toBe(
-      'https://ride-mod.localhost/ride-std-ext-persona--abc123/entry.js?v=sha256-v1',
+    expect(resolveL2ModuleEntry(modV1, 'android', 'https://tauri.localhost').iframeSrc).toBe(
+      'https://ride-mod.localhost/ride-std-ext-persona--abc123/index.html?v=sha256-v1',
     );
   });
 
-  it('partially hot-replaces only changed module slots and preserves TopicBroker state', () => {
+  it('partially hot-replaces only changed module slots', () => {
     const manager = new SandboxPoolManager(8, {
-      themeSnapshot: { mode: 'light', nativeVibrancy: false, tokens: {} },
+      themeSnapshot: { mode: 'light', nativeVibrancy: false },
       locale: 'zh',
       platform: 'macos',
       baseContext: {
-        daemonUrl: 'http://127.0.0.1:17433',
         daemonConnected: true,
         moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/main',
@@ -164,14 +141,10 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta');
 
     const slotA1 = manager.activate({
-      key: 'route:alpha-bundle/alpha',
-      scope: 'route',
       mod: alphaV1,
       subPath: '/main',
     });
     const slotB1 = manager.activate({
-      key: 'route:beta-bundle/beta',
-      scope: 'route',
       mod: betaV1,
       subPath: '/main',
     });
@@ -180,9 +153,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     slotA1.channel = {
       pushContext: vi.fn(),
       pushTheme: vi.fn(),
-      pushLocale: vi.fn(),
       pushSubPath: vi.fn(),
-      pushTopic: vi.fn(),
       pushInsets: vi.fn(),
       pushNavigationState: vi.fn(),
       pushPreferences: vi.fn(),
@@ -191,15 +162,12 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     slotB1.channel = {
       pushContext,
       pushTheme: vi.fn(),
-      pushLocale: vi.fn(),
       pushSubPath: vi.fn(),
-      pushTopic: vi.fn(),
       pushInsets: vi.fn(),
       pushNavigationState: vi.fn(),
       pushPreferences: vi.fn(),
       dispose: vi.fn(),
     };
-    manager.topicBroker.publish('ride-std.active-agent', { agentId: 'agent-42' });
 
     // Upgrade alpha to v2 while beta only updates route title (same version & ui_sha256)
     const alphaV2 = makeMod('alpha-bundle/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
@@ -207,34 +175,29 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
     manager.reconcileModules([alphaV2, betaMeta]);
 
     expect(disposeA).toHaveBeenCalledTimes(1);
-    const remaining = manager.getSlots('route');
+    const remaining = manager.getSlots();
     expect(remaining).toHaveLength(1);
     expect(remaining[0]).toBe(slotB1);
     expect(remaining[0].mountSeq).toBe(slotB1.mountSeq);
     expect(remaining[0].mod.ui.routes[0].title).toBe('Beta Renamed');
     expect(pushContext).toHaveBeenCalledTimes(1);
-    expect(manager.topicBroker.get('ride-std.active-agent')).toEqual({ agentId: 'agent-42' });
 
     const slotA2 = manager.activate({
-      key: 'route:alpha-bundle/alpha',
-      scope: 'route',
       mod: alphaV2,
       subPath: '/main',
     });
     expect(slotA2.mountSeq).toBeGreaterThan(slotA1.mountSeq);
     expect(slotA2.src).toContain('?v=sha-a-2');
-    expect(slotA2.entryUrl).toContain('?v=sha-a-2');
 
     manager.resetForDaemonSwitch();
   });
 
   it('notifies slot-disposed listeners on reconcile replacement and activate replacement', () => {
     const manager = new SandboxPoolManager(4, {
-      themeSnapshot: { mode: 'light', nativeVibrancy: false, tokens: {} },
+      themeSnapshot: { mode: 'light', nativeVibrancy: false },
       locale: 'en',
       platform: 'android',
       baseContext: {
-        daemonUrl: 'http://127.0.0.1:17433',
         daemonConnected: true,
         moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/',
@@ -245,20 +208,20 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       },
     });
     const v1 = makeMod('demo/notes', '0.1.0', 'sha-1', 'Notes');
-    const slotV1 = manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v1, subPath: '/' });
-    expect(manager.getSlots('main')).toEqual([slotV1]);
+    const slotV1 = manager.activate({ mod: v1, subPath: '/' });
+    expect(manager.getSlots()).toEqual([slotV1]);
     const v2 = makeMod('demo/notes', '0.2.0', 'sha-2', 'Notes');
     manager.reconcileModules([v2]);
-    expect(manager.getSlots('main')).toHaveLength(0);
+    expect(manager.getSlots()).toHaveLength(0);
 
-    manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v2, subPath: '/' });
-    expect(manager.getSlots('main')).toHaveLength(1);
+    manager.activate({ mod: v2, subPath: '/' });
+    expect(manager.getSlots()).toHaveLength(1);
     const v3 = makeMod('demo/notes', '0.3.0', 'sha-3', 'Notes');
-    manager.activate({ key: 'main:demo/notes', scope: 'main', mod: v3, subPath: '/' });
-    expect(manager.getSlots('main')[0].mod.version).toBe('0.3.0');
+    manager.activate({ mod: v3, subPath: '/' });
+    expect(manager.getSlots()[0].mod.version).toBe('0.3.0');
 
     manager.resetForDaemonSwitch();
-    expect(manager.getSlots('main')).toHaveLength(0);
+    expect(manager.getSlots()).toHaveLength(0);
     manager.dispose();
   });
 
@@ -713,5 +676,98 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       eventCb?.({ type: 'bundles', data: [view('old-risky'), view('agent-risky')] });
     });
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
+  });
+
+  it('resolves remote_url, blocks internal tauri origins, and preserves remote iframe across backend hot-swaps', () => {
+    expect(isAllowedRemoteUiUrl('http://127.0.0.1:5173')).toBe(true);
+    expect(isAllowedRemoteUiUrl('https://tauri.localhost')).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://ride-mod.localhost')).toBe(false);
+
+    const remoteIframeMod: SyncedUiModule = makeMod('local/live-iframe', '0.1.0', '', 'Live Iframe', {
+      assets: '',
+      entry: '',
+      remote_url: 'http://127.0.0.1:5173',
+    });
+    const resolvedIframe = resolveL2ModuleEntry(remoteIframeMod, 'macos', 'tauri://localhost');
+    expect(resolvedIframe.iframeSrc).toBe('http://127.0.0.1:5173');
+
+    const blockedRemoteMod: SyncedUiModule = {
+      ...remoteIframeMod,
+      ui: {
+        ...remoteIframeMod.ui,
+        entry: 'index.html',
+        remote_url: 'https://tauri.localhost',
+      },
+    };
+    expect(resolveL2ModuleEntry(blockedRemoteMod, 'macos', 'tauri://localhost').iframeSrc).toBe(
+      'ride-mod://live-iframe/index.html',
+    );
+
+    const manager = new SandboxPoolManager(4, {
+      themeSnapshot: { mode: 'light', nativeVibrancy: false },
+      locale: 'en',
+      platform: 'macos',
+      baseContext: {
+        daemonConnected: true,
+        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
+        routePath: '/',
+        routeParams: {},
+        theme: 'light',
+        locale: 'en',
+        nativeVibrancy: false,
+      },
+    });
+    const dispose = vi.fn();
+    const slot1 = manager.activate({
+      mod: remoteIframeMod,
+      subPath: '/',
+    });
+    slot1.channel = {
+      pushContext: vi.fn(),
+      pushTheme: vi.fn(),
+      pushSubPath: vi.fn(),
+      pushInsets: vi.fn(),
+      pushNavigationState: vi.fn(),
+      pushPreferences: vi.fn(),
+      dispose,
+    };
+
+    // Backend WASM hot-swap with unchanged version/ui_sha256/ui.remote_url preserves slot
+    manager.reconcileModules([{ ...remoteIframeMod }]);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(manager.getSlots()[0].mountSeq).toBe(slot1.mountSeq);
+
+    const { rerender } = render(
+      <L2SandboxHost
+        mod={remoteIframeMod}
+        context={manager.getEnvironment().baseContext}
+        themeSnapshot={manager.getEnvironment().themeSnapshot}
+        isCompact={false}
+      />,
+    );
+    const liveFrame = screen.getByTestId('l2-sandbox-iframe-live-iframe');
+    expect(liveFrame).toHaveAttribute(
+      'sandbox',
+      'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox',
+    );
+    expect(liveFrame).toHaveAttribute('src', 'http://127.0.0.1:5173');
+
+    const staticMod = makeMod('local/static-iframe', '0.1.0', 'sha-static', 'Static', {
+      assets: 'dist',
+      entry: 'index.html',
+    });
+    rerender(
+      <L2SandboxHost
+        mod={staticMod}
+        context={manager.getEnvironment().baseContext}
+        themeSnapshot={manager.getEnvironment().themeSnapshot}
+        isCompact={false}
+      />,
+    );
+    const staticFrame = screen.getByTestId('l2-sandbox-iframe-static-iframe');
+    expect(staticFrame).toHaveAttribute(
+      'sandbox',
+      'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
+    );
   });
 });

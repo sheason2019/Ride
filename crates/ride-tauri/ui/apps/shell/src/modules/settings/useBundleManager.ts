@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
-import type { BundleView } from '@ride/sdk';
+import type { BundleView } from '../../state/hostTypes';
 import { asHostFailure, type HostBridge } from '../../state/hostBridge';
 
 export interface ApprovalRequest {
@@ -68,6 +68,11 @@ export function resolveBundleAlias(
     }
   }
   return s;
+}
+
+export function looksLikeLiveUrl(raw: string): boolean {
+  const s = raw.trim();
+  return /^(?:https?|live):\/\/[^\s/]+/i.test(s);
 }
 
 export function looksLikeOciSpec(raw: string): boolean {
@@ -173,7 +178,7 @@ export function useBundleManager({
     setInstallError('');
     setBusyName('__install__');
     try {
-      if (bridge.bundleInspectRemote && looksLikeOciSpec(spec)) {
+      if (bridge.bundleInspectRemote && (looksLikeOciSpec(spec) || looksLikeLiveUrl(spec))) {
         const preview = await bridge.bundleInspectRemote(spec);
         const perms = preview.permissions ?? [];
         if (perms.length > 0) {

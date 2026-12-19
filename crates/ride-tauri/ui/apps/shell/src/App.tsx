@@ -4,10 +4,6 @@ import { AnimatePresence, LazyMotion, MotionConfig, useIsPresent } from 'motion/
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
   ToastProvider,
   TooltipProvider,
   VIEW_SWITCH_TRANSITION,
@@ -16,28 +12,24 @@ import {
 
 const loadMotionFeatures = () => import('./lib/motionFeatures').then((mod) => mod.default);
 import {
-  createHostModuleSdk,
   detectPlatform,
   installNativeContextMenuGuard,
   normalizeGuestSubPath,
-  type HostSlotAdapter,
   type NavigationRouteItem,
   type NavigationStateSnapshot,
   type PreferencesSnapshot,
   type RideModuleContext,
-  type RideModuleSdk,
   type RideThemeSnapshot,
-  type SandboxShortcutEvent,
-  type SlotEntry,
 } from '@ride/sdk';
-import { CommandPalette } from './components/CommandPalette';
-import { ImageLightbox, type LightboxImage } from './components/ImageLightbox';
 import { ViewLayer } from './components/ViewLayer';
 import { DesktopWindowChromeOverlay } from './layout/DesktopWindowChrome';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
-import { collectSortedSlotEntries, ModuleSlotHost } from './microfrontends/ModuleSlotHost';
-import { SandboxPoolContext, SandboxPoolManager } from './microfrontends/SandboxPoolManager';
+import {
+  SandboxPoolContext,
+  SandboxPoolManager,
+  type L2HostAdapter,
+} from './microfrontends/SandboxPoolManager';
 import { DaemonScreen } from './screens/DaemonScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
 import type { HostBridge } from './state/hostBridge';
@@ -56,14 +48,6 @@ import { hasPendingApprovals } from './modules/settings/useBundleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
-interface ActiveSlotDrawer {
-  slotId: string;
-  target?: string;
-  route?: string;
-  params: Record<string, unknown>;
-  title?: string;
-}
-
 function TierLayer({ children }: { children: ReactNode }) {
   const isPresent = useIsPresent();
   return (
@@ -79,9 +63,6 @@ function TierLayer({ children }: { children: ReactNode }) {
       }}
       aria-hidden={!isPresent || undefined}
       inert={!isPresent || undefined}
-      onAnimationComplete={() => {
-        window.dispatchEvent(new Event('ride:layout-rect-settled'));
-      }}
       style={isPresent ? undefined : { pointerEvents: 'none' }}
       className="absolute inset-0 flex flex-col overflow-hidden"
     >
@@ -98,18 +79,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const navigate = useNavigate();
   const breakpoint = useBreakpoint();
   const themeState = useTheme(shell.theme);
-  const insets = useViewportInsets();
-  const insetsRef = useRef(insets);
-  insetsRef.current = insets;
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
-  const [activeSlotDrawer, setActiveSlotDrawer] = useState<ActiveSlotDrawer | null>(null);
+  useViewportInsets();
   const [moduleRouteParams, setModuleRouteParams] = useState<
     Record<string, { path: string; params: Record<string, unknown> }>
   >({});
-  const [chromeTopPx, setChromeTopPx] = useState(72);
-  const handleChromeTopChange = useCallback((px: number) => {
-    setChromeTopPx((prev) => (prev === px ? prev : px));
+  const [windowChromeTopPx, setWindowChromeTopPx] = useState(0);
+  const handleWindowChromeTopChange = useCallback((windowPx: number) => {
+    setWindowChromeTopPx((prev) => (prev === windowPx ? prev : windowPx));
   }, []);
 
   const activeModuleView = useMemo(() => {
@@ -192,14 +168,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   }, [shell, shell.bundles, shell.bundlesLoaded, shell.url, showToast, t]);
 
   const handleGlobalShortcut = useCallback(
-    (e: Pick<SandboxShortcutEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
+    (e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
       if (viewKind !== 'workspace') return false;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
-      const lower = e.key.toLowerCase();
-      if (lower === 'k') {
-        setCommandPaletteOpen((open) => !open);
-        return true;
-      }
       if (e.key === ',') {
         if (shell.settingsRoutes.length > 0) {
           shell.setActiveNav(shell.settingsRoutes[0].key);
@@ -215,8 +186,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => {
     if (viewKind !== 'workspace') {
-      setCommandPaletteOpen(false);
-      setActiveSlotDrawer(null);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -231,14 +200,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => installRideBackHandler(), []);
   useEffect(() => installNativeContextMenuGuard(), []);
-
-  useBackHandler(
-    () => {
-      setActiveSlotDrawer(null);
-      return true;
-    },
-    activeSlotDrawer !== null,
-  );
 
   // Bottom of the back stack: unwind workspace nav to its default route, then
   // back to the daemon page. At DaemonScreen or NotFoundScreen this yields to
@@ -273,14 +234,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       mode: themeState.resolved,
       nativeVibrancy: themeState.nativeVibrancy,
       glassTier: themeState.glassTier,
-      tokens: themeState.tokens,
     }),
-    [themeState.resolved, themeState.nativeVibrancy, themeState.glassTier, themeState.tokens],
+    [themeState.resolved, themeState.nativeVibrancy, themeState.glassTier],
   );
 
   const moduleContext: RideModuleContext = useMemo(
     () => ({
-      daemonUrl: shell.url,
       daemonConnected: shell.connectionReady,
       moduleIdentity: { id: '' },
       routePath: '/',
@@ -291,7 +250,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       glassTier: themeState.glassTier,
     }),
     [
-      shell.url,
       shell.connectionReady,
       themeState.resolved,
       i18n.language,
@@ -363,7 +321,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       locale: i18n.language,
       baseContext: moduleContext,
       platform,
-      chromeTop: chromeTopPx,
+      windowChromeTop: windowChromeTopPx,
       navigationState,
       preferences: preferencesSnapshot,
     });
@@ -380,7 +338,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       locale: i18n.language,
       baseContext: moduleContext,
       platform,
-      chromeTop: chromeTopPx,
+      windowChromeTop: windowChromeTopPx,
       navigationState,
       preferences: preferencesSnapshot,
     });
@@ -390,18 +348,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     i18n.language,
     moduleContext,
     platform,
-    chromeTopPx,
+    windowChromeTopPx,
     navigationState,
     preferencesSnapshot,
   ]);
 
   useEffect(() => {
     poolManager.reconcileModules(shell.uiModules);
-    setActiveSlotDrawer((prev) => {
-      if (!prev?.target) return prev;
-      const stillPresent = Boolean(resolveModuleByTarget(prev.target, shell.uiModules));
-      return stillPresent ? prev : null;
-    });
   }, [poolManager, shell.uiModules]);
 
   const lastToastedSeqRef = useRef(0);
@@ -433,14 +386,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       prevDaemonUrlRef.current = shell.url;
       poolManager.resetForDaemonSwitch();
       setModuleRouteParams({});
-      setActiveSlotDrawer(null);
     }
   }, [poolManager, shell.url]);
 
   useEffect(() => {
     if (!shell.connectionReady) {
       poolManager.resetForDaemonSwitch();
-      setActiveSlotDrawer(null);
     }
   }, [poolManager, shell.connectionReady]);
 
@@ -449,63 +400,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       poolManager.dispose();
     };
   }, [poolManager]);
-
-  const themeListenersRef = useRef(new Set<(snap: RideThemeSnapshot) => void>());
-  const contextListenersRef = useRef(new Set<(ctx: RideModuleContext) => void>());
-  const navStateListenersRef = useRef(new Set<(state: NavigationStateSnapshot) => void>());
-  const prefsListenersRef = useRef(new Set<(prefs: PreferencesSnapshot) => void>());
-  const latestThemeRef = useRef(themeSnapshot);
-  const latestContextRef = useRef(moduleContext);
-  const latestNavStateRef = useRef(navigationState);
-  const latestPrefsRef = useRef(preferencesSnapshot);
-  latestThemeRef.current = themeSnapshot;
-  latestContextRef.current = moduleContext;
-  latestNavStateRef.current = navigationState;
-  latestPrefsRef.current = preferencesSnapshot;
-
-  useEffect(() => {
-    for (const cb of themeListenersRef.current) cb(themeSnapshot);
-  }, [themeSnapshot]);
-
-  useEffect(() => {
-    for (const cb of contextListenersRef.current) cb(moduleContext);
-  }, [moduleContext]);
-
-  useEffect(() => {
-    for (const cb of navStateListenersRef.current) cb(navigationState);
-  }, [navigationState]);
-
-  useEffect(() => {
-    for (const cb of prefsListenersRef.current) cb(preferencesSnapshot);
-  }, [preferencesSnapshot]);
-
-  const slotAdapter: HostSlotAdapter = useMemo(
-    () => ({
-      list: async (slotId: string): Promise<SlotEntry[]> =>
-        collectSortedSlotEntries(shell.uiModules, slotId).map(({ mod, slot, order }) => ({
-          id: mod.id,
-          slot_id: slot.slot_id,
-          title: slot.title,
-          title_i18n: slot.title_i18n,
-          icon: slot.icon,
-          route: slot.route,
-          order,
-        })),
-      open: async (opts) => {
-        setActiveSlotDrawer({
-          slotId: opts.slotId,
-          target: opts.target,
-          route: opts.route,
-          params: opts.params ?? {},
-          title: opts.title,
-        });
-      },
-      close: async (slotId) => {
-        setActiveSlotDrawer((prev) => (!slotId || prev?.slotId === slotId ? null : prev));
-      },
-    }),
-    [shell.uiModules],
-  );
 
   const navigateModule = useCallback(
     async (
@@ -544,173 +438,70 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     [shell, navigate],
   );
 
-  const createSdkForModule = useCallback(
-    (
-      moduleId: string,
-      capabilities?: string[],
-      sharedContextTopics?: string[],
-      routePath = '/',
-      routeParams: Record<string, unknown> = {},
-      scope = 'main',
-    ): RideModuleSdk =>
-      createHostModuleSdk({
-        moduleId,
-        scope,
-        capabilities,
-        sharedContextTopics,
-        moduleExtHttp: shell.bridge.moduleExtHttp,
-        moduleRpc: shell.bridge.moduleRpc,
-        moduleStreamSubscribe: shell.bridge.moduleStreamSubscribe,
-        moduleStreamUnsubscribe: shell.bridge.moduleStreamUnsubscribe,
-        slots: slotAdapter,
-        media: {
-          uploadPath: shell.bridge.uploadMediaPath,
-          size: shell.bridge.mediaSize,
-          streamInfo: shell.bridge.mediaStreamInfo,
-        },
-        storage:
-          shell.bridge.moduleStorageGet &&
-          shell.bridge.moduleStorageSet &&
-          shell.bridge.moduleStorageRemove &&
-          shell.bridge.moduleStorageKeys
-            ? {
-                get: shell.bridge.moduleStorageGet,
-                set: shell.bridge.moduleStorageSet,
-                remove: shell.bridge.moduleStorageRemove,
-                keys: shell.bridge.moduleStorageKeys,
-              }
-            : undefined,
-        topicBroker: poolManager.topicBroker,
-        getContext: async () => ({
-          ...latestContextRef.current,
-          moduleIdentity: { id: moduleId },
-          routePath,
-          routeParams,
-        }),
-        subscribeContext: (cb) => {
-          const wrapped = (ctx: RideModuleContext) =>
-            cb({
-              ...ctx,
-              moduleIdentity: { id: moduleId },
-              routePath,
-              routeParams,
-            });
-          contextListenersRef.current.add(wrapped);
-          return () => contextListenersRef.current.delete(wrapped);
-        },
-        getThemeSnapshot: () => latestThemeRef.current,
-        onThemeChange: (cb) => {
-          themeListenersRef.current.add(cb);
-          return () => themeListenersRef.current.delete(cb);
-        },
-        initialSubPath: routePath,
-        onPushSubPath: (nextSubPath, pushOpts) => {
-          if (scope !== 'main') return;
-          navigate(makeModuleAppPath(moduleId, nextSubPath), {
-            replace: Boolean(pushOpts?.replace),
-          });
-        },
-        navigateApp: async (targetRoute) => {
-          const resolved = resolveAppRouteTarget(
-            targetRoute,
-            shell.sidebarRoutes,
-            shell.settingsRoutes,
-            shell.defaultNav,
-          );
-          if (!resolved) {
-            navigate(normalizeRoutePath(targetRoute));
-            return;
-          }
-          if (resolved.kind === 'daemon') {
-            shell.openDaemonPage(Boolean(resolved.openDetail), resolved.moduleId);
-            return;
-          }
-          navigate(resolved.appPath);
-        },
-        navigateModule,
-        goBack: async () => {
-          const allRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
-          const defaultRoute = shell.defaultNav
-            ? (allRoutes.find((r) => r.key === shell.defaultNav) ?? null)
-            : null;
-          const warmDefaultSlot = defaultRoute
-            ? poolManager.getSlots('main').find((s) => s.mod.id === defaultRoute.id)
-            : undefined;
-          const appPath = defaultRoute
-            ? makeModuleAppPath(defaultRoute.id, warmDefaultSlot?.subPath ?? defaultRoute.path)
-            : null;
-          const currentAppPath = `${location.pathname}${location.search}`;
-          const alreadyOnDefault = Boolean(
-            defaultRoute && shell.workspaceLoc?.moduleId === defaultRoute.id,
-          );
-          if (shell.connectionReady && appPath && !alreadyOnDefault && currentAppPath !== appPath) {
-            navigate(appPath);
-          } else {
-            shell.openDaemonPage();
-          }
-        },
-        getNavigationState: () => latestNavStateRef.current,
-        subscribeNavigationState: (cb) => {
-          navStateListenersRef.current.add(cb);
-          return () => navStateListenersRef.current.delete(cb);
-        },
-        openCommandPalette: () => setCommandPaletteOpen(true),
-        getPreferences: () => latestPrefsRef.current,
-        subscribePreferences: (cb) => {
-          prefsListenersRef.current.add(cb);
-          return () => prefsListenersRef.current.delete(cb);
-        },
-        setThemePreference: (theme) => shell.setTheme(theme),
-        setLocalePreference: (locale) => shell.setLocale(locale),
-        toast: (msg, sev) => showToast(msg, sev),
-        pickFiles: shell.bridge.pickFiles,
-        previewImage: async (src, alt) => {
-          setLightboxImage({ src, alt });
-        },
-        getSafeAreaInsets: () => ({
-          top: insetsRef.current.top,
-          right: insetsRef.current.right,
-          bottom: insetsRef.current.bottom,
-          left: insetsRef.current.left,
-        }),
-        getKeyboardHeight: () => insetsRef.current.ime,
-        platform: detectPlatform(),
-        locale: i18n.language,
-      }),
-    [shell, poolManager, slotAdapter, navigateModule, showToast, i18n.language, navigate, location.pathname, location.search],
+  const hostAdapter: L2HostAdapter = useMemo(
+    () => ({
+      moduleExtHttp: shell.bridge.moduleExtHttp,
+      moduleRpc: shell.bridge.moduleRpc,
+      moduleStreamSubscribe: shell.bridge.moduleStreamSubscribe,
+      moduleStreamUnsubscribe: shell.bridge.moduleStreamUnsubscribe,
+      mediaStreamInfo: shell.bridge.mediaStreamInfo,
+      onPushSubPath: (moduleId, nextSubPath, pushOpts) => {
+        navigate(makeModuleAppPath(moduleId, nextSubPath), {
+          replace: Boolean(pushOpts?.replace),
+        });
+      },
+      navigateApp: async (targetRoute) => {
+        const resolved = resolveAppRouteTarget(
+          targetRoute,
+          shell.sidebarRoutes,
+          shell.settingsRoutes,
+          shell.defaultNav,
+        );
+        if (!resolved) {
+          navigate(normalizeRoutePath(targetRoute));
+          return;
+        }
+        if (resolved.kind === 'daemon') {
+          shell.openDaemonPage(Boolean(resolved.openDetail), resolved.moduleId);
+          return;
+        }
+        navigate(resolved.appPath);
+      },
+      navigateModule,
+      goBack: async () => {
+        const allRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
+        const defaultRoute = shell.defaultNav
+          ? (allRoutes.find((r) => r.key === shell.defaultNav) ?? null)
+          : null;
+        const warmDefaultSlot = defaultRoute
+          ? poolManager.getSlots().find((s) => s.mod.id === defaultRoute.id)
+          : undefined;
+        const appPath = defaultRoute
+          ? makeModuleAppPath(defaultRoute.id, warmDefaultSlot?.subPath ?? defaultRoute.path)
+          : null;
+        const currentAppPath = `${location.pathname}${location.search}`;
+        const alreadyOnDefault = Boolean(
+          defaultRoute && shell.workspaceLoc?.moduleId === defaultRoute.id,
+        );
+        if (shell.connectionReady && appPath && !alreadyOnDefault && currentAppPath !== appPath) {
+          navigate(appPath);
+        } else {
+          shell.openDaemonPage();
+        }
+      },
+      setThemePreference: (theme) => shell.setTheme(theme),
+      setLocalePreference: (locale) => shell.setLocale(locale),
+    }),
+    [shell, poolManager, navigateModule, navigate, location.pathname, location.search],
   );
-
-  const activeSlotTarget = useMemo(() => {
-    if (!activeSlotDrawer) return null;
-    const entries = collectSortedSlotEntries(shell.uiModules, activeSlotDrawer.slotId);
-    if (activeSlotDrawer.target) {
-      const resolved = resolveModuleByTarget(activeSlotDrawer.target, shell.uiModules);
-      const targetId = resolved?.id ?? activeSlotDrawer.target;
-      const match = entries.find((e) => e.mod.id === targetId);
-      if (match) return match;
-    }
-    return entries[0] ?? null;
-  }, [activeSlotDrawer, shell.uiModules]);
 
   const poolContextValue = useMemo(
     () => ({
       manager: poolManager,
       uiModules: shell.uiModules,
-      createSdkForModule,
-      moduleStreamSubscribe: shell.bridge.moduleStreamSubscribe,
-      moduleStreamUnsubscribe: shell.bridge.moduleStreamUnsubscribe,
-      slots: slotAdapter,
-      media: {
-        uploadPath: shell.bridge.uploadMediaPath,
-        size: shell.bridge.mediaSize,
-        streamInfo: shell.bridge.mediaStreamInfo,
-      },
-      onPreviewImage: (src: string, alt?: string) => setLightboxImage({ src, alt }),
-      onShortcut: (shortcut: SandboxShortcutEvent) => {
-        handleGlobalShortcut(shortcut);
-      },
+      host: hostAdapter,
     }),
-    [poolManager, shell.uiModules, shell.bridge, createSdkForModule, slotAdapter, handleGlobalShortcut],
+    [poolManager, shell.uiModules, hostAdapter],
   );
 
   return (
@@ -758,7 +549,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               <ResponsiveScaffold
                 renderWindowChrome={false}
                 breakpoint={breakpoint}
-                onChromeTopChange={handleChromeTopChange}
+                onWindowChromeTopChange={handleWindowChromeTopChange}
               >
                 <div
                   data-testid="host-ready-screen"
@@ -766,24 +557,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 >
                   <ViewLayer active={Boolean(activeModuleView)} testId="tier-page-module">
                     <L2SandboxHost
-                      scope="main"
                       mod={activeModuleView?.mod ?? null}
-                      sdk={
-                        activeModuleView
-                          ? createSdkForModule(
-                              activeModuleView.mod.id,
-                              activeModuleView.mod.ui.capabilities,
-                              activeModuleView.mod.ui.shared_context_topics,
-                              activeModuleView.subPath,
-                              activeModuleView.routeParams,
-                              'main',
-                            )
-                          : undefined
-                      }
+                      host={hostAdapter}
                       context={moduleContext}
                       themeSnapshot={themeSnapshot}
                       isCompact={breakpoint === 'compact'}
-                      chromeTopPx={chromeTopPx}
+                      windowChromeTopPx={windowChromeTopPx}
                       subPath={activeModuleView?.subPath ?? '/'}
                       routeParams={activeModuleView?.routeParams ?? {}}
                     />
@@ -793,78 +572,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             </TierLayer>
           )}
         </AnimatePresence>
-
-        {viewKind === 'workspace' && (
-          <>
-            <CommandPalette
-              open={commandPaletteOpen}
-              onOpenChange={setCommandPaletteOpen}
-              uiModules={shell.uiModules}
-              onSelectNav={shell.setActiveNav}
-              onChangeTheme={(theme) => void shell.setTheme(theme)}
-              onOpenDaemonPage={() => shell.openDaemonPage()}
-            />
-
-            <Sheet
-              open={Boolean(activeSlotDrawer)}
-              onOpenChange={(open) => {
-                if (!open) setActiveSlotDrawer(null);
-              }}
-            >
-              <SheetContent
-                side={breakpoint === 'compact' ? 'bottom' : 'right'}
-                className={
-                  breakpoint === 'compact'
-                    ? 'flex h-[min(75dvh,560px)] w-full flex-col gap-3 overflow-hidden'
-                    : 'flex w-full flex-col gap-3 sm:max-w-[460px]'
-                }
-              >
-                <SheetHeader>
-                  <SheetTitle>
-                    {activeSlotDrawer?.title ??
-                      activeSlotTarget?.slot.title ??
-                      activeSlotDrawer?.slotId ??
-                      ''}
-                  </SheetTitle>
-                </SheetHeader>
-                {activeSlotDrawer && activeSlotTarget ? (
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <L2SandboxHost
-                      scope={`slot-drawer:${activeSlotDrawer.slotId}`}
-                      mod={activeSlotTarget.mod}
-                      sdk={createSdkForModule(
-                        activeSlotTarget.mod.id,
-                        activeSlotTarget.mod.ui.capabilities,
-                        activeSlotTarget.mod.ui.shared_context_topics,
-                        activeSlotDrawer.route ?? activeSlotTarget.slot.route,
-                        activeSlotDrawer.params,
-                        `slot-drawer:${activeSlotDrawer.slotId}`,
-                      )}
-                      context={moduleContext}
-                      themeSnapshot={themeSnapshot}
-                      isCompact={breakpoint === 'compact'}
-                      chromeTopPx={chromeTopPx}
-                      subPath={activeSlotDrawer.route ?? activeSlotTarget.slot.route}
-                      routeParams={activeSlotDrawer.params}
-                    />
-                  </div>
-                ) : activeSlotDrawer ? (
-                  <div className="min-h-0 flex-1 overflow-x-clip overflow-y-auto">
-                    <ModuleSlotHost
-                      slotId={activeSlotDrawer.slotId}
-                      slotParams={activeSlotDrawer.params}
-                      context={moduleContext}
-                      themeSnapshot={themeSnapshot}
-                      isCompact={breakpoint === 'compact'}
-                    />
-                  </div>
-                ) : null}
-              </SheetContent>
-            </Sheet>
-
-            <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
-          </>
-        )}
 
         <DesktopWindowChromeOverlay fallbackTestId={viewKind !== 'workspace' ? 'daemon-drag-region' : undefined} />
       </div>

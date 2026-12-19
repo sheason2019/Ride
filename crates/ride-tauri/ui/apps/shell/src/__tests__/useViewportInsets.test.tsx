@@ -5,6 +5,7 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
+  ImageLightbox,
   RideMotionProvider,
   Sheet,
   SheetContent,
@@ -14,7 +15,6 @@ import {
 } from '@ride/ui';
 import '../i18n';
 import i18n from '../i18n';
-import { ImageLightbox } from '../components/ImageLightbox';
 import { ResponsiveScaffold } from '../layout/ResponsiveScaffold';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
 import { useViewportInsets } from '../state/useViewportInsets';
@@ -249,8 +249,6 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
       storage_key: `mod-${idx}`,
       version: '0.1.0',
       ui: {
-        trust: 'sandboxed' as const,
-        mode: 'iframe' as const,
         assets: 'ui',
         entry: 'ui/index.html',
         capabilities: [],
@@ -292,12 +290,10 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
           <ResponsiveScaffold breakpoint="compact">
             <div>Body</div>
             <L2SandboxHost
-              scope="main"
               mod={manyModules[0]}
               isCompact
-              themeSnapshot={{ mode: 'light', tokens: {} }}
+              themeSnapshot={{ mode: 'light' }}
               context={{
-                daemonUrl: 'http://127.0.0.1:17433',
                 daemonConnected: true,
                 moduleIdentity: { id: 'local/mod-0', storageKey: 'local_mod-0' },
                 routePath: '/0',
@@ -321,7 +317,6 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-rail')).not.toBeInTheDocument();
     expect(screen.queryByTestId('compact-header')).not.toBeInTheDocument();
-    expect(document.documentElement.style.getPropertyValue('--ride-chrome-top')).toBe('72px');
 
     // Edge-to-edge: <main> and its content wrapper carry no inset padding
     // at all — full-bleed content scrolls under the FAB row, and guests

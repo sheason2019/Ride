@@ -26,7 +26,7 @@ use exports::ride::kernel::module_guest::Guest;
 use ride::kernel::bus::{Delivery, ModuleContext};
 use ride::kernel::sys::NodeRole;
 use ride::tauri::host as tauri_host;
-use ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
+use ride::tauri::types::{I18nEntry, RoutePlacement, RouteSpec, WebSource};
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub struct ProviderComponent;
@@ -44,6 +44,14 @@ async fn start_peer(ctx: ModuleContext) -> Result<(), String> {
     if !ctx.has_extension("ride:tauri@0.1.2") {
         return Ok(());
     }
+    let models_source = match option_env!("RIDE_STD_VITE_URL") {
+        Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(
+            "{}/entries/provider/index.html",
+            base.trim().trim_end_matches('/')
+        )),
+        _ => WebSource::Static("index.html".into()),
+    };
+    tauri_host::set_web_source(&models_source)?;
     tauri_host::register_route(&RouteSpec {
         path: "/models".into(),
         title: "Models".into(),
@@ -55,9 +63,6 @@ async fn start_peer(ctx: ModuleContext) -> Result<(), String> {
         icon: Some("bot".into()),
         order: 10,
         is_default: false,
-        entry: "index.html".into(),
-        mode: RenderMode::Iframe,
-        trust: TrustLevel::Sandboxed,
     })?;
     ctx.ready();
     ctx.wait_teardown().await;

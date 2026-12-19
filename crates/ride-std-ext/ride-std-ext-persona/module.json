@@ -1,9 +1,8 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-persona",
-  "version": "0.1.2-dev.1",
+  "version": "0.1.2-dev.2",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_persona.wasm",
-  "assets": "ui/persona",
   "provides": [
     "ghcr.io/sheason2019/ride-api/persona@0.1.0"
   ],
@@ -12,23 +11,9 @@
       "interface": "ghcr.io/sheason2019/ride-api/agent",
       "version": "0.1.0",
       "default_impl": "ghcr.io/sheason2019/ride-std-agent"
-    },
-    {
-      "interface": "ghcr.io/sheason2019/ride-api/client",
-      "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-client"
     }
   ],
   "permissions": {
     "dangerous": []
-  },
-  "capabilities": [
-    "context.read",
-    "ext_http:self",
-    "module_rpc:self",
-    "module_rpc:interface:ghcr.io/sheason2019/ride-api/client",
-    "storage:self",
-    "topic:read:ride-std.active-agent",
-    "ui.toast"
-  ]
+  }
 }

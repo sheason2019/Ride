@@ -14,9 +14,7 @@ impl bindings::ride::kernel::sys::Host for HostState {
         let host_env = self.bundle_ctx.allows(DangerousPermission::HostEnv);
         let connect_id = self.connections.connect_id().to_string();
         let cwd = if host_env {
-            std::env::current_dir()
-                .map(|dir| dir.display().to_string())
-                .unwrap_or_default()
+            crate::host::host_working_dir()
         } else {
             "/bundle".into()
         };

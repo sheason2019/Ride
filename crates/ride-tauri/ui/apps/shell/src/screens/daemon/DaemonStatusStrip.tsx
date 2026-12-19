@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, LinearProgress, ProgressRing } from '@ride/ui';
-import type { BundleSyncState, HostFailure } from '@ride/sdk';
+import type { BundleSyncState, HostFailure } from '../../state/hostTypes';
 import { formatFailureSummary } from '../../state/hostFailure';
 import { StatusMosaicPane } from './StatusMosaicPane';
 

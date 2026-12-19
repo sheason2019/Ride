@@ -3,7 +3,6 @@ pub mod bundles;
 pub mod daemon;
 pub mod ext;
 pub mod media;
-pub mod storage;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,7 +42,6 @@ pub struct HostState {
     module_streams: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     media_proxy: Mutex<Option<MediaProxyServer>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
-    storage_lock: Mutex<()>,
 }
 
 impl HostState {
@@ -67,9 +65,21 @@ impl HostState {
             .clone()
     }
 
-    pub fn replace_client(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
+    pub fn shutdown_client(&self) {
         self.stop_event_stream();
         self.stop_all_module_streams();
+        if let Some(prev) = self
+            .client
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            prev.shutdown();
+        }
+    }
+
+    pub fn replace_client(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
+        self.shutdown_client();
         *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = None;
         *self
             .tauri_registry
@@ -258,10 +268,6 @@ impl HostState {
             *guard = next;
             true
         }
-    }
-
-    pub fn storage_guard(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.storage_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

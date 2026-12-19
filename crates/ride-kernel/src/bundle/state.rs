@@ -15,6 +15,15 @@ use crate::wasm::DangerousPermission;
 /// from a future or legacy daemon: refused rather than guessed at.
 pub const STATE_FORMAT: u32 = 2;
 
+/// Whether a module package is static (OCI/binary) or live-reloaded from a dev server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleKind {
+    #[default]
+    Static,
+    Live,
+}
+
 /// Where a module package came from, for listings and upgrades.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -37,6 +46,31 @@ pub enum BundleSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_good_digest: Option<String>,
     },
+    /// Subscribed to a live development server that pushes change signals over WS.
+    Live {
+        /// Normalized HTTP(S) base URL of the live module server (`/.ride/live.json`, `/.ride/events`).
+        url: String,
+    },
+}
+
+impl BundleSource {
+    pub fn module_kind(&self) -> ModuleKind {
+        match self {
+            Self::Binary | Self::Oci { .. } => ModuleKind::Static,
+            Self::Live { .. } => ModuleKind::Live,
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live { .. })
+    }
+
+    pub fn live_url(&self) -> Option<&str> {
+        match self {
+            Self::Live { url } => Some(url.as_str()),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn default_explicit() -> bool {
@@ -222,6 +256,28 @@ mod tests {
             .expect("load legacy")
             .expect("legacy exists");
         assert!(legacy.explicit);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_source_round_trips_and_derives_module_kind() {
+        let dir = scratch("live-source");
+        let path = dir.join("state.json");
+
+        let mut state = BundleState::new("local/live-mod", "0.1.0");
+        assert_eq!(state.source.module_kind(), ModuleKind::Static);
+        state.source = BundleSource::Live {
+            url: "http://127.0.0.1:17440".into(),
+        };
+        assert_eq!(state.source.module_kind(), ModuleKind::Live);
+        assert!(state.source.is_live());
+        assert_eq!(state.source.live_url(), Some("http://127.0.0.1:17440"));
+
+        state.save(&path).expect("save live state");
+        let raw = std::fs::read_to_string(&path).expect("read live state");
+        assert!(raw.contains("\"kind\": \"live\""), "{raw}");
+        let read = BundleState::load(&path).expect("load").expect("exists");
+        assert_eq!(read, state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

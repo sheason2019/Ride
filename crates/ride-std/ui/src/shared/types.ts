@@ -3,8 +3,6 @@ export const CLIENT_RPC_TARGET = {
 } as const;
 
 export const CLIENT_STREAM_CHANNEL = 'ghcr.io/sheason2019/ride-api/client#stream';
-export const ACTIVE_AGENT_TOPIC = 'ride-std.active-agent';
-export const CHAT_ACTION_SLOT_ID = 'ride-std.chat.action';
 
 export interface TokenMeter {
   input_tokens: number;
@@ -184,7 +182,8 @@ export interface PromptView {
 }
 
 export interface MachineEntry {
-  id: string;
+  machine?: string;
+  id?: string;
   name?: string | null;
   host?: string | null;
   os?: string | null;

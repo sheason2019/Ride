@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, ProgressRing, TextField } from '@ride/ui';
-import type { HostFailure } from '@ride/sdk';
+import type { HostFailure } from '../state/hostTypes';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
 

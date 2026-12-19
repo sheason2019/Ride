@@ -23,7 +23,7 @@ export function normalizeGuestSubPath(raw: string): string {
 
 /**
  * Passively listen for child-iframe `hashchange` navigations and report them back to
- * the Host without ever writing to `window.location` (custom schemes such as `ride-mod://`
+ * the Host without ever writing to `window.location` (custom schemes
  * inside `sandbox="allow-scripts"` opaque-origin frames reject or reload on `location.replace`).
  */
 export function bindChildFrameHashSync(opts: {

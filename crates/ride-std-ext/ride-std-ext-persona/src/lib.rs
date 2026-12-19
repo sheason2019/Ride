@@ -1,9 +1,7 @@
 //! The persona extension: validation, `PersonaInput` schema, image picking
-//! from the latest user message, and the `AgentSelf` HTTP answer. State lives
+//! from the latest user message, and system instruction injection. State lives
 //! in `ride-std-agent` (`ride-std::agent::api`), keeping this module
 //! zero-permission.
-
-mod tui;
 
 use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
 use crate::ride::kernel::sys::NodeRole;
@@ -17,11 +15,8 @@ use crate::ride::std_agent::ext::{
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use crate::ride::std_provider::types::{
-    ContentBlock, ExtHttpRequest, ExtHttpResponse, ImageSource, Role, ToolDisplayMeta,
-    ToolDisplayStyle, ToolSpec,
+    ContentBlock, ImageSource, Role, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
-use crate::ride::tauri::host as tauri_host;
-use crate::ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 use wit_bindgen::rt::async_support::spawn_local;
@@ -44,8 +39,7 @@ pub struct PersonaState {
     pub updated_at: String,
 }
 
-/// The `GET /agents/<id>/self` answer: the public profile and the persona,
-/// served on `kernel::ext_http` and `kernel::module_rpc`.
+/// Public profile and persona returned by the persona tool.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentSelf {
     pub agent_id: String,
@@ -55,84 +49,47 @@ pub struct AgentSelf {
     pub persona: Option<PersonaState>,
 }
 
-const PERSONA_CHANNELS: [&str; 5] = [
+const PERSONA_CHANNELS: [&str; 3] = [
     "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
-    "host/kernel#ext/http",
-    "host/kernel#module/rpc",
 ];
 
 impl exports::ride::kernel::module_guest::Guest for PersonaComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        match ctx.node_info().role {
-            NodeRole::Center => {
-                for ch in PERSONA_CHANNELS {
-                    let mut sub = ctx.subscribe(ch.to_string()).await?;
+        if ctx.node_info().role != NodeRole::Center {
+            return Ok(());
+        }
+        for ch in PERSONA_CHANNELS {
+            let mut sub = ctx.subscribe(ch.to_string()).await?;
+            spawn_local(async move {
+                while let Some(d) = sub.next().await {
                     spawn_local(async move {
-                        while let Some(d) = sub.next().await {
-                            spawn_local(async move {
-                                let res = match ch {
-                                    "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
-                                        instruction(&d).await
-                                    }
-                                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
-                                        catalog(&d).await
-                                    }
-                                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
-                                        execute(&d).await
-                                    }
-                                    "host/kernel#ext/http" => http(&d).await,
-                                    "host/kernel#module/rpc" => rpc(&d).await,
-                                    other => Err(format!(
-                                        "ride-std-ext-persona does not listen on `{other}`"
-                                    )),
-                                };
-                                match res {
-                                    Ok(bytes) => d.reply(&bytes),
-                                    Err(err) => d.fail(&err),
-                                }
-                            });
+                        let res = match ch {
+                            "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
+                                instruction(&d).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
+                                catalog(&d).await
+                            }
+                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
+                                execute(&d).await
+                            }
+                            other => {
+                                Err(format!("ride-std-ext-persona does not listen on `{other}`"))
+                            }
+                        };
+                        match res {
+                            Ok(bytes) => d.reply(&bytes),
+                            Err(err) => d.fail(&err),
                         }
                     });
                 }
-                ctx.ready();
-                ctx.wait_teardown().await;
-                Ok(())
-            }
-            NodeRole::Peer => {
-                let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
-                let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
-                if !has_tauri && !has_tui {
-                    return Ok(());
-                }
-                if has_tauri {
-                    let zh = vec![I18nEntry {
-                        lang: "zh".into(),
-                        text: "人设".into(),
-                    }];
-                    tauri_host::register_route(&RouteSpec {
-                        path: "/persona".into(),
-                        title: "Persona".into(),
-                        title_i18n: zh,
-                        placement: RoutePlacement::Hidden,
-                        icon: Some("user".into()),
-                        order: 0,
-                        is_default: false,
-                        entry: "entry.js".into(),
-                        mode: RenderMode::Esm,
-                        trust: TrustLevel::Trusted,
-                    })?;
-                    tauri_host::register_topics(&["ride-std.active-agent".into()])?;
-                }
-                if has_tui {
-                    tui::mount_tui().await?;
-                }
-                ctx.ready();
-                ctx.wait_teardown().await;
-                Ok(())
-            }
+            });
         }
+        ctx.ready();
+        ctx.wait_teardown().await;
+        Ok(())
     }
 }
 
@@ -230,15 +187,6 @@ fn agent_self_from(view: AgentView, persona: Option<PersonaState>) -> AgentSelf 
         avatar: view.meta.avatar,
         persona,
     }
-}
-
-async fn agent_self(agent_id: &str) -> Result<AgentSelf, String> {
-    let view = call_agent(&ApiRequest::Get(GetRequest {
-        id: agent_id.to_string(),
-        open: false,
-    }))
-    .await?;
-    Ok(agent_self_from(view, persona_of(agent_id).await))
 }
 
 /// The image URLs of the most recent user message that carried any, as the
@@ -477,138 +425,6 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
         is_error,
     };
     serde_json::to_vec(&response).map_err(|err| err.to_string())
-}
-
-#[derive(Debug, Deserialize)]
-struct UpdateSelfBody {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    avatar_data_url: Option<String>,
-}
-
-async fn update_agent_self(agent_id: &str, body: UpdateSelfBody) -> Result<AgentSelf, String> {
-    let name = given(body.name);
-    let description = body.description.map(|raw| {
-        let trimmed = raw.trim().to_string();
-        if trimmed.is_empty() {
-            FieldPatch::Clear
-        } else {
-            FieldPatch::Set(trimmed)
-        }
-    });
-    let avatar_data_url = given(body.avatar_data_url);
-    let has_profile = name.is_some() || description.is_some() || avatar_data_url.is_some();
-    let view = if has_profile {
-        call_agent(&ApiRequest::Put(PutRequest {
-            id: agent_id.to_string(),
-            name,
-            model: None,
-            effort: None,
-            description,
-            avatar: None,
-            avatar_data_url,
-            media_owner: None,
-            subagent: None,
-        }))
-        .await?
-    } else {
-        call_agent(&ApiRequest::Get(GetRequest {
-            id: agent_id.to_string(),
-            open: false,
-        }))
-        .await?
-    };
-    let persona = match body.text {
-        Some(text) => Some(set_persona(agent_id, &text).await?),
-        None => persona_of(agent_id).await,
-    };
-    Ok(agent_self_from(view, persona))
-}
-
-async fn http(d: &Delivery) -> Result<Vec<u8>, String> {
-    let request: ExtHttpRequest =
-        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    let is_get = request.method.eq_ignore_ascii_case("GET");
-    let is_put = request.method.eq_ignore_ascii_case("PUT");
-    let module_ok = matches!(
-        request.id.as_str(),
-        "ghcr.io/sheason2019/ride-std-ext-persona" | "ride-std-ext-persona" | "persona"
-    );
-    if !module_ok
-        || (!is_get && !is_put)
-        || !request.path.starts_with("/agents/")
-        || !request.path.ends_with("/self")
-    {
-        return json_http(
-            404,
-            &serde_json::json!({ "error": "persona route not found" }),
-        );
-    }
-    let id = request.path[8..request.path.len() - 5].trim_matches('/');
-    let (status, answer) = if is_get {
-        match agent_self(id).await {
-            Ok(current) => (200, Ok(current)),
-            Err(err) => (404, Err(err)),
-        }
-    } else {
-        match serde_json::from_slice::<UpdateSelfBody>(&request.body) {
-            Err(err) => (400, Err(format!("invalid persona update body: {err}"))),
-            Ok(parsed) => match update_agent_self(id, parsed).await {
-                Ok(updated) => (200, Ok(updated)),
-                Err(err) => (400, Err(err)),
-            },
-        }
-    };
-    match answer {
-        Ok(current) => json_http(status, &current),
-        Err(err) => json_http(status, &serde_json::json!({ "error": err })),
-    }
-}
-
-fn json_http<T: serde::Serialize>(status: u16, value: &T) -> Result<Vec<u8>, String> {
-    let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
-    let response = ExtHttpResponse {
-        status,
-        content_type: "application/json".into(),
-        body,
-    };
-    serde_json::to_vec(&response).map_err(|err| err.to_string())
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum PersonaRpc {
-    GetSelf {
-        agent_id: String,
-    },
-    UpdateSelf {
-        agent_id: String,
-        #[serde(flatten)]
-        body: UpdateSelfBody,
-    },
-}
-
-async fn rpc(d: &Delivery) -> Result<Vec<u8>, String> {
-    let req: PersonaRpc = serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    let out = match req {
-        PersonaRpc::GetSelf { agent_id } => agent_self(&agent_id)
-            .await
-            .and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
-        PersonaRpc::UpdateSelf { agent_id, body } => update_agent_self(&agent_id, body)
-            .await
-            .and_then(|v| serde_json::to_vec(&v).map_err(|e| e.to_string())),
-    };
-    match out {
-        Ok(bytes) => Ok(bytes),
-        Err(err) => {
-            serde_json::to_vec(&serde_json::json!({ "error": err })).map_err(|e| e.to_string())
-        }
-    }
 }
 
 #[cfg(test)]

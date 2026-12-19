@@ -1,5 +1,5 @@
 export * from './types';
-export * from './host';
+export * from './media';
 export * from './navigation';
 export * from './sandbox';
 export * from './contextMenu';

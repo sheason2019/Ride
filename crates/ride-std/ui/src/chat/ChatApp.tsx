@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, Sparkles, User } from 'lucide-react';
+import { ArrowDown, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
+  ImageLightbox,
   PageTransition,
   SafeArea,
   Skeleton,
@@ -12,11 +13,10 @@ import {
   TooltipTrigger,
   TopFab,
   useToast,
+  type LightboxImage,
 } from '@ride/ui';
-import { mediaAssetUrl, type RideModuleSdk, type SlotEntry } from '@ride/sdk';
+import { mediaAssetUrl, type RideModuleSdk } from '@ride/sdk';
 import {
-  ACTIVE_AGENT_TOPIC,
-  CHAT_ACTION_SLOT_ID,
   CLIENT_RPC_TARGET,
   CLIENT_STREAM_CHANNEL,
   EMPTY_LIVE_STATE,
@@ -42,7 +42,7 @@ import { L2TopBar } from '../shared/L2TopBar';
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
 
 export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { showToast } = useToast();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const atEndRef = useRef(true);
@@ -79,7 +79,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [screenDragging, setScreenDragging] = useState(false);
-  const [actionSlots, setActionSlots] = useState<SlotEntry[]>([]);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
   const selectedAgentRef = useRef<string | null>(null);
   selectedAgentRef.current = selectedAgentId;
@@ -102,7 +102,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         inFlightRef.current.clear();
         queuedRef.current.clear();
         setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
-        await sdk.topics.publish(ACTIVE_AGENT_TOPIC, null).catch(() => {});
         return;
       }
       await rpc({ op: 'select', agent_id: agentId });
@@ -114,9 +113,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       inFlightRef.current.clear();
       queuedRef.current.clear();
       setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
-      await sdk.topics.publish(ACTIVE_AGENT_TOPIC, agentId).catch(() => {});
     },
-    [rpc, sdk],
+    [rpc],
   );
 
   const deleteAgent = useCallback(
@@ -136,30 +134,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     [rpc, selectAgent, showToast],
   );
 
-  const refreshActionSlots = useCallback(() => {
-    void sdk.slots
-      ?.list(CHAT_ACTION_SLOT_ID)
-      .then((entries) => {
-        setActionSlots(entries);
-      })
-      .catch(() => {});
-  }, [sdk]);
-
-  useEffect(() => {
-    refreshActionSlots();
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        refreshActionSlots();
-      }
-    };
-    window.addEventListener('focus', refreshActionSlots);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      window.removeEventListener('focus', refreshActionSlots);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [refreshActionSlots, selectedAgentId]);
-
   useEffect(() => {
     let alive = true;
     void rpc<ClientSnapshot>({ op: 'snapshot' })
@@ -171,9 +145,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setSelectedAgentId(snap.selected ?? null);
         setLiveState(snap.live_state ?? EMPTY_LIVE_STATE);
         setRowCount(snap.live_state?.row_count ?? 0);
-        if (snap.selected) {
-          void sdk.topics.publish(ACTIVE_AGENT_TOPIC, snap.selected).catch(() => {});
-        }
       })
       .catch((err) => {
         if (alive) showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -221,17 +192,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       },
     );
 
-    const unsubTopic = sdk.topics.subscribe<string | null>(ACTIVE_AGENT_TOPIC, (nextId) => {
-      if (!alive) return;
-      if (nextId !== selectedAgentRef.current) {
-        void selectAgent(nextId ?? null);
-      }
-    });
-
     return () => {
       alive = false;
       unsubStream?.();
-      unsubTopic();
     };
   }, [rpc, sdk, selectAgent, showToast]);
 
@@ -618,14 +581,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     );
   }, [sdk]);
 
-  const slotTitle = (slot: SlotEntry) => {
-    const lang = (i18n?.language ?? 'en').toLowerCase();
-    const base = lang.split(/[-_]/)[0];
-    return slot.title_i18n?.[lang] ?? slot.title_i18n?.[base] ?? slot.title;
-  };
-
-  const hasToolbarContent = Boolean(selectedAgentId) && actionSlots.length > 0;
-
   return (
     <div
       data-testid="chat-screen"
@@ -648,141 +603,106 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       {screenDragging && (
         <div
           data-testid="chat-drop-overlay"
-          className="glass-pane-cobalt pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary"
+          className="glass-pane-cobalt pointer-events-none absolute inset-x-3 bottom-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary"
+          style={{ top: 'calc(0.75rem + max(var(--ride-window-chrome-top, 0px), var(--inset-top, 0px)))' }}
         >
           {t('dropFilesHere')}
         </div>
       )}
 
       <SafeArea
-        top={true}
-        right={false}
         bottom={false}
-        left={false}
-        minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
-        className="pointer-events-none absolute inset-x-0 top-0 z-20"
+        minimum={{ top: 'var(--ride-window-chrome-top, 0px)' }}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         <div
-          data-testid="chat-toolbar"
-        className="pointer-events-none mx-auto flex w-full max-w-[760px] flex-wrap items-center justify-between gap-2 px-4 pt-2 pb-1"
-      >
-          <div className="pointer-events-auto flex min-w-0 items-center gap-2" />
-
-          <div className="pointer-events-auto flex items-center gap-1.5">
-            {selectedAgentId &&
-              actionSlots.map((slot) => (
-                <Button
-                  key={`${slot.id}:${slot.route}`}
-                  variant="tonal"
-                  size="xs"
-                  data-testid={`chat-slot-action-${slot.id}`}
-                  onClick={() =>
-                    void sdk.slots?.open({
-                      slotId: CHAT_ACTION_SLOT_ID,
-                      target: slot.id,
-                      route: slot.route,
-                      params: { agentId: selectedAgentId },
-                      title: slotTitle(slot),
-                    })
-                  }
-                >
-                  <User size={14} />
-                  <span>{slotTitle(slot)}</span>
+          ref={scrollContainerRef}
+          data-testid="chat-scroll-viewport"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const distFromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const isAtEnd = distFromEnd <= 40;
+            atEndRef.current = isAtEnd;
+            setShowScrollBottom(!isAtEnd && rowCount > 0);
+          }}
+          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4"
+          style={{
+            paddingTop: 'calc(var(--ride-chrome-top, 72px) - var(--ride-window-chrome-top, 0px) + 8px)',
+            paddingBottom: 12,
+          }}
+        >
+          <PageTransition
+            transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 || activityPhase !== null ? 'stream' : 'empty'}`}
+          >
+            {!selectedAgentId && rowCount === 0 && !activityPhase && (
+            <div
+              data-testid="new-chat-empty-state"
+              className="mx-auto flex max-w-[760px] flex-col items-center gap-3 py-16 text-center"
+            >
+              <div className="glass-pane-cobalt flex size-14 items-center justify-center rounded-2xl text-primary">
+                <Sparkles size={24} />
+              </div>
+              <p className="m-0 max-w-md text-sm leading-relaxed text-muted-foreground">
+                {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
+              </p>
+              {models.length === 0 && (
+                <Button variant="tonal" onClick={openModelsSettings}>
+                  {t('configureModels')}
                 </Button>
-              ))}
-          </div>
+              )}
+            </div>
+          )}
+
+          {rowCount > 0 && (
+            <div
+              style={{
+                height: `${totalSize}px`,
+                width: '100%',
+                position: 'relative',
+              }}
+            >
+              {virtualItems.map((virtualRow) => {
+                const hasSlot = virtualRow.index in rowSlots;
+                const row = rowSlots[virtualRow.index];
+                return (
+                  <div
+                    key={virtualRow.key}
+                    data-index={virtualRow.index}
+                    ref={virtualizer.measureElement}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      transform: `translateY(${virtualRow.start}px)`,
+                    }}
+                  >
+                    {row ? (
+                      <ChatRow
+                        row={row}
+                        agentId={selectedAgentId}
+                        openState={openActivity}
+                        onToggleActivity={handleToggleActivity}
+                        onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
+                      />
+                    ) : hasSlot || (activityPhase !== null && virtualRow.index === rowCount - 1) ? null : (
+                      <div
+                        data-testid="chat-row-skeleton"
+                        className="mx-auto flex max-w-[760px] flex-col gap-2 py-3.5"
+                      >
+                        <Skeleton className="h-3.5 w-36" />
+                        <Skeleton className="h-3.5 w-64" />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            )}
+            <AgentActivityFooter phase={activityPhase} />
+          </PageTransition>
         </div>
       </SafeArea>
-
-      <div
-        ref={scrollContainerRef}
-        data-testid="chat-scroll-viewport"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const distFromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-          const isAtEnd = distFromEnd <= 40;
-          atEndRef.current = isAtEnd;
-          setShowScrollBottom(!isAtEnd && rowCount > 0);
-        }}
-        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4"
-        style={{
-          paddingTop: hasToolbarContent
-            ? 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 44px)'
-            : 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px) + 8px)',
-          paddingBottom: 12,
-        }}
-      >
-        <PageTransition
-          transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 || activityPhase !== null ? 'stream' : 'empty'}`}
-        >
-          {!selectedAgentId && rowCount === 0 && !activityPhase && (
-          <div
-            data-testid="new-chat-empty-state"
-            className="mx-auto flex max-w-[760px] flex-col items-center gap-3 py-16 text-center"
-          >
-            <div className="glass-pane-cobalt flex size-14 items-center justify-center rounded-2xl text-primary">
-              <Sparkles size={24} />
-            </div>
-            <p className="m-0 max-w-md text-sm leading-relaxed text-muted-foreground">
-              {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
-            </p>
-            {models.length === 0 && (
-              <Button variant="tonal" onClick={openModelsSettings}>
-                {t('configureModels')}
-              </Button>
-            )}
-          </div>
-        )}
-
-        {rowCount > 0 && (
-          <div
-            style={{
-              height: `${totalSize}px`,
-              width: '100%',
-              position: 'relative',
-            }}
-          >
-            {virtualItems.map((virtualRow) => {
-              const hasSlot = virtualRow.index in rowSlots;
-              const row = rowSlots[virtualRow.index];
-              return (
-                <div
-                  key={virtualRow.key}
-                  data-index={virtualRow.index}
-                  ref={virtualizer.measureElement}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    transform: `translateY(${virtualRow.start}px)`,
-                  }}
-                >
-                  {row ? (
-                    <ChatRow
-                      row={row}
-                      agentId={selectedAgentId}
-                      openState={openActivity}
-                      onToggleActivity={handleToggleActivity}
-                      onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
-                    />
-                  ) : hasSlot || (activityPhase !== null && virtualRow.index === rowCount - 1) ? null : (
-                    <div
-                      data-testid="chat-row-skeleton"
-                      className="mx-auto flex max-w-[760px] flex-col gap-2 py-3.5"
-                    >
-                      <Skeleton className="h-3.5 w-36" />
-                      <Skeleton className="h-3.5 w-64" />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          )}
-          <AgentActivityFooter phase={activityPhase} />
-        </PageTransition>
-      </div>
 
       <SafeArea
         top={false}
@@ -833,7 +753,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           onSendNow={(item) => handleSendQueuedNow(item)}
           onEdit={(item, idx) => handleWithdraw(item.id, idx)}
           onDelete={(item) => handleDeleteQueued(item)}
-          onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
+          onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
         />
 
         <Composer
@@ -845,7 +765,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           onRemoveAttachment={(id) =>
             setAttachments((prev) => prev.filter((item) => item.id !== id))
           }
-          onPreviewImage={(src, alt) => void sdk.ui.previewImage?.(src, alt)}
+          onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
           onSend={handleSend}
           onInterrupt={async () => {
             if (selectedAgentId) {
@@ -936,6 +856,18 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         onSelectAgent={(id) => void selectAgent(id)}
         onNewAgent={() => void selectAgent(null)}
         onDeleteAgent={deleteAgent}
+      />
+
+      <ImageLightbox
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
+        labels={{
+          preview: t('preview'),
+          zoomOut: t('zoomOut'),
+          zoomIn: t('zoomIn'),
+          resetZoom: t('resetZoom'),
+          close: t('close'),
+        }}
       />
     </div>
   );

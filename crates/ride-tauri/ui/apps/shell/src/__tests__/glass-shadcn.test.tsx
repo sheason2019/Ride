@@ -33,13 +33,13 @@ import {
   TooltipProvider,
 } from '@ride/ui';
 import { getThemeTokenSnapshot } from '@ride/tokens';
-import { applyThemeTokenSnapshot } from '@ride/sdk';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
 import { BundleDialogs } from '../components/BundleDialogs';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { BundleView, RideModuleSdk } from '@ride/sdk';
+import type { RideModuleSdk } from '@ride/sdk';
+import type { BundleView } from '../state/hostTypes';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 
 function GlassComponentsHarness() {
@@ -374,18 +374,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(darkSnap[key]).toBeTruthy();
     }
 
-    const fakeRoot = document.createElement('div');
-    applyThemeTokenSnapshot({ mode: 'dark', tokens: darkSnap }, fakeRoot);
-    expect(fakeRoot.classList.contains('dark')).toBe(true);
-    expect(fakeRoot.getAttribute('data-theme')).toBe('dark');
-    expect(fakeRoot.style.getPropertyValue('--glass-surface-bg')).toBe(
-      darkSnap['--glass-surface-bg'],
-    );
-
     const lightSnap = getThemeTokenSnapshot('light');
-    applyThemeTokenSnapshot({ mode: 'light', tokens: lightSnap }, fakeRoot);
-    expect(fakeRoot.classList.contains('dark')).toBe(false);
-    expect(fakeRoot.getAttribute('data-theme')).toBe('light');
+    expect(lightSnap['--glass-surface-bg']).toBeTruthy();
   });
 
   it('ships native-vibrancy, web-blur and mobile-alpha tiers in the token snapshot', () => {
@@ -433,21 +423,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(mobile['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
       expect(mobile['--glass-pane-drawer-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-drawer-bg']);
     }
-
-    const fakeRoot = document.createElement('div');
-    applyThemeTokenSnapshot(
-      { mode: 'light', glassTier: 'mobile-alpha', tokens: getThemeTokenSnapshot('light', { glassTier: 'mobile-alpha' }) },
-      fakeRoot,
-    );
-    expect(fakeRoot.dataset.glassTier).toBe('mobile-alpha');
-    expect(fakeRoot.style.getPropertyValue('--glass-pane-card-backdrop')).toBe('none');
-
-    applyThemeTokenSnapshot(
-      { mode: 'dark', nativeVibrancy: true, tokens: getThemeTokenSnapshot('dark', { nativeVibrancy: true }) },
-      fakeRoot,
-    );
-    expect(fakeRoot.dataset.glassTier).toBe('native-vibrancy');
-    expect(fakeRoot.dataset.nativeVibrancy).toBe('true');
   });
 
   it('replaces native select in ModelsApp and native checkbox in BundleDialogs with shadcn Select & Switch', async () => {

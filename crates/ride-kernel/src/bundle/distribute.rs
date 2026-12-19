@@ -196,18 +196,22 @@ fn build_peer_module_entry(
             (Some(blob_ref.sha256.clone()), Some(blob_ref.size))
         } else {
             let assets_dir = src.code_dir.join(&assets_rel);
-            let blob = match state.assets_cache.get(&assets_dir) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let packed = pack_assets_tar_gz(&src.code_dir, &assets_dir)?;
-                    state.assets_cache.insert(assets_dir, packed.clone());
-                    packed
-                }
-            };
-            let digest = sha256_hex(&blob);
-            let len = blob.len() as u64;
-            state.assets_blobs.entry(digest.clone()).or_insert(blob);
-            (Some(digest), Some(len))
+            if src.state.source.is_live() && !assets_dir.is_dir() {
+                (None, None)
+            } else {
+                let blob = match state.assets_cache.get(&assets_dir) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let packed = pack_assets_tar_gz(&src.code_dir, &assets_dir)?;
+                        state.assets_cache.insert(assets_dir, packed.clone());
+                        packed
+                    }
+                };
+                let digest = sha256_hex(&blob);
+                let len = blob.len() as u64;
+                state.assets_blobs.entry(digest.clone()).or_insert(blob);
+                (Some(digest), Some(len))
+            }
         }
     } else {
         (None, None)

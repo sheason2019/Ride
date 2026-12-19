@@ -30,7 +30,7 @@ use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::tauri::host as tauri_host;
-use crate::ride::tauri::types::{I18nEntry, RenderMode, RoutePlacement, RouteSpec, TrustLevel};
+use crate::ride::tauri::types::{I18nEntry, RoutePlacement, RouteSpec, WebSource};
 use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
@@ -88,6 +88,14 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             });
         }
         if role == NodeRole::Peer && ctx.has_extension("ride:tauri@0.1.2") {
+            let machines_source = match option_env!("RIDE_STD_VITE_URL") {
+                Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(
+                    "{}/entries/dispatch/index.html",
+                    base.trim().trim_end_matches('/')
+                )),
+                _ => WebSource::Static("index.html".into()),
+            };
+            tauri_host::set_web_source(&machines_source)?;
             tauri_host::register_route(&RouteSpec {
                 path: "/machines".into(),
                 title: "Machines".into(),
@@ -99,9 +107,6 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 icon: Some("terminal".into()),
                 order: 20,
                 is_default: false,
-                entry: "index.html".into(),
-                mode: RenderMode::Iframe,
-                trust: TrustLevel::Sandboxed,
             })?;
         }
         ctx.ready();

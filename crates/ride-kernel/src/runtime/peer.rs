@@ -175,6 +175,7 @@ pub(crate) async fn start_peer(
         &config.paths,
         NodeRole::Peer,
         Some((credential.clone(), config.allow_takeover)),
+        config.connect_id,
         config.extensions,
     )
     .await

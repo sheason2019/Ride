@@ -47,9 +47,21 @@ async fn connect_client_locked(
     token: Option<String>,
 ) -> Result<BootStatus, Failure> {
     let (base, clean_token) = resolve_target(url, token).await?;
+    state.shutdown_client();
+    let connect_id = if ride_kernel::is_loopback(&base)
+        && let Some(cid) = KernelRuntime::embedded_orchestrator()
+            .and_then(|o| o.connections())
+            .map(|c| c.connect_id().to_string())
+    {
+        cid
+    } else {
+        prefs::gui_connect_id()
+    };
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
-    let mut cfg = KernelConfig::peer(base).with_extensions(vec![ext]);
+    let mut cfg = KernelConfig::peer(base)
+        .with_connect_id(connect_id)
+        .with_extensions(vec![ext]);
     if let Some(ref token) = clean_token {
         cfg = cfg.with_token(token);
     }

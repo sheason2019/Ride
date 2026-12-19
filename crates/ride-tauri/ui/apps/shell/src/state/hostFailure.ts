@@ -1,4 +1,4 @@
-import type { HostFailure } from '@ride/sdk';
+import type { HostFailure } from './hostTypes';
 
 export function formatFailureSummary(
   t: (k: string, o?: Record<string, unknown>) => string,

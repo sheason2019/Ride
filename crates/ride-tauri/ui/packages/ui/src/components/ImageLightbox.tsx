@@ -1,37 +1,41 @@
 import { useEffect, useState } from 'react';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { useTranslation } from 'react-i18next';
-import { IconButton, SafeArea } from '@ride/ui';
-import { useBackHandler } from '../state/backStack';
+import { IconButton } from './IconButton';
+import { SafeArea } from './SafeArea';
 
 export interface LightboxImage {
   src: string;
   alt?: string;
 }
 
+export interface ImageLightboxLabels {
+  preview?: string;
+  zoomOut?: string;
+  zoomIn?: string;
+  resetZoom?: string;
+  close?: string;
+}
+
 export interface ImageLightboxProps {
   image: LightboxImage | null;
   onClose: () => void;
+  labels?: ImageLightboxLabels;
 }
 
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 4;
 
-export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
-  const { t } = useTranslation();
+export function ImageLightbox({ image, onClose, labels }: ImageLightboxProps) {
   const [scale, setScale] = useState(1);
+  const previewLabel = labels?.preview ?? 'Preview';
+  const zoomOutLabel = labels?.zoomOut ?? 'Zoom out';
+  const zoomInLabel = labels?.zoomIn ?? 'Zoom in';
+  const resetZoomLabel = labels?.resetZoom ?? 'Reset zoom';
+  const closeLabel = labels?.close ?? 'Close';
 
   useEffect(() => {
     setScale(1);
   }, [image?.src]);
-
-  useBackHandler(
-    () => {
-      onClose();
-      return true;
-    },
-    image !== null,
-  );
 
   useEffect(() => {
     if (!image) return;
@@ -62,7 +66,7 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       data-testid="image-lightbox"
       role="dialog"
       aria-modal="true"
-      aria-label={image.alt || t('preview')}
+      aria-label={image.alt || previewLabel}
       onClick={onClose}
       onWheel={(e) => {
         if (e.deltaY === 0) return;
@@ -72,11 +76,9 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       className="fixed inset-0 z-120 flex flex-col items-center justify-center bg-black/80 p-6 backdrop-blur-md"
       style={{ paddingBottom: '5rem' }}
     >
-      {/* Fullscreen media extends under the system bars by design; only the
-          toolbar below avoids the bottom/left/right insets. */}
       <img
         src={image.src}
-        alt={image.alt || t('preview')}
+        alt={image.alt || previewLabel}
         onClick={(e) => e.stopPropagation()}
         className="max-h-full max-w-full rounded-2xl object-contain shadow-2xl transition-transform duration-150 ease-out"
         style={{ transform: `scale(${scale})` }}
@@ -88,49 +90,49 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       >
         <SafeArea top={false}>
           <div className="glass-pane-elevated flex items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <IconButton
-          variant="tonal"
-          size="sm"
-          label={t('zoomOut')}
-          data-testid="lightbox-zoom-out"
-          onClick={() => setScale((s) => Math.max(MIN_SCALE, Number((s - 0.25).toFixed(2))))}
-          className="rounded-full"
-        >
-          <ZoomOut size={16} />
-        </IconButton>
-        <span className="min-w-11 text-center text-xs font-medium tabular-nums">
-          {Math.round(scale * 100)}%
-        </span>
-        <IconButton
-          variant="tonal"
-          size="sm"
-          label={t('zoomIn')}
-          data-testid="lightbox-zoom-in"
-          onClick={() => setScale((s) => Math.min(MAX_SCALE, Number((s + 0.25).toFixed(2))))}
-          className="rounded-full"
-        >
-          <ZoomIn size={16} />
-        </IconButton>
-        <IconButton
-          variant="tonal"
-          size="sm"
-          label={t('resetZoom')}
-          data-testid="lightbox-zoom-reset"
-          onClick={() => setScale(1)}
-          className="rounded-full"
-        >
-          <RotateCcw size={15} />
-        </IconButton>
-        <IconButton
-          variant="tonal"
-          size="sm"
-          label={t('close')}
-          data-testid="lightbox-close"
-          onClick={onClose}
-          className="rounded-full"
-        >
-          <X size={16} />
-        </IconButton>
+            <IconButton
+              variant="tonal"
+              size="sm"
+              label={zoomOutLabel}
+              data-testid="lightbox-zoom-out"
+              onClick={() => setScale((s) => Math.max(MIN_SCALE, Number((s - 0.25).toFixed(2))))}
+              className="rounded-full"
+            >
+              <ZoomOut size={16} />
+            </IconButton>
+            <span className="min-w-11 text-center text-xs font-medium tabular-nums">
+              {Math.round(scale * 100)}%
+            </span>
+            <IconButton
+              variant="tonal"
+              size="sm"
+              label={zoomInLabel}
+              data-testid="lightbox-zoom-in"
+              onClick={() => setScale((s) => Math.min(MAX_SCALE, Number((s + 0.25).toFixed(2))))}
+              className="rounded-full"
+            >
+              <ZoomIn size={16} />
+            </IconButton>
+            <IconButton
+              variant="tonal"
+              size="sm"
+              label={resetZoomLabel}
+              data-testid="lightbox-zoom-reset"
+              onClick={() => setScale(1)}
+              className="rounded-full"
+            >
+              <RotateCcw size={15} />
+            </IconButton>
+            <IconButton
+              variant="tonal"
+              size="sm"
+              label={closeLabel}
+              data-testid="lightbox-close"
+              onClick={onClose}
+              className="rounded-full"
+            >
+              <X size={16} />
+            </IconButton>
           </div>
         </SafeArea>
       </div>

@@ -15,7 +15,7 @@ import type {
   BundleView,
   DaemonEntry,
   HostFailure,
-} from '@ride/sdk';
+} from '../state/hostTypes';
 import type { ThemePreference } from '@ride/tokens';
 import {
   Button,
@@ -135,8 +135,7 @@ export function DaemonScreen({
   const { showToast } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
-  const { platform, windowState } = useDesktopWindowChrome();
-  const isMobile = platform === 'ios' || platform === 'android';
+  const { windowState } = useDesktopWindowChrome();
   const mgr = useBundleManager({
     bridge,
     aliases: bundleAliases,
@@ -451,7 +450,14 @@ export function DaemonScreen({
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
       className="relative z-10 flex h-full w-full flex-col overflow-hidden text-foreground"
     >
-      {isMobile && <SafeArea top right={false} bottom={false} left={false} className="shrink-0" />}
+      <SafeArea
+        top
+        right={false}
+        bottom={false}
+        left={false}
+        minimum={{ top: 'var(--ride-window-chrome-top, 0px)' }}
+        className="shrink-0"
+      />
 
       <main
         className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"

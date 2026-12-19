@@ -6,6 +6,25 @@ import type { RideModuleSdk } from '@ride/sdk';
 import { L2TopBar } from '../shared/L2TopBar';
 import type { MachineEntry } from '../shared/types';
 
+function parseMachineDisplay(m: MachineEntry): {
+  key: string;
+  testId: string;
+  title: string;
+  subtitle: string;
+  online: boolean;
+} {
+  const raw = (m.machine ?? '').trim();
+  const colonIdx = raw.indexOf(':');
+  const uid = colonIdx >= 0 ? raw.slice(0, colonIdx) : raw;
+  const cwd = colonIdx >= 0 ? raw.slice(colonIdx + 1) : '';
+  const key = raw || m.id || uid || 'unknown';
+  const testId = uid || m.id || key;
+  const title = m.name || cwd || uid || m.host || m.id || key;
+  const subtitle = [uid, m.host, m.os, m.arch].filter(Boolean).join(' · ') || key;
+  const online = m.online ?? true;
+  return { key, testId, title, subtitle, online };
+}
+
 export function MachinesApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
 
@@ -98,34 +117,43 @@ export function MachinesApp({ sdk }: { sdk: RideModuleSdk }) {
                 </div>
               )}
 
-              {machines.map((m) => (
-                <div
-                  key={m.id}
-                  data-testid={`machine-item-${m.id}`}
-                  className="ride-pressable-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'size-1.5 shrink-0 rounded-full',
-                        m.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500',
-                      )}
-                    />
-                    <div className="min-w-0">
-                      <div className="truncate text-[14px] font-medium text-foreground">
-                        {m.name || m.host || m.id}
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                        {[m.host, m.os, m.arch].filter(Boolean).join(' · ') || m.id}
+              {machines.map((m) => {
+                const info = parseMachineDisplay(m);
+                return (
+                  <div
+                    key={info.key}
+                    data-testid={`machine-item-${info.testId}`}
+                    title={m.machine ?? info.title}
+                    className="ride-pressable-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1.5 shrink-0 rounded-full',
+                          info.online ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500',
+                        )}
+                      />
+                      <div className="min-w-0">
+                        <div
+                          className={cn(
+                            'truncate text-[14px] font-medium text-foreground',
+                            !m.name && Boolean(m.machine) && 'font-mono text-[13px]',
+                          )}
+                        >
+                          {info.title}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          {info.subtitle}
+                        </div>
                       </div>
                     </div>
+                    <Badge variant={info.online ? 'success' : 'secondary'} className="shrink-0">
+                      {m.status || (info.online ? t('machineOnline') : t('machineOffline'))}
+                    </Badge>
                   </div>
-                  <Badge variant={m.online ? 'success' : 'secondary'} className="shrink-0">
-                    {m.status || (m.online ? 'online' : 'offline')}
-                  </Badge>
-                </div>
-              ))}
+                );
+              })}
             </section>
           </div>
         </div>

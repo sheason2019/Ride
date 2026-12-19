@@ -8,6 +8,7 @@ use crate::ride::std_provider::types::{ToolDisplayMeta, ToolDisplayStyle, ToolSp
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// The input field that names where a call runs.
@@ -31,6 +32,7 @@ pub struct Identity {
 pub struct Machine {
     pub identity: Identity,
     pub uid: String,
+    pub seq: u64,
 }
 
 impl Machine {
@@ -51,8 +53,12 @@ pub fn own() -> Machine {
             os: env.os,
             arch: env.arch,
         },
+        seq: 0,
     }
 }
+
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+static OWN_UID: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
 static MACHINES: LazyLock<Mutex<HashMap<String, Machine>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -67,6 +73,7 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Machine>> {
 /// leaves, so it is listed like any other.
 pub fn init() {
     let own = own();
+    *OWN_UID.lock().unwrap_or_else(|p| p.into_inner()) = Some(own.uid.clone());
     lock().insert(own.uid.clone(), own);
 }
 
@@ -78,6 +85,7 @@ pub fn joined(peer: &str, frame: &[u8]) {
             Machine {
                 identity,
                 uid: peer.to_string(),
+                seq: NEXT_SEQ.fetch_add(1, Ordering::Relaxed),
             },
         );
     }
@@ -85,12 +93,44 @@ pub fn joined(peer: &str, frame: &[u8]) {
 
 /// `ride-kernel::machine::leave`: `peer` is gone from the listing.
 pub fn left(peer: &str) {
-    lock().remove(peer);
+    let is_own = OWN_UID.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(peer);
+    if !is_own {
+        lock().remove(peer);
+    }
 }
 
-/// The `machines` listing: one entry per machine, by address.
+/// The `machines` listing: one entry per active `(machine_code, cwd)`, preferring
+/// `own()` or the newest connection when multiple links share the same directory.
 pub fn list() -> Vec<Value> {
-    let mut listed: Vec<Machine> = lock().values().cloned().collect();
+    let own_uid = OWN_UID.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let snapshot: Vec<Machine> = lock().values().cloned().collect();
+    let mut deduped: HashMap<(String, String), Machine> = HashMap::new();
+    for machine in snapshot {
+        let key = if machine.identity.machine_code.is_empty() {
+            (String::new(), machine.uid.clone())
+        } else {
+            (
+                machine.identity.machine_code.clone(),
+                machine.identity.cwd.clone(),
+            )
+        };
+        let replace = match deduped.get(&key) {
+            None => true,
+            Some(prev) => {
+                if own_uid.as_deref() == Some(machine.uid.as_str()) {
+                    true
+                } else if own_uid.as_deref() == Some(prev.uid.as_str()) {
+                    false
+                } else {
+                    machine.seq >= prev.seq
+                }
+            }
+        };
+        if replace {
+            deduped.insert(key, machine);
+        }
+    }
+    let mut listed: Vec<Machine> = deduped.into_values().collect();
     listed.sort_by_key(Machine::url);
     listed
         .into_iter()
@@ -300,5 +340,57 @@ mod tests {
                 .all(|entry| entry["machine"] != json!(format!("{MINE}:x"))),
             "a frame missing a field names no machine"
         );
+    }
+
+    #[test]
+    fn duplicate_links_for_same_machine_and_cwd_collapse_to_newest_while_distinct_cwds_stay() {
+        let old_uid = "dedup-code@oldconn";
+        let new_uid = "dedup-code@newconn";
+        let other_uid = "dedup-code@otherconn";
+        let frame_a = serde_json::to_vec(&Identity {
+            machine_code: "dedup-code".into(),
+            cwd: "/dir-a".into(),
+            os: "android".into(),
+            arch: "aarch64".into(),
+        })
+        .unwrap();
+        let frame_b = serde_json::to_vec(&Identity {
+            machine_code: "dedup-code".into(),
+            cwd: "/dir-b".into(),
+            os: "android".into(),
+            arch: "aarch64".into(),
+        })
+        .unwrap();
+
+        joined(old_uid, &frame_a);
+        joined(new_uid, &frame_a);
+        joined(other_uid, &frame_b);
+
+        let listed = list();
+        assert!(
+            listed
+                .iter()
+                .any(|e| e["machine"] == json!(format!("{new_uid}:/dir-a")))
+        );
+        assert!(
+            !listed
+                .iter()
+                .any(|e| e["machine"] == json!(format!("{old_uid}:/dir-a")))
+        );
+        assert!(
+            listed
+                .iter()
+                .any(|e| e["machine"] == json!(format!("{other_uid}:/dir-b")))
+        );
+
+        left(old_uid);
+        assert!(
+            list()
+                .iter()
+                .any(|e| e["machine"] == json!(format!("{new_uid}:/dir-a")))
+        );
+
+        left(new_uid);
+        left(other_uid);
     }
 }

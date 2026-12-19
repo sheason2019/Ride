@@ -319,6 +319,7 @@ fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<h::HostVNo
             };
             format!("OCI {label} · #{hash}")
         }
+        BundleSource::Live { url } => format!("Live {url}"),
     };
 
     let mut rows = Vec::new();

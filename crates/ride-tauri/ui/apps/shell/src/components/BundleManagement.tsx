@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { cn } from '@ride/ui';
-import type { BundleView } from '@ride/sdk';
+import type { BundleView } from '../state/hostTypes';
 import {
   describeBundlePermission,
   hasPendingApprovals,

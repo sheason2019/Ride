@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
-import type { BundleView } from '@ride/sdk';
+import type { BundleView } from '../state/hostTypes';
 import { BundleDialogs } from '../components/BundleDialogs';
 import { useBundleManager } from '../modules/settings/useBundleManager';
 import { DaemonExtensionsSection } from '../screens/daemon/DaemonExtensionsSection';
@@ -370,5 +370,53 @@ describe('Single-module OCI package toggles and approvals', () => {
     const extDispatch = readJson(path.join(extDir, 'ride-std-ext-dispatch/module.json'));
     expect(extDispatch.essential).toBeFalsy();
     expect(extDispatch.permissions?.dangerous).toEqual(['host_fs', 'host_exec', 'host_env']);
+  });
+
+  it('renders LIVE badge and live endpoint metadata for live modules', async () => {
+    await i18n.changeLanguage('en');
+    const liveBundle = makeBundle({
+      id: 'local/live-demo',
+      version: '0.1.0',
+      module_kind: 'live',
+      source: {
+        kind: 'live',
+        url: 'http://127.0.0.1:17440',
+      },
+    });
+    const bridge = makeBridge();
+    renderExtensions([liveBundle], bridge);
+
+    expect(screen.getByTestId('bundle-live-badge-local/live-demo')).toHaveTextContent('LIVE');
+
+    function DetailHarness() {
+      const mgr = useBundleManager({ bridge, onRefreshBundles: vi.fn().mockResolvedValue(undefined) });
+      return (
+        <TooltipProvider>
+          <ModuleDetailView
+            bundle={liveBundle}
+            allBundles={[liveBundle]}
+            drillDirection={1}
+            incompatibleBundles={new Set()}
+            canUpgrade={true}
+            canRemove={true}
+            actionBusy={false}
+            manager={mgr}
+            onBack={vi.fn()}
+            onSelectModule={vi.fn()}
+          />
+        </TooltipProvider>
+      );
+    }
+    render(
+      <RideMotionProvider>
+        <ToastProvider>
+          <DetailHarness />
+        </ToastProvider>
+      </RideMotionProvider>,
+    );
+
+    expect(screen.getByTestId('module-detail-live-badge')).toHaveTextContent('LIVE');
+    const sourceBox = screen.getByTestId('module-detail-live-source');
+    expect(sourceBox).toHaveTextContent('http://127.0.0.1:17440');
   });
 });

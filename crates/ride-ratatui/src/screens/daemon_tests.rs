@@ -6,7 +6,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
-use ride_kernel::bundle::{BundleSource, BundleView};
+use ride_kernel::bundle::{BundleSource, BundleView, ModuleKind};
 use ride_kernel::wasm::DangerousPermission;
 use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
 use unicode_width::UnicodeWidthStr;
@@ -99,6 +99,7 @@ fn sample_bundles() -> Vec<BundleView> {
             has_assets: false,
             essential: false,
             order: 0,
+            module_kind: ModuleKind::Static,
             source: BundleSource::Oci {
                 reference: "ghcr.io/acme/tool-runner:1.2.0".to_string(),
                 digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
@@ -126,6 +127,7 @@ fn sample_bundles() -> Vec<BundleView> {
             has_assets: false,
             essential: true,
             order: 1,
+            module_kind: ModuleKind::Static,
             source: BundleSource::Binary,
             installed_at: String::new(),
             last_error: None,
@@ -528,6 +530,7 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
         has_assets: false,
         essential: true,
         order: 0,
+        module_kind: ModuleKind::Static,
         source: BundleSource::Binary,
         installed_at: String::new(),
         last_error: Some("module init failed: acl denied".to_string()),
@@ -561,6 +564,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         has_assets: false,
         essential: false,
         order: 0,
+        module_kind: ModuleKind::Static,
         source: BundleSource::Binary,
         installed_at: String::new(),
         last_error: None,

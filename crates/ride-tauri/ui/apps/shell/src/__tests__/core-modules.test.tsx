@@ -30,7 +30,6 @@ import type {
 } from '../../../../../../ride-std/ui/src/shared/types';
 
 const dummyContext: RideModuleContext = {
-  daemonUrl: 'http://127.0.0.1:17433',
   daemonConnected: true,
   moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
   routePath: '/',
@@ -45,27 +44,11 @@ function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
     ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
     rpc: { call: vi.fn().mockResolvedValue({}) },
     stream: { subscribe: () => () => {} },
-    storage: {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-      remove: vi.fn().mockResolvedValue(undefined),
-      keys: vi.fn().mockResolvedValue([]),
-    },
-    topics: {
-      get: vi.fn().mockResolvedValue(undefined),
-      publish: vi.fn().mockResolvedValue(undefined),
-      subscribe: () => () => {},
-    },
-    slots: {
-      list: vi.fn().mockResolvedValue([]),
-      open: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-    },
     context: {
       get: vi.fn().mockResolvedValue(dummyContext),
       subscribe: () => () => {},
     },
-    theme: { getSnapshot: () => ({ mode: 'light', tokens: {} }), onChange: () => () => {} },
+    theme: { getSnapshot: () => ({ mode: 'light' }), onChange: () => () => {} },
     navigation: {
       getSubPath: () => '/',
       pushSubPath: vi.fn(),
@@ -73,22 +56,18 @@ function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
       navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
     },
-    ui: {
-      toast: vi.fn(),
-      copyText: vi.fn().mockResolvedValue(undefined),
-      openUrl: vi.fn().mockResolvedValue(undefined),
-      pickFiles: vi.fn().mockResolvedValue([]),
-      previewImage: vi.fn().mockResolvedValue(undefined),
-    },
     media: {
-      uploadPath: vi.fn().mockResolvedValue('asset:images/path.png'),
-      size: vi.fn().mockResolvedValue([640, 480]),
       streamInfo: vi.fn().mockResolvedValue(null),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
       getKeyboardHeight: () => 0,
-      subscribeInsets: (cb: (i: { top: number; right: number; bottom: number; left: number; ime: number }) => void) => { cb({ top: 0, right: 0, bottom: 0, left: 0, ime: 0 }); return () => {}; },
+      getWindowChromeTop: () => 0,
+      isKeyboardAnimating: () => false,
+      subscribeInsets: (cb) => {
+        cb({ top: 0, right: 0, bottom: 0, left: 0, ime: 0 }, { windowChromeTop: 0, keyboardAnimating: false });
+        return () => {};
+      },
       getPlatform: () => 'macos',
       getLocale: () => 'en',
     },
@@ -244,7 +223,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const openSlot = vi.fn().mockResolvedValue(undefined);
     const sdk = makeSdk({
       rpc: { call: rpcCall },
       stream: {
@@ -252,19 +230,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
           return () => {};
         },
-      },
-      slots: {
-        list: vi.fn().mockResolvedValue([
-          {
-            id: 'ghcr.io/sheason2019/ride-std-ext-persona',
-            slot_id: 'ride-std.chat.action',
-            title: 'Persona',
-            route: '/persona',
-            order: 10,
-          },
-        ]),
-        open: openSlot,
-        close: vi.fn().mockResolvedValue(undefined),
       },
     });
 
@@ -281,7 +246,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       expect(promptAtIndices).toContain(29);
     });
     expect(promptAtIndices.length).toBeLessThan(15);
-    expect(screen.getByTestId('chat-toolbar')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.queryByTestId('chat-toolbar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-header')).not.toBeInTheDocument();
     expect(screen.queryByTestId('new-chat-btn')).not.toBeInTheDocument();
     expect(screen.queryByTestId('chat-find-btn')).not.toBeInTheDocument();
@@ -305,17 +270,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(
       screen.queryAllByRole('button', { name: /new agent|新建 Agent/i }),
     ).toHaveLength(0);
-
-    // Generic slot action button opens slot drawer with active agentId
-    const slotBtn = await screen.findByTestId('chat-slot-action-ghcr.io/sheason2019/ride-std-ext-persona');
-    await user.click(slotBtn);
-    expect(openSlot).toHaveBeenCalledWith({
-      slotId: 'ride-std.chat.action',
-      target: 'ghcr.io/sheason2019/ride-std-ext-persona',
-      route: '/persona',
-      params: { agentId: 'agent-1' },
-      title: 'Persona',
-    });
 
     // Slash completion in Composer
     const textarea = screen.getByTestId('composer-input') as HTMLTextAreaElement;
@@ -791,7 +745,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       headers: {},
       body: {
         machines: [
-          { id: 'mac-mini', name: 'Build Node', os: 'macos', online: true, host: '10.0.0.5' },
+          { machine: 'mac001@a1b2c3d4:/Users/dev/ride', os: 'macos', arch: 'aarch64' },
         ],
       },
     });
@@ -806,8 +760,12 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('machine-item-mac-mini')).toBeInTheDocument();
+      expect(screen.getByTestId('machine-item-mac001@a1b2c3d4')).toBeInTheDocument();
     });
+    const machineRow = screen.getByTestId('machine-item-mac001@a1b2c3d4');
+    expect(machineRow).toHaveTextContent('/Users/dev/ride');
+    expect(machineRow).toHaveTextContent('mac001@a1b2c3d4 · macos · aarch64');
+    expect(machineRow).toHaveTextContent('online');
     expect(extHttp).toHaveBeenCalledWith(
       expect.objectContaining({
         target: 'self',
@@ -936,7 +894,13 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
       expect(screen.getByDisplayValue('https://api.openai.com/v1')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('save-config-btn'));
+    fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
+      target: { value: 'https://api.openai.com/v2' },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:save');
+    });
+    await user.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
       expect(modelsHttp).toHaveBeenCalledWith(
         expect.objectContaining({

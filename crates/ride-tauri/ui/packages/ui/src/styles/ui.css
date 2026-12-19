@@ -160,6 +160,16 @@
     filter: var(--glass-scrim-content-blur, blur(20px));
   }
 
+  /* Base UI portals an unstyled InternalBackdrop right before .z-60 popups;
+     keep it above z-40/z-50 MorphDrawer and z-[55] Dialogs until inert. */
+  div[role="presentation"][data-base-ui-inert]:has(+ .z-60) {
+    z-index: 59;
+  }
+
+  div[role="presentation"][data-base-ui-inert][inert] {
+    pointer-events: none;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     :has(> [data-slot="morph-drawer-scrim"])
       > :not([data-slot="morph-drawer-scrim"]):not([data-slot="morph-drawer-panel"]),

@@ -2,21 +2,18 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
-  Download,
   Eye,
   EyeOff,
   Plus,
   RefreshCw,
   Save,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Badge,
   Button,
   Chip,
-  Dialog,
   IconButton,
   PageTransition,
   ProgressRing,
@@ -27,7 +24,6 @@ import {
   SelectTrigger,
   SelectValue,
   TextField,
-  Textarea,
   TopFab,
   cn,
   useToast,
@@ -110,10 +106,6 @@ function providersSnapshot(providers: ProviderDraft[]): string {
   );
 }
 
-function isEmbeddedScope(scope: string | undefined): boolean {
-  return scope === 'settings' || Boolean(scope?.startsWith('slot-'));
-}
-
 export function validateProviderDrafts(
   providers: ProviderDraft[],
   t: (k: string, opts?: Record<string, unknown>) => string,
@@ -174,18 +166,10 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   const [rawDoc, setRawDoc] = useState<ConfigDocument>({});
   const [providers, setProviders] = useState<ProviderDraft[]>([]);
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
-  const [scope, setScope] = useState<string | undefined>(undefined);
 
   const dirty = savedSnapshot !== null && providersSnapshot(providers) !== savedSnapshot;
-  const embedded = isEmbeddedScope(scope);
-  const useTopBarFab = !embedded;
   const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
-
-  const [exportText, setExportText] = useState<string | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importText, setImportText] = useState('');
-  const [importIssues, setImportIssues] = useState<string[]>([]);
 
   const updateProvider = (pIdx: number, updater: (p: ProviderDraft) => ProviderDraft) => {
     setProviders((prev) => prev.map((item, i) => (i === pIdx ? updater(item) : item)));
@@ -359,79 +343,18 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   };
 
-  const handleExport = async () => {
-    try {
-      const reply = await httpSelf<{ raw: string }>('GET', '/config/export');
-      if (reply.raw !== undefined) {
-        setExportText(reply.raw);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
-
-  const handleValidateImport = async (raw: string) => {
-    setImportText(raw);
-    if (!raw.trim()) {
-      setImportIssues([]);
-      return;
-    }
-    try {
-      const parsed = JSON.parse(raw) as ConfigDocument;
-      const res = await httpSelf<{ issues?: string[] }>('POST', '/config/issues', parsed);
-      setImportIssues(res.issues ?? []);
-    } catch (err) {
-      setImportIssues([err instanceof Error ? err.message : String(err)]);
-    }
-  };
-
-  const handleConfirmImport = async () => {
-    try {
-      await httpSelf('POST', '/config/import', { raw: importText });
-      setImportOpen(false);
-      setImportText('');
-      showToast(t('importDone'), 'success');
-      await load();
-    } catch (err) {
-      setImportIssues([err instanceof Error ? err.message : String(err)]);
-    }
-  };
-
-  useEffect(() => {
-    let alive = true;
-    sdk.context
-      ?.get?.()
-      .then((ctx) => {
-        if (alive) setScope(ctx.scope);
-      })
-      .catch(() => {});
-    const unsubscribe = sdk.context?.subscribe?.((ctx) => {
-      if (alive) setScope(ctx.scope);
-    });
-    return () => {
-      alive = false;
-      unsubscribe?.();
-    };
-  }, [sdk]);
-
   if (loading) {
     return (
       <SafeArea
         bottomInset="keyboard"
-        minimum={
-          useTopBarFab
-            ? { top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }
-            : undefined
-        }
+        minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
         className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       >
-        {useTopBarFab && (
-          <L2TopBar
-            onBack={() => void sdk.navigation.goBack()}
-            backLabel={t('back')}
-            title={t('models')}
-          />
-        )}
+        <L2TopBar
+          onBack={() => void sdk.navigation.goBack()}
+          backLabel={t('back')}
+          title={t('models')}
+        />
         <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
           <ProgressRing size={18} />
           <span>{t('loadingModelConfig')}</span>
@@ -445,71 +368,36 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
   return (
     <SafeArea
       bottomInset="keyboard"
-      minimum={
-        useTopBarFab
-          ? { top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }
-          : undefined
-      }
+      minimum={{ top: 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))' }}
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
-      {useTopBarFab && (
-        <L2TopBar
-          onBack={() => void sdk.navigation.goBack()}
-          backLabel={t('back')}
-          title={t('models')}
-          right={
-            <TopFab
-              shape="round"
-              label={dirty ? t('save') : t('addProvider')}
-              data-testid="top-fab-action"
-              data-action-id={dirty ? 'models:save' : 'models:add-provider'}
-              disabled={saving}
-              onClick={() => (dirty ? void handleSave() : addProvider())}
-            >
-              {dirty ? <Save size={20} strokeWidth={1.75} /> : <Plus size={20} strokeWidth={1.75} />}
-            </TopFab>
-          }
-        />
-      )}
+      <L2TopBar
+        onBack={() => void sdk.navigation.goBack()}
+        backLabel={t('back')}
+        title={t('models')}
+        right={
+          <TopFab
+            shape="round"
+            label={dirty ? t('save') : t('addProvider')}
+            data-testid="top-fab-action"
+            data-action-id={dirty ? 'models:save' : 'models:add-provider'}
+            disabled={saving}
+            onClick={() => (dirty ? void handleSave() : addProvider())}
+          >
+            {dirty ? <Save size={20} strokeWidth={1.75} /> : <Plus size={20} strokeWidth={1.75} />}
+          </TopFab>
+        }
+      />
       <div
         data-testid="settings-models-tab"
-        className={
-          embedded
-            ? 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pt-2 pb-8'
-            : 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-16 sm:px-8 sm:pt-6'
-        }
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-16 sm:px-8 sm:pt-6"
       >
         <div className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-1">
-            {useTopBarFab ? (
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                {t('providersSummary', { providers: providers.length, models: totalModels })}
-              </span>
-            ) : (
-              <div>
-                <div className="text-sm font-medium text-foreground">{t('models')}</div>
-                <div className="text-xs text-muted-foreground">{t('modelsDescription')}</div>
-              </div>
-            )}
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {t('providersSummary', { providers: providers.length, models: totalModels })}
+            </span>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <Button
-                variant="tonal"
-                size="sm"
-                onClick={() => void handleExport()}
-                data-testid="export-settings-btn"
-              >
-                <Download size={13.5} />
-                <span>{t('settingsExport')}</span>
-              </Button>
-              <Button
-                variant="tonal"
-                size="sm"
-                onClick={() => setImportOpen(true)}
-                data-testid="import-settings-btn"
-              >
-                <Upload size={13.5} />
-                <span>{t('settingsImport')}</span>
-              </Button>
               <IconButton
                 variant="tonal"
                 size="sm"
@@ -518,17 +406,6 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
               >
                 <RefreshCw size={14} />
               </IconButton>
-              {!useTopBarFab && (
-                <Button
-                  variant="cobalt"
-                  size="sm"
-                  data-testid="add-provider-btn"
-                  onClick={addProvider}
-                >
-                  <Plus size={13.5} />
-                  <span>{t('addProvider')}</span>
-                </Button>
-              )}
             </div>
           </div>
 
@@ -868,85 +745,6 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
             })
           )}
 
-          {!useTopBarFab && (
-            <div className="flex justify-end">
-              <Button
-                variant="default"
-                size="default"
-                disabled={saving}
-                data-testid="save-config-btn"
-                onClick={() => void handleSave()}
-              >
-                {saving ? t('saving') : t('save')}
-              </Button>
-            </div>
-          )}
-
-          <Dialog
-            open={exportText !== null}
-            onOpenChange={(open) => {
-              if (!open) setExportText(null);
-            }}
-            title={t('settingsExport')}
-            description={t('settingsSensitiveWarning')}
-            actions={
-              <>
-                <Button
-                  variant="tonal"
-                  onClick={() => {
-                    if (exportText) {
-                      void sdk.ui.copyText(exportText);
-                    }
-                    showToast(t('errorDetailsCopied'), 'success');
-                  }}
-                >
-                  {t('copyErrorDetails')}
-                </Button>
-                <Button variant="tonal" onClick={() => setExportText(null)}>
-                  {t('close')}
-                </Button>
-              </>
-            }
-          >
-            <Textarea readOnly value={exportText ?? ''} rows={10} className="font-mono text-xs" />
-          </Dialog>
-
-          <Dialog
-            open={importOpen}
-            onOpenChange={setImportOpen}
-            title={t('settingsImport')}
-            description={t('settingsImportConfirm')}
-            actions={
-              <>
-                <Button variant="tonal" onClick={() => setImportOpen(false)}>
-                  {t('cancel')}
-                </Button>
-                <Button
-                  variant="default"
-                  size="default"
-                  disabled={!importText.trim() || importIssues.length > 0}
-                  data-testid="confirm-import-settings-btn"
-                  onClick={() => void handleConfirmImport()}
-                >
-                  {t('settingsImport')}
-                </Button>
-              </>
-            }
-          >
-            <div className="flex flex-col gap-2">
-              <Textarea
-                data-testid="import-settings-textarea"
-                rows={8}
-                value={importText}
-                onChange={(e) => void handleValidateImport(e.target.value)}
-                placeholder='{"providers": {...}}'
-                className="font-mono text-xs"
-              />
-              {importIssues.length > 0 && (
-                <div className="text-xs text-destructive">{importIssues.join('\n')}</div>
-              )}
-            </div>
-          </Dialog>
         </div>
       </div>
     </SafeArea>

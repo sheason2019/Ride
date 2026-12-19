@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
@@ -15,8 +17,9 @@ import type {
   PreferencesSnapshot,
   RideModuleContext,
   RideModuleSdk,
-  SyncedUiModule,
 } from '@ride/sdk';
+import type { SyncedUiModule } from '../state/hostTypes';
+import { AgentDrawer } from '../../../../../../ride-std/ui/src/chat/AgentDrawer';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
 import { MachinesApp } from '../../../../../../ride-std/ui/src/dispatch/MachinesApp';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
@@ -27,9 +30,8 @@ import type {
   ConfigDocument,
 } from '../../../../../../ride-std/ui/src/shared/types';
 
-function guestContext(scope?: string): RideModuleContext {
+function guestContext(): RideModuleContext {
   return {
-    daemonUrl: 'http://127.0.0.1:17433',
     daemonConnected: true,
     moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
     routePath: '/',
@@ -37,7 +39,6 @@ function guestContext(scope?: string): RideModuleContext {
     theme: 'light',
     locale: 'en',
     nativeVibrancy: false,
-    scope,
   };
 }
 
@@ -76,18 +77,16 @@ function makeNavState(): NavigationStateSnapshot {
 }
 
 function makeGuestSdk(opts: {
-  scope?: string;
   rpcCall?: RideModuleSdk['rpc']['call'];
   http?: RideModuleSdk['ext']['http'];
   navigateApp?: ReturnType<typeof vi.fn>;
   navigateModule?: ReturnType<typeof vi.fn>;
   goBack?: ReturnType<typeof vi.fn>;
-  openCommandPalette?: ReturnType<typeof vi.fn>;
   navState?: NavigationStateSnapshot;
   setTheme?: ReturnType<typeof vi.fn>;
   setLocale?: ReturnType<typeof vi.fn>;
 }): RideModuleSdk {
-  const ctx = guestContext(opts.scope);
+  const ctx = guestContext();
   const navState = opts.navState ?? makeNavState();
   const prefs: PreferencesSnapshot = { theme: 'light', locale: 'en' };
   return {
@@ -98,22 +97,6 @@ function makeGuestSdk(opts: {
     },
     rpc: { call: opts.rpcCall ?? vi.fn().mockResolvedValue({}) },
     stream: { subscribe: () => () => {} },
-    storage: {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-      remove: vi.fn().mockResolvedValue(undefined),
-      keys: vi.fn().mockResolvedValue([]),
-    },
-    topics: {
-      get: vi.fn().mockResolvedValue(undefined),
-      publish: vi.fn().mockResolvedValue(undefined),
-      subscribe: () => () => {},
-    },
-    slots: {
-      list: vi.fn().mockResolvedValue([]),
-      open: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-    },
     context: {
       get: vi.fn().mockResolvedValue(ctx),
       subscribe: (cb: (c: RideModuleContext) => void) => {
@@ -121,7 +104,7 @@ function makeGuestSdk(opts: {
         return () => {};
       },
     },
-    theme: { getSnapshot: () => ({ mode: 'light', tokens: {} }), onChange: () => () => {} },
+    theme: { getSnapshot: () => ({ mode: 'light' }), onChange: () => () => {} },
     navigation: {
       getSubPath: () => '/',
       pushSubPath: vi.fn(),
@@ -133,7 +116,6 @@ function makeGuestSdk(opts: {
         cb(navState);
         return () => {};
       },
-      openCommandPalette: opts.openCommandPalette ?? vi.fn().mockResolvedValue(undefined),
     },
     preferences: {
       get: vi.fn().mockResolvedValue(prefs),
@@ -144,21 +126,14 @@ function makeGuestSdk(opts: {
         return () => {};
       },
     },
-    ui: {
-      toast: vi.fn(),
-      copyText: vi.fn().mockResolvedValue(undefined),
-      openUrl: vi.fn().mockResolvedValue(undefined),
-      pickFiles: vi.fn().mockResolvedValue([]),
-      previewImage: vi.fn().mockResolvedValue(undefined),
-    },
     media: {
-      uploadPath: vi.fn().mockResolvedValue('asset:images/path.png'),
-      size: vi.fn().mockResolvedValue([640, 480]),
       streamInfo: vi.fn().mockResolvedValue(null),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
       getKeyboardHeight: () => 0,
+      getWindowChromeTop: () => 0,
+      isKeyboardAnimating: () => false,
       subscribeInsets: () => () => {},
       getPlatform: () => 'android',
       getLocale: () => 'en',
@@ -223,7 +198,6 @@ describe('autonomous L2 top bars and navigation', () => {
     await i18n.changeLanguage('en');
     const requests: Record<string, unknown>[] = [];
     const navigateApp = vi.fn().mockResolvedValue(undefined);
-    const openCommandPalette = vi.fn().mockResolvedValue(undefined);
     const setTheme = vi.fn().mockResolvedValue(undefined);
     const setLocale = vi.fn().mockResolvedValue(undefined);
     const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
@@ -232,7 +206,7 @@ describe('autonomous L2 top bars and navigation', () => {
       if (request.op === 'row_count') return 0;
       return null;
     });
-    const sdk = makeGuestSdk({ rpcCall, navigateApp, openCommandPalette, setTheme, setLocale });
+    const sdk = makeGuestSdk({ rpcCall, navigateApp, setTheme, setLocale });
 
     render(
       <RideMotionProvider>
@@ -254,6 +228,12 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(titleCapsule.className.split(/\s+/)).toContain('select-text');
 
     const topBar = screen.getByTestId('l2-top-bar');
+    const scrollViewport = screen.getByTestId('chat-scroll-viewport');
+    const scrollSafeArea = scrollViewport.closest('[data-slot="safe-area"]') as HTMLElement | null;
+    expect(scrollSafeArea).not.toBeNull();
+    expect(scrollSafeArea?.style.paddingTop ?? '').toContain('--ride-window-chrome-top');
+    expect(scrollSafeArea?.className ?? '').toContain('overflow-hidden');
+    expect(scrollSafeArea).not.toContainElement(topBar);
     const navPanel = screen.getByTestId('nav-drawer-panel');
     const agentPanel = screen.getByTestId('agent-drawer-panel');
     expect(topBar.className.split(/\s+/)).toContain('z-30');
@@ -278,13 +258,7 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(topBar.className.split(/\s+/)).toContain('z-30');
     expect(agentPanel.className.split(/\s+/)).toContain('z-30');
 
-    fireEvent.click(screen.getByTestId('nav-drawer-search'));
-    expect(openCommandPalette).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
-    await waitFor(() => {
-      expect(screen.getByTestId('nav-drawer-content')).not.toHaveAttribute('aria-hidden', 'true');
-    });
+    expect(screen.queryByTestId('nav-drawer-search')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('drawer-preferences-btn'));
     fireEvent.click(await screen.findByTestId('drawer-pref-theme-dark'));
     fireEvent.click(screen.getByTestId('drawer-pref-locale-zh'));
@@ -318,6 +292,63 @@ describe('autonomous L2 top bars and navigation', () => {
       expect(requests).toContainEqual(expect.objectContaining({ op: 'unselect' }));
     });
     expect(screen.getByTestId('top-fab-title')).toHaveTextContent('New agent');
+  });
+
+  it('dismisses AgentDrawer context menu on outside click without closing AgentDrawer, then closes AgentDrawer on the next outside click', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const onSelectAgent = vi.fn();
+
+    function AgentDrawerHarness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <AgentDrawer
+          open={open}
+          onOpenChange={setOpen}
+          agents={[mainAgent]}
+          selectedAgentId="agent-1"
+          onSelectAgent={onSelectAgent}
+          onNewAgent={vi.fn()}
+          onDeleteAgent={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+    }
+
+    render(
+      <RideMotionProvider>
+        <AgentDrawerHarness />
+      </RideMotionProvider>,
+    );
+
+    const panel = screen.getByTestId('agent-drawer-panel');
+    expect(panel).toHaveAttribute('data-state', 'open');
+
+    fireEvent.contextMenu(screen.getByTestId('agent-drawer-item-agent-1'));
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-agent-agent-1')).toBeInTheDocument();
+      expect(document.querySelector('[data-slot="context-menu-content"][data-open]')).not.toBeNull();
+    });
+
+    await user.click(screen.getByTestId('agent-drawer-scrim'));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="context-menu-content"][data-open]')).toBeNull();
+    });
+    expect(panel).toHaveAttribute('data-state', 'open');
+    expect(onSelectAgent).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId('agent-drawer-scrim'));
+
+    await waitFor(() => {
+      expect(panel).toHaveAttribute('data-state', 'closed');
+    });
+
+    const uiCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src/styles/ui.css'),
+      'utf8',
+    );
+    expect(uiCss).toContain('div[role="presentation"][data-base-ui-inert]:has(+ .z-60)');
+    expect(uiCss).toContain('z-index: 59');
   });
 
   it('Machines renders L2TopBar with Back FAB and SafeArea clearing chrome-top, with no drawer button', async () => {
@@ -383,7 +414,7 @@ describe('autonomous L2 top bars and navigation', () => {
     await i18n.changeLanguage('en');
     const goBack = vi.fn().mockResolvedValue(undefined);
     const http = makeModelsHttp();
-    const sdk = makeGuestSdk({ scope: 'main', http, goBack });
+    const sdk = makeGuestSdk({ http, goBack });
 
     const { unmount } = render(
       <RideMotionProvider>
@@ -440,32 +471,9 @@ describe('autonomous L2 top bars and navigation', () => {
     });
   });
 
-  it('Models embedded in settings scope keeps inline add/save controls and omits L2TopBar', async () => {
-    await i18n.changeLanguage('en');
-    const http = makeModelsHttp();
-    const sdk = makeGuestSdk({ scope: 'settings', http });
-
-    render(
-      <RideMotionProvider>
-        <ToastProvider>
-          <ModelsApp sdk={sdk} />
-        </ToastProvider>
-      </RideMotionProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId('l2-top-bar')).not.toBeInTheDocument();
-    expect(screen.getByTestId('add-provider-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('save-config-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('export-settings-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('import-settings-btn')).toBeInTheDocument();
-  });
-
-  it('SandboxPoolManager stamps the slot scope onto the guest context', () => {
+  it('SandboxPoolManager stamps routePath and moduleIdentity onto the guest context', () => {
     const manager = new SandboxPoolManager(2, {
-      themeSnapshot: { mode: 'light', tokens: {} },
+      themeSnapshot: { mode: 'light' },
       locale: 'en',
       baseContext: guestContext(),
       platform: 'android',
@@ -477,9 +485,7 @@ describe('autonomous L2 top bars and navigation', () => {
       } as unknown as SyncedUiModule,
       subPath: '/models',
       routeParams: {},
-      scope: 'settings',
     });
-    expect(ctx.scope).toBe('settings');
     expect(ctx.routePath).toBe('/models');
     expect(ctx.moduleIdentity).toEqual({
       id: 'ghcr.io/sheason2019/ride-std-provider',

@@ -139,16 +139,7 @@ pub fn run() {
         commands::ext::module_rpc,
         commands::ext::module_stream_subscribe,
         commands::ext::module_stream_unsubscribe,
-        commands::storage::module_storage_get,
-        commands::storage::module_storage_set,
-        commands::storage::module_storage_remove,
-        commands::storage::module_storage_keys,
-        commands::media::upload_media_bytes,
-        commands::media::upload_media_path,
         commands::media::media_stream_info,
-        commands::media::media_size,
-        commands::media::media_path,
-        commands::media::media_ok,
     ]);
 
     let app = builder
@@ -172,12 +163,29 @@ fn create_main_window(
             .ok_or(tauri::Error::InvalidWebviewUrl(
                 "tauri.conf.json declares no window",
             ))?;
+    let opener_app = app_handle.clone();
     let builder = tauri::WebviewWindowBuilder::from_config(app_handle, &window_config)?
         // Android dev proxies the Vite server through the tauri custom protocol; an https
         // origin blocks the ws:// HMR socket as mixed content, so only Android dev uses
         // http. Android release and every other platform keep the https secure-context
         // origin from tauri.conf.json.
-        .use_https_scheme(cfg!(not(all(target_os = "android", dev))));
+        .use_https_scheme(cfg!(not(all(target_os = "android", dev))))
+        .on_new_window(move |url, _features| {
+            if crate::ext_host::validate_remote_web_url(url.as_str()).is_ok() {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        });
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let builder = builder.decorations(false);
+    #[cfg(target_os = "windows")]
+    let builder = builder.shadow(true);
+    #[cfg(desktop)]
+    let builder = match vibrancy::platform_window_effects() {
+        Some(effects) => builder.effects(effects),
+        None => builder,
+    };
     // Only Android attaches a window to a specific activity; elsewhere the builder
     // attaches to the first unclaimed activity and callers pass `None`.
     #[cfg(target_os = "android")]

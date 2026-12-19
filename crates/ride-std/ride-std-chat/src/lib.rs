@@ -29,8 +29,7 @@ use ride::ratatui::host as ratatui_host;
 use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use ride::tauri::host as tauri_host;
 use ride::tauri::types::{
-    I18nEntry, RenderMode, RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec,
-    TrustLevel,
+    I18nEntry, RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec, WebSource,
 };
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -47,7 +46,14 @@ impl Guest for ChatComponent {
             return Ok(());
         }
         if has_tauri {
-            tauri_host::register_topics(&["ride-std.active-agent".to_string()])?;
+            let chat_source = match option_env!("RIDE_STD_VITE_URL") {
+                Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(
+                    "{}/entries/chat/index.html",
+                    base.trim().trim_end_matches('/')
+                )),
+                _ => WebSource::Static("index.html".into()),
+            };
+            tauri_host::set_web_source(&chat_source)?;
             tauri_host::register_route(&TauriRouteSpec {
                 path: "/chat".into(),
                 title: "Chat".into(),
@@ -59,9 +65,6 @@ impl Guest for ChatComponent {
                 icon: Some("chat".into()),
                 order: 10,
                 is_default: true,
-                entry: "index.html".into(),
-                mode: RenderMode::Iframe,
-                trust: TrustLevel::Sandboxed,
             })?;
         }
         if has_tui {

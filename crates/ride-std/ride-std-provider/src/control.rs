@@ -220,32 +220,6 @@ pub(crate) async fn handle_ext_http(d: &Delivery) -> Result<Vec<u8>, String> {
                 (200, json!({ "issues": issues }))
             }
         },
-        ("GET", "/config/export") => match state() {
-            Ok(ps) => match serde_json::to_string_pretty(&*ps.config()) {
-                Ok(raw) => (200, json!({ "raw": raw })),
-                Err(err) => (500, json!({ "error": err.to_string() })),
-            },
-            Err(err) => (err.status.unwrap_or(503), json!({ "error": err.message })),
-        },
-        ("POST", "/config/import") => {
-            #[derive(Deserialize)]
-            struct ImportBody {
-                raw: String,
-            }
-            match serde_json::from_slice::<ImportBody>(&req.body) {
-                Err(err) => (
-                    400,
-                    json!({ "error": format!("invalid import body: {err}") }),
-                ),
-                Ok(body) => match serde_json::from_str::<ProvidersConfig>(&body.raw) {
-                    Err(err) => (
-                        400,
-                        json!({ "error": format!("invalid config json: {err}") }),
-                    ),
-                    Ok(cfg) => apply_http_config(cfg).await,
-                },
-            }
-        }
         _ => (404, json!({ "error": "provider route not found" })),
     };
     let body = serde_json::to_vec(&payload).map_err(|err| err.to_string())?;
@@ -267,8 +241,6 @@ enum ProviderModuleRpc {
     PatchConfig { patch: Value },
     ReloadConfig,
     ConfigIssues { raw: String },
-    ExportSettings,
-    ImportSettings { raw: String },
 }
 
 pub(crate) async fn handle_module_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
@@ -311,17 +283,6 @@ pub(crate) async fn handle_module_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
             let cfg: ProvidersConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             let issues: Vec<String> = cfg.issues().into_iter().map(|i| i.message()).collect();
             json!({ "issues": issues })
-        }
-        ProviderModuleRpc::ExportSettings => {
-            let ps = state().map_err(|e| e.message)?;
-            let raw = serde_json::to_string_pretty(&*ps.config()).map_err(|e| e.to_string())?;
-            json!({ "raw": raw })
-        }
-        ProviderModuleRpc::ImportSettings { raw } => {
-            let cfg: ProvidersConfig = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let ps = state().map_err(|e| e.message)?;
-            let models = apply_config(&ps, cfg).await.map_err(|e| e.message)?;
-            json!({ "models": models })
         }
     };
     serde_json::to_vec(&value).map_err(|err| err.to_string())

@@ -15,6 +15,12 @@ export { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 export { PageTransition, type PageTransitionProps } from './components/PageTransition';
 export { RideMotionProvider } from './components/MotionProvider';
 export { SafeArea, type SafeAreaMinimum, type SafeAreaProps } from './components/SafeArea';
+export {
+  ImageLightbox,
+  type ImageLightboxLabels,
+  type ImageLightboxProps,
+  type LightboxImage,
+} from './components/ImageLightbox';
 
 export {
   Button,

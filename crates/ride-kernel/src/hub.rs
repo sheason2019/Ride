@@ -68,9 +68,7 @@ impl MachineIdentity {
     pub fn local() -> Self {
         Self {
             machine_code: crate::host::host_machine_code(),
-            cwd: std::env::current_dir()
-                .map(|dir| dir.display().to_string())
-                .unwrap_or_default(),
+            cwd: crate::host::host_working_dir(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
         }
@@ -186,7 +184,24 @@ impl ConnectionHub {
     }
 
     pub fn new(auth: Option<ClientCredential>, paths: Option<RidePaths>) -> Self {
-        let (uid, connect_id) = Self::fresh_uid();
+        Self::new_with_connect_id(auth, paths, None)
+    }
+
+    pub fn new_with_connect_id(
+        auth: Option<ClientCredential>,
+        paths: Option<RidePaths>,
+        connect_id: Option<String>,
+    ) -> Self {
+        let (uid, connect_id) = match connect_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(cid) => {
+                let machine_code = crate::host::host_machine_code();
+                (format!("{machine_code}@{cid}"), cid)
+            }
+            None => Self::fresh_uid(),
+        };
         Self {
             state: Arc::new(Mutex::new(HubState {
                 wake_reconnect: Some(Arc::new(tokio::sync::Notify::new())),
@@ -198,6 +213,20 @@ impl ConnectionHub {
             uid,
             connect_id,
         }
+    }
+
+    pub(crate) fn connected_machines(&self) -> Vec<(String, MachineIdentity)> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .links
+            .iter()
+            .filter_map(|(uid, entry)| {
+                entry
+                    .identity
+                    .as_ref()
+                    .map(|identity| (uid.clone(), identity.clone()))
+            })
+            .collect()
     }
 
     pub fn connect_id(&self) -> &str {
@@ -1006,5 +1035,21 @@ mod tests {
             hub.unregister("machine@slow", conn_id).is_none(),
             "the eviction already took the entry"
         );
+    }
+
+    #[test]
+    fn custom_connect_id_and_connected_machines_snapshot_work() {
+        let hub = ConnectionHub::new_with_connect_id(None, None, Some("gui12345".into()));
+        assert_eq!(hub.connect_id(), "gui12345");
+        let (egress, _rx) = mpsc::channel(4);
+        let ident = MachineIdentity {
+            machine_code: "m1".into(),
+            cwd: "/work".into(),
+            os: "android".into(),
+            arch: "aarch64".into(),
+        };
+        hub.register("m1@gui12345", Some(ident.clone()), egress, None);
+        let list = hub.connected_machines();
+        assert_eq!(list, vec![("m1@gui12345".to_string(), ident)]);
     }
 }

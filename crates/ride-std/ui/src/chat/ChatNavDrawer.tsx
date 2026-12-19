@@ -10,7 +10,6 @@ import {
   MessageSquare,
   Monitor,
   Puzzle,
-  Search,
   Server,
   Settings,
   Terminal,
@@ -215,23 +214,6 @@ export function ChatNavDrawer({ sdk, open, onOpenChange }: ChatNavDrawerProps) {
         </IconButton>
       </div>
 
-      {sdk.navigation.openCommandPalette && (
-        <button
-          type="button"
-          data-testid="nav-drawer-search"
-          data-drawer-initial-focus=""
-          onClick={() => {
-            close();
-            void sdk.navigation.openCommandPalette?.();
-          }}
-          className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-glass-control px-3 text-sm text-muted-foreground outline-none hover:bg-glass-control-hover hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"
-        >
-          <Search size={15} className="shrink-0" />
-          <span className="flex-1 truncate text-left">{t('commandPaletteTitle')}</span>
-          <span className="font-mono text-[11px]">⌘K</span>
-        </button>
-      )}
-
       <nav aria-label="Primary navigation" className="flex shrink-0 flex-col gap-1">
         {sidebarRoutes.map(renderRouteButton)}
         {settingsRoutes.length > 0 && (
@@ -281,7 +263,7 @@ export function ChatNavDrawer({ sdk, open, onOpenChange }: ChatNavDrawerProps) {
         </button>
 
         {prefs && sdk.preferences && (
-          <Popover>
+          <Popover modal>
             <PopoverTrigger
               render={
                 <IconButton

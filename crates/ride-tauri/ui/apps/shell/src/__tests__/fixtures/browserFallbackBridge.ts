@@ -1,4 +1,4 @@
-import type { PrefsSnapshot } from '@ride/sdk';
+import type { PrefsSnapshot } from '../../state/hostTypes';
 import type { HostBridge } from '../../state/hostBridge';
 
 const DEFAULT_PREFS: PrefsSnapshot = {
@@ -11,15 +11,6 @@ const DEFAULT_PREFS: PrefsSnapshot = {
 
 export function createBrowserFallbackBridge(): HostBridge {
   let prefs = { ...DEFAULT_PREFS };
-  const moduleStores = new Map<string, Map<string, string>>();
-  const getStore = (id: string) => {
-    let map = moduleStores.get(id);
-    if (!map) {
-      map = new Map<string, string>();
-      moduleStores.set(id, map);
-    }
-    return map;
-  };
   return {
     async prefsLoad() {
       return { ...prefs };
@@ -126,9 +117,6 @@ export function createBrowserFallbackBridge(): HostBridge {
     async pickBundleArchive() {
       return null;
     },
-    async pickFiles() {
-      return [];
-    },
     async moduleExtHttp() {
       return { status: 404, headers: {}, body: {} as never };
     },
@@ -140,24 +128,6 @@ export function createBrowserFallbackBridge(): HostBridge {
     },
     async moduleStreamUnsubscribe() {
       return false;
-    },
-    async moduleStorageGet(id, key) {
-      return getStore(id).get(key) ?? null;
-    },
-    async moduleStorageSet(id, key, value) {
-      getStore(id).set(key, value);
-    },
-    async moduleStorageRemove(id, key) {
-      getStore(id).delete(key);
-    },
-    async moduleStorageKeys(id) {
-      return Array.from(getStore(id).keys());
-    },
-    async uploadMediaPath() {
-      return 'asset:uploads/sample.png';
-    },
-    async mediaSize() {
-      return null;
     },
     async mediaStreamInfo() {
       return null;

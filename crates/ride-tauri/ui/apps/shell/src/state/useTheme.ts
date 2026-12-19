@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { hostApi, isTauriEnvironment } from '@ride/sdk';
+import { hostApi, isTauriEnvironment } from './hostApi';
 import {
-  getThemeTokenSnapshot,
   type GlassTier,
   type ResolvedThemeMode,
   type ThemePreference,
@@ -102,6 +101,5 @@ export function useTheme(preference: ThemePreference) {
     resolved,
     nativeVibrancy,
     glassTier,
-    tokens: getThemeTokenSnapshot(resolved, { nativeVibrancy, glassTier }),
   };
 }

@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../i18n';
-import type { SyncedUiModule } from '@ride/sdk';
+import { createSandboxClientSdk } from '@ride/sdk';
+import type { SyncedUiModule } from '../state/hostTypes';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import {
@@ -79,11 +80,9 @@ function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
     storage_key: `local_${module}`,
     version: '0.1.0',
     ui: {
-      trust: 'sandboxed',
-      mode: 'iframe',
       assets: 'ui',
       entry: 'ui/index.html',
-      capabilities: ['agent.read'],
+      capabilities: ['agent.read', 'navigation'],
       routes: [
         {
           path: `/${module}`,
@@ -335,11 +334,27 @@ describe('Android back through the shell', () => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
     });
 
-    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(screen.getByTestId('command-palette')).toBeInTheDocument();
-    await user.click(screen.getByTestId('command-item-mod:local/models-mod:/models-mod'));
+    const chatFrameEl = screen.getByTestId('l2-sandbox-iframe-local_chat-mod') as HTMLIFrameElement;
+    const guestSdkPromise = createSandboxClientSdk();
+    Object.defineProperty(chatFrameEl, 'contentWindow', {
+      configurable: true,
+      value: {
+        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data,
+              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
+            }),
+          );
+        },
+      },
+    });
+    fireEvent.load(chatFrameEl);
+    const guestSdk = await guestSdkPromise;
+    await act(async () => {
+      await guestSdk.navigation.navigateApp('/m/local%2Fmodels-mod/models-mod');
+    });
     await waitFor(() => {
-      expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
       const modelsFrame = screen.getByTestId(
         'l2-sandbox-iframe-local_models-mod',
       ) as HTMLIFrameElement;

@@ -16,7 +16,7 @@ use std::io::{IsTerminal, Write};
 use clap::{Args, Subcommand};
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleSource, BundleView, LocalBundlePayload,
-    RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog, oci_auth,
+    RemoteBundlePreview, describe_permission, is_live_url, is_oci_spec, load_catalog, oci_auth,
     pack_module_dir_to_oci_tar_with_digest, parse_permission, permission_name,
     prepare_local_install, resolve_bundle_alias,
 };
@@ -73,6 +73,20 @@ enum BundleCommand {
         yes: bool,
         /// Polling interval in milliseconds
         #[arg(long, default_value_t = 300)]
+        interval_ms: u64,
+        /// Bind address when serving a plain module directory as a live endpoint
+        #[arg(long, default_value = "127.0.0.1:0")]
+        bind: std::net::SocketAddr,
+    },
+    /// Serve a plain module directory (`module.json`) as a live HTTP/WS hot-reload endpoint
+    Serve {
+        /// Plain module directory holding `module.json`
+        dir: std::path::PathBuf,
+        /// Bind address for the live HTTP/WS server
+        #[arg(long, default_value = "127.0.0.1:0")]
+        bind: std::net::SocketAddr,
+        /// File polling interval in milliseconds
+        #[arg(long, default_value_t = 250)]
         interval_ms: u64,
     },
     /// Pack a plain module directory (`module.json` + optional assets + wasm) into an OCI tar archive
@@ -220,6 +234,13 @@ impl BundleArgs {
             BundleCommand::Pack { dir, output } => {
                 return run_pack(dir, output.as_deref());
             }
+            BundleCommand::Serve {
+                dir,
+                bind,
+                interval_ms,
+            } => {
+                return crate::live::serve(dir.clone(), *bind, *interval_ms).await;
+            }
             _ => {}
         }
         let catalog = load_catalog(&paths, Some(DEFAULT_CATALOG_JSON));
@@ -265,14 +286,18 @@ async fn run_daemon_command(
             approve,
             yes,
             interval_ms,
+            bind,
         } => {
             dev(
                 client,
                 catalog,
                 &source,
-                flatten_approvals(approve),
-                yes,
-                interval_ms,
+                DevOptions {
+                    approve: flatten_approvals(approve),
+                    yes,
+                    interval_ms,
+                    bind,
+                },
             )
             .await
         }
@@ -316,7 +341,8 @@ async fn run_daemon_command(
         BundleCommand::Login { .. }
         | BundleCommand::Logout { .. }
         | BundleCommand::Mirror { .. }
-        | BundleCommand::Pack { .. } => unreachable!(),
+        | BundleCommand::Pack { .. }
+        | BundleCommand::Serve { .. } => unreachable!(),
     }
 }
 
@@ -419,7 +445,7 @@ fn run_pack(
     Ok(())
 }
 
-async fn push_local_bundle(
+pub(crate) async fn push_local_bundle(
     client: &KernelHttpClient,
     path: &std::path::Path,
     approve: &[String],
@@ -456,7 +482,10 @@ async fn install(
     let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
         push_local_bundle(client, std::path::Path::new(source), initial).await?
-    } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
+    } else if (is_oci_spec(&resolved_remote) || is_live_url(&resolved_remote))
+        && interactive
+        && ask_or_auto
+    {
         let preview = client.bundles_inspect_remote(&resolved_remote).await?;
         print_preview(&preview);
         let pending_tokens = approval_tokens_from_pending(&preview.permissions);
@@ -478,7 +507,7 @@ async fn install(
         client
             .bundles_install_url(&resolved_remote, initial)
             .await?
-    } else if is_oci_spec(&resolved_remote) {
+    } else if is_oci_spec(&resolved_remote) || is_live_url(&resolved_remote) {
         client
             .bundles_install_url(&resolved_remote, initial)
             .await?
@@ -491,109 +520,57 @@ async fn install(
     finish_approval(client, report, interactive, ask_or_auto, yes).await
 }
 
-fn snapshot_tree(
-    root: &std::path::Path,
-) -> std::collections::BTreeMap<std::path::PathBuf, (u64, u128)> {
-    fn walk(
-        root: &std::path::Path,
-        dir: &std::path::Path,
-        out: &mut std::collections::BTreeMap<std::path::PathBuf, (u64, u128)>,
-    ) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            let name = entry.file_name();
-            if matches!(
-                name.to_str(),
-                Some(".git" | "node_modules" | "target" | ".determinism-check")
-            ) {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                walk(root, &path, out);
-            } else if meta.is_file() {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-                out.insert(rel, (meta.len(), mtime));
-            }
-        }
-    }
+pub(crate) async fn install_live_endpoint(
+    client: &KernelHttpClient,
+    url: &str,
+    approve: Vec<String>,
+    yes: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let empty_catalog = BundleCatalogConfig::default();
+    install(client, &empty_catalog, url, approve, yes, false).await
+}
 
-    let mut out = std::collections::BTreeMap::new();
-    if root.is_file() {
-        if let Ok(meta) = std::fs::metadata(root) {
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            out.insert(std::path::PathBuf::from("."), (meta.len(), mtime));
-        }
-        return out;
-    }
-    walk(root, root, &mut out);
-    out
+struct DevOptions {
+    approve: Vec<String>,
+    yes: bool,
+    interval_ms: u64,
+    bind: std::net::SocketAddr,
 }
 
 async fn dev(
     client: &KernelHttpClient,
     catalog: &BundleCatalogConfig,
     source: &str,
-    approve: Vec<String>,
-    yes: bool,
-    interval_ms: u64,
+    opts: DevOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source_path = std::path::Path::new(source);
     if !source_path.exists() {
         return Err(format!("`{source}` does not exist on disk").into());
     }
-    install(client, catalog, source, approve.clone(), yes, false).await?;
-    println!("watching {source} -> {} (Ctrl+C to stop)", client.url());
-    let mut baseline = snapshot_tree(source_path);
-    let period = std::time::Duration::from_millis(interval_ms.max(100));
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                println!("stopped watching {source}");
-                return Ok(());
-            }
-            _ = tokio::time::sleep(period) => {}
-        }
-        let next = snapshot_tree(source_path);
-        if next == baseline {
-            continue;
-        }
-        let mut settled = next;
-        for _ in 0..5 {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let probe = snapshot_tree(source_path);
-            if probe == settled {
-                break;
-            }
-            settled = probe;
-        }
-        baseline = settled;
-        let started = std::time::Instant::now();
-        match push_local_bundle(client, source_path, &approve).await {
-            Ok(report) => {
-                let ms = started.elapsed().as_millis();
-                print!("[{ms}ms] reloaded ");
-                print_report(&report);
-            }
-            Err(err) => {
-                eprintln!("[error] reload {source} failed: {err}");
-            }
-        }
+    let is_plain_dir = source_path.is_dir() && source_path.join("module.json").is_file();
+    let can_serve_live = is_plain_dir
+        && (ride_kernel::host::is_loopback(client.url()) || !opts.bind.ip().is_unspecified());
+    if can_serve_live {
+        return crate::live::dev_live(
+            client,
+            source_path,
+            opts.bind,
+            opts.approve,
+            opts.yes,
+            opts.interval_ms,
+        )
+        .await;
     }
+    install(
+        client,
+        catalog,
+        source,
+        opts.approve.clone(),
+        opts.yes,
+        false,
+    )
+    .await?;
+    crate::live::dev_push_loop(client, source, &opts.approve, opts.interval_ms).await
 }
 
 async fn upgrade(
@@ -808,7 +785,7 @@ fn print_preview(preview: &RemoteBundlePreview) {
     }
 }
 
-fn print_report(report: &BundleReport) {
+pub(crate) fn print_report(report: &BundleReport) {
     println!(
         "{} {}: {}",
         report.id,
@@ -916,6 +893,7 @@ fn print_bundles(bundles: &[BundleView]) {
                     None => println!("  source: oci {label} ({short})"),
                 }
             }
+            BundleSource::Live { url } => println!("  source: live {url}"),
             BundleSource::Binary => {}
         }
         if let Some(error) = &bundle.last_error {
@@ -1028,7 +1006,23 @@ mod tests {
                 .expect("parses dev");
         assert!(matches!(
             dev_cmd.bundle.command,
-            BundleCommand::Dev { source, interval_ms: 200, .. } if source == "./my-mod"
+            BundleCommand::Dev { source, interval_ms: 200, .. }
+                if source == "./my-mod"
+        ));
+
+        let serve_cmd = Cli::try_parse_from([
+            "ride-bundle",
+            "serve",
+            "./my-mod",
+            "--bind",
+            "127.0.0.1:17440",
+        ])
+        .expect("parses serve");
+        assert!(matches!(
+            serve_cmd.bundle.command,
+            BundleCommand::Serve { dir, bind, .. }
+                if dir.as_path() == std::path::Path::new("./my-mod")
+                    && bind.to_string() == "127.0.0.1:17440"
         ));
 
         let upgrade = Cli::try_parse_from(["ride-bundle", "upgrade", "local/persona"])
@@ -1100,11 +1094,11 @@ mod tests {
         std::fs::write(dir.join("ui/entry.js"), "v1").unwrap();
         std::fs::write(dir.join("node_modules/pkg/ignored.js"), "x").unwrap();
 
-        let first = snapshot_tree(&dir);
+        let first = ride_kernel::bundle::snapshot_watch_tree(&dir);
         assert_eq!(first.len(), 2);
 
         std::fs::write(dir.join("ui/entry.js"), "v2-updated").unwrap();
-        let second = snapshot_tree(&dir);
+        let second = ride_kernel::bundle::snapshot_watch_tree(&dir);
         assert_ne!(first, second);
         let _ = std::fs::remove_dir_all(&dir);
     }

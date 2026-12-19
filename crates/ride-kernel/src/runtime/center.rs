@@ -131,9 +131,15 @@ pub(crate) async fn start_center(
         AuthGate::open(&config.paths).map_err(|err| KernelBootError::Wasm(err.to_string()))?;
     auth.admit(remote_secret)
         .map_err(|err| KernelBootError::Wasm(err.to_string()))?;
-    let orchestrator = boot_orchestrator(&config.paths, NodeRole::Center, None, config.extensions)
-        .await
-        .map_err(KernelBootError::Wasm)?;
+    let orchestrator = boot_orchestrator(
+        &config.paths,
+        NodeRole::Center,
+        None,
+        config.connect_id,
+        config.extensions,
+    )
+    .await
+    .map_err(KernelBootError::Wasm)?;
 
     let (bound, server) = serve_orchestrator_http(orchestrator.clone(), config.bind, auth)
         .await

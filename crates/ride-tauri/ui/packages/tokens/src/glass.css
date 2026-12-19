@@ -23,7 +23,7 @@
     radial-gradient(30% 26% at 0% 100%, var(--ride-caustic-amethyst), transparent 76%);
 }
 
-/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Mica): keep root
+/* Native OS Vibrancy (macOS NSVisualEffectView / Windows Acrylic): keep root
    transparent so blurred windows/wallpaper breathe through. The tier's
    variable values live in the generated tokens.css blocks
    (:root[data-native-vibrancy="true"] …), parsed into the theme snapshot by

@@ -27,6 +27,8 @@ mod install;
 mod install_helpers;
 mod layout;
 mod lifecycle;
+mod live;
+mod live_server;
 pub mod oci;
 pub mod oci_auth;
 mod oci_contract;
@@ -50,6 +52,10 @@ pub use identity::{
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
+pub use live::{LiveModuleDescriptor, LiveSignalFrame, is_live_url, normalize_live_url};
+pub use live_server::{
+    LiveServerHandle, LiveServerOptions, serve_live_module, snapshot_watch_tree,
+};
 pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::{
     MAX_ASSETS_ARCHIVE_ENTRIES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
@@ -61,11 +67,11 @@ pub use pack::{
     LocalBundlePayload, pack_module_dir_to_oci_tar, pack_module_dir_to_oci_tar_with_digest,
     pack_oci_layout_dir_to_tar, prepare_local_install,
 };
-pub use state::{BundleSource, BundleState, STATE_FORMAT};
+pub use state::{BundleSource, BundleState, ModuleKind, STATE_FORMAT};
 
-/// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.
+/// Returns `true` when `raw` looks like a remote OCI reference, GitHub spec, or live server URL.
 pub fn is_remote_spec(raw: &str) -> bool {
-    oci::is_oci_spec(raw)
+    oci::is_oci_spec(raw) || live::is_live_url(raw)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -137,6 +143,8 @@ pub struct BundleView {
     pub has_assets: bool,
     pub essential: bool,
     pub order: usize,
+    #[serde(default)]
+    pub module_kind: ModuleKind,
     pub source: BundleSource,
     pub installed_at: String,
     pub last_error: Option<String>,

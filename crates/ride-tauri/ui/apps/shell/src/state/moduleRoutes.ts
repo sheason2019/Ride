@@ -1,5 +1,5 @@
-import type { ModuleUiPlacement, SyncedUiModule } from '@ride/sdk';
 import { normalizeGuestSubPath } from '@ride/sdk';
+import type { ModuleUiPlacement, SyncedUiModule } from './hostTypes';
 
 export type ModuleRouteKey = `mod:${string}:${string}`;
 export type NavDestination = ModuleRouteKey | `mod:${string}`;

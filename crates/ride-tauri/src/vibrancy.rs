@@ -19,6 +19,42 @@ pub fn parse_window_theme(theme: &str) -> Option<Theme> {
     }
 }
 
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct DwmMargins {
+    cx_left_width: i32,
+    cx_right_width: i32,
+    cy_top_height: i32,
+    cy_bottom_height: i32,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: *mut std::ffi::c_void, margins: *const DwmMargins)
+    -> i32;
+}
+
+#[cfg(target_os = "windows")]
+fn extend_windows_dwm_glass_frame(window: &WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd()
+        && !hwnd.0.is_null()
+    {
+        let margins = DwmMargins {
+            cx_left_width: -1,
+            cx_right_width: -1,
+            cy_top_height: -1,
+            cy_bottom_height: -1,
+        };
+        // SAFETY: `hwnd` is a live top-level Win32 window handle owned by `window`,
+        // and `margins` points to a valid stack-allocated `MARGINS`-compatible struct
+        // for the duration of the synchronous DWM call.
+        unsafe {
+            let _ = DwmExtendFrameIntoClientArea(hwnd.0, &raw const margins);
+        }
+    }
+}
+
 pub fn platform_window_effects() -> Option<WindowEffectsConfig> {
     #[cfg(target_os = "macos")]
     {
@@ -32,7 +68,12 @@ pub fn platform_window_effects() -> Option<WindowEffectsConfig> {
     }
     #[cfg(target_os = "windows")]
     {
-        Some(EffectsBuilder::new().effect(Effect::Mica).build())
+        Some(
+            EffectsBuilder::new()
+                .effect(Effect::Acrylic)
+                .color(tauri::window::Color(0, 0, 0, 1))
+                .build(),
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -45,6 +86,8 @@ pub fn apply_window_theme(window: &WebviewWindow, theme: Option<&str>) -> Result
     let parsed = theme.and_then(parse_window_theme);
     window.set_theme(parsed)?;
     window.app_handle().set_theme(parsed);
+    #[cfg(target_os = "windows")]
+    extend_windows_dwm_glass_frame(window);
     if let Some(effects) = platform_window_effects() {
         let _ = window.set_effects(effects);
     }
@@ -56,6 +99,10 @@ pub fn apply_native_window_chrome(window: &WebviewWindow, initial_theme: Option<
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let _ = window.set_decorations(false);
 
+    #[cfg(target_os = "windows")]
+    extend_windows_dwm_glass_frame(window);
+
+    #[cfg(not(target_os = "windows"))]
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     if initial_theme.is_some() {
         let _ = apply_window_theme(window, initial_theme);
@@ -92,8 +139,9 @@ mod tests {
 
         #[cfg(target_os = "windows")]
         {
-            let cfg = effects.expect("Windows should configure Mica vibrancy");
-            assert_eq!(cfg.effects, vec![Effect::Mica]);
+            let cfg = effects.expect("Windows should configure Acrylic vibrancy");
+            assert_eq!(cfg.effects, vec![Effect::Acrylic]);
+            assert_eq!(cfg.color, Some(tauri::window::Color(0, 0, 0, 1)));
             assert!(native_vibrancy_supported());
         }
 

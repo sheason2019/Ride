@@ -1,6 +1,6 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
-  "version": "0.1.2-dev.1",
+  "version": "0.1.2-dev.2",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_dispatch.wasm",
   "assets": "ui/dispatch",
@@ -23,7 +23,6 @@
   },
   "capabilities": [
     "ext_http:self",
-    "navigation",
-    "ui.toast"
+    "navigation"
   ]
 }

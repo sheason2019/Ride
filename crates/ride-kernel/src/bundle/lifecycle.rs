@@ -33,7 +33,7 @@ pub struct GcReport {
 impl ModuleLoader {
     /// Switch an installed module package on or off, optionally granting approvals.
     pub async fn set_enabled(
-        &self,
+        self: &Arc<Self>,
         bus: &crate::wasm::Bus,
         id: &str,
         enabled: bool,
@@ -118,6 +118,9 @@ impl ModuleLoader {
                 {
                     self.record_mounted_fingerprint(id, fp);
                 }
+                if let Some(url) = state.source.live_url().map(str::to_string) {
+                    self.ensure_live_watcher(bus, id, &url, None);
+                }
                 state.last_error = None;
                 state.save(&dirs.state())?;
                 self.bump_generation();
@@ -145,6 +148,7 @@ impl ModuleLoader {
         manifest: Result<ModuleManifest, String>,
     ) -> Result<BundleReport, String> {
         unmount_module_id(bus, id).await?;
+        self.stop_live_watcher(id);
         self.clear_module_fingerprint(id);
         state.disabled = true;
         state.last_error = None;
@@ -185,6 +189,7 @@ impl ModuleLoader {
             return Err(format!("module package `{id}` is not installed"));
         }
         unmount_module_id(bus, id).await?;
+        self.stop_live_watcher(id);
         self.clear_module_fingerprint(id);
         let _ = std::fs::remove_dir_all(&dirs.root);
         if purge {
@@ -394,6 +399,7 @@ impl ModuleLoader {
             has_assets: false,
             essential: false,
             order: 0,
+            module_kind: super::ModuleKind::Static,
             source: BundleSource::default(),
             installed_at: String::new(),
             last_error: Some(err),
@@ -420,6 +426,7 @@ impl ModuleLoader {
                 has_assets: manifest.assets.is_some(),
                 essential: manifest.essential,
                 order: 0,
+                module_kind: state.source.module_kind(),
                 source: state.source.clone(),
                 installed_at: state.installed_at.clone(),
                 last_error: state.last_error.clone(),
@@ -441,6 +448,7 @@ impl ModuleLoader {
                 has_assets: false,
                 essential: false,
                 order: 0,
+                module_kind: state.source.module_kind(),
                 source: state.source.clone(),
                 installed_at: state.installed_at.clone(),
                 last_error: Some(state.last_error.unwrap_or(err)),

@@ -61,7 +61,6 @@ export const MODULE_CONFIGS = {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-persona/module.json",
     description: "Ride optional persona & memory tree module",
-    uiSource: "crates/ride-std-ext/ride-std-ext-persona/ui",
   },
   "ride-std-ext-sources": {
     group: "ride-std-ext",
@@ -156,7 +155,7 @@ function walkFilesSorted(dir) {
   return results;
 }
 
-function collectAssets(root, modName, manifest, modCfg) {
+function collectAssets(root, modName, manifest, modCfg, allowMissingAssets = false) {
   if (!manifest.assets) return null;
   const relSource = modCfg.uiSource ?? path.join(path.dirname(modCfg.manifestPath), "ui");
   const srcDir = path.resolve(root, relSource);
@@ -167,6 +166,7 @@ function collectAssets(root, modName, manifest, modCfg) {
     stat = null;
   }
   if (!stat || !stat.isDirectory()) {
+    if (allowMissingAssets) return null;
     throw new Error(`missing assets directory for ${modName}: ${srcDir}`);
   }
   const assetsPrefix = String(manifest.assets).replace(/^\/+|\/+$/g, "");
@@ -261,7 +261,7 @@ function resolveWasmSource(wasmDir, wasmRel) {
   return src;
 }
 
-function stageModule(root, wasmDir, modName, modCfg) {
+function stageModule(root, wasmDir, modName, modCfg, allowMissingAssets = false) {
   const { manifestPath, manifest } = readManifest(root, modCfg);
   const targetDir = path.join(wasmDir, "staged", modName);
   fs.rmSync(targetDir, { recursive: true, force: true });
@@ -273,7 +273,7 @@ function stageModule(root, wasmDir, modName, modCfg) {
     fs.copyFileSync(src, dest);
   }
   fs.copyFileSync(manifestPath, path.join(targetDir, "module.json"));
-  const assets = collectAssets(root, modName, manifest, modCfg);
+  const assets = collectAssets(root, modName, manifest, modCfg, allowMissingAssets);
   if (assets) {
     for (const { src, arcname } of assets.files) {
       const dest = path.join(targetDir, arcname);
@@ -534,7 +534,7 @@ function main() {
   const wasmDir = path.resolve(root, values["wasm-dir"]);
   if (values["stage-only"]) {
     for (const modName of moduleNames) {
-      stageModule(root, wasmDir, modName, MODULE_CONFIGS[modName]);
+      stageModule(root, wasmDir, modName, MODULE_CONFIGS[modName], values["skip-ui-build"]);
     }
     return;
   }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Ride",
-  "version": "0.1.2-dev.1",
+  "version": "0.1.2-dev.2",
   "identifier": "com.ride.app",
   "build": {
     "beforeDevCommand": {
@@ -37,8 +37,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost",
-      "devCsp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost http://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost http://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost http://ride-media.localhost ride-mod: https://ride-mod.localhost http://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws: http:; frame-src 'self' ride-mod: https://ride-mod.localhost http://ride-mod.localhost"
+      "csp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost ride-mod: https://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; frame-src 'self' ride-mod: https://ride-mod.localhost http: https:",
+      "devCsp": "default-src 'self'; script-src 'self' ride-mod: https://ride-mod.localhost http://ride-mod.localhost; style-src 'self' 'unsafe-inline' ride-mod: https://ride-mod.localhost http://ride-mod.localhost; img-src 'self' ride-media: https://ride-media.localhost http://ride-media.localhost ride-mod: https://ride-mod.localhost http://ride-mod.localhost http://127.0.0.1:* data: blob:; media-src 'self' ride-media: https://ride-media.localhost http://ride-media.localhost http://127.0.0.1:* blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws: http:; frame-src 'self' ride-mod: https://ride-mod.localhost http://ride-mod.localhost http: https:"
     }
   },
   "bundle": {

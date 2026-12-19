@@ -4,6 +4,7 @@ import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
+  Badge,
   Button,
   Dialog,
   IconButton,
@@ -12,7 +13,7 @@ import {
   TextField,
   cn,
 } from '@ride/ui';
-import type { BundleSyncState, BundleView } from '@ride/sdk';
+import type { BundleSyncState, BundleView } from '../../state/hostTypes';
 import { getBundleStatus } from '../../components/BundleManagement';
 import {
   hasPendingApprovals,
@@ -262,6 +263,16 @@ export function DaemonExtensionsSection({
                         <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
                           {bundle.version}
                         </span>
+                        {(bundle.module_kind === 'live' ||
+                          (bundle.source as { kind?: string } | null)?.kind === 'live') && (
+                          <Badge
+                            variant="default"
+                            data-testid={`bundle-live-badge-${bundle.id}`}
+                            className="shrink-0 px-1.5 py-0 text-[10px] tracking-wide uppercase"
+                          >
+                            {t('bundleLiveTag')}
+                          </Badge>
+                        )}
                       </button>
 
                       <div className="pointer-events-none relative z-10 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-3">

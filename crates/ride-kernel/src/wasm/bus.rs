@@ -381,15 +381,18 @@ impl Orchestrator {
         self.bus().module_sandbox_for(id)
     }
 
-    pub(crate) fn init_connections(
+    pub(crate) fn init_connections_with_id(
         &self,
         auth: Option<crate::auth::ClientCredential>,
         takeover: Option<crate::host::RidePaths>,
+        connect_id: Option<String>,
     ) -> crate::hub::ConnectionHub {
         self.connections
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(|| crate::hub::ConnectionHub::new(auth, takeover))
+            .get_or_insert_with(|| {
+                crate::hub::ConnectionHub::new_with_connect_id(auth, takeover, connect_id)
+            })
             .clone()
     }
 

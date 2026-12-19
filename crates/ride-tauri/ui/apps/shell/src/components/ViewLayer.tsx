@@ -72,11 +72,6 @@ export function ViewLayer({ active, shown, testId, className, style, children }:
       }
       aria-hidden={inert || undefined}
       inert={inert || undefined}
-      onAnimationComplete={() => {
-        // Motion scale legs fire no transitionend; let inset hosts
-        // re-sync against the settled layout rect.
-        window.dispatchEvent(new Event('ride:layout-rect-settled'));
-      }}
       className={cn('absolute inset-0 flex flex-col overflow-hidden', className)}
       style={{
         ...style,

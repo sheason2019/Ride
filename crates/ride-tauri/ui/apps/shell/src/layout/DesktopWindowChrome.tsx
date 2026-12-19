@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
-import { detectPlatform, hostApi, isTauriEnvironment } from '@ride/sdk';
+import { detectPlatform } from '@ride/sdk';
 import { cn } from '@ride/ui';
+import { hostApi, isTauriEnvironment } from '../state/hostApi';
 
 export interface DesktopWindowState {
   fullscreen: boolean;
