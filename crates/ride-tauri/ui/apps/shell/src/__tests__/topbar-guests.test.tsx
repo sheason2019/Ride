@@ -21,7 +21,6 @@ import type {
 import type { SyncedUiModule } from '../state/hostTypes';
 import { AgentDrawer } from '../../../../../../ride-std/ui/src/chat/AgentDrawer';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { MachinesApp } from '../../../../../../ride-std/ui/src/dispatch/MachinesApp';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
 import type {
@@ -146,7 +145,6 @@ const mainAgent: AgentView = {
   name: 'Main Agent',
   model: 'claude-4',
   effort: 'medium',
-  parent_id: null,
   state: 'Idle',
   busy: false,
   failed: null,
@@ -162,7 +160,7 @@ const mainAgent: AgentView = {
     context_window: 1000000,
   },
   usage_parts: [],
-  time_label: 'just now',
+  badges: [],
   context_label: '11.1k/1M',
 };
 
@@ -259,6 +257,10 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(agentPanel.className.split(/\s+/)).toContain('z-30');
 
     expect(screen.queryByTestId('nav-drawer-search')).not.toBeInTheDocument();
+    expect(navPanel).toHaveTextContent('Ride');
+    expect(
+      Array.from(navPanel.querySelectorAll('span')).some((el) => el.textContent?.trim() === 'R'),
+    ).toBe(false);
     fireEvent.click(screen.getByTestId('drawer-preferences-btn'));
     fireEvent.click(await screen.findByTestId('drawer-pref-theme-dark'));
     fireEvent.click(screen.getByTestId('drawer-pref-locale-zh'));
@@ -349,32 +351,6 @@ describe('autonomous L2 top bars and navigation', () => {
     );
     expect(uiCss).toContain('div[role="presentation"][data-base-ui-inert]:has(+ .z-60)');
     expect(uiCss).toContain('z-index: 59');
-  });
-
-  it('Machines renders L2TopBar with Back FAB and SafeArea clearing chrome-top, with no drawer button', async () => {
-    await i18n.changeLanguage('en');
-    const goBack = vi.fn().mockResolvedValue(undefined);
-    const http = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } });
-    const sdk = makeGuestSdk({ http, goBack });
-
-    render(
-      <RideMotionProvider>
-        <ToastProvider>
-          <MachinesApp sdk={sdk} />
-        </ToastProvider>
-      </RideMotionProvider>,
-    );
-
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Machines');
-    expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
-    const backBtn = screen.getByTestId('top-fab-back');
-    fireEvent.click(backBtn);
-    expect(goBack).toHaveBeenCalledTimes(1);
-
-    const machinesSafeArea = screen
-      .getByTestId('machines-screen')
-      .closest('[data-slot="safe-area"]') as HTMLElement | null;
-    expect(machinesSafeArea?.getAttribute('style') ?? '').toContain('--ride-chrome-top');
   });
 
   const modelsDoc: ConfigDocument = {

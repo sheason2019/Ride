@@ -2,10 +2,23 @@ import { Fragment } from 'react';
 import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { mediaAssetUrl } from '@ride/sdk';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger, cn } from '@ride/ui';
-import type { ChatPart, PromptView, ThinkingChatPart, ToolChatPart } from '../shared/types';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  ProgressRing,
+  cn,
+} from '@ride/ui';
+import {
+  resolveI18nLabel,
+  type ChatPart,
+  type PromptView,
+  type ThinkingChatPart,
+  type ToolChatPart,
+} from '../shared/types';
 import { MarkdownBody } from './MarkdownBody';
-import { ElapsedClock, ToolActivityGroup } from './ToolActivityGroup';
+import { SlotBadges } from './SlotBadges';
+import { ToolActivityGroup } from './ToolActivityGroup';
 
 export interface ChatRowProps {
   row: PromptView;
@@ -47,7 +60,6 @@ export function groupRowParts(parts: ChatPart[]): RenderSegment[] {
   return segments;
 }
 
-
 export function ChatRow({
   row,
   agentId,
@@ -55,10 +67,11 @@ export function ChatRow({
   onToggleActivity,
   onPreviewImage,
 }: ChatRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isUser = row.role === 'User';
   const isStreaming = row.status === 'Streaming';
   const segments = groupRowParts(row.parts);
+  const headerBadges = row.badges ?? [];
 
   if (isUser) {
     const userTexts = row.parts
@@ -74,12 +87,20 @@ export function ChatRow({
       )
       .map((p) => p.Content.text);
 
+    const userText = userTexts.join('\n');
+    const hasUserText = userText.trim().length > 0;
+
+    if (!hasUserText && row.images.length === 0 && headerBadges.length === 0) {
+      return null;
+    }
+
     return (
       <div
         data-testid={`chat-row-${row.id}`}
         data-role="user"
         className="mx-auto flex w-full max-w-[760px] flex-col items-end gap-2 py-2 rounded-2xl"
       >
+        {headerBadges.length > 0 && <SlotBadges badges={headerBadges} />}
         {row.images.length > 0 && (
           <div className="flex flex-wrap justify-end gap-2">
             {row.images.map((img, idx) => {
@@ -99,20 +120,22 @@ export function ChatRow({
             })}
           </div>
         )}
-        <div
-          data-testid="user-bubble"
-          className="glass-mosaic-cobalt max-w-[min(620px,90%)] rounded-2xl px-4 py-3 text-base leading-normal whitespace-pre-wrap break-words select-text"
-          style={{
-            color: 'var(--md-sys-color-on-secondary-container)',
-          }}
-        >
-          {userTexts.join('\n')}
-        </div>
+        {hasUserText && (
+          <div
+            data-testid="user-bubble"
+            className="glass-mosaic-cobalt max-w-[min(620px,90%)] rounded-2xl px-4 py-3 text-base leading-normal whitespace-pre-wrap break-words select-text"
+            style={{
+              color: 'var(--md-sys-color-on-secondary-container)',
+            }}
+          >
+            {userText}
+          </div>
+        )}
       </div>
     );
   }
 
-  if (segments.length === 0 && !row.sender) {
+  if (segments.length === 0 && headerBadges.length === 0) {
     return null;
   }
 
@@ -122,18 +145,13 @@ export function ChatRow({
       data-role="assistant"
       className="mx-auto flex w-full max-w-[760px] flex-col gap-2.5 rounded-xl py-2.5 select-text"
     >
-      {row.sender && (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground/85">{row.sender.label}</span>
-          {row.sender.sent_at && <span>{row.sender.sent_at}</span>}
-        </div>
-      )}
+      {headerBadges.length > 0 && <SlotBadges badges={headerBadges} />}
 
       {segments.map((seg, sIdx) => {
         if (seg.kind === 'thinking') {
           const key = `${row.id}:thinking:${seg.blockIndex}`;
           const open = Boolean(openState[key]);
-          const running = !seg.part.ended;
+          const running = isStreaming && !seg.part.ended;
           const hasText = seg.part.text.trim().length > 0;
           const chevronClass = running ? 'text-primary/80' : 'text-muted-foreground/80';
           return (
@@ -150,12 +168,11 @@ export function ChatRow({
                 ) : (
                   <ChevronRight size={14} className={chevronClass} />
                 )}
-                <span>{t('thinking')}</span>
-                <ElapsedClock
-                  startedAt={seg.part.started_at}
-                  endedAt={seg.part.ended_at}
-                  running={running}
-                />
+                {running && <ProgressRing size={13} className="shrink-0 text-primary" />}
+                <span className={cn(running && 'animate-pulse')}>
+                  {running ? t('agentStatusThinking') : t('thinking')}
+                </span>
+                <SlotBadges badges={seg.part.badges} />
               </CollapsibleTrigger>
               {hasText && (
                 <CollapsibleContent>
@@ -189,6 +206,44 @@ export function ChatRow({
         }
 
         const part = seg.part;
+        if ('Folded' in part) {
+          const key = `${row.id}:folded:${seg.index}`;
+          const open = Boolean(openState[key]);
+          const fold = part.Folded;
+          const header = resolveI18nLabel(fold.header, fold.header_i18n, i18n.language);
+          return (
+            <Collapsible
+              key={key}
+              data-testid="folded-block"
+              open={open}
+              onOpenChange={() => onToggleActivity(key)}
+              className="py-0.5"
+            >
+              <CollapsibleTrigger className="inline-flex w-fit items-center gap-1.5 bg-transparent py-0.5 text-left text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none select-none">
+                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>{header}</span>
+                {fold.summary && (
+                  <span className="font-normal text-muted-foreground/85">{fold.summary}</span>
+                )}
+                <SlotBadges badges={fold.badges} />
+              </CollapsibleTrigger>
+              {fold.text.trim().length > 0 && (
+                <CollapsibleContent>
+                  <div className="mt-1 pl-5">
+                    <MarkdownBody
+                      text={fold.text}
+                      streaming={false}
+                      agentId={agentId}
+                      muted
+                      onPreviewImage={onPreviewImage}
+                    />
+                  </div>
+                </CollapsibleContent>
+              )}
+            </Collapsible>
+          );
+        }
+
         if ('Content' in part) {
           return (
             <MarkdownBody

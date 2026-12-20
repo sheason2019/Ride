@@ -133,7 +133,7 @@ fn encode(value: impl serde::Serialize) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
-    let request: ToolCatalogRequest =
+    let _: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let mut specs = Vec::new();
     for mut spec in crate::specs() {
@@ -146,20 +146,12 @@ pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     if !specs.iter().any(|spec| spec.name == "machines") {
         specs.push(crate::machines::machines_spec());
     }
-    if !request.subagent {
-        specs.push(crate::instructions_host::instructions_spec());
-    }
     encode(&ToolCatalogResponse { specs })
 }
 
 pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let mut request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    if request.tool_name == crate::instructions_host::INSTRUCTIONS_TOOL_NAME {
-        return encode(crate::instructions_host::execute_instructions(
-            &request.arguments_json,
-        ));
-    }
     if request.tool_name == "machines" {
         let listed =
             serde_json::to_vec_pretty(&serde_json::json!({ "machines": crate::machines::list() }))
@@ -181,22 +173,25 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
         .and_then(|input| input.remove(crate::machines::TARGET_FIELD));
     let response = match target {
         Some(Value::String(target)) => match crate::machines::parse_machine_url(&target) {
-            Ok((peer, cwd)) => {
-                request.arguments_json = input.to_string();
-                if peer == crate::machines::own().uid {
+            Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code, &cwd) {
+                Ok(crate::machines::Route::Local) => {
+                    request.arguments_json = input.to_string();
                     crate::run_local(request, Some(cwd), None).await
-                } else {
+                }
+                Ok(crate::machines::Route::Remote(peer)) => {
+                    request.arguments_json = input.to_string();
                     dispatch(&peer, request, Some(cwd)).await
                 }
-            }
+                Err(reason) => answered(Err(reason)),
+            },
             Err(reason) => answered(Err(reason)),
         },
         Some(_) => answered(Err(format!(
-            "`{}` 是一个机器 URL：`<machine-code>@<connect-id>:<directory>`",
+            "`{}` 是一个机器 URL：`<machine-code>:<directory>`",
             crate::machines::TARGET_FIELD
         ))),
         None => answered(Err(format!(
-            "这个工具需要 `{}`：给出机器 URL，形如 `mq7f3a@a1b2:/a/dir`",
+            "这个工具需要 `{}`：给出机器 URL，形如 `mq7f3a:/a/dir`",
             crate::machines::TARGET_FIELD
         ))),
     };
@@ -340,7 +335,7 @@ mod tests {
             Prompt {
                 role: Role::User,
                 content: vec![
-                    ContentBlock::Info("[machine: m1@x:/a]".into()),
+                    ContentBlock::Info("[machine: m1:/a]".into()),
                     ContentBlock::Text("hi".into()),
                 ],
                 extra_json: None,
@@ -357,13 +352,13 @@ mod tests {
                     ContentBlock::ToolCall(ToolCall {
                         id: "c2".into(),
                         name: "bash".into(),
-                        input_json: serde_json::json!({ "machine": "m2@y:/b" }).to_string(),
+                        input_json: serde_json::json!({ "machine": "m2:/b" }).to_string(),
                         display: None,
                     }),
                     ContentBlock::ToolCall(ToolCall {
                         id: "c3".into(),
                         name: "bash".into(),
-                        input_json: serde_json::json!({ "machine": "m1@x:/a" }).to_string(),
+                        input_json: serde_json::json!({ "machine": "m1:/a" }).to_string(),
                         display: None,
                     }),
                 ],
@@ -371,7 +366,7 @@ mod tests {
             },
         ];
         let (machines, writes) = collect_dispatch_facts(&entries);
-        assert_eq!(machines, vec!["m2@y:/b", "m1@x:/a"]);
+        assert_eq!(machines, vec!["m2:/b", "m1:/a"]);
         assert_eq!(writes, vec!["/tmp/a.rs"]);
     }
 }

@@ -3,7 +3,7 @@
 use crate::composer::ComposerNodes;
 use crate::help_card::{self, HelpCard};
 use crate::inbox;
-use crate::model::InboxItem;
+use crate::model::{InboxItem, chrome_slot_text};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{ModalProps, Overflow, SurfaceTone};
 use crate::status_bar::{StatusBarInput, StatusBarNodes};
@@ -104,17 +104,19 @@ impl ChatDom {
             view.composer_top_meta(),
         );
         self.sync_status(view);
-        view.sub_agents.sync_slot(surface, &self.sub_slot);
+        view.bottom_panel.sync_slot(surface, &self.sub_slot);
         self.sync_help_modal(surface, view);
     }
 
     pub fn sync_status(&self, view: &ChatView) {
+        let primary = chrome_slot_text(&view.chrome_slots, "status_primary");
+        let secondary = chrome_slot_text(&view.chrome_slots, "status_secondary");
         self.status.update(&StatusBarInput {
-            workspace: &view.workspace_meta,
+            primary_meta: primary.as_deref(),
+            secondary_meta: secondary.as_deref(),
             active_agent: view.active_agent(),
             pending_model: view.pending_model.as_deref(),
             last_error: view.last_error.as_deref(),
-            busy_sub_agents: view.sub_agents.busy_count(),
             following_tail: view.history.following_tail(),
         });
     }

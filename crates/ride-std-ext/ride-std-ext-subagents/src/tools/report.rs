@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 pub(super) const NAME: &str = "report";
 
-pub(super) const DESCRIPTION: &str = "向分配任务的顶级 agent 汇报进展或结果。一个任务可以汇报多次；\
-    每条汇报都会立即送达，并显示在用户界面中。汇报 `text` 写给 agent 看，写清楚做成了什么、\
+pub(super) const DESCRIPTION: &str = "向委派你任务的上级 agent 汇报进展或结果。一个任务可以汇报多次；\
+    每条汇报都会立即送达，并显示在用户界面中。汇报 `text` 写给上级 agent 看，写清楚做成了什么、\
     还需要什么。";
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -27,7 +27,15 @@ pub(super) fn spec() -> ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
-        display: display("report", ToolDisplayStyle::Prose),
+        display: display(
+            "message-square",
+            "Reported",
+            "汇报了进度",
+            "Reporting",
+            "正在汇报进度",
+            ToolDisplayStyle::Prose,
+            None,
+        ),
     }
 }
 
@@ -39,20 +47,18 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         return Err("a report needs some text".into());
     }
     let views = api::list().await?;
-    let top = api::top_agent_id_of(&views, agent_id);
-    let name = views
+    let caller = views
         .iter()
         .find(|v| v.meta.id == agent_id)
-        .ok_or_else(|| format!("agent `{agent_id}` not found"))?
-        .meta
-        .name
-        .clone();
+        .ok_or_else(|| format!("agent `{agent_id}` not found"))?;
+    let rel = crate::relation_of(caller)
+        .ok_or_else(|| "only a sub-agent can report to its parent".to_string())?;
     let mut extra = serde_json::Map::new();
-    let source = format!("agent:{name}");
+    let source = format!("agent:{}", rel.name);
     extra.insert("source".into(), Value::String(source.clone()));
     extra.insert("kind".into(), Value::String("report".into()));
     api::post(
-        &top,
+        &rel.parent_id,
         vec![
             ContentBlock::Info(format!("[source: {source}] [kind: report]")),
             ContentBlock::Text(text.to_string()),

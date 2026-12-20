@@ -2,7 +2,7 @@
 //! in-process model-facing image resolution.
 
 use super::error::AgentError;
-use super::store::{AGENT, AgentRecord, MEDIA, Store, unknown_agent};
+use super::store::{MEDIA, Store, unknown_agent};
 use crate::ride::std_provider::types::{
     Base64Image, ContentBlock, ImageSource, Prompt, ToolResultBlock,
 };
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 
-pub(crate) fn media_extension(media_type: &str) -> Option<&'static str> {
+fn media_extension(media_type: &str) -> Option<&'static str> {
     match media_type {
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpg"),
@@ -144,19 +144,6 @@ impl Media {
         Ok(home.join(MEDIA))
     }
 
-    pub async fn owner_of(&self, agent_id: &str) -> Result<String, AgentError> {
-        let home = self
-            .store
-            .agent_home(agent_id)
-            .ok_or_else(|| unknown_agent(agent_id))?;
-        let row = self
-            .store
-            .read::<AgentRecord>(&home.join(AGENT))
-            .await?
-            .ok_or_else(|| unknown_agent(agent_id))?;
-        Ok(row.media_owner().to_string())
-    }
-
     pub async fn path(&self, owner: &str, relative: &str) -> Result<PathBuf, AgentError> {
         let rel = Path::new(relative);
         if rel.is_absolute()
@@ -235,15 +222,16 @@ impl Media {
         content: Vec<ContentBlock>,
         mut decoded: VecDeque<Vec<u8>>,
     ) -> Vec<ContentBlock> {
-        let Ok(owner) = self.owner_of(agent_id).await else {
+        if self.dir(agent_id).await.is_err() {
             return drop_inline_images(&content);
-        };
+        }
         let mut kept = Vec::with_capacity(content.len());
         for block in content {
             match block {
                 ContentBlock::Image(source) => {
-                    if let Some(reference) =
-                        self.write_source(&owner, source, decoded.pop_front()).await
+                    if let Some(reference) = self
+                        .write_source(agent_id, source, decoded.pop_front())
+                        .await
                     {
                         kept.push(ContentBlock::Image(reference));
                     }
@@ -252,8 +240,9 @@ impl Media {
                     let mut inner = Vec::with_capacity(result.content.len());
                     for block in std::mem::take(&mut result.content) {
                         if let ToolResultBlock::Image(source) = block {
-                            if let Some(reference) =
-                                self.write_source(&owner, source, decoded.pop_front()).await
+                            if let Some(reference) = self
+                                .write_source(agent_id, source, decoded.pop_front())
+                                .await
                             {
                                 inner.push(ToolResultBlock::Image(reference));
                             }
@@ -350,8 +339,8 @@ impl Media {
         mut prompts: Vec<Prompt>,
         vision: bool,
     ) -> Vec<Prompt> {
-        let owner = self.owner_of(agent_id).await.ok();
-        let owner = owner.as_deref();
+        let has_dir = self.dir(agent_id).await.is_ok();
+        let owner = has_dir.then_some(agent_id);
         for prompt in &mut prompts {
             for block in &mut prompt.content {
                 match block {

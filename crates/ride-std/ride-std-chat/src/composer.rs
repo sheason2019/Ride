@@ -19,7 +19,7 @@ pub enum ComposerAction {
     Submit,
     WithdrawInbox,
     OpenWorkspace,
-    FocusSubAgents,
+    FocusBottomPanel,
     Interrupt,
     ArmEsc,
     AttachClipboardImage,
@@ -82,28 +82,6 @@ pub fn complete_slash_line(input: &str, name: &str) -> String {
     } else {
         format!("/{name} {args}")
     }
-}
-
-pub fn detect_image_path(text: &str) -> Option<String> {
-    let t = text.trim();
-    if t.is_empty() || t.contains('\n') {
-        return None;
-    }
-    let raw = match t.strip_prefix("file://") {
-        Some(rest) => rest,
-        None => t.trim_matches('"').trim_matches('\''),
-    };
-    let candidate = if raw.len() > 2 && raw.starts_with('/') && raw.as_bytes()[2] == b':' {
-        &raw[1..]
-    } else {
-        raw
-    };
-    let looks_like_path = candidate.starts_with('/')
-        || candidate.starts_with("~/")
-        || candidate.starts_with("./")
-        || candidate.starts_with("../")
-        || (candidate.len() > 2 && candidate.as_bytes()[1] == b':');
-    (looks_like_path && !candidate.contains("://")).then(|| candidate.to_string())
 }
 
 impl ComposerState {
@@ -321,7 +299,7 @@ impl ComposerState {
         commands: &[SlashCommandItem],
         busy: bool,
         has_inbox: bool,
-        has_subagent_panel: bool,
+        has_bottom_panel: bool,
     ) -> ComposerAction {
         if key.code == "Esc" {
             if self.slash_menu_open() {
@@ -395,10 +373,10 @@ impl ComposerState {
         if key.code == "Down"
             && mods == 0
             && self.input.is_empty()
-            && has_subagent_panel
+            && has_bottom_panel
             && !self.slash_menu_open()
         {
-            return ComposerAction::FocusSubAgents;
+            return ComposerAction::FocusBottomPanel;
         }
         if key.code == "Down"
             && (self.input.is_empty() || self.matches_recalled() || !self.input.contains('\n'))
@@ -594,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_input_arrows_trigger_workspace_withdraw_and_subagent_panel() {
+    fn empty_input_arrows_trigger_workspace_withdraw_and_bottom_panel() {
         let mut c = ComposerState::default();
         assert_eq!(
             c.handle_key(&key("Left"), &[], false, false, false),
@@ -606,7 +584,7 @@ mod tests {
         );
         assert_eq!(
             c.handle_key(&key("Down"), &[], false, false, true),
-            ComposerAction::FocusSubAgents
+            ComposerAction::FocusBottomPanel
         );
     }
 

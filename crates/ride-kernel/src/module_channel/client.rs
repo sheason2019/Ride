@@ -70,6 +70,14 @@ pub(crate) fn handle_local_stream(
     });
 }
 
+pub(crate) fn invalidate_local_target(state: &Arc<ModuleDispatchState>, id: &str) {
+    state
+        .streams
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, entry| !(entry.local && entry.target.as_str() == id));
+}
+
 pub(crate) fn on_link_event(state: &Arc<ModuleDispatchState>, channel: &str) {
     match channel {
         LINK_UP_CHANNEL => {
@@ -234,14 +242,6 @@ fn resolve_local_target(
 impl ModuleDispatchChannel {
     pub(crate) fn new(bus: Bus, state: Arc<ModuleDispatchState>) -> Self {
         Self { bus, state }
-    }
-
-    pub fn invalidate_target(&self, id: &str) {
-        self.state
-            .streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, entry| entry.target.as_str() != id);
     }
 
     pub async fn ext_http(

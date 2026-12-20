@@ -495,8 +495,6 @@ mod tests {
                 name: "bash".into(),
                 content: vec![ToolResultBlock::Text("x".repeat(chars))],
                 is_error: false,
-                started_at: None,
-                ended_at: None,
             })],
         )
     }

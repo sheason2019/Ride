@@ -17,7 +17,6 @@ import {
 } from '@ride/sdk';
 import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { MachinesApp } from '../../../../../../ride-std/ui/src/dispatch/MachinesApp';
 import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
 import type {
   AgentView,
@@ -81,7 +80,6 @@ const sampleAgents: AgentView[] = [
     name: 'Main Agent',
     model: 'claude-4',
     effort: 'medium',
-    parent_id: null,
     state: 'Idle',
     busy: false,
     failed: null,
@@ -89,7 +87,7 @@ const sampleAgents: AgentView[] = [
     state_label: 'idle',
     status_label: 'Idle',
     usage_parts: ['1.2k tok'],
-    time_label: 'just now',
+    badges: [],
     context_label: null,
   },
   {
@@ -97,7 +95,6 @@ const sampleAgents: AgentView[] = [
     name: 'Research Subagent',
     model: 'claude-4',
     effort: null,
-    parent_id: 'agent-1',
     state: 'Answering',
     busy: true,
     failed: null,
@@ -105,7 +102,7 @@ const sampleAgents: AgentView[] = [
     state_label: 'working',
     status_label: 'Answering',
     usage_parts: [],
-    time_label: '1s ago',
+    badges: [],
     context_label: null,
   },
 ];
@@ -152,30 +149,32 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       role: 'Assistant',
       status: 'Complete',
       parts: [
-        { Thinking: { text: 'Checking repo state...', started_at: null, ended_at: null, ended: true } },
+        { Thinking: { text: 'Checking repo state...', ended: true, badges: [] } },
         {
           Tool: {
             call_id: 'call-1',
             name: 'bash',
-            verb: 'run',
+            icon: 'terminal',
+            label: 'Ran command',
+            label_i18n: [],
+            running_label: 'Running command',
+            running_label_i18n: [],
             summary: 'git status',
             location: null,
             display_style: 'Code',
             tail_preview: false,
             arguments: '{"cmd":"git status"}',
             media: [],
-            output: 'clean tree',
-            stderr: null,
-            exit_code: 0,
+            preview: 'clean tree',
+            sections: [{ label: 'stdout', text: 'clean tree', tone: 'Muted' }],
+            badges: [{ text: '420ms', live_since_ms: null, tone: 'Muted' }],
             status: 'Succeeded',
-            started_at: null,
-            elapsed_ms: 420,
           },
         },
         { Content: { text: 'Repository is clean and ready.', image_sizes: [] } },
       ],
       images: [],
-      sender: null,
+      badges: [],
     };
 
     const snapshot: ClientSnapshot = {
@@ -206,7 +205,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           status: 'Complete',
           parts: [{ Content: { text: `Message #${idx}`, image_sizes: [] } }],
           images: [],
-          sender: null,
+          badges: [],
         } satisfies PromptView;
       }
       if (request.op === 'withdraw') {
@@ -446,6 +445,233 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
   });
 
+  it('pins chat viewport to the bottom when opening an agent with existing history even as rows load and expand asynchronously', async () => {
+    await i18n.changeLanguage('en');
+
+    const rpc = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
+          agents: [
+            {
+              id: 'agent-1',
+              name: 'History Agent',
+              model: 'claude-3-5-sonnet',
+              busy: false,
+            },
+          ],
+          models: [{ name: 'claude-3-5-sonnet', default: true }],
+          commands: [],
+          chrome_slots: [],
+          selected: 'agent-1',
+          live_state: {
+            row_count: 25,
+            busy: false,
+            inbox: [],
+            status: 'Idle',
+          },
+        };
+      }
+      if (request.op === 'row_count') {
+        return 25;
+      }
+      if (request.op === 'prompt_at') {
+        const idx = Number(request.index ?? 0);
+        return {
+          id: `row-${idx}`,
+          role: idx % 2 === 0 ? 'User' : 'Assistant',
+          status: 'Complete',
+          badges: [],
+          images: [],
+          parts: [{ Content: { text: `Message ${idx}`, image_sizes: [] } }],
+        };
+      }
+      return null;
+    });
+
+    const moduleSdk = makeSdk({
+      rpc: { call: rpc },
+    });
+
+    render(
+      <ToastProvider>
+        <div style={{ height: '600px', display: 'flex' }}>
+          <ChatApp sdk={moduleSdk} />
+        </div>
+      </ToastProvider>,
+    );
+
+    const viewport = await screen.findByTestId('chat-scroll-viewport');
+    let currentScrollHeight = 3000;
+    let currentScrollTop = 0;
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 500 });
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => currentScrollHeight });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => currentScrollTop,
+      set: (v: number) => {
+        currentScrollTop = v;
+      },
+    });
+
+    await waitFor(() => {
+      expect(currentScrollTop).toBeGreaterThanOrEqual(3000);
+    });
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+
+    // Simulate rows expanding asynchronously after initial skeleton paint
+    currentScrollTop = 2500;
+    currentScrollHeight = 4800;
+    fireEvent.scroll(viewport);
+    expect(currentScrollTop).toBeGreaterThanOrEqual(4800);
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+
+    // Explicit upward user scroll still reveals scroll-bottom-btn and unpins
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    currentScrollTop = 400;
+    fireEvent.scroll(viewport);
+    const btn = await screen.findByTestId('scroll-bottom-btn');
+    await userEvent.click(btn);
+    expect(currentScrollTop).toBeGreaterThanOrEqual(4800);
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+  });
+
+  it('unpins immediately on tiny upward micro-scroll during streaming and re-attaches when scrolling back to bottom', async () => {
+    await i18n.changeLanguage('en');
+
+    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+    let streamText = 'Initial token';
+    const rpc = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
+          agents: [
+            {
+              id: 'agent-1',
+              name: 'Streaming Agent',
+              model: 'claude-3-5-sonnet',
+              busy: true,
+            },
+          ],
+          models: [{ name: 'claude-3-5-sonnet', default: true }],
+          commands: [],
+          chrome_slots: [],
+          selected: 'agent-1',
+          live_state: {
+            row_count: 25,
+            busy: true,
+            state_label: 'answering',
+            inbox: [],
+            status: 'Answering',
+          },
+        };
+      }
+      if (request.op === 'row_count') return 25;
+      if (request.op === 'prompt_at') {
+        const idx = Number(request.index ?? 0);
+        return {
+          id: `row-${idx}`,
+          role: idx % 2 === 0 ? 'User' : 'Assistant',
+          status: idx === 24 ? 'Streaming' : 'Complete',
+          badges: [],
+          images: [],
+          parts: [{ Content: { text: idx === 24 ? streamText : `Message ${idx}`, image_sizes: [] } }],
+        };
+      }
+      return null;
+    });
+
+    const sdk = makeSdk({
+      rpc: { call: rpc },
+      stream: {
+        subscribe: (_target, onEvent) => {
+          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+          return () => {};
+        },
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <div style={{ height: '600px', display: 'flex' }}>
+          <ChatApp sdk={sdk} />
+        </div>
+      </ToastProvider>,
+    );
+
+    const viewport = await screen.findByTestId('chat-scroll-viewport');
+    let currentScrollHeight = 3000;
+    let currentScrollTop = 0;
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => 500 });
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => currentScrollHeight });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => currentScrollTop,
+      set: (v: number) => {
+        currentScrollTop = Math.min(Math.max(0, v), Math.max(0, currentScrollHeight - 500));
+      },
+    });
+
+    await waitFor(() => {
+      expect(currentScrollTop).toBe(2500);
+    });
+
+    // Tiny upward micro-scroll (only 12px away from bottom, well inside the 40px FAB threshold)
+    fireEvent.wheel(viewport, { deltaY: -12 });
+    currentScrollTop = 2488;
+    fireEvent.scroll(viewport);
+
+    // Streaming continues growing the list; viewport MUST NOT snap back down
+    for (const [nextHeight, nextText] of [
+      [3030, 'Initial token growing'],
+      [3080, 'Initial token growing much taller'],
+    ] as const) {
+      streamText = nextText;
+      currentScrollHeight = nextHeight;
+      await act(async () => {
+        streamHandler?.({
+          subscription_id: 's1',
+          id: 'ghcr.io/sheason2019/ride-std-client',
+          channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+          payload: {
+            type: 'conversation_step',
+            selected: 'agent-1',
+            step: { kind: 'moved', data: { listing: 25, changed: [24] } },
+            live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
+          },
+        });
+        await Promise.resolve();
+      });
+      expect(currentScrollTop).toBe(2488);
+    }
+
+    fireEvent.scroll(viewport);
+    expect(await screen.findByTestId('scroll-bottom-btn')).toBeInTheDocument();
+
+    // Scrolling back down into the bottom 12px re-attaches auto-follow
+    fireEvent.wheel(viewport, { deltaY: 80 });
+    currentScrollTop = 2574;
+    fireEvent.scroll(viewport);
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+
+    currentScrollHeight = 3140;
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 25, changed: [24] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(currentScrollTop).toBe(2640);
+    });
+  });
+
   it('keeps streaming chat row mounted without flashing loading placeholder and coalesces concurrent refreshes', async () => {
     await i18n.changeLanguage('en');
 
@@ -482,7 +708,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         status: 'Complete',
         parts: [{ Content: { text: 'Hello', image_sizes: [] } }],
         images: [],
-        sender: null,
+        badges: [],
       };
 
       let row1FetchCount = 0;
@@ -505,7 +731,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
                 status: 'Streaming',
                 parts: [{ Content: { text: 'Streaming chunk 1', image_sizes: [] } }],
                 images: [],
-                sender: null,
+                badges: [],
               } satisfies PromptView;
             }
             if (row1FetchCount === 2) {
@@ -586,7 +812,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           status: 'Streaming',
           parts: [{ Content: { text: 'Streaming chunk 2', image_sizes: [] } }],
           images: [],
-          sender: null,
+          badges: [],
         });
       });
 
@@ -603,7 +829,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           status: 'Complete',
           parts: [{ Content: { text: 'Streaming complete', image_sizes: [] } }],
           images: [],
-          sender: null,
+          badges: [],
         });
       });
 
@@ -670,7 +896,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             status: 'Complete',
             parts: [{ Content: { text: `Visible row ${idx}`, image_sizes: [] } }],
             images: [],
-            sender: null,
+            badges: [],
           } satisfies PromptView;
         }
         return null;
@@ -737,43 +963,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('renders machines ext.http list in L2 MachinesApp and deletes active agent in ChatApp AgentDrawer', async () => {
+  it('deletes active agent in ChatApp AgentDrawer', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const extHttp = vi.fn().mockResolvedValue({
-      status: 200,
-      headers: {},
-      body: {
-        machines: [
-          { machine: 'mac001@a1b2c3d4:/Users/dev/ride', os: 'macos', arch: 'aarch64' },
-        ],
-      },
-    });
-    const machinesSdk = makeSdk({
-      ext: { http: extHttp },
-    });
-
-    const { unmount } = render(
-      <ToastProvider>
-        <MachinesApp sdk={machinesSdk} />
-      </ToastProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('machine-item-mac001@a1b2c3d4')).toBeInTheDocument();
-    });
-    const machineRow = screen.getByTestId('machine-item-mac001@a1b2c3d4');
-    expect(machineRow).toHaveTextContent('/Users/dev/ride');
-    expect(machineRow).toHaveTextContent('mac001@a1b2c3d4 · macos · aarch64');
-    expect(machineRow).toHaveTextContent('online');
-    expect(extHttp).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: 'self',
-        method: 'GET',
-        path: '/machines',
-      }),
-    );
-    unmount();
 
     const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
       if (request.op === 'snapshot') {
@@ -786,7 +978,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         } satisfies ClientSnapshot;
       }
       if (request.op === 'delete_agent') {
-        return ['agent-1', 'agent-2'];
+        return 'agent-1';
       }
       return null;
     });
@@ -921,7 +1113,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       status: 'Complete',
       parts: [{ Content: { text: 'Check git status', image_sizes: [] } }],
       images: [],
-      sender: null,
+      badges: [],
     };
 
     const assistantRow: PromptView = {
@@ -929,30 +1121,32 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       role: 'Assistant',
       status: 'Complete',
       parts: [
-        { Thinking: { text: 'Inspecting working tree...', started_at: null, ended_at: null, ended: true } },
+        { Thinking: { text: 'Inspecting working tree...', ended: true, badges: [] } },
         {
           Tool: {
             call_id: 't-1',
             name: 'bash',
-            verb: 'run',
+            icon: 'terminal',
+            label: 'Ran command',
+            label_i18n: [],
+            running_label: 'Running command',
+            running_label_i18n: [],
             summary: 'git status',
             location: null,
             display_style: 'Code',
             tail_preview: false,
             arguments: '{"cmd":"git status"}',
             media: [],
-            output: 'nothing to commit',
-            stderr: null,
-            exit_code: 0,
+            preview: 'nothing to commit',
+            sections: [{ label: 'stdout', text: 'nothing to commit', tone: 'Muted' }],
+            badges: [{ text: '150ms', live_since_ms: null, tone: 'Muted' }],
             status: 'Succeeded',
-            started_at: null,
-            elapsed_ms: 150,
           },
         },
         { Content: { text: 'Working tree is clean.', image_sizes: [] } },
       ],
       images: [],
-      sender: null,
+      badges: [],
     };
 
     const onToggleActivity = vi.fn();
@@ -984,6 +1178,28 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     );
     expect(screen.getByText('Inspecting working tree...').closest('.ride-markdown-muted')).not.toBeNull();
 
+    const emptyBadgesThinkingRow: PromptView = {
+      id: 'a-no-time',
+      role: 'Assistant',
+      status: 'Complete',
+      parts: [
+        {
+          Thinking: {
+            text: 'No extension badges',
+            ended: true,
+            badges: [],
+          },
+        },
+      ],
+      images: [],
+      badges: [],
+    };
+    const emptyRender = render(
+      <ChatRow row={emptyBadgesThinkingRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />,
+    );
+    expect(emptyRender.container.textContent).not.toMatch(/\b\d+(ms|s)\b/);
+    emptyRender.unmount();
+
     const subSecondThinkingRow: PromptView = {
       id: 'a-short-think',
       role: 'Assistant',
@@ -992,22 +1208,20 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         {
           Thinking: {
             text: 'Brief reasoning',
-            started_at: '2026-12-18T11:35:01.100Z',
-            ended_at: '2026-12-18T11:35:01.450Z',
             ended: true,
+            badges: [{ text: '350ms', live_since_ms: null, tone: 'Muted' }],
           },
         },
         {
           Thinking: {
             text: 'Same-second reasoning',
-            started_at: '2026-12-18T11:35:01Z',
-            ended_at: '2026-12-18T11:35:01Z',
             ended: true,
+            badges: [{ text: '1ms', live_since_ms: null, tone: 'Muted' }],
           },
         },
       ],
       images: [],
-      sender: null,
+      badges: [],
     };
     render(
       <ChatRow row={subSecondThinkingRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />,
@@ -1028,7 +1242,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       status: 'Complete',
       parts: [{ Content: { text: '| Name | Role |\n| --- | --- |\n| Alice | Admin |', image_sizes: [] } }],
       images: [],
-      sender: null,
+      badges: [],
     };
     rowRender.rerender(
       <ChatRow row={tableRow} agentId="agent-1" openState={{}} onToggleActivity={onToggleActivity} />,
@@ -1161,7 +1375,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             },
           ],
           images: [],
-          sender: null,
+          badges: [],
         } satisfies PromptView;
       }
       return null;
@@ -1275,7 +1489,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       status: 'Complete',
       parts: [{ Content: { text: 'Hello agent', image_sizes: [] } }],
       images: [],
-      sender: null,
+      badges: [],
     };
 
     const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
@@ -1296,7 +1510,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
               status: 'Complete',
               parts: [{ Content: { text: 'Hello agent', image_sizes: [] } }],
               images: [],
-              sender: null,
+              badges: [],
             }
           : currentTrailingRow;
       }
@@ -1351,7 +1565,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       status: 'Streaming',
       parts: [],
       images: [],
-      sender: null,
+      badges: [],
     };
     await act(async () => {
       streamHandler?.({
@@ -1381,14 +1595,13 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         {
           Thinking: {
             text: 'Analyzing code',
-            started_at: '2026-12-18T12:00:00.000Z',
-            ended_at: null,
             ended: false,
+            badges: [{ text: null, live_since_ms: Date.now() - 2_000, tone: 'Muted' }],
           },
         },
       ],
       images: [],
-      sender: null,
+      badges: [],
     };
     await act(async () => {
       streamHandler?.({
@@ -1405,8 +1618,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await Promise.resolve();
     });
     await waitFor(() => {
-      expect(screen.getByTestId('agent-activity-footer')).toHaveAttribute('data-phase', 'thinking');
-      expect(screen.getByTestId('agent-activity-footer')).toHaveTextContent('Thinking…');
+      expect(screen.getByTestId('thinking-block')).toHaveTextContent('Thinking…');
+      expect(screen.queryByTestId('agent-activity-footer')).not.toBeInTheDocument();
     });
 
     // Thinking ended, tool/reply active -> Working…
@@ -1418,15 +1631,14 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         {
           Thinking: {
             text: 'Analyzing code',
-            started_at: '2026-12-18T12:00:00.000Z',
-            ended_at: '2026-12-18T12:00:01.000Z',
             ended: true,
+            badges: [{ text: '1.0s', live_since_ms: null, tone: 'Muted' }],
           },
         },
         { Content: { text: 'Drafting response', image_sizes: [] } },
       ],
       images: [],
-      sender: null,
+      badges: [],
     };
     await act(async () => {
       streamHandler?.({
@@ -1443,6 +1655,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await Promise.resolve();
     });
     await waitFor(() => {
+      expect(screen.getByTestId('thinking-block')).toHaveTextContent('Thinking');
+      expect(screen.getByTestId('thinking-block')).not.toHaveTextContent('Thinking…');
       expect(screen.getByTestId('agent-activity-footer')).toHaveAttribute('data-phase', 'working');
       expect(screen.getByTestId('agent-activity-footer')).toHaveTextContent('Working…');
     });
@@ -1481,5 +1695,167 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await Promise.resolve();
     });
     expect(screen.queryByTestId('agent-activity-footer')).not.toBeInTheDocument();
+  });
+
+  it('stays pinned to bottom across Pending -> Thinking shrink -> formal Content streaming transition', async () => {
+    await i18n.changeLanguage('en');
+
+    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
+    let currentTrailingRow: PromptView = {
+      id: 'row-1',
+      role: 'Assistant',
+      status: 'Streaming',
+      parts: [],
+      images: [],
+      badges: [],
+    };
+
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
+          agents: sampleAgents,
+          models: sampleModels,
+          commands: sampleCommands,
+          selected: 'agent-1',
+          live_state: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        } satisfies ClientSnapshot;
+      }
+      if (request.op === 'row_count') return 2;
+      if (request.op === 'prompt_at') {
+        return Number(request.index) === 0
+          ? {
+              id: 'row-0',
+              role: 'User',
+              status: 'Complete',
+              parts: [{ Content: { text: 'Tell me a story', image_sizes: [] } }],
+              images: [],
+              badges: [],
+            }
+          : currentTrailingRow;
+      }
+      return null;
+    });
+
+    const sdk = makeSdk({
+      rpc: { call: rpcCall },
+      stream: {
+        subscribe: (_target, onEvent) => {
+          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+          return () => {};
+        },
+      },
+    });
+
+    render(
+      <ToastProvider>
+        <div style={{ height: '600px', display: 'flex' }}>
+          <ChatApp sdk={sdk} />
+        </div>
+      </ToastProvider>,
+    );
+
+    const viewport = await screen.findByTestId('chat-scroll-viewport');
+    let scrollHeight = 2184;
+    let clientHeight = 600;
+    let scrollTop = 1584;
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, get: () => clientHeight });
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = Math.max(0, Math.min(value, Math.max(0, scrollHeight - clientHeight)));
+      },
+    });
+
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({ request: { op: 'prompt_at', agent_id: 'agent-1', index: 1 } }),
+      );
+    });
+
+    // Simulate initial pinned bottom state during Pending…
+    fireEvent.scroll(viewport);
+    expect(scrollTop).toBe(1584);
+
+    // Pending… unmounts and Thinking mounts with shorter measured height (2184 -> 2108);
+    // browser clamps scrollTop down (1584 -> 1508) with no user upward gesture.
+    currentTrailingRow = {
+      id: 'row-1',
+      role: 'Assistant',
+      status: 'Streaming',
+      parts: [{ Thinking: { text: 'Thinking…', ended: false, badges: [] } }],
+      images: [],
+      badges: [],
+    };
+    scrollHeight = 2108;
+    scrollTop = 1508;
+    fireEvent.scroll(viewport);
+
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+
+    // Thinking finishes and formal Content streams in, growing scrollHeight 2108 -> 2450 -> 2800.
+    // Because we never unpinned during the shrink, scrollTop must stay pinned at the bottom.
+    currentTrailingRow = {
+      id: 'row-1',
+      role: 'Assistant',
+      status: 'Streaming',
+      parts: [
+        { Thinking: { text: 'Done thinking', ended: true, badges: [] } },
+        { Content: { text: 'Once upon a time...', image_sizes: [] } },
+      ],
+      images: [],
+      badges: [],
+    };
+    scrollHeight = 2450;
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(scrollTop).toBe(1850);
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+
+    scrollHeight = 2800;
+    await act(async () => {
+      streamHandler?.({
+        subscription_id: 's1',
+        id: 'ghcr.io/sheason2019/ride-std-client',
+        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+        payload: {
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { kind: 'live' },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(scrollTop).toBe(2200);
+    expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
   });
 });

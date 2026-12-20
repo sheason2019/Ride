@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { ProgressRing } from '@ride/ui';
 import type { LiveState, PromptView } from '../shared/types';
 
-export type AgentActivityPhase = 'pending' | 'thinking' | 'working' | 'compacting';
+export type AgentActivityPhase = 'pending' | 'working' | 'compacting';
 
 export function deriveAgentActivityPhase(
   liveState: LiveState,
@@ -29,15 +29,21 @@ export function deriveAgentActivityPhase(
   if (trailingRow.parts.length === 0) {
     return 'pending';
   }
-  if (trailingRow.parts.some((part) => 'Thinking' in part && !part.Thinking.ended)) {
-    return 'thinking';
+  if (
+    trailingRow.status === 'Streaming' &&
+    trailingRow.parts.some(
+      (part) =>
+        ('Thinking' in part && !part.Thinking.ended) ||
+        ('Tool' in part && part.Tool.status === 'Running'),
+    )
+  ) {
+    return null;
   }
   return 'working';
 }
 
 const PHASE_KEY: Record<AgentActivityPhase, string> = {
   pending: 'agentStatusPending',
-  thinking: 'agentStatusThinking',
   working: 'agentStatusWorking',
   compacting: 'agentStatusCompacting',
 };

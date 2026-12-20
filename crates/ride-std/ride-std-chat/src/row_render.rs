@@ -1,10 +1,14 @@
 //! Direct WIT `ride:ratatui@0.1.2` node builders for `PromptView` rows inside `/chat`.
+//!
+//! Pure slot renderer: displays badges, localized tool titles, generic output
+//! sections, and folded cards without knowing about any specific extension.
 
 use std::collections::HashMap;
 
 use crate::model::{
-    ChatPart, NoticePart, PromptRole, PromptStatus, PromptView, ThinkingPart, ToolDisplayStyle,
-    ToolPart, ToolStatus, format_elapsed, format_local_time, now_utc_ms, parse_rfc3339_ms, tildify,
+    BadgeTone, ChatPart, FoldedPart, NoticePart, PromptRole, PromptStatus, PromptView,
+    ThinkingPart, ToolDisplayStyle, ToolPart, ToolStatus, format_badges, now_utc_ms,
+    resolve_i18n_label, tildify,
 };
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{CollapsibleProps, Tone};
@@ -13,10 +17,21 @@ use crate::ui;
 pub const TOOL_PREVIEW_LINES: usize = 16;
 pub const TOOL_TAIL_LINES: usize = 3;
 
+fn tone_of(tone: BadgeTone) -> Tone {
+    match tone {
+        BadgeTone::Muted => Tone::Muted,
+        BadgeTone::Accent => Tone::Accent,
+        BadgeTone::Success => Tone::Success,
+        BadgeTone::Warning => Tone::Warning,
+        BadgeTone::Error => Tone::Error,
+    }
+}
+
 pub fn part_key(row_id: &str, idx: usize, part: &ChatPart) -> Option<String> {
     match part {
         ChatPart::Thinking(_) => Some(format!("{row_id}:t:{idx}")),
         ChatPart::Tool(_) => Some(format!("{row_id}:tool:{idx}")),
+        ChatPart::Folded(_) => Some(format!("{row_id}:fold:{idx}")),
         _ => None,
     }
 }
@@ -28,25 +43,17 @@ pub fn build_prompt_row(
 ) -> (Node, HashMap<usize, Node>) {
     let now_ms = now_utc_ms();
     match row.role {
-        PromptRole::User => (build_user_row(surface, row), HashMap::new()),
+        PromptRole::User => (build_user_row(surface, row, now_ms), HashMap::new()),
         PromptRole::Assistant => build_assistant_row(surface, row, open_activity, now_ms),
-        PromptRole::Report => (
-            build_report_row(surface, row, open_activity),
-            HashMap::new(),
-        ),
         PromptRole::Compaction => (build_compaction_row(surface, row), HashMap::new()),
         PromptRole::Notice | PromptRole::Other => (build_notice_row(surface, row), HashMap::new()),
     }
 }
 
-fn build_user_row(surface: &Surface, row: &PromptView) -> Node {
+fn build_user_row(surface: &Surface, row: &PromptView, now_ms: i64) -> Node {
     let root = surface.create_box(&ui::col());
-    if let Some(sender) = &row.sender {
-        let label = match sender.sent_at.as_deref().and_then(format_local_time) {
-            Some(at) => format!("{} · {at}", sender.label),
-            None => sender.label.clone(),
-        };
-        root.append_child(&ui::text(surface, &format!("  {label}"), Tone::User));
+    if let Some(badge_line) = format_badges(&row.badges, now_ms) {
+        root.append_child(&ui::text(surface, &format!("  {badge_line}"), Tone::User));
     }
     let text = collect_content_text(row);
     let trimmed = text.trim();
@@ -91,6 +98,10 @@ fn build_assistant_row(
     let root = surface.create_box(&root_s);
     let mut md_nodes = HashMap::new();
 
+    if let Some(badge_line) = format_badges(&row.badges, now_ms) {
+        root.append_child(&ui::text(surface, &format!("  {badge_line}"), Tone::Muted));
+    }
+
     for (idx, part) in row.parts.iter().enumerate() {
         let key = part_key(&row.id, idx, part);
         let opened = key
@@ -127,6 +138,9 @@ fn build_assistant_row(
                 build_thinking_node(surface, t, key.unwrap(), opened, streaming, now_ms)
             }
             ChatPart::Tool(tool) => build_tool_node(surface, tool, key.unwrap(), opened, now_ms),
+            ChatPart::Folded(fold) => {
+                build_folded_node(surface, fold, key.unwrap(), opened, now_ms)
+            }
             ChatPart::Video(v) => ui::text(
                 surface,
                 &format!("    [视频] {} ({})", v.alt, v.url),
@@ -161,7 +175,7 @@ fn build_thinking_node(
     streaming: bool,
     now_ms: i64,
 ) -> Node {
-    let badge = thinking_elapsed_label(t, streaming, now_ms);
+    let badge = format_badges(&t.badges, now_ms);
     let mut cs = ui::col();
     cs.padding = ui::pad(2, 0);
     cs.id = Some(key);
@@ -183,16 +197,29 @@ fn build_thinking_node(
 }
 
 fn tool_headline_and_target(tool: &ToolPart) -> (String, Option<String>) {
-    let headline = tool
-        .verb
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(if tool.name.is_empty() {
-            "工具"
+    let running = tool.status == ToolStatus::Running;
+    let headline = if running {
+        tool.running_label
+            .as_deref()
+            .map(|d| resolve_i18n_label(d, &tool.running_label_i18n, "zh"))
+            .or_else(|| {
+                tool.label
+                    .as_deref()
+                    .map(|d| resolve_i18n_label(d, &tool.label_i18n, "zh"))
+            })
+    } else {
+        tool.label
+            .as_deref()
+            .map(|d| resolve_i18n_label(d, &tool.label_i18n, "zh"))
+    }
+    .filter(|s| !s.is_empty())
+    .unwrap_or_else(|| {
+        if tool.name.is_empty() {
+            "工具".to_string()
         } else {
-            tool.name.as_str()
-        })
-        .to_string();
+            tool.name.clone()
+        }
+    });
     let target = tool
         .summary
         .as_deref()
@@ -232,11 +259,9 @@ fn build_tool_node(
         &cs,
     );
 
-    let title = match (tool.verb.as_deref().unwrap_or_default(), target.as_deref()) {
-        ("delegate", Some(t)) => format!("子任务：{t}"),
-        (_, Some(t)) => t.to_string(),
-        (_, None) => tool.arguments.clone().unwrap_or_default(),
-    };
+    let title = target
+        .or_else(|| tool.arguments.clone())
+        .unwrap_or_default();
     if !title.is_empty() {
         card.append_child(&ui::text(surface, &title, Tone::Secondary));
     }
@@ -247,34 +272,32 @@ fn build_tool_node(
             Tone::Secondary,
         ));
     }
-    let stdout = tool.output.as_deref().unwrap_or_default().trim_end();
-    let stderr = tool.stderr.as_deref().unwrap_or_default().trim_end();
-    if !stdout.is_empty() {
-        let tone = if tool.status == ToolStatus::Failed {
-            Tone::Warning
-        } else {
-            Tone::Secondary
-        };
-        for line in preview_lines(stdout, tool.tail_preview) {
-            card.append_child(&ui::text(surface, &line, tone));
+    for sec in &tool.sections {
+        let trimmed = sec.text.trim_end();
+        if trimmed.is_empty() {
+            continue;
         }
-    }
-    if !stderr.is_empty() {
-        for line in preview_lines(stderr, tool.tail_preview) {
-            card.append_child(&ui::text(surface, &line, Tone::Error));
+        let tone = if sec.tone == BadgeTone::Muted && tool.status == ToolStatus::Failed {
+            Tone::Warning
+        } else if sec.tone == BadgeTone::Muted {
+            Tone::Secondary
+        } else {
+            tone_of(sec.tone)
+        };
+        for line in preview_lines(trimmed, tool.tail_preview) {
+            card.append_child(&ui::text(surface, &line, tone));
         }
     }
     if tool.status == ToolStatus::Unfinished {
         card.append_child(&ui::text(surface, "未完成", Tone::Warning));
     }
 
-    if !open && tool.status == ToolStatus::Running && (!stdout.is_empty() || !stderr.is_empty()) {
+    let preview = tool.preview.as_deref().unwrap_or_default().trim_end();
+    if !open && tool.status == ToolStatus::Running && !preview.is_empty() {
         let wrapper = surface.create_box(&ui::col());
         wrapper.append_child(&card);
-        for raw in [stdout, stderr] {
-            for line in tool_tail_lines(raw) {
-                wrapper.append_child(&ui::text_trunc(surface, &line, Tone::Secondary));
-            }
+        for line in tool_tail_lines(preview) {
+            wrapper.append_child(&ui::text_trunc(surface, &line, Tone::Secondary));
         }
         wrapper
     } else {
@@ -284,17 +307,8 @@ fn build_tool_node(
 
 pub fn tool_verdict(tool: &ToolPart, now_ms: i64) -> (Option<String>, Tone) {
     let mut parts = Vec::new();
-    let live_ms = if tool.status == ToolStatus::Running {
-        tool.started_at
-            .as_deref()
-            .and_then(parse_rfc3339_ms)
-            .map(|since| now_ms - since)
-    } else {
-        None
-    };
-    let settled_ms = tool.elapsed_ms.map(|m| m as i64);
-    if let Some(ms) = live_ms.filter(|ms| *ms > 0).or(settled_ms) {
-        parts.push(format_elapsed(ms));
+    if let Some(badge_text) = format_badges(&tool.badges, now_ms) {
+        parts.push(badge_text);
     }
     let (suffix, tone) = match tool.status {
         ToolStatus::Failed => (Some("✗"), Tone::Error),
@@ -349,35 +363,30 @@ pub fn tool_tail_lines(text: &str) -> Vec<String> {
     rows.into_iter().map(|r| format!("    {r}")).collect()
 }
 
-fn build_report_row(
+fn build_folded_node(
     surface: &Surface,
-    row: &PromptView,
-    open_activity: &HashMap<String, bool>,
+    fold: &FoldedPart,
+    key: String,
+    open: bool,
+    now_ms: i64,
 ) -> Node {
-    let key = format!("{}:report", row.id);
-    let open = open_activity.get(&key).copied().unwrap_or(false);
-    let name = row
-        .sender
-        .as_ref()
-        .map(|s| s.label.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("子任务");
+    let header = resolve_i18n_label(&fold.header, &fold.header_i18n, "zh");
+    let badge = format_badges(&fold.badges, now_ms);
     let mut cs = ui::col();
     cs.padding = ui::pad(2, 0);
     cs.id = Some(key);
     let card = surface.create_collapsible(
         &CollapsibleProps {
-            header: "新进度汇报".to_string(),
-            summary: Some(name.to_string()),
-            badge: None,
+            header,
+            summary: fold.summary.clone(),
+            badge,
             badge_tone: Tone::Muted,
             collapsed: !open,
         },
         &cs,
     );
-    let text = collect_content_text(row);
-    if !text.trim().is_empty() {
-        card.append_child(&ui::text(surface, &text, Tone::Muted));
+    if !fold.text.trim().is_empty() {
+        card.append_child(&ui::text(surface, &fold.text, Tone::Muted));
     }
     card
 }
@@ -449,123 +458,79 @@ fn collect_content_text(row: &PromptView) -> String {
         .join("\n")
 }
 
-fn thinking_elapsed_label(t: &ThinkingPart, writing: bool, now_ms: i64) -> Option<String> {
-    let started = t.started_at.as_deref().and_then(parse_rfc3339_ms)?;
-    match t.ended_at.as_deref().and_then(parse_rfc3339_ms) {
-        Some(ended) => (ended >= started).then(|| format_elapsed(ended - started)),
-        None if writing && !t.ended => {
-            let ms = now_ms - started;
-            (ms > 0).then(|| format_elapsed(ms))
-        }
-        None => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{I18nLabel, SlotBadge, ToolSection};
 
     #[test]
-    fn tool_verdict_and_windowed_output_hide_raw_json() {
-        let many_lines: Vec<String> = (1..=24).map(|i| format!("line-{i}")).collect();
+    fn tool_headline_and_verdict_use_self_describing_meta_and_badges() {
         let tool = ToolPart {
             call_id: "c1".into(),
-            name: "bash".into(),
-            verb: Some("运行".into()),
-            summary: Some("/Users/demo/project/file.rs".into()),
+            name: "runner".into(),
+            icon: Some("terminal".into()),
+            label: Some("Command".into()),
+            label_i18n: vec![I18nLabel {
+                lang: "zh".into(),
+                text: "运行".into(),
+            }],
+            running_label: Some("Running".into()),
+            running_label_i18n: vec![I18nLabel {
+                lang: "zh".into(),
+                text: "运行中".into(),
+            }],
+            summary: Some("/tmp/file.rs".into()),
             location: None,
             display_style: ToolDisplayStyle::Path,
             tail_preview: true,
-            arguments: Some(r#"{"cmd":"ls -la","secret":"json"}"#.into()),
+            arguments: None,
             media: vec!["asset:a.png".into()],
-            output: Some(many_lines.join("\n")),
-            stderr: None,
-            exit_code: Some(0),
+            preview: Some("line-1\nline-2\nline-3\nline-4".into()),
+            sections: vec![ToolSection {
+                label: "stdout".into(),
+                text: "ok".into(),
+                tone: BadgeTone::Muted,
+            }],
+            badges: vec![SlotBadge {
+                text: Some("8.4s".into()),
+                live_since_ms: None,
+                tone: BadgeTone::Muted,
+            }],
             status: ToolStatus::Succeeded,
-            started_at: None,
-            elapsed_ms: Some(8_400),
         };
-
         let (headline, target) = tool_headline_and_target(&tool);
         assert_eq!(headline, "运行");
         assert!(target.is_some());
         let (badge, tone) = tool_verdict(&tool, 0);
         assert_eq!(tone, Tone::Success);
-        assert!(
-            badge
-                .as_deref()
-                .is_some_and(|b| b.contains("8.4s · ✓ · 1 张图片")),
-            "{badge:?}"
+        assert_eq!(badge.as_deref(), Some("8.4s · ✓ · 1 张图片"));
+        assert_eq!(
+            tool_tail_lines(tool.preview.as_deref().unwrap()),
+            vec!["    line-2", "    line-3", "    line-4"]
         );
-        let preview = preview_lines(tool.output.as_deref().unwrap(), tool.tail_preview);
-        assert_eq!(preview[0], "… +8 条更早");
-        assert_eq!(preview.last().map(String::as_str), Some("line-24"));
-        assert!(!preview.iter().any(|l| l.contains("\"cmd\"")));
     }
 
     #[test]
-    fn running_tool_trails_last_three_lines_with_live_timer() {
+    fn empty_badges_render_no_time_text() {
         let tool = ToolPart {
             call_id: "c2".into(),
-            name: "bash".into(),
-            verb: Some("运行".into()),
-            summary: Some("cargo test".into()),
+            name: "custom".into(),
+            icon: None,
+            label: None,
+            label_i18n: Vec::new(),
+            running_label: None,
+            running_label_i18n: Vec::new(),
+            summary: None,
             location: None,
             display_style: ToolDisplayStyle::Code,
-            tail_preview: true,
+            tail_preview: false,
             arguments: None,
-            media: vec![],
-            output: Some("l1\nl2\nl3\nl4\nl5".into()),
-            stderr: None,
-            exit_code: None,
+            media: Vec::new(),
+            preview: None,
+            sections: Vec::new(),
+            badges: Vec::new(),
             status: ToolStatus::Running,
-            started_at: Some("2026-12-09T00:00:00Z".into()),
-            elapsed_ms: None,
         };
-        let now_ms = parse_rfc3339_ms("2026-12-09T00:00:03.500Z").unwrap();
-        let (badge, tone) = tool_verdict(&tool, now_ms);
-        assert_eq!(tone, Tone::Accent);
-        assert!(
-            badge.as_deref().is_some_and(|b| b.contains("3.5s")),
-            "{badge:?}"
-        );
-        let tail = tool_tail_lines(tool.output.as_deref().unwrap());
-        assert_eq!(tail, vec!["    l3", "    l4", "    l5"]);
-    }
-
-    #[test]
-    fn short_and_same_timestamp_thinking_shows_elapsed_label() {
-        let sub_second = ThinkingPart {
-            text: "quick thought".into(),
-            started_at: Some("2026-12-18T11:35:01.100Z".into()),
-            ended_at: Some("2026-12-18T11:35:01.450Z".into()),
-            ended: true,
-        };
-        assert_eq!(
-            thinking_elapsed_label(&sub_second, false, 0),
-            Some("350ms".into())
-        );
-
-        let same_tick = ThinkingPart {
-            text: "instant thought".into(),
-            started_at: Some("2026-12-18T11:35:01Z".into()),
-            ended_at: Some("2026-12-18T11:35:01Z".into()),
-            ended: true,
-        };
-        assert_eq!(
-            thinking_elapsed_label(&same_tick, false, 0),
-            Some("1ms".into())
-        );
-
-        let settled_missing_end = ThinkingPart {
-            text: "cut thought".into(),
-            started_at: Some("2026-12-18T11:35:01Z".into()),
-            ended_at: None,
-            ended: true,
-        };
-        assert_eq!(
-            thinking_elapsed_label(&settled_missing_end, false, i64::MAX),
-            None
-        );
+        assert_eq!(tool_verdict(&tool, 9_999_999), (None, Tone::Accent));
     }
 }

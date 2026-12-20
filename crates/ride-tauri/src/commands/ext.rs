@@ -410,6 +410,7 @@ mod tests {
         id: String,
         tag: &'static str,
         ops: Arc<Mutex<Vec<(&'static str, String)>>>,
+        start_delay: Duration,
     }
 
     impl ride_kernel::wasm::BusModule for StreamProducer {
@@ -419,6 +420,19 @@ mod tests {
 
         fn subscriptions(&self) -> Vec<String> {
             vec![format!("{}#stream", self.id)]
+        }
+
+        fn start(
+            &self,
+            _bus: &ride_kernel::wasm::Bus,
+        ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+            let delay = self.start_delay;
+            Box::pin(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                Ok(())
+            })
         }
 
         fn deliver(
@@ -475,6 +489,7 @@ mod tests {
                 id: "local/resilient-stream".to_string(),
                 tag: "v1",
                 ops: Arc::clone(&ops),
+                start_delay: Duration::ZERO,
             }))
             .await
             .expect("mount v1");
@@ -528,6 +543,7 @@ mod tests {
                     id: "local/resilient-stream".to_string(),
                     tag: "v2",
                     ops: Arc::clone(&ops),
+                    start_delay: Duration::ZERO,
                 }),
             )
             .await
@@ -546,6 +562,108 @@ mod tests {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "expected automatic resubscribe on v2 after swap; ops = {:?}",
+                *ops.lock().unwrap_or_else(|e| e.into_inner())
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        assert!(state.stop_module_stream(&handle_id));
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stream task exits after stop")
+            .expect("task joins cleanly");
+        assert!(
+            !streams_map
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&handle_id)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resilient_module_stream_resubscribes_after_local_peer_module_swap() {
+        let home = TempDirGuard::new();
+        let ops: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+        let server = KernelRuntime::start(
+            ride_kernel::KernelConfig::center(&home.0)
+                .with_bind("127.0.0.1:0".parse().unwrap())
+                .with_initial_config(serde_json::json!({})),
+        )
+        .await
+        .expect("center boots");
+        let url = format!("http://127.0.0.1:{}", server.port().unwrap());
+        let peer = KernelRuntime::start(
+            ride_kernel::KernelConfig::peer(url).with_paths(ride_kernel::RidePaths::new(&home.0)),
+        )
+        .await
+        .expect("peer boots");
+
+        peer.orchestrator()
+            .mount_and_start(Arc::new(StreamProducer {
+                id: "local/peer-stream".to_string(),
+                tag: "v1",
+                ops: Arc::clone(&ops),
+                start_delay: Duration::ZERO,
+            }))
+            .await
+            .expect("mount local peer v1");
+
+        let caller = ModuleAddress::host();
+        let target = ModuleAddress::new("local/peer-stream");
+        let channel = "local/peer-stream#stream".to_string();
+        let initial_sub = peer
+            .subscribe_module_stream(&caller, &target, &channel, None)
+            .await
+            .expect("initial local subscribe succeeds");
+        let handle_id = initial_sub.subscription_id().to_string();
+
+        let state = HostState::default();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        state.insert_module_stream(handle_id.clone(), stop_tx);
+        let streams_map = state.module_streams_handle();
+
+        let task = spawn_resilient_module_stream(
+            ResilientStreamTarget {
+                client: peer.clone(),
+                caller,
+                target,
+                channel,
+                filter: None,
+                sub: initial_sub,
+                stop_rx,
+                streams_map: Arc::clone(&streams_map),
+                handle_id: handle_id.clone(),
+            },
+            |_| Ok(()),
+            |_| true,
+        );
+
+        peer.orchestrator()
+            .swap_module(
+                "local/peer-stream",
+                Arc::new(StreamProducer {
+                    id: "local/peer-stream".to_string(),
+                    tag: "v2",
+                    ops: Arc::clone(&ops),
+                    start_delay: Duration::from_millis(40),
+                }),
+            )
+            .await
+            .expect("local peer swap succeeds");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let has_v2_sub = ops
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|(tag, op)| *tag == "v2" && op == "subscribe");
+            if has_v2_sub {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected automatic resubscribe on local peer v2 after swap; ops = {:?}",
                 *ops.lock().unwrap_or_else(|e| e.into_inner())
             );
             tokio::time::sleep(Duration::from_millis(20)).await;

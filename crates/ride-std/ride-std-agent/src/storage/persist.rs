@@ -44,14 +44,6 @@ pub fn db_path(home: &Path) -> PathBuf {
     conversation_dir(home).join(DB_FILE)
 }
 
-pub fn import_snapshot(home: &Path, source: &Path) -> Result<(), String> {
-    let src = DbConn::validate_source_db(source)?;
-    let dir = conversation_dir(home);
-    std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
-    src.backup_to(&db_path(home))
-        .map_err(|err| format!("{}: {err}", dir.display()))
-}
-
 pub fn needs_recovery_on_disk(home: &Path) -> bool {
     DbConn::read_state_only(&db_path(home)).is_some_and(|status| status_is_busy(&status))
 }

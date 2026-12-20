@@ -87,7 +87,9 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(spacer.className).toContain('bg-transparent');
       const mainEl = container.querySelector('main[data-slot="scaffold-main"]') as HTMLElement;
       const scaffoldRoot = container.querySelector('[data-breakpoint]') as HTMLElement;
-      expect(scaffoldRoot.className).toContain('border-0!');
+      expect(scaffoldRoot.className).toContain('bg-transparent');
+      expect(scaffoldRoot.className).not.toContain('glass-pane-vellum');
+      expect(scaffoldRoot.className).not.toContain('ride-tier2-caustic');
       expect(mainEl).not.toContainElement(spacer);
       expect(mainEl.style.contain).toBe('layout');
       expect(onWindowChromeTopChange).toHaveBeenCalledWith(36);

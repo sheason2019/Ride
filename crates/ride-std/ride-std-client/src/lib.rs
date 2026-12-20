@@ -23,11 +23,12 @@ wit_bindgen::generate!({
 });
 
 pub use crate::exports::ride::std_client::view::{
-    AgentState, AgentView, ApiError as ClientApiError, ChatPart, ClientError, CommandAction,
-    CommandScope, ContentPart, ExtHttpCall, ExtHttpReply, ExternalError, FilePart, ImageAttachment,
-    ImageDimension, ImportSummary, ImportedAgent, MessageDraft, ModelView, NoticePart, PromptRole,
-    PromptStatus, PromptView, SenderView, SlashCommand, ThinkingPart, TokenMeter, ToolDisplayStyle,
-    ToolPart, ToolStatus, VideoPart,
+    AgentState, AgentView, ApiError as ClientApiError, BadgeTone, ChatPart, ChromeSlotItem,
+    ClientError, CommandAction, CommandScope, ContentPart, ExtHttpCall, ExtHttpReply,
+    ExternalError, FilePart, FoldedPart, I18nLabel, ImageAttachment, ImageDimension, MessageDraft,
+    ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView,
+    SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolSection,
+    ToolStatus, VideoPart,
 };
 
 use crate::ride::kernel::bus::{Delivery, ModuleContext};
@@ -52,15 +53,18 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
             network::LINK_ERROR,
             network::LINK_UP_CH,
             "host/kernel#module/rpc",
+            client::rpc_bridge::CLIENT_RPC_CHANNEL,
             "host/kernel#ext/http",
             client::rpc_bridge::STREAM_CHANNEL,
             sync::AGENT_EVENTS,
+            view::slots::CHAT_EXT_CHANGED,
         ];
         for ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
             let concurrent = matches!(
                 ch,
                 "host/kernel#module/rpc"
+                    | client::rpc_bridge::CLIENT_RPC_CHANNEL
                     | "host/kernel#ext/http"
                     | client::rpc_bridge::STREAM_CHANNEL
             );
@@ -93,9 +97,15 @@ fn finish_channel(res: Result<Vec<u8>, String>, d: &Delivery) {
 
 async fn dispatch_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        "host/kernel#module/rpc" => client::rpc_bridge::handle_rpc(d).await,
+        "host/kernel#module/rpc" | client::rpc_bridge::CLIENT_RPC_CHANNEL => {
+            client::rpc_bridge::handle_rpc(d).await
+        }
         "host/kernel#ext/http" => client::rpc_bridge::handle_ext_http(d).await,
         client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(d).await,
+        view::slots::CHAT_EXT_CHANGED => {
+            view::slots::notify_ext_changed();
+            Ok(Vec::new())
+        }
         _ => {
             network::handle(channel, d).await;
             Ok(Vec::new())

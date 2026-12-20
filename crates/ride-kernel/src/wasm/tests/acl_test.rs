@@ -39,7 +39,6 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
     for denied in [
         "host/kernel#bundles",
         "host/kernel#modules",
-        "host/kernel#bundle/publish",
         "host/kernel#module/retired",
         "host/kernel#module/stream",
         "host/kernel#egress",

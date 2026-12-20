@@ -28,8 +28,17 @@ interface types {
         path,
     }
 
+    record i18n-label {
+        lang: string,
+        text: string,
+    }
+
     record tool-display-meta {
-        verb: option<string>,
+        icon: option<string>,
+        label: option<string>,
+        label-i18n: option<list<i18n-label>>,
+        running-label: option<string>,
+        running-label-i18n: option<list<i18n-label>>,
         style: tool-display-style,
         tail-preview: bool,
         summary-key: option<string>,
@@ -57,8 +66,6 @@ interface types {
         name: string,
         content: list<tool-result-block>,
         is-error: bool,
-        started-at: option<string>,
-        ended-at: option<string>,
     }
 
     variant content-block {

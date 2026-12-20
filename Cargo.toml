@@ -10,7 +10,6 @@ members = [
     "crates/ride-std-ext/ride-std-ext-persona",
     "crates/ride-std-ext/ride-std-ext-sources",
     "crates/ride-std-ext/ride-std-ext-time",
-    "crates/ride-std-ext/ride-std-ext-publish",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",
@@ -26,7 +25,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT OR Apache-2.0"

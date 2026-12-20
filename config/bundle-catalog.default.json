@@ -10,8 +10,7 @@
     "ride-std-ext-subagents": "ghcr.io/sheason2019/ride-std-ext-subagents",
     "ride-std-ext-persona": "ghcr.io/sheason2019/ride-std-ext-persona",
     "ride-std-ext-sources": "ghcr.io/sheason2019/ride-std-ext-sources",
-    "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time",
-    "ride-std-ext-publish": "ghcr.io/sheason2019/ride-std-ext-publish"
+    "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time"
   },
   "catalog": [
     {
@@ -24,7 +23,7 @@
     {
       "id": "ride-std-ext",
       "title": "Ride 可选扩展模块集",
-      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、人设与记忆、外部源、时间戳与热发布）",
+      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、人设与记忆、外部源与时间戳）",
       "reference": "ghcr.io/sheason2019/ride-std-ext",
       "official": true
     },
@@ -89,13 +88,6 @@
       "title": "Ride 时间戳切面",
       "description": "可选增强模块：消息与工具调用时间戳注解",
       "reference": "ghcr.io/sheason2019/ride-std-ext-time",
-      "official": true
-    },
-    {
-      "id": "ride-std-ext-publish",
-      "title": "Ride 模块打包与发布",
-      "description": "可选增强模块：从工作区一键构建并安装自定义模块",
-      "reference": "ghcr.io/sheason2019/ride-std-ext-publish",
       "official": true
     }
   ]

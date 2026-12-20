@@ -28,18 +28,25 @@ mod conn_impl {
     use super::PeerSqlVal;
     use crate::ride::kernel::sqlite::{Connection, SqlStmt, SqlValue};
     use std::path::Path;
+    use std::sync::Mutex;
 
     pub(crate) struct PeerDb {
-        inner: Connection,
+        inner: Mutex<Option<Connection>>,
     }
 
     impl PeerDb {
         pub fn open_path(path: &Path) -> Result<Self, String> {
             let s = path.to_string_lossy().replace('\\', "/");
             let inner = Connection::open(&s)?;
-            let db = Self { inner };
+            let db = Self {
+                inner: Mutex::new(Some(inner)),
+            };
             db.ensure_schema()?;
             Ok(db)
+        }
+
+        pub fn close(&self) {
+            let _ = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
 
         pub fn query(
@@ -47,6 +54,10 @@ mod conn_impl {
             sql: &str,
             params: &[PeerSqlVal],
         ) -> Result<Vec<Vec<PeerSqlVal>>, String> {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = guard.as_ref() else {
+                return Err("peer sqlite connection closed".into());
+            };
             let wit: Vec<SqlValue> = params
                 .iter()
                 .map(|p| match p {
@@ -54,7 +65,7 @@ mod conn_impl {
                     PeerSqlVal::Text(s) => SqlValue::Text(s.clone()),
                 })
                 .collect();
-            let res = self.inner.execute(sql, &wit)?;
+            let res = conn.execute(sql, &wit)?;
             Ok(res
                 .rows
                 .into_iter()
@@ -72,13 +83,21 @@ mod conn_impl {
         }
 
         pub fn exec_batch(&self, sql: &str) -> Result<(), String> {
-            self.inner.execute_batch(sql)
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = guard.as_ref() else {
+                return Err("peer sqlite connection closed".into());
+            };
+            conn.execute_batch(sql)
         }
 
         pub fn exec_tx(&self, stmts: Vec<(String, Vec<PeerSqlVal>)>) -> Result<(), String> {
             if stmts.is_empty() {
                 return Ok(());
             }
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = guard.as_ref() else {
+                return Err("peer sqlite connection closed".into());
+            };
             let wit: Vec<SqlStmt> = stmts
                 .into_iter()
                 .map(|(sql, params)| SqlStmt {
@@ -92,7 +111,7 @@ mod conn_impl {
                         .collect(),
                 })
                 .collect();
-            self.inner.transaction(&wit)?;
+            conn.transaction(&wit)?;
             Ok(())
         }
     }
@@ -107,7 +126,7 @@ mod conn_impl {
     use std::sync::Mutex;
 
     pub(crate) struct PeerDb {
-        inner: Mutex<Connection>,
+        inner: Mutex<Option<Connection>>,
     }
 
     fn run(
@@ -165,10 +184,14 @@ mod conn_impl {
             conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;")
                 .map_err(|e| e.to_string())?;
             let db = Self {
-                inner: Mutex::new(conn),
+                inner: Mutex::new(Some(conn)),
             };
             db.ensure_schema()?;
             Ok(db)
+        }
+
+        pub fn close(&self) {
+            let _ = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
 
         pub fn query(
@@ -177,12 +200,18 @@ mod conn_impl {
             params: &[PeerSqlVal],
         ) -> Result<Vec<Vec<PeerSqlVal>>, String> {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            run(&guard, sql, params)
+            let Some(conn) = guard.as_ref() else {
+                return Err("peer sqlite connection closed".into());
+            };
+            run(conn, sql, params)
         }
 
         pub fn exec_batch(&self, sql: &str) -> Result<(), String> {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.execute_batch(sql).map_err(|e| e.to_string())
+            let Some(conn) = guard.as_ref() else {
+                return Err("peer sqlite connection closed".into());
+            };
+            conn.execute_batch(sql).map_err(|e| e.to_string())
         }
 
         pub fn exec_tx(&self, stmts: Vec<(String, Vec<PeerSqlVal>)>) -> Result<(), String> {
@@ -190,7 +219,10 @@ mod conn_impl {
                 return Ok(());
             }
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let tx = guard.transaction().map_err(|e| e.to_string())?;
+            let Some(conn) = guard.as_mut() else {
+                return Err("peer sqlite connection closed".into());
+            };
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
             for (sql, params) in stmts {
                 run(&tx, &sql, &params)?;
             }

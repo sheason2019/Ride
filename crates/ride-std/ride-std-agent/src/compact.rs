@@ -55,7 +55,7 @@ pub(crate) const COMPACTION: &str = r#"停在这里，为下一轮 LLM 写一份
 pub(crate) struct CompactRequest {
     pub(crate) run_id: String,
     pub(crate) agent_id: String,
-    pub(crate) subagent: bool,
+    pub(crate) group: Option<String>,
     pub(crate) model: String,
     pub(crate) effort: Option<Effort>,
     pub(crate) max_output_tokens: u32,
@@ -190,9 +190,12 @@ async fn fold(
     // here, once, when the caller has not already supplied them.
     let (mut system, mut history) = split_prompts(std::mem::take(&mut request.prompts));
     if system.is_empty() {
-        let instructions =
-            crate::bus::system_prompt(&request.agent_id, request.subagent, request.context_window)
-                .await;
+        let instructions = crate::bus::system_prompt(
+            &request.agent_id,
+            request.group.as_deref(),
+            request.context_window,
+        )
+        .await;
         system.push(instructions);
     }
     if history.is_empty() {

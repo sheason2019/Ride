@@ -7,7 +7,7 @@ use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::api::{
     AgentView, ApiReply, ApiRequest, ApiResponse, ExtStateKey, ExtStateWrite, FieldPatch,
-    GetRequest, PageRead, PutRequest,
+    GetRequest, MediaWriteRequest, PageRead, PutRequest,
 };
 use crate::ride::std_agent::events::RecordEntry;
 use crate::ride::std_agent::ext::{
@@ -19,6 +19,7 @@ use crate::ride::std_provider::types::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
+use std::sync::atomic::{AtomicU64, Ordering};
 use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
@@ -98,6 +99,7 @@ export!(PersonaComponent);
 const PERSONA_CHARS: usize = 4000;
 const PERSONA_TOOL: &str = "persona";
 const LATEST_IMAGES_PAGE: u32 = 50;
+static AVATAR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -249,29 +251,62 @@ fn image_url(block: &ContentBlock) -> Option<String> {
     }
 }
 
-fn classify_avatar_url(url: String) -> Result<(Option<FieldPatch>, Option<String>), String> {
-    if url.starts_with("data:") {
-        return Ok((None, Some(url)));
+fn parse_avatar_data_url(url: &str) -> Result<(&'static str, &str), String> {
+    let rest = url
+        .strip_prefix("data:")
+        .ok_or("avatar must be a data URL or an `asset:<path>` handle")?;
+    let (meta, data) = rest
+        .split_once(',')
+        .ok_or("the avatar data URL has no comma")?;
+    let media_type = meta
+        .strip_suffix(";base64")
+        .ok_or("the avatar data URL is not base64")?;
+    let ext = match media_type {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        other => return Err(format!("unsupported avatar media type `{other}`")),
+    };
+    if data.is_empty() {
+        return Err("the avatar data URL is empty".into());
     }
-    if url.starts_with("asset:") {
-        return Ok((Some(FieldPatch::Set(url)), None));
+    Ok((ext, data))
+}
+
+async fn upload_avatar_data_url(agent_id: &str, url: &str) -> Result<FieldPatch, String> {
+    let (ext, b64) = parse_avatar_data_url(url)?;
+    let ts = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let seq = AVATAR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let relative = format!("avatars/{ts}-{seq}.{ext}");
+    match call_raw::<_, ApiResponse>(
+        AGENT_API,
+        &ApiRequest::MediaWrite(MediaWriteRequest {
+            owner: agent_id.to_string(),
+            relative: relative.clone(),
+            bytes_base64: b64.to_string(),
+        }),
+    )
+    .await?
+    {
+        ApiResponse::Ok(_) => Ok(FieldPatch::Set(format!("asset:{relative}"))),
+        ApiResponse::Err(failure) => Err(failure.message),
     }
-    Err("avatar must be a data URL or an `asset:<path>` handle".into())
 }
 
 async fn resolve_avatar(
     agent_id: &str,
     input: &PersonaInput,
-) -> Result<(Option<FieldPatch>, Option<String>), String> {
+) -> Result<Option<FieldPatch>, String> {
     match (given(input.avatar_asset.clone()), input.avatar) {
-        (None, None) => Ok((None, None)),
+        (None, None) => Ok(None),
         (Some(_), Some(_)) => Err("persona takes one of avatar or avatar_asset".into()),
         (Some(asset), None) => {
             let relative = asset.strip_prefix("asset:").unwrap_or("").trim();
             if relative.is_empty() {
                 return Err("an avatar must be an `asset:<path>` handle".into());
             }
-            Ok((Some(FieldPatch::Set(asset)), None))
+            Ok(Some(FieldPatch::Set(asset)))
         }
         (None, Some(index)) => {
             let images = latest_images(agent_id).await?;
@@ -284,7 +319,11 @@ async fn resolve_avatar(
                     images.len()
                 )
             })?;
-            classify_avatar_url(url)
+            if url.starts_with("asset:") {
+                Ok(Some(FieldPatch::Set(url)))
+            } else {
+                Ok(Some(upload_avatar_data_url(agent_id, &url).await?))
+            }
         }
     }
 }
@@ -323,7 +362,17 @@ fn persona_spec() -> ToolSpec {
         description: DESCRIPTION.into(),
         input_schema_json: serde_json::to_string(&schema).expect("a JSON schema is serializable"),
         display: Some(ToolDisplayMeta {
-            verb: Some("persona".into()),
+            icon: Some("user".into()),
+            label: Some("Persona".into()),
+            label_i18n: Some(vec![crate::ride::std_provider::types::I18nLabel {
+                lang: "zh".into(),
+                text: "人设".into(),
+            }]),
+            running_label: Some("Updating persona".into()),
+            running_label_i18n: Some(vec![crate::ride::std_provider::types::I18nLabel {
+                lang: "zh".into(),
+                text: "正在更新人设".into(),
+            }]),
             style: ToolDisplayStyle::Prose,
             tail_preview: false,
             summary_key: None,
@@ -335,7 +384,7 @@ fn persona_spec() -> ToolSpec {
 async fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: InstructionRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    if request.subagent {
+    if request.group.is_some() {
         return Ok(Vec::new());
     }
     let Some(text) = persona_of(&request.agent_id).await.map(|state| state.text) else {
@@ -354,7 +403,7 @@ async fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
 async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    if request.subagent {
+    if request.group.is_some() {
         return Ok(Vec::new());
     }
     let response = ToolCatalogResponse {
@@ -374,13 +423,11 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
         Ok(input) => {
             let agent_id = request.agent_id.clone();
             let result: Result<AgentSelf, String> = async {
-                let (avatar, avatar_data_url) = resolve_avatar(&agent_id, &input).await?;
+                let avatar = resolve_avatar(&agent_id, &input).await?;
                 let name = given(input.name);
                 let description = given(input.description).map(FieldPatch::Set);
-                let has_profile_change = name.is_some()
-                    || description.is_some()
-                    || avatar.is_some()
-                    || avatar_data_url.is_some();
+                let has_profile_change =
+                    name.is_some() || description.is_some() || avatar.is_some();
                 let view = if has_profile_change {
                     call_agent(&ApiRequest::Put(PutRequest {
                         id: agent_id.clone(),
@@ -389,9 +436,8 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
                         effort: None,
                         description,
                         avatar,
-                        avatar_data_url,
-                        media_owner: None,
-                        subagent: None,
+                        group: None,
+                        extra_json: None,
                     }))
                     .await?
                 } else {
@@ -452,24 +498,37 @@ mod tests {
             cache_read_tokens: None,
             cache_write_tokens: None,
             state: State::Done,
-            thinking_started_at: None,
-            thinking_ended_at: None,
+            thinking_ended: None,
         }];
         assert_eq!(images_from_rows(rows), vec!["asset:images/a.png"]);
     }
 
     #[test]
-    fn avatar_url_classification_accepts_data_and_asset_handles() {
-        let (patch, data_url) =
-            classify_avatar_url("data:image/png;base64,AAAA".into()).expect("data url");
-        assert_eq!(patch, None);
-        assert_eq!(data_url.as_deref(), Some("data:image/png;base64,AAAA"));
-        let (patch, data_url) =
-            classify_avatar_url("asset:avatars/x.png".into()).expect("asset handle");
-        assert_eq!(patch, Some(FieldPatch::Set("asset:avatars/x.png".into())));
-        assert_eq!(data_url, None);
-        for bad in ["http://example.com/a.png", "avatars/x.png", "", "file:/a"] {
-            assert!(classify_avatar_url(bad.into()).is_err());
+    fn avatar_data_url_parser_validates_image_mime_and_base64() {
+        assert_eq!(
+            parse_avatar_data_url("data:image/png;base64,AAAA").expect("png"),
+            ("png", "AAAA")
+        );
+        assert_eq!(
+            parse_avatar_data_url("data:image/jpeg;base64,BBBB").expect("jpeg"),
+            ("jpg", "BBBB")
+        );
+        assert_eq!(
+            parse_avatar_data_url("data:image/webp;base64,CCCC").expect("webp"),
+            ("webp", "CCCC")
+        );
+        assert_eq!(
+            parse_avatar_data_url("data:image/gif;base64,DDDD").expect("gif"),
+            ("gif", "DDDD")
+        );
+        for bad in [
+            "http://example.com/a.png",
+            "data:image/svg+xml;base64,AAAA",
+            "data:image/png,AAAA",
+            "data:image/png;base64,",
+            "",
+        ] {
+            assert!(parse_avatar_data_url(bad).is_err(), "expected error: {bad}");
         }
     }
 }

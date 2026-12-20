@@ -200,6 +200,20 @@
   top: 0.35rem;
   right: 0.5rem;
 }
+.ride-markdown-prose [data-streamdown="code-block"][data-language=""] > .absolute {
+  top: 0.5rem;
+  right: 0.5rem;
+  transition: opacity 150ms ease;
+}
+@media (hover: hover) {
+  .ride-markdown-prose [data-streamdown="code-block"][data-language=""] > .absolute {
+    opacity: 0;
+  }
+  .ride-markdown-prose [data-streamdown="code-block"][data-language=""]:hover > .absolute,
+  .ride-markdown-prose [data-streamdown="code-block"][data-language=""]:focus-within > .absolute {
+    opacity: 1;
+  }
+}
 .ride-markdown-prose [data-streamdown="code-block-actions"] {
   gap: 0.125rem;
   padding: 0;
@@ -208,6 +222,22 @@
   background: transparent;
   box-shadow: none;
   --tw-backdrop-blur: ;
+}
+.ride-markdown-prose [data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-actions"] {
+  padding: 0.125rem;
+  border: 1px solid var(--glass-elevated-border, var(--glass-lead-line));
+  border-radius: 8px;
+  background-color: rgb(255 255 255 / 0.96);
+  background-clip: padding-box;
+  box-shadow:
+    0 2px 8px -2px rgb(15 23 42 / 0.14),
+    0 1px 2px rgb(15 23 42 / 0.08);
+}
+:where(.dark, [data-theme="dark"]) .ride-markdown-prose [data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-actions"] {
+  background-color: color-mix(in srgb, var(--background) 80%, var(--foreground) 20%);
+  box-shadow:
+    0 4px 12px -2px rgb(0 0 0 / 0.48),
+    0 1px 3px rgb(0 0 0 / 0.32);
 }
 .ride-markdown-prose [data-streamdown="code-block-actions"] button {
   display: inline-flex;
@@ -221,6 +251,9 @@
   background: transparent;
   color: var(--muted-foreground);
   transition: background-color 150ms ease, color 150ms ease;
+}
+.ride-markdown-prose [data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-actions"] button {
+  color: color-mix(in srgb, var(--foreground) 78%, var(--muted-foreground) 22%);
 }
 .ride-markdown-prose [data-streamdown="code-block-actions"] button:hover:not(:disabled) {
   background-color: var(--glass-control-hover-bg, var(--accent));
@@ -242,11 +275,13 @@
   line-height: 1.55;
 }
 .ride-markdown-prose [data-streamdown="code-block"] pre {
+  min-width: 100%;
+  width: max-content;
   padding: 0.35rem 0.9rem 0.8rem 0.9rem;
 }
 .ride-markdown-prose [data-streamdown="code-block"][data-language=""] pre {
   padding-top: 0.8rem;
-  padding-inline-end: 4.25rem;
+  padding-inline-end: 4.75rem;
 }
 .ride-markdown-prose [data-streamdown="raw-code-block"] {
   margin-block: 0.85em;

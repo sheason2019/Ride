@@ -301,7 +301,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
       status: 'Complete',
       parts: [{ Content: { text: 'Hello needle world', image_sizes: [] } }],
       images: [],
-      sender: null,
+      badges: [],
     };
 
     const snapshot: ClientSnapshot = {
@@ -311,7 +311,6 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
           name: 'Iris',
           model: 'claude-4',
           effort: 'medium',
-          parent_id: null,
           state: 'Answering',
           busy: true,
           failed: null,
@@ -319,7 +318,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
           state_label: 'working',
           status_label: 'Working',
           usage_parts: [],
-          time_label: 'now',
+          badges: [],
           context_label: null,
         },
       ],

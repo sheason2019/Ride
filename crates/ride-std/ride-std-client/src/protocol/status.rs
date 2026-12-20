@@ -173,7 +173,6 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
         context_window: info.window,
     };
     let state_label = info.status.label().to_string();
-    let time_label = format_time_label(&info.seen_at);
     let usage_parts = format_usage_parts(&usage);
     let context_label = format_context_label(&usage);
     let spent_line = usage_parts.join(" ");
@@ -189,12 +188,10 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
         effort: info.meta.effort.clone(),
         description: info.description().map(str::to_string),
         avatar: info.meta.avatar.clone(),
-        parent_id: info.meta.parent_id.clone(),
         state: agent_state(&info.status),
-        seen_at: info.seen_at.clone(),
         usage,
         state_label,
-        time_label,
+        badges: Vec::new(),
         usage_parts,
         context_label,
         status_label,
@@ -239,18 +236,6 @@ fn format_token_count(n: u64) -> String {
     match (n % unit) / (unit / 10) {
         0 => format!("{}{suffix}", n / unit),
         frac => format!("{}.{frac}{suffix}", n / unit),
-    }
-}
-
-fn format_time_label(at: &str) -> String {
-    let Ok(at) = DateTime::parse_from_rfc3339(at) else {
-        return String::new();
-    };
-    let at = at.with_timezone(&Utc);
-    if at.date_naive() == Utc::now().date_naive() {
-        at.format("%H:%M").to_string()
-    } else {
-        at.format("%m-%d %H:%M").to_string()
     }
 }
 

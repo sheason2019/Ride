@@ -20,7 +20,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
-use uuid::Uuid;
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub(crate) const AGENT_RPC: &str = "ghcr.io/sheason2019/ride-api/agent#rpc";
@@ -42,11 +41,10 @@ pub(crate) fn agent_meta(meta: &AgentRecord) -> AgentMeta {
         model: meta.model.clone(),
         effort: meta.effort.clone(),
         created_at: meta.created_at.to_rfc3339(),
-        parent_id: meta.parent_id.clone(),
+        group: meta.group.clone(),
         description: meta.description.clone(),
         avatar: meta.avatar.clone(),
-        media_owner: meta.media_owner.clone(),
-        subagent: meta.subagent,
+        extra_json: meta.extra_json.clone(),
         cached_spent: meta.cached_spent,
         last_active_at: meta.last_active_at.clone(),
     }
@@ -222,11 +220,7 @@ async fn ws_agents() -> Result<BoxStream<'static, String>, Failure> {
     let reg = agents::get().map_err(|e| e.failure())?;
     let rx = reg.changes().subscribe();
     let views = reg.views().await.map_err(|e| e.failure())?;
-    let visible: Vec<WireAgentView> = views
-        .into_iter()
-        .filter(|view| view.meta.parent_id.is_none() || view.is_open)
-        .map(wire_view)
-        .collect();
+    let visible: Vec<WireAgentView> = views.into_iter().map(wire_view).collect();
     let initial = serde_json::to_string(&AgentChange::Snapshot(visible)).ok();
     let updates = throttled(broadcast_stream(rx)).filter_map(move |id| {
         let reg = Arc::clone(&reg);
@@ -237,12 +231,7 @@ async fn ws_agents() -> Result<BoxStream<'static, String>, Failure> {
 
 async fn read_change(reg: &Arc<Agents>, id: String) -> Option<String> {
     let change = match reg.view(&id, false).await {
-        Ok(view) => {
-            if view.meta.parent_id.is_some() && !view.is_open {
-                return None;
-            }
-            AgentChange::Changed(wire_view(view))
-        }
+        Ok(view) => AgentChange::Changed(wire_view(view)),
         Err(AgentError::Agent { code, .. }) if code == "unknown_agent" => AgentChange::Removed(id),
         Err(err) => {
             eprintln!("warning: read agent {id}: {err}");
@@ -318,18 +307,16 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
             name,
             model,
             effort,
-            parent_id,
-            media_owner,
-            subagent,
+            group,
+            extra_json,
         }) => {
             let record = reg
                 .create(CreateAgent {
                     name: &name,
                     model: model.as_deref(),
                     effort: effort.as_deref(),
-                    parent_id: parent_id.as_deref(),
-                    media_owner: media_owner.as_deref(),
-                    subagent,
+                    group: group.as_deref(),
+                    extra_json: extra_json.as_deref(),
                 })
                 .await
                 .map_err(|e| e.failure())?;
@@ -350,8 +337,8 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
             Ok(ApiReply::View(wire_view(view)))
         }
         ApiRequest::Delete(id) => {
-            let family = reg.delete_subtree(&id).await.map_err(|e| e.failure())?;
-            Ok(ApiReply::Deleted(family))
+            reg.delete(&id).await.map_err(|e| e.failure())?;
+            Ok(ApiReply::Deleted(id))
         }
         ApiRequest::Post(PostRequest {
             id,
@@ -397,11 +384,6 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
                 .map_err(|err| {
                     failure_with_status("usage", format!("the bytes are not base64: {err}"), 400)
                 })?;
-            let owner = reg
-                .media()
-                .owner_of(&owner)
-                .await
-                .map_err(|e| e.failure())?;
             reg.media()
                 .write(&owner, &relative, &bytes)
                 .await
@@ -409,25 +391,6 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
             Ok(ApiReply::Done)
         }
         ApiRequest::MediaRead(req) => media_read(&reg, req).await,
-        ApiRequest::ExportAgent(id) => {
-            let bytes = super::bundle::export_agent(&id)
-                .await
-                .map_err(|e| e.failure())?;
-            Ok(ApiReply::Bytes(
-                base64::engine::general_purpose::STANDARD.encode(&bytes),
-            ))
-        }
-        ApiRequest::ImportBundle(bytes_b64) => {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&bytes_b64)
-                .map_err(|err| {
-                    failure_with_status("conversation", format!("conversation: {err}"), 400)
-                })?;
-            let summary = super::bundle::import_bundle(bytes)
-                .await
-                .map_err(|e| e.failure())?;
-            Ok(ApiReply::Imported(summary))
-        }
         ApiRequest::LastAnswer(id) => Ok(ApiReply::Text(storage::last_answer(&id).await?)),
         ApiRequest::Page(req) => Ok(ApiReply::Records(storage::page(req).await?)),
         ApiRequest::RecordById(req) => Ok(ApiReply::Entry(storage::record_by_id(req).await?)),
@@ -448,11 +411,6 @@ async fn media_read(
 ) -> Result<ApiReply, Failure> {
     let relative = relative.trim_start_matches('/');
     media::check_relative(relative).map_err(|reason| failure_with_status("usage", reason, 400))?;
-    let owner = reg
-        .media()
-        .owner_of(&owner)
-        .await
-        .map_err(|e| e.failure())?;
     let path = reg
         .media()
         .path(&owner, relative)
@@ -501,16 +459,14 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
     let effort_patch = field_patch(req.effort);
     let description_patch = field_patch(req.description);
     let avatar_patch = field_patch(req.avatar);
-    let media_owner_patch = field_patch(req.media_owner);
-    let avatar = match req.avatar_data_url {
-        Some(data_url) => Some(Some(store_avatar(reg, &id, &data_url).await?)),
-        None => match avatar_patch {
-            Some(Some(handle)) if handle.starts_with("asset:") => {
-                check_asset(reg, &id, &handle).await?;
-                Some(Some(handle))
-            }
-            other => other,
-        },
+    let group_patch = field_patch(req.group);
+    let extra_json_patch = field_patch(req.extra_json);
+    let avatar = match avatar_patch {
+        Some(Some(handle)) if handle.starts_with("asset:") => {
+            check_asset(reg, &id, &handle).await?;
+            Some(Some(handle))
+        }
+        other => other,
     };
     let _naming = if req.name.is_some() {
         Some(reg.store().naming().await)
@@ -542,8 +498,8 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
         || settled.is_some()
         || description_patch.is_some()
         || avatar.is_some()
-        || media_owner_patch.is_some()
-        || req.subagent.is_some();
+        || group_patch.is_some()
+        || extra_json_patch.is_some();
     if touches_row {
         reg.update(&id, |row| {
             if let Some(name) = next_name {
@@ -559,11 +515,11 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
             if let Some(avatar) = &avatar {
                 row.avatar = avatar.clone();
             }
-            if let Some(media_owner) = &media_owner_patch {
-                row.media_owner = media_owner.clone();
+            if let Some(group) = &group_patch {
+                row.group = group.clone();
             }
-            if let Some(subagent) = req.subagent {
-                row.subagent = subagent;
+            if let Some(extra_json) = &extra_json_patch {
+                row.extra_json = extra_json.clone();
             }
             Ok(())
         })
@@ -602,9 +558,8 @@ async fn config_change(
 }
 
 async fn check_asset(reg: &Agents, id: &str, handle: &str) -> Result<(), Failure> {
-    let owner = reg.media().owner_of(id).await.map_err(|e| e.failure())?;
     reg.media()
-        .read_handle(&owner, handle)
+        .read_handle(id, handle)
         .await
         .map(|_| ())
         .map_err(|err| {
@@ -614,46 +569,4 @@ async fn check_asset(reg: &Agents, id: &str, handle: &str) -> Result<(), Failure
                 400,
             )
         })
-}
-
-async fn store_avatar(reg: &Agents, id: &str, data_url: &str) -> Result<String, Failure> {
-    let (mt, bytes) = split_avatar(data_url)?;
-    let extension = media::media_extension(mt)
-        .filter(|_| mt.starts_with("image/"))
-        .ok_or_else(|| {
-            failure_with_status(
-                "usage",
-                format!("unsupported avatar media type `{mt}`"),
-                400,
-            )
-        })?;
-    let owner = reg.media().owner_of(id).await.map_err(|e| e.failure())?;
-    let relative = format!("avatars/{}.{extension}", Uuid::new_v4());
-    reg.media()
-        .write(&owner, &relative, &bytes)
-        .await
-        .map_err(|e| e.failure())?;
-    Ok(format!("asset:{relative}"))
-}
-
-fn split_avatar(url: &str) -> Result<(&str, Vec<u8>), Failure> {
-    let rest = url.strip_prefix("data:").ok_or_else(|| {
-        failure_with_status(
-            "usage",
-            "an avatar must be a data URL or an `asset:<path>` handle",
-            400,
-        )
-    })?;
-    let (meta, data) = rest
-        .split_once(',')
-        .ok_or_else(|| failure_with_status("usage", "the avatar data URL has no comma", 400))?;
-    let media_type = meta
-        .strip_suffix(";base64")
-        .ok_or_else(|| failure_with_status("usage", "the avatar data URL is not base64", 400))?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.as_bytes())
-        .map_err(|err| {
-            failure_with_status("usage", format!("the avatar is not base64: {err}"), 400)
-        })?;
-    Ok((media_type, bytes))
 }

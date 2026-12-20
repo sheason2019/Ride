@@ -82,10 +82,7 @@ impl Cache {
     }
 
     pub async fn remove(&self, owner: &str) {
-        let dir = self.owner(owner);
-        let _ = std::fs::remove_file(dir.join("agent.json"));
-        let _ = std::fs::remove_dir_all(dir.join(MEDIA));
-        let _ = std::fs::remove_dir(dir);
+        let _ = std::fs::remove_dir_all(self.owner(owner));
     }
 }
 

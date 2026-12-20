@@ -267,6 +267,9 @@ impl Bus {
         if let Some(dispatch) = &self.kernel_dispatch {
             dispatch.close_streams_for_module(self, id, reason);
         }
+        if let Some(state) = &self.client_dispatch {
+            crate::module_channel::client::invalidate_local_target(state, id);
+        }
     }
 }
 

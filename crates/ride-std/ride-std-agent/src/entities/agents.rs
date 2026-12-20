@@ -28,9 +28,8 @@ pub(crate) struct CreateAgent<'a> {
     pub name: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
-    pub parent_id: Option<&'a str>,
-    pub media_owner: Option<&'a str>,
-    pub subagent: bool,
+    pub group: Option<&'a str>,
+    pub extra_json: Option<&'a str>,
 }
 
 pub(crate) struct Agents {
@@ -151,9 +150,8 @@ impl Agents {
             name,
             model.map(str::to_string),
             effort.map(|e| model_cache::effort_name(e).to_string()),
-            ask.parent_id.map(str::to_string),
-            ask.media_owner.map(str::to_string),
-            ask.subagent,
+            ask.group.map(str::to_string),
+            ask.extra_json.map(str::to_string),
         );
         let home = self.store.agent(&record.id);
         self.store.write(&home.join(AGENT), &record).await?;
@@ -177,8 +175,9 @@ impl Agents {
     }
 
     pub(crate) async fn delete(&self, id: &str) -> Result<(), AgentError> {
-        let home = self.store.agent_home(id).ok_or_else(|| unknown_agent(id))?;
+        let _initial = self.store.agent_dir(id).ok_or_else(|| unknown_agent(id))?;
         let _held = self.one_at_a_time(id).await;
+        let home = self.store.agent_dir(id).ok_or_else(|| unknown_agent(id))?;
         self.cancel_recovery(id);
         runtime::close(id);
         crate::bus::emit_event(&AgentEvent::AgentDeleted(id.to_string())).await;
@@ -193,39 +192,6 @@ impl Agents {
             openings.remove(id);
         }
         Ok(())
-    }
-
-    pub(crate) async fn delete_subtree(&self, id: &str) -> Result<Vec<String>, AgentError> {
-        let rows = self.rows().await?;
-        let mut by_parent: HashMap<String, Vec<String>> = HashMap::new();
-        for row in rows {
-            if let Some(parent) = row.parent_id {
-                by_parent.entry(parent).or_default().push(row.id);
-            }
-        }
-        let mut taken = Vec::new();
-        let mut seen = std::collections::HashSet::from([id.to_string()]);
-        let mut frontier = vec![id.to_string()];
-        while let Some(parent) = frontier.pop() {
-            if let Some(children) = by_parent.get(&parent) {
-                for child in children {
-                    if seen.insert(child.clone()) {
-                        taken.push(child.clone());
-                        frontier.push(child.clone());
-                    }
-                }
-            }
-        }
-        taken.reverse();
-        taken.push(id.to_string());
-        for member in &taken {
-            match self.delete(member).await {
-                Err(AgentError::Agent { code, .. }) if code == "unknown_agent" => continue,
-                Err(err) => return Err(err),
-                Ok(()) => {}
-            }
-        }
-        Ok(taken)
     }
 
     pub(crate) async fn open_agent(
@@ -455,7 +421,11 @@ impl Agents {
         let decoded = media::check_images(&content).map_err(|usage| AgentError::Usage { usage })?;
         self.open_agent(id, false).await?;
         let content = self.media.externalize_decoded(id, content, decoded).await;
-        let content = crate::bus::prompt_ingest(id, content, notification).await;
+        let extra_json = (!extra.is_empty())
+            .then(|| serde_json::to_string(&extra).ok())
+            .flatten();
+        let content =
+            crate::bus::prompt_ingest(id, content, notification, extra_json.clone()).await;
         let item_id = Uuid::now_v7();
         let item_str = item_id.to_string();
         let entry = InboxEntry {
@@ -463,9 +433,7 @@ impl Agents {
             role: Role::User,
             content: content.clone(),
             sent_at: Utc::now().to_rfc3339(),
-            extra_json: (!extra.is_empty())
-                .then(|| serde_json::to_string(&extra).ok())
-                .flatten(),
+            extra_json,
             taken: None,
             notification,
         };

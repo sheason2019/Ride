@@ -104,7 +104,12 @@ export async function mountRideModule(
     <StrictMode>
       <RideMotionProvider>
         <TooltipProvider>
-          <ToastProvider>{render(sdk, initialCtx)}</ToastProvider>
+          <ToastProvider>
+            <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
+              <div aria-hidden="true" className="ride-ambient-canvas" />
+              {render(sdk, initialCtx)}
+            </div>
+          </ToastProvider>
         </TooltipProvider>
       </RideMotionProvider>
     </StrictMode>,

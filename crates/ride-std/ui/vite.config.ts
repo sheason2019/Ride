@@ -15,7 +15,6 @@ export default defineConfig({
     entries: [
       'entries/chat/index.html',
       'entries/provider/index.html',
-      'entries/dispatch/index.html',
     ],
   },
   server: {

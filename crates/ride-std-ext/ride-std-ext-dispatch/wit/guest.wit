@@ -8,5 +8,4 @@ world dispatch-guest {
     import ride:std-agent/ext@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
     include ride:kernel/ride-module@0.1.2;
-    import ride:tauri/host@0.1.2;
 }

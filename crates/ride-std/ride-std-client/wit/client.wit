@@ -34,7 +34,6 @@ interface view {
     enum prompt-role {
         user,
         assistant,
-        report,
         compaction,
         notice,
         other,
@@ -44,9 +43,53 @@ interface view {
         complete,
         interrupted,
     }
-    record sender-view {
+    enum badge-tone {
+        muted,
+        accent,
+        success,
+        warning,
+        error,
+    }
+    record i18n-label {
+        lang: string,
+        text: string,
+    }
+    record slot-badge {
+        text: option<string>,
+        live-since-ms: option<s64>,
+        tone: badge-tone,
+    }
+    record tool-section {
         label: string,
-        sent-at: option<string>,
+        text: string,
+        tone: badge-tone,
+    }
+    record folded-part {
+        header: string,
+        header-i18n: list<i18n-label>,
+        summary: option<string>,
+        text: string,
+        badges: list<slot-badge>,
+    }
+    record chrome-slot-item {
+        slot: string,
+        text: string,
+    }
+    record panel-key-binding {
+        key: string,
+        action: string,
+        label: option<string>,
+        blur: bool,
+    }
+    record panel-slot-row {
+        id: string,
+        label: string,
+        active: bool,
+        status-text: string,
+        tone: badge-tone,
+        spinner: bool,
+        badges: list<slot-badge>,
+        bindings: list<panel-key-binding>,
     }
     record image-attachment {
         url: string,
@@ -64,9 +107,8 @@ interface view {
     }
     record thinking-part {
         text: string,
-        started-at: option<string>,
-        ended-at: option<string>,
         ended: bool,
+        badges: list<slot-badge>,
     }
     enum tool-status {
         running,
@@ -88,23 +130,26 @@ interface view {
         new-agent,
         models,
         agent,
+        extension,
     }
     record tool-part {
         call-id: string,
         name: string,
-        verb: option<string>,
+        icon: option<string>,
+        label: option<string>,
+        label-i18n: list<i18n-label>,
+        running-label: option<string>,
+        running-label-i18n: list<i18n-label>,
         summary: option<string>,
         location: option<string>,
         display-style: tool-display-style,
         tail-preview: bool,
         arguments: option<string>,
         media: list<string>,
-        output: option<string>,
-        stderr: option<string>,
-        exit-code: option<s32>,
+        preview: option<string>,
+        sections: list<tool-section>,
+        badges: list<slot-badge>,
         status: tool-status,
-        started-at: option<string>,
-        elapsed-ms: option<u64>,
     }
     record video-part {
         url: string,
@@ -126,6 +171,7 @@ interface view {
         content(content-part),
         thinking(thinking-part),
         tool(tool-part),
+        folded(folded-part),
         video(video-part),
         file(file-part),
         notice(notice-part),
@@ -134,7 +180,7 @@ interface view {
         id: string,
         role: prompt-role,
         status: prompt-status,
-        sender: option<sender-view>,
+        badges: list<slot-badge>,
         images: list<image-attachment>,
         parts: list<chat-part>,
     }
@@ -184,12 +230,10 @@ interface view {
         effort: option<string>,
         description: option<string>,
         avatar: option<string>,
-        parent-id: option<string>,
         state: agent-state,
-        seen-at: string,
         usage: token-meter,
         state-label: string,
-        time-label: string,
+        badges: list<slot-badge>,
         usage-parts: list<string>,
         context-label: option<string>,
         status-label: string,
@@ -205,17 +249,6 @@ interface view {
         status: u16,
         content-type: string,
         body: list<u8>,
-    }
-    record imported-agent {
-        id: string,
-        name: string,
-        agents: u32,
-    }
-    record import-summary {
-        kind: string,
-        agent: option<imported-agent>,
-        media-files: u32,
-        warnings: list<string>,
     }
     record model-view {
         name: string,
@@ -274,6 +307,8 @@ interface view {
         /// when the stream opens and whenever it changes. A composer
         /// filters this list itself.
         commands(list<slash-command>),
+        chrome(list<chrome-slot-item>),
+        panels(list<panel-slot-row>),
         conversation(conversation-step),
     }
     record start-agent-request {
@@ -314,7 +349,7 @@ interface api {
     use view.{
         client-error,
         agent-view, conversation-snapshot, create-agent-request, effort-assignment,
-        ext-http-call, ext-http-reply, import-summary, media-upload-bytes, message-draft,
+        ext-http-call, ext-http-reply, media-upload-bytes, message-draft,
         model-assignment, model-view, prompt-view, reload-outcome, slash-answer,
         start-agent-request,
     };
@@ -330,16 +365,15 @@ interface api {
     send-inbox-now: async func(agent-id: string, item-id: string) -> result<_, client-error>;
     prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, client-error>;
     run-slash: async func(agent-id: string, line: string) -> result<_, client-error>;
+    run-panel-action: async func(row-id: string, action: string) -> result<_, client-error>;
     resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, client-error>;
     start-agent: async func(req: start-agent-request) -> result<agent-view, client-error>;
     create-agent: async func(req: create-agent-request) -> result<agent-view, client-error>;
     get-agent: async func(id: string) -> result<agent-view, client-error>;
-    delete-agent: async func(id: string) -> result<list<string>, client-error>;
+    delete-agent: async func(id: string) -> result<string, client-error>;
     ext-http: async func(req: ext-http-call) -> result<ext-http-reply, client-error>;
     set-model: async func(assignment: model-assignment) -> result<_, client-error>;
     set-effort: async func(assignment: effort-assignment) -> result<_, client-error>;
-    export-bundle: async func(agent-id: string) -> result<list<u8>, client-error>;
-    import-bundle: async func(bytes: list<u8>) -> result<import-summary, client-error>;
     reload-config: async func() -> result<reload-outcome, client-error>;
     upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, client-error>;
     media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, client-error>;

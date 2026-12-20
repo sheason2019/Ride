@@ -6,5 +6,7 @@ package ride:std-ext-time@0.1.0;
 world time-guest {
     include ride:kernel/ride-module@0.1.2;
     import ride:std-provider/types@0.1.0;
+    import ride:std-agent/events@0.1.0;
+    import ride:std-agent/api@0.1.0;
     import ride:std-agent/ext@0.1.0;
 }

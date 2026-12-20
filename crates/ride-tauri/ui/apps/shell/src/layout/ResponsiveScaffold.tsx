@@ -40,7 +40,7 @@ export function ResponsiveScaffold({
     <div
       data-breakpoint={breakpoint}
       data-fullscreen={windowState.fullscreen ? 'true' : 'false'}
-      className="glass-pane-vellum ride-tier2-caustic relative flex h-full w-full flex-col overflow-hidden border-0! shadow-none! text-foreground"
+      className="relative flex h-full w-full flex-col overflow-hidden bg-transparent text-foreground"
     >
       <main
         data-slot="scaffold-main"

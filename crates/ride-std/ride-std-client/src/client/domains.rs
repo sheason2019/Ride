@@ -1,6 +1,5 @@
 //! Client-side domain dialers: agents, bundles, media, and health.
 
-use crate::ImportSummary;
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::session::{LiveStream, Session};
@@ -44,9 +43,8 @@ impl Agents {
                 name: name.to_string(),
                 model: model.map(str::to_string),
                 effort: effort.map(str::to_string),
-                parent_id: None,
-                media_owner: None,
-                subagent: false,
+                group: None,
+                extra_json: None,
             }))
             .await?
         {
@@ -100,26 +98,15 @@ impl Agents {
         })
     }
 
-    pub async fn delete(&self, agent_id: &str) -> Result<Vec<String>, ApiError> {
+    pub async fn delete(&self, agent_id: &str) -> Result<String, ApiError> {
         match self
             .session
             .agent_call(ApiRequest::Delete(agent_id.to_string()))
             .await?
         {
-            ApiReply::Deleted(family) => Ok(family),
+            ApiReply::Deleted(removed) => Ok(removed),
             _ => Err(ApiError::Other("unexpected reply to agent delete".into())),
         }
-    }
-
-    pub async fn export(&self, agent_id: &str) -> Result<Vec<u8>, ApiError> {
-        let ApiReply::Bytes(encoded) = self
-            .session
-            .agent_call(ApiRequest::ExportAgent(agent_id.to_string()))
-            .await?
-        else {
-            return Err(ApiError::Other("unexpected reply to agent export".into()));
-        };
-        decode_bytes(&encoded).map_err(ApiError::from)
     }
 
     pub async fn send_message(
@@ -189,9 +176,8 @@ impl Agents {
                 effort: None,
                 description: None,
                 avatar: None,
-                avatar_data_url: None,
-                media_owner: None,
-                subagent: None,
+                group: None,
+                extra_json: None,
             }))
             .await?;
         Ok(())
@@ -210,9 +196,8 @@ impl Agents {
                 effort: Some(patch),
                 description: None,
                 avatar: None,
-                avatar_data_url: None,
-                media_owner: None,
-                subagent: None,
+                group: None,
+                extra_json: None,
             }))
             .await?;
         Ok(())
@@ -229,26 +214,6 @@ impl Agents {
     pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {
         let RpcReply::Json(reply) = self.session.provider_call(RpcOp::ReloadConfig).await?;
         Ok(serde_json::from_str(&reply)?)
-    }
-
-    pub async fn import_bundle(&self, bytes: Vec<u8>) -> Result<ImportSummary, ApiError> {
-        let ApiReply::Imported(summary) = self
-            .session
-            .agent_call(ApiRequest::ImportBundle(encode_bytes(&bytes)))
-            .await?
-        else {
-            return Err(ApiError::Other("unexpected reply to import_bundle".into()));
-        };
-        Ok(ImportSummary {
-            kind: "agent".into(),
-            agent: summary.created.first().map(|root| crate::ImportedAgent {
-                id: root.id.clone(),
-                name: root.name.clone(),
-                agents: summary.created.len() as u32,
-            }),
-            media_files: 0,
-            warnings: summary.skipped,
-        })
     }
 }
 

@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, DISPATCH_TARGET,
-    MachineEntry, MachinesReply, TOPIC_ACTIVE_AGENT, translate_agent_status,
+    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent,
+    TOPIC_ACTIVE_AGENT, chrome_slot_text, format_badges, now_utc_ms, translate_agent_status,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
@@ -33,7 +33,7 @@ enum PanelMode {
 pub struct AgentsModalState {
     stream_sub: Option<u64>,
     agents: Vec<AgentInfo>,
-    machines: Vec<MachineEntry>,
+    chrome_slots: Vec<ChromeSlotItem>,
     active_agent_id: Option<String>,
     pending_model: Option<String>,
     selected: usize,
@@ -123,8 +123,9 @@ impl MountedDom {
         );
 
         self.sync_subpanel(surface, state);
+        let footer_text = chrome_slot_text(&state.chrome_slots, "agents_footer");
         self.machines_text.set_text(
-            &state.machines_summary_text(),
+            footer_text.as_deref().unwrap_or_default(),
             TextWrap::Truncate,
             TextAlign::Left,
         );
@@ -351,31 +352,21 @@ pub async fn run_surface(surface: Surface) {
 }
 
 impl AgentsModalState {
-    fn top_level_agents(&self) -> Vec<&AgentInfo> {
-        self.agents
-            .iter()
-            .filter(|a| a.parent_id.is_none())
-            .collect()
-    }
-
     fn row_count(&self) -> usize {
-        self.top_level_agents().len() + 1
+        self.agents.len() + 1
     }
 
     fn title_right(&self) -> String {
-        let top_len = self.top_level_agents().len();
-        let sub_count = self.agents.len().saturating_sub(top_len);
-        if sub_count > 0 {
-            format!("{top_len} 个会话 · {sub_count} 个子任务")
-        } else {
-            format!("{top_len} 个会话")
+        let base = format!("{} 个会话", self.agents.len());
+        match chrome_slot_text(&self.chrome_slots, "agents_title") {
+            Some(extra) => format!("{base} · {extra}"),
+            None => base,
         }
     }
 
     fn build_list_items(&self) -> Vec<ListItem> {
-        let top_agents = self.top_level_agents();
-        let mut items = Vec::with_capacity(top_agents.len() + 1);
-        for agent in &top_agents {
+        let mut items = Vec::with_capacity(self.agents.len() + 1);
+        for agent in &self.agents {
             let is_active = self.active_agent_id.as_deref() == Some(agent.id.as_str());
             let name = if agent.name.is_empty() {
                 &agent.id
@@ -383,11 +374,12 @@ impl AgentsModalState {
                 &agent.name
             };
             let state_zh = translate_agent_status(&agent.state_label);
-            let time = agent.time_label.as_deref().unwrap_or("");
-            let badge = if time.is_empty() {
+            let now_ms = now_utc_ms();
+            let badge_extra = format_badges(&agent.badges, now_ms).unwrap_or_default();
+            let badge = if badge_extra.is_empty() {
                 state_zh.to_string()
             } else {
-                format!("{state_zh} · {time}")
+                format!("{state_zh} · {badge_extra}")
             };
             let mut label = name.to_string();
             if is_active {
@@ -436,28 +428,29 @@ impl AgentsModalState {
         if let Ok(snap) = rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
         {
             self.agents = snap.agents;
+            self.chrome_slots = snap.chrome_slots;
             self.active_agent_id = snap.selected;
         }
         if let Ok(Some(raw)) = host::topic_get(TOPIC_ACTIVE_AGENT) {
             self.active_agent_id = parse_opt_string(&raw);
         }
         self.pending_model = pending_model::get();
-        if let Ok((status, body)) = host::ext_http(DISPATCH_TARGET, "GET", "/machines", &[], &[])
-            && (200..300).contains(&status)
-            && let Ok(reply) = serde_json::from_slice::<MachinesReply>(&body)
-        {
-            self.machines = reply.machines;
-        }
         self.clamp_selection();
     }
 
     fn apply_stream(&mut self, payload_json: &str) -> bool {
-        if let Ok(ClientStreamEvent::Agents { data }) = serde_json::from_str(payload_json) {
-            self.agents = data;
-            self.clamp_selection();
-            return true;
+        match serde_json::from_str::<ClientStreamEvent>(payload_json) {
+            Ok(ClientStreamEvent::Agents { data }) => {
+                self.agents = data;
+                self.clamp_selection();
+                true
+            }
+            Ok(ClientStreamEvent::Chrome { data }) => {
+                self.chrome_slots = data;
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     fn clamp_selection(&mut self) {
@@ -507,8 +500,7 @@ impl AgentsModalState {
                 (true, KeyEffect::OpenCreate)
             }
             "d" | "Delete" => {
-                let top = self.top_level_agents();
-                if let Some(agent) = top.get(self.selected) {
+                if let Some(agent) = self.agents.get(self.selected) {
                     let label = if agent.name.is_empty() {
                         agent.id.clone()
                     } else {
@@ -598,12 +590,11 @@ impl AgentsModalState {
     }
 
     fn activate_selected(&mut self, surface: &Surface) {
-        let top = self.top_level_agents();
-        if self.selected >= top.len() {
+        if self.selected >= self.agents.len() {
             self.publish_and_finish(None, "已准备好开始新对话", surface);
             return;
         }
-        let agent = top[self.selected].clone();
+        let agent = self.agents[self.selected].clone();
         let label = if agent.name.is_empty() {
             agent.id.clone()
         } else {
@@ -630,7 +621,7 @@ impl AgentsModalState {
     }
 
     fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
-        let removed = match rpc_json::<_, Vec<String>>(
+        let removed = match rpc_json::<_, String>(
             CLIENT_TARGET,
             &json!({ "op": "delete_agent", "id": id }),
         ) {
@@ -643,7 +634,7 @@ impl AgentsModalState {
         if self
             .active_agent_id
             .as_deref()
-            .is_some_and(|active| active == id || removed.iter().any(|r| r == active))
+            .is_some_and(|active| active == id || active == removed)
         {
             self.active_agent_id = None;
             let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
@@ -651,60 +642,12 @@ impl AgentsModalState {
         surface.toast(LogLevel::Info, &format!("已删除 {name}"));
         self.refresh();
     }
-
-    fn machines_summary_text(&self) -> String {
-        if self.machines.is_empty() {
-            return "执行节点：暂无远程节点".to_string();
-        }
-        let online = self
-            .machines
-            .iter()
-            .filter(|m| m.online.unwrap_or(true))
-            .count();
-        let names: Vec<&str> = self
-            .machines
-            .iter()
-            .filter_map(machine_display_label)
-            .take(3)
-            .collect();
-        let suffix = if self.machines.len() > 3 { "…" } else { "" };
-        if names.is_empty() {
-            format!("执行节点：{}/{} 在线", online, self.machines.len())
-        } else {
-            format!(
-                "执行节点：{}/{} 在线（{}{suffix}）",
-                online,
-                self.machines.len(),
-                names.join(" · ")
-            )
-        }
-    }
-}
-
-fn machine_display_label(m: &MachineEntry) -> Option<&str> {
-    let from_name = m.name.trim();
-    if !from_name.is_empty() {
-        return Some(from_name);
-    }
-    let from_host = m.host.trim();
-    if !from_host.is_empty() {
-        return Some(from_host);
-    }
-    let from_machine = m.machine.trim();
-    if !from_machine.is_empty() {
-        return Some(
-            from_machine
-                .split_once(':')
-                .map_or(from_machine, |(uid, _)| uid),
-        );
-    }
-    let from_id = m.id.trim();
-    (!from_id.is_empty()).then_some(from_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{BadgeTone, SlotBadge};
 
     fn sample_state() -> AgentsModalState {
         AgentsModalState {
@@ -714,30 +657,29 @@ mod tests {
                     name: "主会话".into(),
                     description: Some("代码审计与重构".into()),
                     model: Some("gpt-5".into()),
-                    parent_id: None,
                     state_label: "idle".into(),
-                    time_label: Some("2m".into()),
+                    badges: vec![SlotBadge {
+                        text: Some("2m".into()),
+                        live_since_ms: None,
+                        tone: BadgeTone::Muted,
+                    }],
                     ..Default::default()
                 },
                 AgentInfo {
-                    id: "sub-1".into(),
-                    name: "子任务".into(),
-                    parent_id: Some("root-1".into()),
+                    id: "nested-1".into(),
+                    name: "嵌套节点".into(),
                     state_label: "answering".into(),
-                    time_label: Some("1s".into()),
                     ..Default::default()
                 },
             ],
-            machines: vec![
-                MachineEntry {
-                    id: "m1".into(),
-                    name: "local".into(),
-                    online: Some(true),
-                    ..Default::default()
+            chrome_slots: vec![
+                ChromeSlotItem {
+                    slot: "agents_footer".into(),
+                    text: "执行节点：2/2 在线".into(),
                 },
-                MachineEntry {
-                    machine: "mq7f3a@a1b2:/home/user/work".into(),
-                    ..Default::default()
+                ChromeSlotItem {
+                    slot: "agents_title".into(),
+                    text: "1 个附加项".into(),
                 },
             ],
             active_agent_id: Some("root-1".into()),
@@ -746,36 +688,29 @@ mod tests {
     }
 
     #[test]
-    fn lists_only_top_level_sessions_with_description_trailing_new_and_compact_nodes() {
+    fn lists_sessions_with_depth_indentation_badges_and_trailing_new() {
         let mut s = sample_state();
         s.agents.push(AgentInfo {
             id: "root-2".into(),
             name: "次会话".into(),
             description: Some("次级描述".into()),
             state_label: "idle".into(),
-            time_label: Some("5m".into()),
             ..Default::default()
         });
         let items = s.build_list_items();
-        assert_eq!(items.len(), 3);
+        assert_eq!(items.len(), 4);
         assert!(items[0].label.contains("主会话 ●"), "{:?}", items[0]);
         assert_eq!(items[0].subtitle.as_deref(), Some("代码审计与重构"));
         assert_eq!(items[0].badge.as_deref(), Some("空闲 · 2m"));
-        assert_eq!(items[1].label, "次会话");
-        assert_eq!(items[2].label, "+ 新建对话");
-        assert_eq!(s.title_right(), "2 个会话 · 1 个子任务");
-        assert!(
-            s.machines_summary_text()
-                .contains("执行节点：2/2 在线（local · mq7f3a@a1b2）")
+        assert_eq!(items[1].label, "嵌套节点");
+        assert_eq!(items[2].label, "次会话");
+        assert_eq!(items[2].badge.as_deref(), Some("空闲"));
+        assert_eq!(items[3].label, "+ 新建对话");
+        assert_eq!(s.title_right(), "3 个会话 · 1 个附加项");
+        assert_eq!(
+            chrome_slot_text(&s.chrome_slots, "agents_footer").as_deref(),
+            Some("执行节点：2/2 在线")
         );
-
-        s.machines = vec![MachineEntry::default(), MachineEntry::default()];
-        let blank_summary = s.machines_summary_text();
-        assert!(
-            blank_summary.contains("执行节点：2/2 在线"),
-            "{blank_summary}"
-        );
-        assert!(!blank_summary.contains('（'), "{blank_summary}");
     }
 
     fn key(code: &str) -> KeyEvent {

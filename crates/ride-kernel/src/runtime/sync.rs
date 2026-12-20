@@ -482,9 +482,6 @@ impl KernelRuntime {
             }
         };
         let assets_dir = resolve_cached_assets_dir(assets_cache_root, entry);
-        if let Ok(dispatch) = self.module_dispatch_channel() {
-            dispatch.invalidate_target(&entry.id);
-        }
         peer.load_or_reload(
             self.bus(),
             &self.inner.paths,
@@ -515,9 +512,7 @@ impl KernelRuntime {
             .filter(|entry| !desired_keys.contains(entry.id.as_str()))
             .map(|entry| entry.id)
             .collect();
-        let dispatch = self.module_dispatch_channel()?;
         for id in stale {
-            dispatch.invalidate_target(&id);
             peer.unload(self.bus(), &id).await?;
         }
         let pending: Vec<&PeerBundleModuleEntry> = modules

@@ -1,8 +1,0 @@
-package ride:std-ext-publish@0.1.0;
-
-/// Optional self-publishing extension exposing the `bundle_publish` tool.
-world publish-guest {
-    include ride:kernel/ride-module@0.1.2;
-    import ride:std-provider/types@0.1.0;
-    import ride:std-agent/ext@0.1.0;
-}

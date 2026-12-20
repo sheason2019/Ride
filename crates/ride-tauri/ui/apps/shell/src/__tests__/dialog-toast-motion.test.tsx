@@ -420,4 +420,49 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(spy).toHaveBeenCalledWith('(prefers-reduced-motion: reduce)');
   });
+
+  it('portals Toast viewport to document.body outside #root so open Dialog scrims never blur or occlude toasts', async () => {
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    document.body.appendChild(rootEl);
+
+    function DialogWithToastHarness() {
+      const { showToast } = useToast();
+      return (
+        <>
+          <Dialog open title="Delete agent?" description="Cannot be undone.">
+            <Button onClick={() => showToast('Delete failed', 'error')}>Confirm Delete</Button>
+          </Dialog>
+        </>
+      );
+    }
+
+    const user = userEvent.setup();
+    const view = render(
+      <RideMotionProvider>
+        <ToastProvider>
+          <DialogWithToastHarness />
+        </ToastProvider>
+      </RideMotionProvider>,
+      { container: rootEl },
+    );
+
+    try {
+      await screen.findByRole('dialog');
+      await user.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+
+      const viewport = document.querySelector('[data-slot="toast-viewport"]') as HTMLElement;
+      const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement;
+      expect(viewport).toBeInTheDocument();
+      expect(viewport.parentElement).toBe(document.body);
+      expect(rootEl.contains(viewport)).toBe(false);
+      expect(viewport.className).toContain('z-70');
+      expect(overlay.className).toContain('z-[55]');
+      expect(viewport.getAttribute('aria-hidden')).toBeNull();
+      expect(await screen.findByRole('status')).toHaveTextContent('Delete failed');
+    } finally {
+      view.unmount();
+      rootEl.remove();
+    }
+  });
 });

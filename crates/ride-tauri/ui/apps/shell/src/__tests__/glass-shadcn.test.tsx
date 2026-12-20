@@ -161,25 +161,25 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(glassCss).toContain('background-color: var(--ride-vibrancy-canvas-tint, transparent);');
     // Vibrancy-tier values now live in the generated tokens.css (single
     // source in generate-tokens.ts), not hand-written in glass.css.
-    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: transparent;');
-    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.60);');
-    expect(tokensCss).toContain('--glass-pane-vellum-bg: rgb(18 23 36 / 0.48);');
-    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(250 251 255 / 0.42);');
-    expect(tokensCss).toContain('--glass-pane-amber-bg: rgb(254 238 198 / 0.44);');
-    expect(tokensCss).toContain('--glass-pane-rose-bg: rgb(254 226 232 / 0.44);');
+    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(245 247 252 / 0.62);');
+    expect(tokensCss).toContain('--ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.68);');
+    expect(tokensCss).toContain('--glass-pane-vellum-bg: rgb(18 23 36 / 0.58);');
+    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(250 251 255 / 0.62);');
+    expect(tokensCss).toContain('--glass-pane-amber-bg: rgb(254 238 198 / 0.58);');
+    expect(tokensCss).toContain('--glass-pane-rose-bg: rgb(254 226 232 / 0.58);');
     expect(tokensCss).toContain(
       '--glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);',
     );
     expect(tokensCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(165%);');
-    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(22 28 45 / 0.64);');
-    expect(tokensCss).toContain('--glass-pane-amber-bg: rgb(72 44 12 / 0.54);');
-    expect(tokensCss).toContain('--glass-pane-rose-bg: rgb(78 20 34 / 0.56);');
+    expect(tokensCss).toContain('--glass-pane-card-bg: rgb(22 28 45 / 0.68);');
+    expect(tokensCss).toContain('--glass-pane-amber-bg: rgb(72 44 12 / 0.60);');
+    expect(tokensCss).toContain('--glass-pane-rose-bg: rgb(78 20 34 / 0.62);');
     expect(tokensCss).toContain(
       '--glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);',
     );
     expect(tokensCss).toContain('--glass-pane-card-backdrop: blur(28px) saturate(160%);');
-    expect(tokensCss.match(/--glass-pane-card-bg:\s*rgb\(22 28 45 \/ 0\.64\);/g)).toHaveLength(2);
-    expect(tokensCss.match(/--ride-vibrancy-canvas-tint:\s*rgb\(10 14 24 \/ 0\.60\);/g)).toHaveLength(2);
+    expect(tokensCss.match(/--glass-pane-card-bg:\s*rgb\(22 28 45 \/ 0\.68\);/g)).toHaveLength(2);
+    expect(tokensCss.match(/--ride-vibrancy-canvas-tint:\s*rgb\(10 14 24 \/ 0\.68\);/g)).toHaveLength(2);
     expect(tokensCss.match(/--glass-pane-card-backdrop:\s*blur\(28px\) saturate\(160%\);/g)).toHaveLength(2);
     expect(glassCss).not.toContain('--glass-pane-card-bg:');
     expect(glassCss).not.toContain('0 0 0 1px');
@@ -390,23 +390,34 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(webLight['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
 
     const nativeLight = getThemeTokenSnapshot('light', { glassTier: 'native-vibrancy' });
-    expect(nativeLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.42)');
+    expect(nativeLight['--ride-vibrancy-canvas-tint']).toBe('rgb(245 247 252 / 0.62)');
+    expect(nativeLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.62)');
     expect(nativeLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.92)');
     expect(nativeLight['--glass-pane-cobalt-bg']).toBe('rgb(196 218 255 / 0.72)');
     expect(nativeLight['--glass-backdrop-scrim']).toBe('blur(32px)');
     expect(nativeLight['--glass-scrim-content-blur']).toBe('blur(20px)');
-    expect(nativeLight['--glass-pane-vellum-bg']).toBe('rgb(252 253 255 / 0.40)');
+    expect(nativeLight['--glass-pane-vellum-bg']).toBe('rgb(252 253 255 / 0.56)');
     expect(nativeLight['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(165%)');
     expect(nativeLight['--glass-backdrop-enabled']).toBe('1');
 
     const nativeDark = getThemeTokenSnapshot('dark', { nativeVibrancy: true });
-    expect(nativeDark['--glass-pane-card-bg']).toBe('rgb(22 28 45 / 0.64)');
+    expect(nativeDark['--glass-pane-card-bg']).toBe('rgb(22 28 45 / 0.68)');
     expect(nativeDark['--glass-pane-drawer-bg']).toBe('rgb(20 26 42 / 0.92)');
     expect(nativeDark['--glass-pane-cobalt-bg']).toBe('rgb(34 66 126 / 0.68)');
     expect(nativeDark['--glass-backdrop-scrim']).toBe('blur(32px)');
     expect(nativeDark['--glass-scrim-content-blur']).toBe('blur(20px)');
-    expect(nativeDark['--ride-vibrancy-canvas-tint']).toBe('rgb(10 14 24 / 0.60)');
+    expect(nativeDark['--ride-vibrancy-canvas-tint']).toBe('rgb(10 14 24 / 0.68)');
     expect(nativeDark['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(160%)');
+
+    const parseRgbAlpha = (value: string | undefined): number => {
+      const m = value?.match(/\/\s*([\d.]+)\s*\)$/);
+      return m ? Number.parseFloat(m[1]) : 1;
+    };
+    for (const snap of [nativeLight, nativeDark]) {
+      const canvasAlpha = parseRgbAlpha(snap['--ride-vibrancy-canvas-tint']);
+      expect(canvasAlpha).toBeGreaterThanOrEqual(0.55);
+      expect(canvasAlpha).toBeLessThanOrEqual(0.75);
+    }
 
     for (const mode of ['light', 'dark'] as const) {
       const mobile = getThemeTokenSnapshot(mode, { glassTier: 'mobile-alpha' });
@@ -610,8 +621,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     // Explicit fixed-position containing block: backdrop-filter must not
     // be the only thing keeping the drawer anchored under <main>.
     expect(scaffoldTsx).toContain("contain: 'layout'");
-    expect(scaffoldTsx).toContain('glass-pane-vellum');
-    expect(scaffoldTsx).toContain('ride-tier2-caustic');
+    expect(scaffoldTsx).toContain('bg-transparent');
+    expect(scaffoldTsx).not.toContain('glass-pane-vellum');
+    expect(scaffoldTsx).not.toContain('ride-tier2-caustic');
     expect(scaffoldTsx).not.toContain('backgroundImage');
     expect(scaffoldTsx).not.toContain('var(--ride-caustic-cobalt)');
 
@@ -619,16 +631,19 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       path.resolve(import.meta.dirname, '../../../../packages/tokens/src/glass.css'),
       'utf8',
     );
-    expect(glassCss).toContain('.ride-tier2-caustic');
-    expect(glassCss).toContain('var(--ride-caustic-cobalt)');
-    expect(glassCss).toContain('var(--ride-caustic-amber)');
-    expect(glassCss).toContain('var(--ride-caustic-amethyst)');
-    const reducedStart = glassCss.indexOf('@media (prefers-reduced-transparency: reduce)');
-    expect(reducedStart).toBeGreaterThanOrEqual(0);
-    const reducedEnd = glassCss.indexOf('@media (prefers-reduced-motion: reduce)', reducedStart);
-    const reducedBlock = glassCss.slice(reducedStart, reducedEnd > 0 ? reducedEnd : undefined);
-    expect(reducedBlock).toContain('.ride-tier2-caustic');
-    expect(reducedBlock).toMatch(/\.ride-tier2-caustic\s*\{[^}]*background-image:\s*none\s*!important;/);
+    expect(glassCss).not.toContain('.ride-tier2-caustic');
+
+    const appTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../App.tsx'),
+      'utf8',
+    );
+    expect(appTsx).toContain("viewKind !== 'workspace' && <div aria-hidden=\"true\" className=\"ride-ambient-canvas\" />");
+
+    const guestBootstrapTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src/shared/bootstrap.tsx'),
+      'utf8',
+    );
+    expect(guestBootstrapTsx).toContain('className="ride-ambient-canvas"');
   });
 
   it('renders DaemonAppSettingsButton trigger and popover with borderless glass-pane-card without glass-pane-elevated or outer border', async () => {
@@ -715,6 +730,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(markdownCss).not.toMatch(/backdrop-filter\s*:/);
     expect(markdownCss).toContain('[data-streamdown="code-block-body"]');
     expect(markdownCss).toContain('[data-streamdown="code-block-actions"]');
+    expect(markdownCss).toContain('[data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-actions"]');
+    expect(markdownCss).toContain('var(--glass-elevated-border, var(--glass-lead-line))');
+    expect(markdownCss).toContain('rgb(255 255 255 / 0.96)');
+    expect(markdownCss).toContain('width: max-content;');
     expect(markdownCss).toContain('[data-streamdown="raw-code-block"]');
     expect(markdownCss).toContain('border: none;');
     expect(markdownCss).toContain('background: transparent;');
@@ -724,12 +743,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(markdownCss).not.toContain('display: block;');
     expect(markdownCss).toContain('word-break: normal;');
     expect(markdownCss).toContain('white-space: nowrap;');
-
-    const machines = stdSrc('dispatch/MachinesApp.tsx');
-    expect(machines).not.toContain('glass-pane-amethyst');
-    expect(machines).not.toContain('<Card');
-    expect(machines).toContain('glass-pane-mosaic');
-    expect(machines).toContain('glass-mosaic-card');
 
     const models = stdSrc('models/ModelsApp.tsx');
     expect(models).not.toContain('variant="outline"');

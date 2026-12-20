@@ -35,6 +35,11 @@ const EDIT_DESC: &str = "替换文件中的一段精确字符串。相对路径�
 const GREP_DESC: &str = "在 `path`（默认 `machine` 里的目录）下的文件中做正则搜索。`output_mode`：`content` | `files_with_matches` | `count`。";
 const GLOB_DESC: &str =
     "在 `path`（默认 `machine` 里的目录）下查找匹配 glob 模式的文件（例如 `**/*.rs`）。";
+const INSTRUCTIONS_DESC: &str = "读取 `machine` 指定机器与目录适用的规则文件和技能清单：该目录及其上级（到 git 根为止）的 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`（含机器主目录下的同类全局文件），以及沿目录向上到仓库根与主目录的技能清单（`SKILL.md`）。首次在某个机器目录工作或进入子目录修改文件前调用；技能正文再用 `read` 打开返回的路径。";
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstructionsInput {}
 
 fn text(text: String) -> Vec<ContentBlock> {
     vec![ContentBlock::Text(text)]
@@ -70,7 +75,7 @@ fn schema_spec<T: JsonSchema>(name: &str, description: &str) -> ToolSpec {
     }
 }
 
-/// The six tools' specs as the catalog offers them, before the machine URL is
+/// The seven tools' specs as the catalog offers them, before the machine URL is
 /// placed in each.
 pub fn specs() -> Vec<ToolSpec> {
     vec![
@@ -80,6 +85,7 @@ pub fn specs() -> Vec<ToolSpec> {
         schema_spec::<EditInput>("edit", EDIT_DESC),
         schema_spec::<GrepInput>("grep", GREP_DESC),
         schema_spec::<GlobInput>("glob", GLOB_DESC),
+        schema_spec::<InstructionsInput>("instructions", INSTRUCTIONS_DESC),
     ]
 }
 
@@ -153,6 +159,9 @@ pub async fn execute(
                 .map_err(|e| e.to_string())
                 .and_then(json_answer)
         }),
+        "instructions" => parse_input::<InstructionsInput>("instructions", &request.arguments_json)
+            .and_then(|_| crate::instructions_host::render(cwd.as_deref()))
+            .map(text),
         other => Err(format!("this machine has no tool `{other}`")),
     };
     crate::answered(answer)

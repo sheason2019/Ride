@@ -62,10 +62,7 @@ pub fn status_is_busy(status: &Status) -> bool {
 }
 
 pub fn is_streaming_event(event: &AgentEvent) -> bool {
-    matches!(
-        event,
-        AgentEvent::DraftDelta(_) | AgentEvent::ThinkingMarked(_) | AgentEvent::ToolOutput(_)
-    )
+    matches!(event, AgentEvent::DraftDelta(_) | AgentEvent::ToolOutput(_))
 }
 
 pub fn is_coarse_event(event: &AgentEvent) -> bool {
@@ -110,5 +107,37 @@ impl Default for Spent {
             cache_read_tokens: None,
             cache_write_tokens: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ride::std_agent::events::{DraftDeltaEvent, ThinkingMarkedEvent, ToolOutputEvent};
+    use crate::ride::std_provider::types::PromptDelta;
+
+    #[test]
+    fn thinking_marked_is_coarse_while_deltas_stay_streaming() {
+        let mark = AgentEvent::ThinkingMarked(ThinkingMarkedEvent {
+            agent_id: "a1".into(),
+            ended: false,
+        });
+        assert!(is_coarse_event(&mark));
+        assert!(!is_streaming_event(&mark));
+
+        let draft = AgentEvent::DraftDelta(DraftDeltaEvent {
+            agent_id: "a1".into(),
+            delta: PromptDelta::Text("hi".into()),
+        });
+        assert!(is_streaming_event(&draft));
+        assert!(!is_coarse_event(&draft));
+
+        let output = AgentEvent::ToolOutput(ToolOutputEvent {
+            agent_id: "a1".into(),
+            call_id: "c1".into(),
+            chunk: "ok".into(),
+        });
+        assert!(is_streaming_event(&output));
+        assert!(!is_coarse_event(&output));
     }
 }

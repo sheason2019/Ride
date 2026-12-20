@@ -228,7 +228,7 @@ impl ModuleManifest {
 }
 
 /// Whether a guest WASM module may subscribe to `channel`.
-/// Blocks kernel control-plane channels (`egress`, `bundles`, `bundle/publish`,
+/// Blocks kernel control-plane channels (`egress`, `bundles`,
 /// `modules`, `module/stream`, `module/retired`, and any `host/kernel#*` wildcard).
 pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
     let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
@@ -431,7 +431,6 @@ mod tests {
             "",
             "host/kernel#egress",
             "host/kernel#bundles",
-            "host/kernel#bundle/publish",
             "host/kernel#modules",
             "host/kernel#module/stream",
             "host/kernel#module/retired",

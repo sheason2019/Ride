@@ -34,15 +34,11 @@ pub mod oci_auth;
 mod oci_contract;
 pub mod oci_verify;
 mod pack;
-mod publish;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
 pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
-pub use channel::{
-    BUNDLE_PUBLISH_CHANNEL, BUNDLES_CHANNEL, BundleChangeNotice, BundlePublishFile,
-    BundlePublishReply, BundlePublishRequest,
-};
+pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice};
 pub use identity::{
     CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
     canonicalize_channel, channel_origin, channel_pattern_matches, is_ext_channel,

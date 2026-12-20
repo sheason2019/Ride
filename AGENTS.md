@@ -44,12 +44,12 @@
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 4 个纯安全 `ride-std` + 6 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-client` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-persona` / `ride-std-ext-sources` / `ride-std-ext-time` / `ride-std-ext-publish`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
+  2. 4 个纯安全 `ride-std` + 5 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
+     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-client` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-persona` / `ride-std-ext-sources` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
   4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
   5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
-  6. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json` 与 12 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
+  6. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json` 与 11 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
   7. 前端 TypeScript 类型检查与 Vitest 测试（`pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
@@ -115,7 +115,7 @@
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
-- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 12 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 6 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
+- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 11 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 6 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
 - **以远端 Tag 为唯一演进锚点，杜绝本地多轮合入版本膨胀**：版本基线只认远端实际状态（`git ls-remote --tags origin` / `node scripts/version.mjs status`），绝不依赖对话历史或上下文压缩后的记忆。只要本地 `version` 已高于远端最新 Tag（处于尚未推送打 Tag 的本地开发周期，例如远端最新为 `0.1.2-dev` 而本地为 `0.1.2-dev.1`），后续本地无论连续合入多少个 worktree、经历多少轮上下文压缩，**默认一律保持当前开发版本号不变**；仅当该版本已在远端打 Tag 发布后开启新周期，或用户明确要求切版/转正式版时才 bump。
 
 ---

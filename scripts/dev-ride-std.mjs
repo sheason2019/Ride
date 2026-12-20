@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { MODULE_CONFIGS, resolveModuleTargets } from "./package-ride-std.mjs";
 
-const ALL_UI_TARGETS = ["chat", "provider", "dispatch"];
+const ALL_UI_TARGETS = ["chat", "provider"];
 
 function findRideBin(root, explicit) {
   if (explicit) return explicit;
@@ -52,21 +52,12 @@ export function classifyChange(relPath, bundleTarget = "ride-std") {
       : null;
   }
   if (
-    rel.startsWith("crates/ride-std/ui/src/dispatch/") ||
-    rel.startsWith("crates/ride-std/ui/entries/dispatch/")
-  ) {
-    const mods = keepActive(["ride-std-ext-dispatch"]);
-    return mods.length
-      ? { modules: mods, uiTargets: ["dispatch"], metaOnly: false, wasmCrates: [] }
-      : null;
-  }
-  if (
     rel.startsWith("crates/ride-std/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/sdk/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/ui/src/") ||
     rel.startsWith("crates/ride-tauri/ui/packages/tokens/src/")
   ) {
-    const mods = keepActive(["ride-std-chat", "ride-std-provider", "ride-std-ext-dispatch"]);
+    const mods = keepActive(["ride-std-chat", "ride-std-provider"]);
     const uiTargets = mods.map((m) => MODULE_CONFIGS[m]?.uiTarget).filter(Boolean);
     return mods.length ? { modules: mods, uiTargets, metaOnly: false, wasmCrates: [] } : null;
   }

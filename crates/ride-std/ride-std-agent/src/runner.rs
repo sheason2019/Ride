@@ -21,7 +21,7 @@ pub(crate) struct RunRequest {
     pub(crate) model: String,
     pub(crate) effort: Option<Effort>,
     pub(crate) max_output_tokens: u32,
-    pub(crate) subagent: bool,
+    pub(crate) group: Option<String>,
     pub(crate) vision: bool,
     pub(crate) context_window: Option<u32>,
     pub(crate) compact_effort: Option<Effort>,
@@ -84,7 +84,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         model,
         effort,
         max_output_tokens,
-        subagent,
+        group,
         vision,
         context_window,
         compact_effort,
@@ -95,7 +95,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
     } = request;
     let mut folds = 0;
 
-    let instructions = crate::bus::system_prompt(&agent_id, subagent, context_window).await;
+    let instructions = crate::bus::system_prompt(&agent_id, group.as_deref(), context_window).await;
     messages.insert(0, instructions);
 
     'round: loop {
@@ -111,8 +111,6 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         let mut usage = Usage::ZERO;
         let mut thinking_started = false;
         let mut thinking_ended = false;
-        let mut thinking_started_at: Option<String> = None;
-        let mut thinking_ended_at: Option<String> = None;
         let mut writing_id: Option<String> = None;
 
         loop {
@@ -142,7 +140,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                                 let compact_req = CompactRequest {
                                     run_id: run_id.clone(),
                                     agent_id: agent_id.clone(),
-                                    subagent,
+                                    group: group.clone(),
                                     model: model.clone(),
                                     effort: compact_effort,
                                     max_output_tokens,
@@ -227,23 +225,19 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                     }
                     match thinking {
                         ThinkingChange::Started => {
-                            thinking_started_at = Some(crate::now_rfc3339());
                             crate::bus::emit_event(&AgentEvent::ThinkingMarked(
                                 ThinkingMarkedEvent {
                                     agent_id: agent_id.clone(),
-                                    started_at: thinking_started_at.clone(),
-                                    ended_at: None,
+                                    ended: false,
                                 },
                             ))
                             .await;
                         }
                         ThinkingChange::Ended => {
-                            thinking_ended_at = Some(crate::now_rfc3339());
                             crate::bus::emit_event(&AgentEvent::ThinkingMarked(
                                 ThinkingMarkedEvent {
                                     agent_id: agent_id.clone(),
-                                    started_at: thinking_started_at.clone(),
-                                    ended_at: thinking_ended_at.clone(),
+                                    ended: true,
                                 },
                             ))
                             .await;
@@ -266,16 +260,13 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         }
 
         if let Some(id) = writing_id.take() {
-            if thinking_started && !thinking_ended {
-                thinking_ended_at = Some(crate::now_rfc3339());
-            }
+            let extra_json = crate::bus::assistant_annotate(&agent_id, &id).await;
             crate::bus::emit_event(&AgentEvent::AssistantFinished(AssistantFinishedEvent {
                 agent_id: agent_id.clone(),
                 id: id.clone(),
                 content: answer.clone(),
                 usage: usage.counted().then_some(usage),
-                thinking_started_at,
-                thinking_ended_at,
+                extra_json,
             }))
             .await;
             ids.push(id);
@@ -292,25 +283,25 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                 return stopped(reason);
             }
             let record_id = Uuid::now_v7().to_string();
-            let started_at = crate::now_rfc3339();
             crate::bus::emit_event(&AgentEvent::ToolStarted(ToolStartedEvent {
                 agent_id: agent_id.clone(),
                 id: record_id.clone(),
                 call_id: call.id.clone(),
                 name: call.name.clone(),
-                created_at: started_at.clone(),
+                created_at: crate::now_rfc3339(),
             }))
             .await;
-            tool_records.push((record_id, started_at));
+            tool_records.push(record_id);
             starts.push(call);
         }
 
         let running_calls = starts.into_iter().map(|call| {
             let session = agent_id.clone();
+            let group = group.clone();
             let owners = Arc::clone(&tool_owners);
             async move {
                 let owner = owners.get(&call.name).map(String::as_str);
-                crate::bus::call_tool(call, vision, subagent, &session, owner).await
+                crate::bus::call_tool(call, vision, group.as_deref(), &session, owner).await
             }
         });
         let mut running = Box::pin(futures::future::join_all(running_calls).fuse());
@@ -326,8 +317,8 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         };
 
         let mut results = Vec::with_capacity(completed.len());
-        let first_id = tool_records.first().map(|(id, _)| id.clone());
-        for (mut result, (record_id, started_at)) in completed.into_iter().zip(tool_records) {
+        let first_id = tool_records.first().cloned();
+        for (result, record_id) in completed.into_iter().zip(tool_records) {
             let ended_at = crate::now_rfc3339();
             crate::bus::emit_event(&AgentEvent::ToolFinished(ToolFinishedEvent {
                 agent_id: agent_id.clone(),
@@ -336,11 +327,9 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                 name: result.name.clone(),
                 content: result.content.clone(),
                 is_error: result.is_error,
-                ended_at: ended_at.clone(),
+                ended_at,
             }))
             .await;
-            result.started_at = Some(started_at);
-            result.ended_at = Some(ended_at);
             results.push(ContentBlock::ToolResult(result));
         }
         if let Some(first_id) = first_id {

@@ -9,7 +9,6 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub const DB_FILE: &str = "conversation.db";
-pub const EXPORT_FILE: &str = "export.db";
 
 const SHORT_QUERY_SCAN_CAP: u64 = 50_000;
 const SHORT_QUERY_CHUNK: u64 = 500;
@@ -63,7 +62,7 @@ impl ConversationMeta {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct DbConn {
-    conn: crate::ride::kernel::sqlite::Connection,
+    conn: std::sync::Mutex<Option<crate::ride::kernel::sqlite::Connection>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -94,7 +93,13 @@ mod backend {
     impl DbConn {
         pub fn open_raw(path: &str) -> Result<Self, String> {
             let conn = Connection::open(path)?;
-            Ok(Self { conn })
+            Ok(Self {
+                conn: std::sync::Mutex::new(Some(conn)),
+            })
+        }
+
+        pub fn close(&self) {
+            let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
 
         pub fn execute(
@@ -102,8 +107,12 @@ mod backend {
             sql: &str,
             params: &[SqlVal],
         ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
+            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = guard.as_ref() else {
+                return Err("sqlite connection closed".into());
+            };
             let wit_params: Vec<SqlValue> = params.iter().map(to_wit).collect();
-            let res = self.conn.execute(sql, &wit_params)?;
+            let res = conn.execute(sql, &wit_params)?;
             let rows = res
                 .rows
                 .into_iter()
@@ -113,13 +122,21 @@ mod backend {
         }
 
         pub fn execute_batch(&self, sql: &str) -> Result<(), String> {
-            self.conn.execute_batch(sql)
+            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = guard.as_ref() else {
+                return Err("sqlite connection closed".into());
+            };
+            conn.execute_batch(sql)
         }
 
         pub fn transaction(&self, stmts: Vec<(String, Vec<SqlVal>)>) -> Result<(), String> {
             if stmts.is_empty() {
                 return Ok(());
             }
+            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conn) = guard.as_ref() else {
+                return Err("sqlite connection closed".into());
+            };
             let batch: Vec<SqlStmt> = stmts
                 .into_iter()
                 .map(|(sql, params)| SqlStmt {
@@ -127,20 +144,15 @@ mod backend {
                     params: params.iter().map(to_wit).collect(),
                 })
                 .collect();
-            self.conn.transaction(&batch)?;
+            conn.transaction(&batch)?;
             Ok(())
-        }
-
-        pub fn backup_to(&self, dest: &Path) -> Result<(), String> {
-            let dest_str = dest.to_string_lossy().replace('\\', "/");
-            self.conn.backup_to(&dest_str)
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct DbConn {
-    conn: std::sync::Mutex<rusqlite::Connection>,
+    conn: std::sync::Mutex<Option<rusqlite::Connection>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -148,7 +160,6 @@ mod backend {
     use super::*;
     use rusqlite::types::{Value as SqliteValue, ValueRef};
     use rusqlite::{Connection, params_from_iter};
-    use std::time::Duration;
 
     fn to_rusqlite(val: &SqlVal) -> SqliteValue {
         match val {
@@ -224,8 +235,12 @@ mod backend {
             )
             .map_err(|err| err.to_string())?;
             Ok(Self {
-                conn: std::sync::Mutex::new(conn),
+                conn: std::sync::Mutex::new(Some(conn)),
             })
+        }
+
+        pub fn close(&self) {
+            let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
         }
 
         pub fn execute(
@@ -234,12 +249,18 @@ mod backend {
             params: &[SqlVal],
         ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
             let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            run_stmt(&guard, sql, params)
+            let Some(conn) = guard.as_ref() else {
+                return Err("sqlite connection closed".into());
+            };
+            run_stmt(conn, sql, params)
         }
 
         pub fn execute_batch(&self, sql: &str) -> Result<(), String> {
             let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            guard.execute_batch(sql).map_err(|err| err.to_string())
+            let Some(conn) = guard.as_ref() else {
+                return Err("sqlite connection closed".into());
+            };
+            conn.execute_batch(sql).map_err(|err| err.to_string())
         }
 
         pub fn transaction(&self, stmts: Vec<(String, Vec<SqlVal>)>) -> Result<(), String> {
@@ -247,38 +268,14 @@ mod backend {
                 return Ok(());
             }
             let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let tx = guard.transaction().map_err(|err| err.to_string())?;
+            let Some(conn) = guard.as_mut() else {
+                return Err("sqlite connection closed".into());
+            };
+            let tx = conn.transaction().map_err(|err| err.to_string())?;
             for (sql, params) in stmts {
                 run_stmt(&tx, &sql, &params)?;
             }
             tx.commit().map_err(|err| err.to_string())
-        }
-
-        pub fn backup_to(&self, dest: &Path) -> Result<(), String> {
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-            }
-            remove_db_files(dest);
-            let src = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let mut dst = Connection::open(dest).map_err(|err| err.to_string())?;
-            {
-                let backup =
-                    rusqlite::backup::Backup::new(&src, &mut dst).map_err(|err| err.to_string())?;
-                backup
-                    .run_to_completion(128, Duration::ZERO, None)
-                    .map_err(|err| err.to_string())?;
-            }
-            dst.execute_batch("PRAGMA journal_mode = DELETE;")
-                .map_err(|err| err.to_string())?;
-            Ok(())
-        }
-    }
-
-    fn remove_db_files(path: &Path) {
-        let _ = std::fs::remove_file(path);
-        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-            let _ = std::fs::remove_file(path.with_file_name(format!("{name}-wal")));
-            let _ = std::fs::remove_file(path.with_file_name(format!("{name}-shm")));
         }
     }
 }
@@ -350,43 +347,6 @@ impl DbConn {
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Self::open_raw(":memory:")?;
         conn.init_schema()?;
-        Ok(conn)
-    }
-
-    pub fn validate_source_db(path: &Path) -> Result<Self, String> {
-        if !path.is_file() {
-            return Err("conversation snapshot: file does not exist".into());
-        }
-        let path_str = path.to_string_lossy().replace('\\', "/");
-        let conn =
-            Self::open_raw(&path_str).map_err(|err| format!("conversation snapshot: {err}"))?;
-        let (check_rows, _) = conn
-            .execute("PRAGMA quick_check", &[])
-            .map_err(|err| format!("conversation snapshot: {err}"))?;
-        let ok = check_rows
-            .first()
-            .and_then(|r| r.first())
-            .and_then(SqlVal::as_text)
-            == Some("ok");
-        if !ok {
-            return Err("conversation snapshot: quick_check failed".into());
-        }
-        let (table_rows, _) = conn
-            .execute(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'records')",
-                &[],
-            )
-            .map_err(|err| format!("conversation snapshot: {err}"))?;
-        let count = table_rows
-            .first()
-            .and_then(|r| r.first())
-            .and_then(SqlVal::as_i64)
-            .unwrap_or(0);
-        if count != 2 {
-            return Err("conversation snapshot: missing meta or records tables".into());
-        }
-        conn.load_meta()
-            .map_err(|err| format!("conversation snapshot: {err}"))?;
         Ok(conn)
     }
 

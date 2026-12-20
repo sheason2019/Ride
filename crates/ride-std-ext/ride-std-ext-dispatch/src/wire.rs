@@ -85,7 +85,7 @@ mod tests {
             tool_name: "bash".into(),
             arguments_json: "{}".into(),
             vision: false,
-            subagent: false,
+            group: None,
             output_sink: None,
         }
     }
@@ -109,7 +109,7 @@ mod tests {
                 "tool_name": "bash",
                 "arguments_json": "{}",
                 "vision": false,
-                "subagent": false,
+                "group": null,
                 "output_sink": null,
                 "cwd": "/work",
             })

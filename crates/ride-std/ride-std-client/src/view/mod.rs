@@ -3,6 +3,7 @@
 pub(crate) mod markdown;
 pub mod row;
 pub mod slash;
+pub mod slots;
 
 pub use crate::protocol::status::{
     AgentChange, AgentInfo, ModelEntry, agent_state, agent_view, listing_order, model_view,

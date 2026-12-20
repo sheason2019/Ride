@@ -21,7 +21,7 @@ pub(crate) struct RunConfig {
     pub(crate) compact_effort: Option<Effort>,
     pub(crate) context_window: Option<u32>,
     pub(crate) vision: bool,
-    pub(crate) subagent: bool,
+    pub(crate) group: Option<String>,
 }
 
 static CATALOG: LazyLock<RwLock<CatalogResponse>> = LazyLock::new(|| {
@@ -146,7 +146,7 @@ pub(crate) fn resolve_run_config(row: &AgentRecord) -> Result<RunConfig, AgentEr
         compact_effort: entry.compact_effort,
         context_window: entry.context_length,
         vision: entry.vision,
-        subagent: row.subagent,
+        group: row.group.clone(),
     })
 }
 

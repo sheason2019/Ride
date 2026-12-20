@@ -1,15 +1,111 @@
 //! Serde DTOs for `ride-std-client` RPC & stream payloads consumed by `ride-std-chat`.
+//!
+//! Zero knowledge of any extension module: renders generic badges, folded cards,
+//! tool sections, chrome slot strings, and bottom panel rows.
 
 use serde::Deserialize;
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
 pub const CLIENT_STREAM: &str = "ghcr.io/sheason2019/ride-api/client#stream";
-pub const DISPATCH_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/dispatch";
+pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/chat#ext/paste";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 
 pub const ROUTE_AGENTS: &str = "/agents";
 pub const ROUTE_MODELS: &str = "/models";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum BadgeTone {
+    #[default]
+    Muted,
+    Accent,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct I18nLabel {
+    pub lang: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SlotBadge {
+    pub text: Option<String>,
+    pub live_since_ms: Option<i64>,
+    pub tone: BadgeTone,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ToolSection {
+    pub label: String,
+    pub text: String,
+    pub tone: BadgeTone,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct FoldedPart {
+    pub header: String,
+    pub header_i18n: Vec<I18nLabel>,
+    pub summary: Option<String>,
+    pub text: String,
+    pub badges: Vec<SlotBadge>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ChromeSlotItem {
+    pub slot: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PanelKeyBinding {
+    pub key: String,
+    pub action: String,
+    pub label: Option<String>,
+    pub blur: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PanelSlotRow {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
+    pub status_text: String,
+    pub tone: BadgeTone,
+    pub spinner: bool,
+    pub badges: Vec<SlotBadge>,
+    pub bindings: Vec<PanelKeyBinding>,
+}
+
+pub fn chrome_slot_text(slots: &[ChromeSlotItem], name: &str) -> Option<String> {
+    let parts: Vec<&str> = slots
+        .iter()
+        .filter(|item| item.slot == name)
+        .map(|item| item.text.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+pub fn resolve_i18n_label(default: &str, labels: &[I18nLabel], lang: &str) -> String {
+    let prefix = lang.split('-').next().unwrap_or(lang).to_ascii_lowercase();
+    if let Some(found) = labels
+        .iter()
+        .find(|l| l.lang.to_ascii_lowercase() == prefix && !l.text.trim().is_empty())
+    {
+        return found.text.clone();
+    }
+    default.to_string()
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -19,13 +115,11 @@ pub struct AgentInfo {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub description: Option<String>,
-    pub parent_id: Option<String>,
-    pub seen_at: Option<String>,
     pub busy: bool,
     pub interrupted: bool,
     pub failed: Option<String>,
     pub state_label: String,
-    pub time_label: Option<String>,
+    pub badges: Vec<SlotBadge>,
     pub status_label: Option<String>,
     pub context_label: Option<String>,
 }
@@ -47,6 +141,7 @@ pub enum CommandAction {
     Models,
     #[default]
     Agent,
+    Extension,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -67,13 +162,6 @@ pub struct SlashAnswer {
     pub line: String,
     pub scope: Option<CommandScope>,
     pub action: CommandAction,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct WorkspaceMeta {
-    pub workspace_dir: Option<String>,
-    pub git_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -105,31 +193,14 @@ pub struct ModelRecord {
     pub effort: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct MachineEntry {
-    pub machine: String,
-    pub id: String,
-    pub name: String,
-    pub host: String,
-    pub os: String,
-    pub arch: String,
-    pub status: String,
-    pub online: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct MachinesReply {
-    pub machines: Vec<MachineEntry>,
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ClientSnapshot {
     pub agents: Vec<AgentInfo>,
     pub models: Vec<ModelRecord>,
     pub commands: Vec<SlashCommandItem>,
+    pub chrome_slots: Vec<ChromeSlotItem>,
+    pub panel_rows: Vec<PanelSlotRow>,
     pub selected: Option<String>,
     pub live_state: LiveState,
 }
@@ -159,6 +230,12 @@ pub enum ClientStreamEvent {
     Commands {
         data: Vec<SlashCommandItem>,
     },
+    Chrome {
+        data: Vec<ChromeSlotItem>,
+    },
+    Panels {
+        data: Vec<PanelSlotRow>,
+    },
     ConversationStep {
         selected: Option<String>,
         step: StepMove,
@@ -180,7 +257,6 @@ pub struct StreamErrorDetail {
 pub enum PromptRole {
     User,
     Assistant,
-    Report,
     Compaction,
     Notice,
     Other,
@@ -194,12 +270,6 @@ pub enum PromptStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SenderView {
-    pub label: String,
-    pub sent_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ContentPart {
     pub text: String,
 }
@@ -207,11 +277,9 @@ pub struct ContentPart {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ThinkingPart {
     pub text: String,
-    #[serde(default)]
-    pub started_at: Option<String>,
-    #[serde(default)]
-    pub ended_at: Option<String>,
     pub ended: bool,
+    #[serde(default)]
+    pub badges: Vec<SlotBadge>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -236,7 +304,16 @@ pub struct ToolPart {
     #[serde(default)]
     pub call_id: String,
     pub name: String,
-    pub verb: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub label_i18n: Vec<I18nLabel>,
+    #[serde(default)]
+    pub running_label: Option<String>,
+    #[serde(default)]
+    pub running_label_i18n: Vec<I18nLabel>,
     pub summary: Option<String>,
     pub location: Option<String>,
     #[serde(default)]
@@ -246,13 +323,13 @@ pub struct ToolPart {
     pub arguments: Option<String>,
     #[serde(default)]
     pub media: Vec<String>,
-    pub output: Option<String>,
-    pub stderr: Option<String>,
-    pub exit_code: Option<i32>,
-    pub status: ToolStatus,
     #[serde(default)]
-    pub started_at: Option<String>,
-    pub elapsed_ms: Option<u64>,
+    pub preview: Option<String>,
+    #[serde(default)]
+    pub sections: Vec<ToolSection>,
+    #[serde(default)]
+    pub badges: Vec<SlotBadge>,
+    pub status: ToolStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -278,6 +355,7 @@ pub enum ChatPart {
     Content(ContentPart),
     Thinking(ThinkingPart),
     Tool(ToolPart),
+    Folded(FoldedPart),
     Video(VideoPart),
     File(FilePart),
     Notice(NoticePart),
@@ -288,7 +366,8 @@ pub struct PromptView {
     pub id: String,
     pub role: PromptRole,
     pub status: PromptStatus,
-    pub sender: Option<SenderView>,
+    #[serde(default)]
+    pub badges: Vec<SlotBadge>,
     #[serde(default)]
     pub images: Vec<serde_json::Value>,
     #[serde(default)]
@@ -317,20 +396,6 @@ pub fn now_utc_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-pub fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
-}
-
-pub fn format_local_time(raw: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(raw).ok().map(|dt| {
-        dt.with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string()
-    })
-}
-
 pub fn format_elapsed(ms: i64) -> String {
     if ms < 1000 {
         format!("{}ms", ms.max(1))
@@ -340,6 +405,24 @@ pub fn format_elapsed(ms: i64) -> String {
         let secs = ms / 1000;
         format!("{}m{:02}s", secs / 60, secs % 60)
     }
+}
+
+pub fn format_badges(badges: &[SlotBadge], now_ms: i64) -> Option<String> {
+    let parts: Vec<String> = badges
+        .iter()
+        .filter_map(|b| {
+            if let Some(since) = b.live_since_ms {
+                let ms = (now_ms - since).max(0);
+                (ms > 0).then(|| format_elapsed(ms))
+            } else {
+                b.text
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            }
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 pub fn tildify(path: &str) -> String {
@@ -405,6 +488,7 @@ pub fn route_slash_answer(
                 SlashRouteDecision::SetModel { model }
             }
         }
+        CommandAction::Extension => SlashRouteDecision::RunOnAgent(ans.line.clone()),
         CommandAction::Agent => {
             if has_active_agent {
                 SlashRouteDecision::RunOnAgent(ans.line.clone())
@@ -420,7 +504,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn route_slash_answer_distinguishes_local_model_and_agent_actions() {
+    fn route_slash_answer_distinguishes_local_model_extension_and_agent_actions() {
         assert_eq!(route_slash_answer(None, true), SlashRouteDecision::Unknown);
         let help = SlashAnswer {
             name: "help".into(),
@@ -432,18 +516,43 @@ mod tests {
             route_slash_answer(Some(&help), false),
             SlashRouteDecision::Help
         );
-        let models = SlashAnswer {
-            name: "models".into(),
-            args: "gpt-5".into(),
+        let ext = SlashAnswer {
+            name: "ping".into(),
+            line: "/ping".into(),
             scope: Some(CommandScope::Local),
-            action: CommandAction::Models,
+            action: CommandAction::Extension,
             ..Default::default()
         };
         assert_eq!(
-            route_slash_answer(Some(&models), false),
-            SlashRouteDecision::SetModel {
-                model: "gpt-5".into()
-            }
+            route_slash_answer(Some(&ext), false),
+            SlashRouteDecision::RunOnAgent("/ping".into())
         );
+    }
+
+    #[test]
+    fn chrome_slot_text_joins_multiple_contributors() {
+        let slots = vec![
+            ChromeSlotItem {
+                slot: "status_primary".into(),
+                text: "dir (main)".into(),
+            },
+            ChromeSlotItem {
+                slot: "status_primary".into(),
+                text: "extra".into(),
+            },
+            ChromeSlotItem {
+                slot: "status_primary".into(),
+                text: "   ".into(),
+            },
+            ChromeSlotItem {
+                slot: "other".into(),
+                text: "ignored".into(),
+            },
+        ];
+        assert_eq!(
+            chrome_slot_text(&slots, "status_primary").as_deref(),
+            Some("dir (main) · extra")
+        );
+        assert_eq!(chrome_slot_text(&slots, "missing"), None);
     }
 }

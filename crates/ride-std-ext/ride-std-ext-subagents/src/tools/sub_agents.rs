@@ -11,8 +11,7 @@ pub(super) const NAME: &str = "sub_agents";
 
 pub(super) const DESCRIPTION: &str = "列出你的下级 agent（含孙辈）和它们此刻的状态：谁在跑、\
     谁闲着、谁停下了。`status`：`idle`、`answering`、`compacting`、`interrupted`、\
-    `failed`（带原因）。`seen_at` 是最后一次活动的时刻，从没动过是 null。\
-    它说过什么，用 `audit` 读它的历史。";
+    `failed`（带原因）。它说过什么，用 `audit` 读它的历史。";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +23,15 @@ pub(super) fn spec() -> ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
-        display: display("list-agents", ToolDisplayStyle::Code),
+        display: display(
+            "users",
+            "Listed sub-agents",
+            "查看了子任务",
+            "Listing sub-agents",
+            "正在查看子任务",
+            ToolDisplayStyle::Code,
+            None,
+        ),
     }
 }
 

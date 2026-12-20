@@ -898,15 +898,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "constant_time_eq"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,7 +1911,6 @@ checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
- "zlib-rs",
 ]
 
 [[package]]
@@ -2221,11 +2211,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 6.0.0",
  "rand_core 0.10.1",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -3269,7 +3257,7 @@ version = "1.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0aeb26bf5e836cc1c341c8106051b573f1766dfa05aa87f0b98be5e51b02303"
 dependencies = [
- "nix 0.29.0",
+ "nix",
  "winapi",
 ]
 
@@ -3457,18 +3445,6 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "memoffset",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
-dependencies = [
- "bitflags 2.13.0",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -4677,7 +4653,7 @@ dependencies = [
 
 [[package]]
 name = "ride-cli"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "clap",
  "ride-kernel",
@@ -4689,7 +4665,7 @@ dependencies = [
 
 [[package]]
 name = "ride-kernel"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "argon2",
  "async-stream",
@@ -4729,7 +4705,7 @@ dependencies = [
 
 [[package]]
 name = "ride-ratatui"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "arboard",
  "crossterm",
@@ -4753,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-agent"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -4767,12 +4743,11 @@ dependencies = [
  "tokio",
  "uuid",
  "wit-bindgen 0.64.0",
- "zip",
 ]
 
 [[package]]
 name = "ride-std-chat"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4783,7 +4758,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-client"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "async-stream",
  "base64 0.23.1",
@@ -4802,7 +4777,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-dispatch"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "base64 0.23.1",
  "futures",
@@ -4820,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-persona"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "chrono",
  "schemars 1.2.3",
@@ -4830,30 +4805,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-ext-publish"
-version = "0.1.2-dev.2"
-dependencies = [
- "serde",
- "serde_json",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
 name = "ride-std-ext-sources"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
- "async-stream",
  "futures",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "tokio",
  "wit-bindgen 0.64.0",
 ]
 
 [[package]]
 name = "ride-std-ext-subagents"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -4864,7 +4828,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-ext-time"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "chrono",
  "serde",
@@ -4874,7 +4838,7 @@ dependencies = [
 
 [[package]]
 name = "ride-std-provider"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "async-stream",
  "futures",
@@ -4887,7 +4851,7 @@ dependencies = [
 
 [[package]]
 name = "ride-tauri"
-version = "0.1.2-dev.2"
+version = "0.1.2-dev.3"
 dependencies = [
  "chrono",
  "futures",
@@ -6291,7 +6255,7 @@ dependencies = [
  "libc",
  "log",
  "memmem",
- "nix 0.29.0",
+ "nix",
  "num-derive",
  "num-traits",
  "ordered-float",
@@ -6684,12 +6648,6 @@ dependencies = [
  "sha1 0.11.0",
  "thiserror 2.0.18",
 ]
-
-[[package]]
-name = "typed-path"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typeid"
@@ -8359,20 +8317,6 @@ name = "zeroize"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.118",
-]
 
 [[package]]
 name = "zerotrie"
@@ -8408,48 +8352,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "zip"
-version = "9.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
-dependencies = [
- "constant_time_eq",
- "crc32fast",
- "flate2",
- "getrandom 0.4.3",
- "indexmap 2.14.0",
- "libc",
- "memchr",
- "nix 0.31.3",
- "typed-path",
- "windows-sys 0.61.2",
- "zeroize",
- "zopfli",
-]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
-
-[[package]]
 name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zune-core"

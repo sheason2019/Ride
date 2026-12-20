@@ -112,9 +112,7 @@ impl ConversationStore {
                 seq,
             ),
             AgentEvent::DraftDelta(ev) => self.apply_draft_delta(&ev.delta, seq),
-            AgentEvent::ThinkingMarked(ev) => {
-                self.apply_thinking_marked(ev.started_at.as_deref(), ev.ended_at.as_deref(), seq)
-            }
+            AgentEvent::ThinkingMarked(ev) => self.apply_thinking_marked(ev.ended, seq),
             AgentEvent::AssistantFinished(ev) => self.apply_assistant_finished(ev, seq),
             AgentEvent::ToolStarted(ev) => self.apply_tool_started(ev, seq),
             AgentEvent::ToolOutput(ev) => self.apply_tool_output(&ev.call_id, &ev.chunk, seq),
@@ -215,11 +213,9 @@ impl ConversationStore {
             rec.cache_read_tokens = usage.cache_read_tokens;
             rec.cache_write_tokens = usage.cache_write_tokens;
         }
-        if ev.thinking_started_at.is_some() {
-            rec.thinking_started_at = ev.thinking_started_at.clone();
-        }
-        if ev.thinking_ended_at.is_some() {
-            rec.thinking_ended_at = ev.thinking_ended_at.clone();
+        rec.thinking_ended = None;
+        if let Some(extra) = &ev.extra_json {
+            rec.prompt.extra_json = Some(extra.clone());
         }
         strip_record_images(&mut rec);
         self.dirty_records.insert(at as u64, (seq, rec));
@@ -245,8 +241,6 @@ impl ConversationStore {
                         name: ev.name.clone(),
                         content: Vec::new(),
                         is_error: false,
-                        started_at: Some(ev.created_at.clone()),
-                        ended_at: None,
                     })],
                     extra_json: None,
                 },
@@ -268,10 +262,6 @@ impl ConversationStore {
         let Some(mut rec) = self.record_at(at) else {
             return false;
         };
-        let started_at = match rec.prompt.content.first() {
-            Some(ContentBlock::ToolResult(kept)) => kept.started_at.clone(),
-            _ => Some(rec.created_at.clone()),
-        };
         rec.prompt = CorePrompt {
             role: Role::ToolResult,
             content: vec![ContentBlock::ToolResult(ToolResult {
@@ -279,8 +269,6 @@ impl ConversationStore {
                 name: ev.name.clone(),
                 content: ev.content.clone(),
                 is_error: ev.is_error,
-                started_at,
-                ended_at: Some(ev.ended_at.clone()),
             })],
             extra_json: None,
         };
@@ -353,9 +341,7 @@ impl ConversationStore {
         if let Some(content) = &ev.content {
             rec.prompt.content = content.clone();
         }
-        if rec.thinking_started_at.is_some() && rec.thinking_ended_at.is_none() {
-            rec.thinking_ended_at = Some(ev.ended_at.clone());
-        }
+        rec.thinking_ended = None;
         rec.state = State::Cut;
         strip_record_images(&mut rec);
         self.dirty_records.insert(at as u64, (seq, rec));
@@ -447,31 +433,15 @@ impl ConversationStore {
         true
     }
 
-    fn apply_thinking_marked(
-        &mut self,
-        started_at: Option<&str>,
-        ended_at: Option<&str>,
-        seq: u64,
-    ) -> bool {
+    fn apply_thinking_marked(&mut self, ended: bool, seq: u64) -> bool {
         let Some((idx, mut rec)) = self.find_writing_visible() else {
             return false;
         };
-        let mut changed = false;
-        if let Some(at_ts) = started_at
-            && rec.thinking_started_at.as_deref() != Some(at_ts)
-        {
-            rec.thinking_started_at = Some(at_ts.to_string());
-            changed = true;
-        }
-        if let Some(at_ts) = ended_at
-            && rec.thinking_ended_at.as_deref() != Some(at_ts)
-        {
-            rec.thinking_ended_at = Some(at_ts.to_string());
-            changed = true;
-        }
-        if !changed {
+        let next = ended.then_some(true);
+        if rec.thinking_ended == next {
             return false;
         }
+        rec.thinking_ended = next;
         self.dirty_records.insert(idx, (seq, rec));
         true
     }
@@ -502,8 +472,7 @@ pub fn plain_record(
         cache_read_tokens: usage.and_then(|u| u.cache_read_tokens),
         cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
         state,
-        thinking_started_at: None,
-        thinking_ended_at: None,
+        thinking_ended: None,
     }
 }
 

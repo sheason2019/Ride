@@ -23,9 +23,9 @@
 | 6 | 全仓清单 `version` 漂移或误改 `protocol` | `node scripts/version.mjs check` | 列出漂移清单路径与期望值，拒 commit |
 | 7 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
-第 2 道覆盖**十个**目标 `wasm32-wasip2` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
-`ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 6 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`、`ride-std-ext-publish`）。
-核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 6 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
+第 2 道覆盖**九个**目标 `wasm32-wasip2` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
+`ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 5 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-persona`、`ride-std-ext-sources`、`ride-std-ext-time`）。
+核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 5 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -225,7 +225,6 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std-ext/ride-std-ext-dispatch/src \
   crates/ride-std-ext/ride-std-ext-subagents/src crates/ride-std-ext/ride-std-ext-persona/src \
   crates/ride-std-ext/ride-std-ext-sources/src crates/ride-std-ext/ride-std-ext-time/src \
-  crates/ride-std-ext/ride-std-ext-publish/src \
   crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
@@ -263,11 +262,11 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 ## 全仓版本号锁步门禁（第 6 道）
 
 `Cargo.toml`（`[workspace.package].version`）、`crates/ride-tauri/tauri.conf.json`、
-6 个前端 `package.json` 与 12 个 `ride-std` / `ride-std-ext` `module.json` 共用同一个发版 SemVer，
+6 个前端 `package.json` 与 11 个 `ride-std` / `ride-std-ext` `module.json` 共用同一个发版 SemVer，
 由 `node scripts/version.mjs check` 统一守卫：
 
-1. 全部 20 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0。
-2. 全部 12 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/wasm/mod.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
+1. 全部 19 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0。
+2. 全部 11 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/wasm/mod.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
 3. 本门禁只校验“多处清单一致”，不阻止合法开发提交；是否递增版本号由 `AGENTS.md` 中的远端锚定检查（`node scripts/version.mjs status`）与用户确认控制。
 
 ## 存量：从 54 处到 0
@@ -410,7 +409,7 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-provider \
          ride-std-client ride-std-chat \
-         ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-persona ride-std-ext-sources ride-std-ext-time ride-std-ext-publish; do
+         ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-persona ride-std-ext-sources ride-std-ext-time; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
@@ -429,13 +428,13 @@ cargo fmt
 
 `ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它只从 `<home>/bundles/<name>/code/`
 扫描并挂载已安装且启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 10 个 `ride-std` / `ride-std-ext` wasm 并暂存清单（或按需 `--stage-only`）：
+产物。构建 9 个 `ride-std` / `ride-std-ext` wasm 并暂存清单（或按需 `--stage-only`）：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents -p ride-std-ext-persona \
-    -p ride-std-ext-sources -p ride-std-ext-time -p ride-std-ext-publish \
+    -p ride-std-ext-sources -p ride-std-ext-time \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 ```

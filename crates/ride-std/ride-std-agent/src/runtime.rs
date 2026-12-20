@@ -320,7 +320,7 @@ async fn run_turn(
         };
     let vision = config.vision;
     let messages = runner::prepare_prompts(raw_prompts, agent_id, vision).await;
-    let (tools, owners) = bus::extend_catalog(agent_id, vision, config.subagent).await;
+    let (tools, owners) = bus::extend_catalog(agent_id, vision, config.group.as_deref()).await;
     if crate::is_retiring() {
         return RunOutcome::Detached;
     }
@@ -330,7 +330,7 @@ async fn run_turn(
         model: config.model,
         effort: config.effort,
         max_output_tokens: config.max_output_tokens,
-        subagent: config.subagent,
+        group: config.group,
         vision,
         context_window: config.context_window,
         compact_effort: config.compact_effort,
@@ -358,14 +358,14 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
     emit_status(agent_id, Status::Compacting, None).await;
     let vision = config.vision;
     let prompts = runner::prepare_prompts(raw_prompts.clone(), agent_id, vision).await;
-    let (tools, _) = bus::extend_catalog(agent_id, vision, config.subagent).await;
+    let (tools, _) = bus::extend_catalog(agent_id, vision, config.group.as_deref()).await;
     if crate::is_retiring() {
         return RunOutcome::Detached;
     }
     match compact::compact(CompactRequest {
         run_id: run_id.to_string(),
         agent_id: agent_id.to_string(),
-        subagent: config.subagent,
+        group: config.group,
         model: config.model,
         effort: config.compact_effort,
         max_output_tokens: config.max_output_tokens,

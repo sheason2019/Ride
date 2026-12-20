@@ -173,7 +173,7 @@ function resolveSharedDepsPlugin() {
   };
 }
 
-const ALL_TARGETS = ['chat', 'provider', 'dispatch'];
+const ALL_TARGETS = ['chat', 'provider'];
 
 function parseOnlyTargets(argv) {
   const idx = argv.indexOf('--only');
@@ -217,29 +217,6 @@ for (const name of targets) {
       // ones gracefully fall back to normal ESM loading without tripping
       // `connect-src 'none'`, so the polyfill is dead weight either way.
       modulePreload: { polyfill: false },
-      rollupOptions: {
-        output: {
-          manualChunks(id) {
-            if (!id.includes('node_modules')) return undefined;
-            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
-              return 'vendor-react';
-            }
-            if (
-              id.includes('/streamdown/') ||
-              id.includes('/unified/') ||
-              id.includes('/remark') ||
-              id.includes('/micromark') ||
-              id.includes('/mdast')
-            ) {
-              return 'vendor-markdown';
-            }
-            if (id.includes('/lucide-react/')) {
-              return 'vendor-icons';
-            }
-            return undefined;
-          },
-        },
-      },
     },
   });
 

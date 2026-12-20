@@ -4,7 +4,7 @@
 //! parameter every tool here takes, and the `machines` listing.
 
 use crate::ride::kernel::sys;
-use crate::ride::std_provider::types::{ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_provider::types::{I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -36,10 +36,18 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// The address a call names: `<machine-code>@<connect-id>:<directory>`.
+    /// The address a call names: `<machine-code>:<directory>`.
     pub fn url(&self) -> String {
-        format!("{}:{}", self.uid, self.identity.cwd)
+        format!("{}:{}", self.identity.machine_code, self.identity.cwd)
     }
+}
+
+/// Where a resolved call runs: on this node directly, or over `#wire` to a
+/// connected peer uid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    Local,
+    Remote(String),
 }
 
 /// This machine, as `sys::env` knows it.
@@ -73,13 +81,18 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Machine>> {
 /// leaves, so it is listed like any other.
 pub fn init() {
     let own = own();
+    if own.identity.machine_code.trim().is_empty() {
+        return;
+    }
     *OWN_UID.lock().unwrap_or_else(|p| p.into_inner()) = Some(own.uid.clone());
     lock().insert(own.uid.clone(), own);
 }
 
 /// `ride-kernel::machine::join`: `peer` arrived, saying `frame` of itself.
 pub fn joined(peer: &str, frame: &[u8]) {
-    if let Ok(identity) = serde_json::from_slice::<Identity>(frame) {
+    if let Ok(identity) = serde_json::from_slice::<Identity>(frame)
+        && !identity.machine_code.trim().is_empty()
+    {
         lock().insert(
             peer.to_string(),
             Machine {
@@ -106,14 +119,10 @@ pub fn list() -> Vec<Value> {
     let snapshot: Vec<Machine> = lock().values().cloned().collect();
     let mut deduped: HashMap<(String, String), Machine> = HashMap::new();
     for machine in snapshot {
-        let key = if machine.identity.machine_code.is_empty() {
-            (String::new(), machine.uid.clone())
-        } else {
-            (
-                machine.identity.machine_code.clone(),
-                machine.identity.cwd.clone(),
-            )
-        };
+        let key = (
+            machine.identity.machine_code.clone(),
+            machine.identity.cwd.clone(),
+        );
         let replace = match deduped.get(&key) {
             None => true,
             Some(prev) => {
@@ -144,26 +153,58 @@ pub fn list() -> Vec<Value> {
         .collect()
 }
 
-/// Reads `<machine-code>@<connect-id>:<directory>` as the machine to place a
-/// call on and the directory it works in. Everything after the first `:` is
-/// the directory, so a drive letter or a colon inside one is not a separator.
+/// Resolves a physical `machine_code` (and preferred `cwd`) to either this
+/// node directly or the best active remote peer uid.
+pub fn resolve(machine_code: &str, cwd: &str) -> Result<Route, String> {
+    let own_uid = OWN_UID.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let table = lock();
+    if let Some(uid) = own_uid.as_deref()
+        && table
+            .get(uid)
+            .is_some_and(|m| m.identity.machine_code == machine_code)
+    {
+        return Ok(Route::Local);
+    }
+    table
+        .values()
+        .filter(|m| m.identity.machine_code == machine_code)
+        .max_by_key(|m| (m.identity.cwd == cwd, m.seq))
+        .map(|m| Route::Remote(m.uid.clone()))
+        .ok_or_else(|| format!("machine `{machine_code}` is not online"))
+}
+
+/// Reads `<machine-code>:<directory>` (also tolerating legacy
+/// `<machine-code>@<connect-id>:<directory>`) as the physical machine code
+/// and the directory it works in. Everything after the first `:` is the
+/// directory, so a drive letter or a colon inside one is not a separator.
 pub fn parse_machine_url(text: &str) -> Result<(String, String), String> {
     let text = text.trim();
-    let (uid, cwd) = text.split_once(':').ok_or_else(|| {
-        format!("`{text}` names no directory: `<machine-code>@<connect-id>:<directory>`")
-    })?;
-    let (code, connect) = uid.split_once('@').ok_or_else(|| {
-        format!("`{text}` names no connection: `<machine-code>@<connect-id>:<directory>`")
-    })?;
-    if code.trim().is_empty() || connect.trim().is_empty() {
-        return Err(format!(
-            "`{text}` names no machine: `<machine-code>@<connect-id>:<directory>`"
-        ));
-    }
+    let (head, cwd) = text
+        .split_once(':')
+        .ok_or_else(|| format!("`{text}` names no directory: `<machine-code>:<directory>`"))?;
+    let code = match head.split_once('@') {
+        Some((code, connect)) => {
+            if code.trim().is_empty() || connect.trim().is_empty() {
+                return Err(format!(
+                    "`{text}` names no machine: `<machine-code>:<directory>`"
+                ));
+            }
+            code.trim()
+        }
+        None => {
+            let trimmed = head.trim();
+            if trimmed.is_empty() {
+                return Err(format!(
+                    "`{text}` names no machine: `<machine-code>:<directory>`"
+                ));
+            }
+            trimmed
+        }
+    };
     if cwd.trim().is_empty() {
         return Err(format!("`{text}` names no directory after `:`"));
     }
-    Ok((uid.to_string(), cwd.to_string()))
+    Ok((code.to_string(), cwd.to_string()))
 }
 
 /// Adds the machine URL to a tool's input schema, as the field a call must
@@ -176,6 +217,9 @@ pub fn place(schema: &str) -> String {
     let Some(object) = schema.as_object_mut() else {
         return schema.to_string();
     };
+    if !object.contains_key("properties") && object.get("type") == Some(&json!("object")) {
+        object.insert("properties".into(), json!({}));
+    }
     let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) else {
         return schema.to_string();
     };
@@ -183,10 +227,9 @@ pub fn place(schema: &str) -> String {
         TARGET_FIELD.into(),
         json!({
             "type": "string",
-            "description": "在哪里执行，写成一个机器 URL：`<machine-code>@<connect-id>:<directory>`，\
-                 例如 `mq7f3a@a1b2:/home/user/work`。`machine-code` 是机器自己的短码，\
-                 `connect-id` 指定那台机器上的哪个连接，`directory` 是执行的目录。三段都\
-                 必填，缺一不可。可用的机器与目录由 `machines` 列出。"
+            "description": "在哪里执行，写成一个机器 URL：`<machine-code>:<directory>`，\
+                 例如 `mq7f3a:/home/user/work`。`machine-code` 是机器短码，\
+                 `directory` 是执行的目录，两段都必填。可用的机器与目录由 `machines` 列出。"
         }),
     );
     let required = object
@@ -208,7 +251,17 @@ pub fn machines_spec() -> ToolSpec {
         input_schema_json: r#"{"type":"object","properties":{},"additionalProperties":false}"#
             .into(),
         display: Some(ToolDisplayMeta {
-            verb: Some("machines".into()),
+            icon: Some("monitor".into()),
+            label: Some("Machines".into()),
+            label_i18n: Some(vec![I18nLabel {
+                lang: "zh".into(),
+                text: "执行机".into(),
+            }]),
+            running_label: Some("Listing machines".into()),
+            running_label_i18n: Some(vec![I18nLabel {
+                lang: "zh".into(),
+                text: "正在列出执行机".into(),
+            }]),
             style: ToolDisplayStyle::Code,
             tail_preview: false,
             summary_key: None,
@@ -247,26 +300,33 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_url_names_a_link_and_a_directory() {
-        let (uid, cwd) = parse_machine_url(" mq7f3a@a1b2:/home/user/work ").unwrap();
-        assert_eq!(uid, "mq7f3a@a1b2");
+    fn a_machine_url_names_a_machine_code_and_a_directory() {
+        let (code, cwd) = parse_machine_url(" mq7f3a:/home/user/work ").unwrap();
+        assert_eq!(code, "mq7f3a");
         assert_eq!(cwd, "/home/user/work");
+        let (legacy_code, legacy_cwd) = parse_machine_url("mq7f3a@a1b2:/home/user/work").unwrap();
+        assert_eq!(legacy_code, "mq7f3a");
+        assert_eq!(legacy_cwd, "/home/user/work");
     }
 
     #[test]
     fn a_machine_url_keeps_everything_after_the_first_colon_whole() {
         // A drive letter, and a colon inside the directory, are not separators.
-        let (uid, cwd) = parse_machine_url("code@conn:C:\\work: odd").unwrap();
-        assert_eq!(uid, "code@conn");
+        let (code, cwd) = parse_machine_url("code:C:\\work: odd").unwrap();
+        assert_eq!(code, "code");
         assert_eq!(cwd, "C:\\work: odd");
+        let (legacy_code, legacy_cwd) = parse_machine_url("code@conn:C:\\work: odd").unwrap();
+        assert_eq!(legacy_code, "code");
+        assert_eq!(legacy_cwd, "C:\\work: odd");
     }
 
     #[test]
     fn a_machine_url_with_a_part_missing_names_what_is_missing() {
         for (text, missing) in [
-            ("code@conn", "directory"),
+            ("code", "directory"),
+            ("code:", "directory"),
             ("code@conn:", "directory"),
-            ("code:/dir", "connection"),
+            (":/dir", "machine"),
             ("@conn:/dir", "machine"),
             ("code@:/dir", "machine"),
         ] {
@@ -287,12 +347,17 @@ mod tests {
             schema["properties"][TARGET_FIELD]["description"]
                 .as_str()
                 .unwrap()
-                .contains("<machine-code>@<connect-id>:<directory>")
+                .contains("<machine-code>:<directory>")
         );
         assert_eq!(schema["required"], json!(["path", "machine"]));
         // A tool with nothing required of its own still requires the machine.
         let placed = place(r#"{"type":"object","properties":{}}"#);
         let schema: Value = serde_json::from_str(&placed).unwrap();
+        assert_eq!(schema["required"], json!(["machine"]));
+        // Zero-field object schemas without `properties` also receive `machine`.
+        let placed = place(r#"{"type":"object","additionalProperties":false}"#);
+        let schema: Value = serde_json::from_str(&placed).unwrap();
+        assert_eq!(schema["properties"][TARGET_FIELD]["type"], "string");
         assert_eq!(schema["required"], json!(["machine"]));
     }
 
@@ -309,7 +374,7 @@ mod tests {
         let listed = list();
         let mine: Vec<&Value> = listed
             .iter()
-            .filter(|entry| entry["machine"] == json!(format!("{MINE}:/where")))
+            .filter(|entry| entry["machine"] == json!("test-code:/where"))
             .collect();
         assert_eq!(mine.len(), 1, "{listed:?}");
         assert_eq!(mine[0]["os"], "linux");
@@ -325,7 +390,7 @@ mod tests {
         assert!(
             list()
                 .iter()
-                .all(|entry| entry["machine"] != json!(format!("{MINE}:/where"))),
+                .all(|entry| entry["machine"] != json!("test-code:/where")),
             "the machine left with its link"
         );
     }
@@ -337,13 +402,13 @@ mod tests {
         assert!(
             list()
                 .iter()
-                .all(|entry| entry["machine"] != json!(format!("{MINE}:x"))),
+                .all(|entry| entry["machine"] != json!("test-code:x")),
             "a frame missing a field names no machine"
         );
     }
 
     #[test]
-    fn duplicate_links_for_same_machine_and_cwd_collapse_to_newest_while_distinct_cwds_stay() {
+    fn duplicate_links_for_same_machine_and_cwd_collapse_and_resolve_prefers_matching_cwd() {
         let old_uid = "dedup-code@oldconn";
         let new_uid = "dedup-code@newconn";
         let other_uid = "dedup-code@otherconn";
@@ -367,30 +432,43 @@ mod tests {
         joined(other_uid, &frame_b);
 
         let listed = list();
+        let dir_a_count = listed
+            .iter()
+            .filter(|e| e["machine"] == json!("dedup-code:/dir-a"))
+            .count();
+        assert_eq!(dir_a_count, 1, "{listed:?}");
         assert!(
             listed
                 .iter()
-                .any(|e| e["machine"] == json!(format!("{new_uid}:/dir-a")))
+                .any(|e| e["machine"] == json!("dedup-code:/dir-b"))
         );
-        assert!(
-            !listed
-                .iter()
-                .any(|e| e["machine"] == json!(format!("{old_uid}:/dir-a")))
+
+        assert_eq!(
+            resolve("dedup-code", "/dir-a"),
+            Ok(Route::Remote(new_uid.into()))
         );
-        assert!(
-            listed
-                .iter()
-                .any(|e| e["machine"] == json!(format!("{other_uid}:/dir-b")))
+        assert_eq!(
+            resolve("dedup-code", "/dir-b"),
+            Ok(Route::Remote(other_uid.into()))
         );
 
         left(old_uid);
-        assert!(
-            list()
-                .iter()
-                .any(|e| e["machine"] == json!(format!("{new_uid}:/dir-a")))
+        assert_eq!(
+            resolve("dedup-code", "/dir-a"),
+            Ok(Route::Remote(new_uid.into()))
         );
 
         left(new_uid);
+        // Falls back to the remaining live connection on the same physical machine.
+        assert_eq!(
+            resolve("dedup-code", "/dir-a"),
+            Ok(Route::Remote(other_uid.into()))
+        );
+
         left(other_uid);
+        assert_eq!(
+            resolve("dedup-code", "/dir-a"),
+            Err("machine `dedup-code` is not online".into())
+        );
     }
 }

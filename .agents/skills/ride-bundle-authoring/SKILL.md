@@ -25,7 +25,7 @@ Copy a starter from `templates/` next to this file, rename the bundle and module
 
 Boundary rules:
 
-- **Android embedded daemon is zero-build, pure-UI only for authoring in-app.** There, author a bundle as `bundle_json` + `files` text through the `bundle_publish` tool (see §5). Do not try to compile WASM on the device, and do not assume a host filesystem path or shell is reachable from the agent context. WASM artifacts are built on desktop/Linux and installed as finished packages.
+- **Android embedded daemon is zero-build for in-device authoring.** Do not try to compile WASM on the device, and do not assume a host filesystem path or shell is reachable from the agent context. Build WASM/UI artifacts on desktop/Linux and install them as finished OCI packages via the daemon's standard install UI / sync pipeline.
 - **Desktop / remote Linux daemon supports every form**, including kernel/client WASM and TUI views, local directory installs, and registry installs.
 - There is **no `ride bundle init` scaffolding and no dev-server/HMR override**: iteration uses the real install pipeline — `ride bundle dev ./my-bundle` (or `edit → pack/install → the shell reloads by content hash`). Pure-UI republish is the fast loop (no build step, and the kernel skips recompiling unchanged server WASM).
 
@@ -53,8 +53,8 @@ Top level:
 - `name` — bundle identity and install directory name. Must be 1–64 chars, start with a lowercase letter or digit, and use only `[a-z0-9._-]`. Two bundles may not share a name on one home.
 - `version` — semver of the bundle. This value is also the OCI tag a packed layout answers to (`org.opencontainers.image.ref.name`), so `oras cp --from-oci-layout <file>:<version>` must use exactly it.
 - `protocol` — must be exactly `"0.2.0"`; the kernel refuses any other protocol at parse time. Omit it only in throwaway fixtures — always write it in a real bundle.
-- `essential` — platform bundles only. Third-party bundles must **not** declare `"essential": true`; the agent publish door rejects it, and it must never overwrite `ride-std` or any other essential bundle.
-- `modules` — non-empty array. Each module owns its own `permissions` and activation gate; zero-perm / already-approved modules start immediately while unapproved sibling modules wait in `pending`. Module names of WASM modules are bus-wide addresses: a WASM module name already owned by another installed bundle cannot be re-declared (the publish door refuses it).
+- `essential` — platform bundles only. Third-party bundles must **not** declare `"essential": true`, and must never overwrite `ride-std` or any other essential bundle.
+- `modules` — non-empty array. Each module owns its own `permissions` and activation gate; zero-perm / already-approved modules start immediately while unapproved sibling modules wait in `pending`. Module names of WASM modules are bus-wide addresses: a WASM module name already owned by another installed bundle cannot be re-declared.
 
 Per module:
 
@@ -105,14 +105,7 @@ UI code talks to the host only through the injected `sdk` (ESM) / `createSandbox
 - **No inline `<script>` in iframe HTML**: L2 `script-src` allows only the module's own `ride-mod://` origin and has no `'unsafe-inline'`. Ship scripts as external files in `ui.assets` and reference them (`<script type="module" src="./main.js">`); a framework build satisfies this by emitting external bundles.
 - Never parse tool JSON or daemon internals in the client to guess view state; capability calls are the only door.
 
-## 5. Local iteration: publish and install
-
-In-app (agent tool `bundle_publish`) — two shapes, never both:
-
-- `path`: a bundle directory on the daemon host filesystem (`bundle.json` + named files).
-- `bundle_json` + `files`: the manifest string plus a map of relative path → `{"text": "..."}` or `{"base64": "..."}` (exactly one of the two per file; a bare string value is refused). This is how Android embedded authoring works. `files` must not contain `bundle.json` — it has its own field.
-
-The publish request has **no approval/enabled field** and refuses unknown ones. A publish either lands live (no dangerous permissions) or installs disabled with every dangerous permission `pending`, for the user to approve in Shell → Settings → Bundles. Republishing the same bundle name is an upgrade.
+## 5. Local iteration: pack and install
 
 From a terminal (desktop or against a remote daemon):
 

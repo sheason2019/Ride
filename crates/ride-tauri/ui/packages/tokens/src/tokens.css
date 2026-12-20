@@ -397,84 +397,84 @@
 }
 
 :root[data-native-vibrancy="true"] {
-  --ride-vibrancy-canvas-tint: transparent;
+  --ride-vibrancy-canvas-tint: rgb(245 247 252 / 0.62);
   --ride-caustic-vibrant-cobalt: rgb(37 99 235 / 0.045);
   --ride-caustic-vibrant-amethyst: rgb(124 58 237 / 0.022);
   --ride-caustic-vibrant-amber: rgb(217 119 6 / 0.03);
-  --glass-subtle-bg: rgb(250 252 255 / 0.26);
-  --glass-surface-bg: rgb(252 253 255 / 0.38);
+  --glass-subtle-bg: rgb(250 252 255 / 0.42);
+  --glass-surface-bg: rgb(252 253 255 / 0.54);
   --glass-elevated-bg: rgb(255 255 255 / 0.86);
-  --glass-pane-canvas-bg: rgb(255 255 255 / 0.03);
+  --glass-pane-canvas-bg: rgb(255 255 255 / 0.14);
   --glass-pane-cobalt-bg: rgb(196 218 255 / 0.72);
-  --glass-pane-vellum-bg: rgb(252 253 255 / 0.40);
+  --glass-pane-vellum-bg: rgb(252 253 255 / 0.56);
   --glass-control-hover-bg: rgb(15 23 42 / 0.105);
   --glass-control-active-bg: rgb(15 23 42 / 0.165);
-  --glass-pane-card-bg: rgb(250 251 255 / 0.42);
-  --glass-pane-card-hover-bg: rgb(255 255 255 / 0.62);
-  --glass-pane-card-active-bg: rgb(242 246 254 / 0.74);
+  --glass-pane-card-bg: rgb(250 251 255 / 0.62);
+  --glass-pane-card-hover-bg: rgb(255 255 255 / 0.78);
+  --glass-pane-card-active-bg: rgb(242 246 254 / 0.88);
   --glass-pane-card-shadow: 0 10px 32px -8px rgb(15 23 42 / 0.12), 0 2px 8px -2px rgb(15 23 42 / 0.06);
   --glass-pane-card-backdrop: blur(28px) saturate(165%);
-  --glass-pane-amber-bg: rgb(254 238 198 / 0.44);
-  --glass-pane-emerald-bg: rgb(220 248 232 / 0.42);
-  --glass-pane-amethyst-bg: rgb(238 230 255 / 0.34);
-  --glass-pane-rose-bg: rgb(254 226 232 / 0.44);
-  --glass-field-bg: rgb(255 255 255 / 0.42);
-  --glass-field-focus-bg: rgb(255 255 255 / 0.72);
+  --glass-pane-amber-bg: rgb(254 238 198 / 0.58);
+  --glass-pane-emerald-bg: rgb(220 248 232 / 0.56);
+  --glass-pane-amethyst-bg: rgb(238 230 255 / 0.50);
+  --glass-pane-rose-bg: rgb(254 226 232 / 0.58);
+  --glass-field-bg: rgb(255 255 255 / 0.54);
+  --glass-field-focus-bg: rgb(255 255 255 / 0.84);
 }
 
 :root[data-native-vibrancy="true"].dark,
 :root[data-native-vibrancy="true"][data-theme="dark"] {
-  --ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.60);
+  --ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.68);
   --ride-caustic-vibrant-cobalt: rgb(59 130 246 / 0.065);
   --ride-caustic-vibrant-amethyst: rgb(139 92 246 / 0.035);
   --ride-caustic-vibrant-amber: rgb(245 158 11 / 0.04);
-  --glass-subtle-bg: rgb(22 28 44 / 0.48);
-  --glass-surface-bg: rgb(22 28 44 / 0.56);
+  --glass-subtle-bg: rgb(22 28 44 / 0.52);
+  --glass-surface-bg: rgb(22 28 44 / 0.60);
   --glass-elevated-bg: rgb(18 23 36 / 0.88);
-  --glass-pane-canvas-bg: rgb(10 14 24 / 0.06);
+  --glass-pane-canvas-bg: rgb(10 14 24 / 0.14);
   --glass-pane-cobalt-bg: rgb(34 66 126 / 0.68);
-  --glass-pane-vellum-bg: rgb(18 23 36 / 0.48);
+  --glass-pane-vellum-bg: rgb(18 23 36 / 0.58);
   --glass-control-hover-bg: rgb(255 255 255 / 0.135);
   --glass-control-active-bg: rgb(255 255 255 / 0.20);
-  --glass-pane-card-bg: rgb(22 28 45 / 0.64);
-  --glass-pane-card-hover-bg: rgb(34 44 70 / 0.74);
-  --glass-pane-card-active-bg: rgb(42 54 84 / 0.84);
+  --glass-pane-card-bg: rgb(22 28 45 / 0.68);
+  --glass-pane-card-hover-bg: rgb(34 44 70 / 0.80);
+  --glass-pane-card-active-bg: rgb(42 54 84 / 0.88);
   --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
   --glass-pane-card-backdrop: blur(28px) saturate(160%);
-  --glass-pane-amber-bg: rgb(72 44 12 / 0.54);
-  --glass-pane-emerald-bg: rgb(14 54 38 / 0.54);
-  --glass-pane-amethyst-bg: rgb(40 26 68 / 0.48);
-  --glass-pane-rose-bg: rgb(78 20 34 / 0.56);
-  --glass-field-bg: rgb(255 255 255 / 0.055);
-  --glass-field-focus-bg: rgb(255 255 255 / 0.10);
+  --glass-pane-amber-bg: rgb(72 44 12 / 0.60);
+  --glass-pane-emerald-bg: rgb(14 54 38 / 0.60);
+  --glass-pane-amethyst-bg: rgb(40 26 68 / 0.54);
+  --glass-pane-rose-bg: rgb(78 20 34 / 0.62);
+  --glass-field-bg: rgb(255 255 255 / 0.07);
+  --glass-field-focus-bg: rgb(255 255 255 / 0.13);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-native-vibrancy="true"][data-theme="system"],
   :root[data-native-vibrancy="true"]:not([data-theme]) {
-    --ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.60);
+    --ride-vibrancy-canvas-tint: rgb(10 14 24 / 0.68);
     --ride-caustic-vibrant-cobalt: rgb(59 130 246 / 0.065);
     --ride-caustic-vibrant-amethyst: rgb(139 92 246 / 0.035);
     --ride-caustic-vibrant-amber: rgb(245 158 11 / 0.04);
-    --glass-subtle-bg: rgb(22 28 44 / 0.48);
-    --glass-surface-bg: rgb(22 28 44 / 0.56);
+    --glass-subtle-bg: rgb(22 28 44 / 0.52);
+    --glass-surface-bg: rgb(22 28 44 / 0.60);
     --glass-elevated-bg: rgb(18 23 36 / 0.88);
-    --glass-pane-canvas-bg: rgb(10 14 24 / 0.06);
+    --glass-pane-canvas-bg: rgb(10 14 24 / 0.14);
     --glass-pane-cobalt-bg: rgb(34 66 126 / 0.68);
-    --glass-pane-vellum-bg: rgb(18 23 36 / 0.48);
+    --glass-pane-vellum-bg: rgb(18 23 36 / 0.58);
     --glass-control-hover-bg: rgb(255 255 255 / 0.135);
     --glass-control-active-bg: rgb(255 255 255 / 0.20);
-    --glass-pane-card-bg: rgb(22 28 45 / 0.64);
-    --glass-pane-card-hover-bg: rgb(34 44 70 / 0.74);
-    --glass-pane-card-active-bg: rgb(42 54 84 / 0.84);
+    --glass-pane-card-bg: rgb(22 28 45 / 0.68);
+    --glass-pane-card-hover-bg: rgb(34 44 70 / 0.80);
+    --glass-pane-card-active-bg: rgb(42 54 84 / 0.88);
     --glass-pane-card-shadow: 0 14px 38px -10px rgb(0 0 0 / 0.48), 0 2px 10px -2px rgb(0 0 0 / 0.28);
     --glass-pane-card-backdrop: blur(28px) saturate(160%);
-    --glass-pane-amber-bg: rgb(72 44 12 / 0.54);
-    --glass-pane-emerald-bg: rgb(14 54 38 / 0.54);
-    --glass-pane-amethyst-bg: rgb(40 26 68 / 0.48);
-    --glass-pane-rose-bg: rgb(78 20 34 / 0.56);
-    --glass-field-bg: rgb(255 255 255 / 0.055);
-    --glass-field-focus-bg: rgb(255 255 255 / 0.10);
+    --glass-pane-amber-bg: rgb(72 44 12 / 0.60);
+    --glass-pane-emerald-bg: rgb(14 54 38 / 0.60);
+    --glass-pane-amethyst-bg: rgb(40 26 68 / 0.54);
+    --glass-pane-rose-bg: rgb(78 20 34 / 0.62);
+    --glass-field-bg: rgb(255 255 255 / 0.07);
+    --glass-field-focus-bg: rgb(255 255 255 / 0.13);
   }
 }
 

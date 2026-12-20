@@ -163,25 +163,6 @@ impl ModuleLoader {
         archive: &[u8],
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        self.install_archive(bus, archive, approve, true).await
-    }
-
-    /// Install an archive with no approvals and no inheritance (agent-publish door).
-    pub async fn install_unapproved(
-        &self,
-        bus: &crate::wasm::Bus,
-        archive: &[u8],
-    ) -> Result<BundleReport, String> {
-        self.install_archive(bus, archive, &[], false).await
-    }
-
-    async fn install_archive(
-        &self,
-        bus: &crate::wasm::Bus,
-        archive: &[u8],
-        approve: &[DangerousPermission],
-        inherit_approvals: bool,
-    ) -> Result<BundleReport, String> {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
         let _serialized = self.lock.lock().await;
         let staging = super::layout::stage_oci_package(&self.context.paths, &pkg)?;
@@ -201,7 +182,7 @@ impl ModuleLoader {
                     },
                     expected_id: None,
                     preserve_last_good: true,
-                    inherit_approvals,
+                    inherit_approvals: true,
                     explicit: ExplicitMode::MarkExplicit,
                 },
             )
@@ -216,18 +197,6 @@ impl ModuleLoader {
         .await;
         self.prune_orphan_dependencies(bus).await;
         Ok(report)
-    }
-
-    pub fn is_essential_module(&self, id: &str) -> bool {
-        if id.is_empty() {
-            return false;
-        }
-        let dirs = BundleDirs::new(&self.context.paths, id);
-        if BundleState::load(&dirs.state()).ok().flatten().is_none() {
-            return false;
-        }
-        self.installed_manifest(&dirs)
-            .is_ok_and(|manifest| manifest.essential)
     }
 
     pub async fn inspect_remote(&self, spec: &str) -> Result<super::RemoteBundlePreview, String> {

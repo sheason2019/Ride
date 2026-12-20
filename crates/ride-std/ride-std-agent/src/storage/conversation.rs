@@ -53,9 +53,10 @@ impl ConversationStore {
         Ok(())
     }
 
-    pub fn backup_to(&mut self, dest: &Path) -> Result<(), String> {
-        self.flush_dirty()?;
-        self.conn.backup_to(dest)
+    pub fn close(&mut self) {
+        self.dirty_meta = false;
+        self.dirty_records.clear();
+        self.conn.close();
     }
 
     pub fn ensure_invariants(&mut self) {
@@ -342,11 +343,6 @@ impl Conversation {
     pub fn mutate<T>(&self, f: impl FnOnce(&mut ConversationStore) -> T) -> T {
         let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
-    }
-
-    pub fn backup_to(&self, dest: &Path) -> Result<(), String> {
-        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        guard.backup_to(dest)
     }
 
     pub fn project(&self, event: AgentEvent) -> Option<(u64, bool)> {

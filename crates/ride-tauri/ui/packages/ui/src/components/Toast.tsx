@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
@@ -97,22 +98,26 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [clearTimer, dismiss],
   );
 
+  const viewport = (
+    <div
+      aria-live="polite"
+      data-slot="toast-viewport"
+      className="ride-toast-viewport pointer-events-none fixed inset-x-0 z-70 flex flex-col items-center gap-3 px-4"
+    >
+      <div className="contents ride-consume-top ride-consume-left ride-consume-right">
+        <AnimatePresence mode="popLayout">
+          {toasts.map((item) => (
+            <Snackbar key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
+          ))}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <div
-        aria-live="polite"
-        data-slot="toast-viewport"
-        className="ride-toast-viewport pointer-events-none fixed inset-x-0 z-70 flex flex-col items-center gap-3 px-4"
-      >
-        <div className="contents ride-consume-top ride-consume-left ride-consume-right">
-          <AnimatePresence mode="popLayout">
-            {toasts.map((item) => (
-              <Snackbar key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
-            ))}
-          </AnimatePresence>
-        </div>
-      </div>
+      {typeof document !== 'undefined' ? createPortal(viewport, document.body) : viewport}
     </ToastContext.Provider>
   );
 }

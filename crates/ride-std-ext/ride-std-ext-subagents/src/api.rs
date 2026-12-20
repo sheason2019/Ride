@@ -41,7 +41,6 @@ pub(crate) struct Descendant {
     pub(crate) agent_id: String,
     pub(crate) name: String,
     pub(crate) status: StatusText,
-    pub(crate) seen_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
 }
@@ -94,23 +93,32 @@ pub(crate) async fn list() -> Result<Vec<AgentView>, String> {
 }
 
 pub(crate) async fn create(
-    name: &str,
+    alias: &str,
     model: Option<&str>,
     parent_id: &str,
-    media_owner: &str,
 ) -> Result<AgentView, String> {
-    match call_agent(&ApiRequest::Create(CreateRequest {
-        name: name.to_string(),
+    let view = match call_agent(&ApiRequest::Create(CreateRequest {
+        name: String::new(),
         model: model.map(str::to_string),
         effort: None,
-        parent_id: Some(parent_id.to_string()),
-        media_owner: Some(media_owner.to_string()),
-        subagent: true,
+        group: Some(crate::SUBAGENT_GROUP.to_string()),
+        extra_json: Some(
+            serde_json::json!({ "parent_id": parent_id, "subagent_name": alias }).to_string(),
+        ),
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
-        _ => Err("the agent answered create with something else".into()),
+        ApiReply::View(view) => view,
+        _ => return Err("the agent answered create with something else".into()),
+    };
+    crate::record_relation(&view.meta.id, parent_id, alias);
+    Ok(view)
+}
+
+pub(crate) async fn delete(id: &str) -> Result<(), String> {
+    match call_agent(&ApiRequest::Delete(id.to_string())).await? {
+        ApiReply::Deleted(_) => Ok(()),
+        _ => Err("the agent answered delete with something else".into()),
     }
 }
 
@@ -149,20 +157,22 @@ pub(crate) async fn last_answer(agent_id: &str) -> Option<String> {
 }
 
 pub(crate) fn descendants_of(views: &[AgentView], agent_id: &str) -> Vec<Descendant> {
-    let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut by_parent: HashMap<String, Vec<&str>> = HashMap::new();
+    let mut aliases: HashMap<&str, String> = HashMap::new();
     for view in views {
-        if let Some(parent) = view.meta.parent_id.as_deref() {
+        if let Some(rel) = crate::relation_of(view) {
             by_parent
-                .entry(parent)
+                .entry(rel.parent_id)
                 .or_default()
                 .push(view.meta.id.as_str());
+            aliases.insert(view.meta.id.as_str(), rel.name);
         }
     }
     let mut ids = Vec::new();
     let mut seen = HashSet::from([agent_id.to_string()]);
     let mut queue = VecDeque::from([agent_id.to_string()]);
     while let Some(parent) = queue.pop_front() {
-        if let Some(children) = by_parent.get(parent.as_str()) {
+        if let Some(children) = by_parent.get(&parent) {
             for &child in children {
                 if seen.insert(child.to_string()) {
                     ids.push(child.to_string());
@@ -175,11 +185,14 @@ pub(crate) fn descendants_of(views: &[AgentView], agent_id: &str) -> Vec<Descend
     ids.into_iter()
         .filter_map(|id| {
             let view = by_id.get(id.as_str())?;
+            let name = aliases
+                .get(id.as_str())
+                .cloned()
+                .unwrap_or_else(|| view.meta.name.clone());
             Some(Descendant {
                 agent_id: id,
-                name: view.meta.name.clone(),
+                name,
                 status: view.status.clone().into(),
-                seen_at: view.seen_at.clone(),
                 description: view.meta.description.clone(),
             })
         })
@@ -188,22 +201,6 @@ pub(crate) fn descendants_of(views: &[AgentView], agent_id: &str) -> Vec<Descend
 
 pub(crate) async fn descendants(agent_id: &str) -> Result<Vec<Descendant>, String> {
     Ok(descendants_of(&list().await?, agent_id))
-}
-
-pub(crate) fn top_agent_id_of(views: &[AgentView], agent_id: &str) -> String {
-    let parents: HashMap<&str, Option<&str>> = views
-        .iter()
-        .map(|v| (v.meta.id.as_str(), v.meta.parent_id.as_deref()))
-        .collect();
-    let mut id = agent_id.to_string();
-    let mut seen = HashSet::new();
-    while seen.insert(id.clone()) {
-        let Some(Some(parent)) = parents.get(id.as_str()) else {
-            break;
-        };
-        id = (*parent).to_string();
-    }
-    id
 }
 
 pub(crate) async fn history_page(

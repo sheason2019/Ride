@@ -55,8 +55,7 @@ interface events {
         cache-read-tokens: option<u32>,
         cache-write-tokens: option<u32>,
         state: state,
-        thinking-started-at: option<string>,
-        thinking-ended-at: option<string>,
+        thinking-ended: option<bool>,
     }
 
     record user-prompt-event {
@@ -80,8 +79,7 @@ interface events {
 
     record thinking-marked-event {
         agent-id: string,
-        started-at: option<string>,
-        ended-at: option<string>,
+        ended: bool,
     }
 
     record assistant-finished-event {
@@ -89,8 +87,7 @@ interface events {
         id: string,
         content: list<content-block>,
         usage: option<usage>,
-        thinking-started-at: option<string>,
-        thinking-ended-at: option<string>,
+        extra-json: option<string>,
     }
 
     record tool-started-event {
@@ -211,7 +208,7 @@ interface ext {
 
     record instruction-request {
         agent-id: string,
-        subagent: bool,
+        group: option<string>,
         context-window: option<u32>,
     }
 
@@ -222,7 +219,7 @@ interface ext {
     record tool-catalog-request {
         agent-id: string,
         vision: bool,
-        subagent: bool,
+        group: option<string>,
     }
 
     record tool-catalog-response {
@@ -235,7 +232,7 @@ interface ext {
         tool-name: string,
         arguments-json: string,
         vision: bool,
-        subagent: bool,
+        group: option<string>,
         output-sink: option<string>,
     }
 
@@ -269,11 +266,32 @@ interface ext {
     record prompt-ingest-request {
         agent-id: string,
         content: list<content-block>,
+        extra-json: option<string>,
         notification: bool,
     }
 
     record prompt-ingest-response {
         content: list<content-block>,
+    }
+
+    record tool-annotate-request {
+        agent-id: string,
+        call-id: string,
+        tool-name: string,
+        is-error: bool,
+    }
+
+    record tool-annotate-response {
+        content: list<content-block>,
+    }
+
+    record assistant-annotate-request {
+        agent-id: string,
+        turn-id: string,
+    }
+
+    record assistant-annotate-response {
+        extra-json: option<string>,
     }
 }
 
@@ -292,9 +310,8 @@ interface api {
         name: string,
         model: option<string>,
         effort: option<string>,
-        parent-id: option<string>,
-        media-owner: option<string>,
-        subagent: bool,
+        group: option<string>,
+        extra-json: option<string>,
     }
 
     record get-request {
@@ -309,9 +326,8 @@ interface api {
         effort: option<field-patch>,
         description: option<field-patch>,
         avatar: option<field-patch>,
-        avatar-data-url: option<string>,
-        media-owner: option<field-patch>,
-        subagent: option<bool>,
+        group: option<field-patch>,
+        extra-json: option<field-patch>,
     }
 
     record post-request {
@@ -383,8 +399,6 @@ interface api {
         send-now(send-now-request),
         media-write(media-write-request),
         media-read(media-read-request),
-        export-agent(string),
-        import-bundle(string),
         last-answer(string),
         page(page-read),
         record-by-id(record-by-id-read),
@@ -399,11 +413,10 @@ interface api {
         model: option<string>,
         effort: option<string>,
         created-at: string,
-        parent-id: option<string>,
+        group: option<string>,
         description: option<string>,
         avatar: option<string>,
-        media-owner: option<string>,
-        subagent: bool,
+        extra-json: option<string>,
         cached-spent: spent,
         last-active-at: option<string>,
     }
@@ -418,23 +431,17 @@ interface api {
         is-open: bool,
     }
 
-    record bundle-import-summary {
-        created: list<agent-meta>,
-        skipped: list<string>,
-    }
-
     variant api-reply {
         views(list<agent-view>),
         view(agent-view),
         item-id(string),
         withdrawn(option<inbox-entry>),
-        deleted(list<string>),
+        deleted(string),
         bytes(string),
         done,
         text(option<string>),
         records(list<record-entry>),
         entry(option<record-entry>),
-        imported(bundle-import-summary),
     }
 
     variant api-response {

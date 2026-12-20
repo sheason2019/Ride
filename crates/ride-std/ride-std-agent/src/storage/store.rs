@@ -1,7 +1,6 @@
 //! Held-conversation table and Center lifecycle wrapper (`HeldDoc` & `DocTable`).
 
 use super::conversation::{Conversation, ConversationStore};
-use super::db::EXPORT_FILE;
 use super::persist::{PersistPolicy, Persister, conversation_dir, db_path, start_persisting_with};
 use super::types::{AgentEvent, Failure};
 use std::collections::HashMap;
@@ -55,19 +54,8 @@ impl HeldDoc {
         }
     }
 
-    pub(crate) async fn snapshot_bytes(&self) -> Result<Vec<u8>, Failure> {
-        self.flush().await;
-        let dir = conversation_dir(&self.home);
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| Failure::new("io", format!("{}: {err}", dir.display())))?;
-        let export = dir.join(EXPORT_FILE);
-        self.conversation
-            .backup_to(&export)
-            .map_err(|err| Failure::new("io", format!("{}: {err}", export.display())))?;
-        let bytes = std::fs::read(&export)
-            .map_err(|err| Failure::new("io", format!("{}: {err}", export.display())))?;
-        let _ = std::fs::remove_file(&export);
-        Ok(bytes)
+    pub(crate) fn close(&self) {
+        self.conversation.mutate(ConversationStore::close);
     }
 
     #[cfg(test)]
@@ -109,10 +97,14 @@ impl DocTable {
     }
 
     pub(crate) fn remove(&self, id: &str) {
-        self.docs
+        let removed = self
+            .docs
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
+        if let Some(held) = removed {
+            held.close();
+        }
     }
 
     pub(crate) async fn flush_all(&self) {
@@ -126,5 +118,32 @@ impl DocTable {
         for held in all {
             held.flush().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn remove_closes_sqlite_handle_even_when_background_store_arc_survives() {
+        let home = std::env::temp_dir().join(format!("ride-agent-doc-close-{}", Uuid::new_v4()));
+        let dir = conversation_dir(&home);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conversation = Conversation::open(&db_path(&home)).unwrap();
+        let _bg_store = conversation.store_arc();
+        let held = Arc::new(HeldDoc {
+            home: home.clone(),
+            conversation,
+            persister: None,
+        });
+        let table = DocTable::new();
+        table.get_or_insert("agent-1", held);
+
+        table.remove("agent-1");
+
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(!home.exists());
     }
 }

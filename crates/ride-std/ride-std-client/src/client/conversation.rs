@@ -25,7 +25,7 @@ pub(crate) struct Snapshot {
 
 /// One row as a screen draws it: the record at a place and the results its
 /// calls answered, projected with what this client knows of the media files.
-pub(crate) fn row_view(
+pub(crate) async fn row_view(
     media: &MediaCache,
     agent_id: &str,
     index: usize,
@@ -42,18 +42,10 @@ pub(crate) fn row_view(
     let answers = crate::view::row::answers(crate::view::row::record_results(&records));
     let paths = media_paths(&records);
     let (sizes, kinds) = media.lookup(agent_id, &paths);
-    // The places a screen's copy holds: a row that grew above it is the only
-    // thing that moves a place, and the listing the module answers with says
-    // how long it is now.
     let len = reply.row_count as usize;
-    Some(crate::view::row::row(
-        &records[0],
-        &answers,
-        index,
-        len,
-        &sizes,
-        &kinds,
-    ))
+    let mut view = crate::view::row::row(&records[0], &answers, index, len, &sizes, &kinds);
+    crate::view::slots::decorate_row(agent_id, &records[0], &answers, &mut view).await;
+    Some(view)
 }
 
 /// The draft a withdrawn entry puts back in the composer.

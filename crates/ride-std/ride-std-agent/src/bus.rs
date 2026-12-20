@@ -4,9 +4,10 @@
 use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_agent::events::AgentEvent;
 use crate::ride::std_agent::ext::{
-    CompactionFactsRequest, CompactionFactsResponse, InstructionRequest, InstructionResponse,
-    InstructionSection, PromptIngestRequest, PromptIngestResponse, ToolCatalogRequest,
-    ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
+    AssistantAnnotateRequest, AssistantAnnotateResponse, CompactionFactsRequest,
+    CompactionFactsResponse, InstructionRequest, InstructionResponse, InstructionSection,
+    PromptIngestRequest, PromptIngestResponse, ToolAnnotateRequest, ToolAnnotateResponse,
+    ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
 use crate::ride::std_provider::provider::{
     ProviderCancelRequest, ProviderError, ProviderStreamEvent, ProviderStreamRequest,
@@ -30,6 +31,7 @@ const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog"
 const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
 const TOOL_OUTPUT: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
 const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
+const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
 const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts";
 const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
 const CANCEL_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#cancel";
@@ -207,10 +209,12 @@ pub(crate) async fn prompt_ingest(
     agent_id: &str,
     content: Vec<ContentBlock>,
     notification: bool,
+    extra_json: Option<String>,
 ) -> Vec<ContentBlock> {
     let request = PromptIngestRequest {
         agent_id: agent_id.to_string(),
         content: content.clone(),
+        extra_json,
         notification,
     };
     let mut prefix: Vec<ContentBlock> = Vec::new();
@@ -242,12 +246,12 @@ fn assemble_instruction_sections(mut sections: Vec<InstructionSection>) -> Strin
 
 pub(crate) async fn system_prompt(
     agent_id: &str,
-    subagent: bool,
+    group: Option<&str>,
     context_window: Option<u32>,
 ) -> Prompt {
     let request = InstructionRequest {
         agent_id: agent_id.to_string(),
-        subagent,
+        group: group.map(str::to_string),
         context_window,
     };
     let mut sections = Vec::new();
@@ -296,12 +300,12 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
 pub(crate) async fn extend_catalog(
     agent_id: &str,
     vision: bool,
-    subagent: bool,
+    group: Option<&str>,
 ) -> (Vec<ToolSpec>, HashMap<String, String>) {
     let request = ToolCatalogRequest {
         agent_id: agent_id.to_string(),
         vision,
-        subagent,
+        group: group.map(str::to_string),
     };
     let mut specs: Vec<ToolSpec> = Vec::new();
     let mut owners: HashMap<String, String> = HashMap::new();
@@ -336,14 +340,34 @@ fn tool_error(message: impl std::fmt::Display) -> ToolExecuteResponse {
     }
 }
 
+pub(crate) async fn assistant_annotate(agent_id: &str, turn_id: &str) -> Option<String> {
+    let replies = gather_typed::<_, AssistantAnnotateResponse>(
+        ASSISTANT_ANNOTATE,
+        &AssistantAnnotateRequest {
+            agent_id: agent_id.to_string(),
+            turn_id: turn_id.to_string(),
+        },
+    )
+    .await;
+    let mut merged = serde_json::Map::new();
+    for (_, resp) in replies {
+        let Some(raw) = resp.extra_json.as_deref() else {
+            continue;
+        };
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(raw) {
+            merged.extend(map);
+        }
+    }
+    (!merged.is_empty()).then(|| serde_json::Value::Object(merged).to_string())
+}
+
 pub(crate) async fn call_tool(
     call: ToolCall,
     vision: bool,
-    subagent: bool,
+    group: Option<&str>,
     agent_id: &str,
     owner: Option<&str>,
 ) -> ToolResult {
-    let started_ns = crate::wasi::clocks::monotonic_clock::now();
     let outcome = match owner {
         None => tool_error(format!("unknown tool: {}", call.name)),
         Some(target_module) => {
@@ -353,7 +377,7 @@ pub(crate) async fn call_tool(
                 tool_name: call.name.clone(),
                 arguments_json: call.input_json.clone(),
                 vision,
-                subagent,
+                group: group.map(str::to_string),
                 output_sink: Some(TOOL_OUTPUT.to_string()),
             };
             match serde_json::to_vec(&request) {
@@ -375,23 +399,22 @@ pub(crate) async fn call_tool(
             }
         }
     };
-    let elapsed_ms =
-        crate::wasi::clocks::monotonic_clock::now().saturating_sub(started_ns) / 1_000_000;
     let is_error = outcome.is_error;
     let mut parsed = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
         .unwrap_or_else(|_| vec![ContentBlock::Text(outcome.content_json)]);
-    let annotations = gather_typed::<_, Vec<ContentBlock>>(
+    let annotations = gather_typed::<_, ToolAnnotateResponse>(
         TOOL_ANNOTATE,
-        &serde_json::json!({
-            "tool": call.name,
-            "elapsed_ms": elapsed_ms,
-            "ok": !is_error,
-        }),
+        &ToolAnnotateRequest {
+            agent_id: agent_id.to_string(),
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            is_error,
+        },
     )
     .await;
     let mut prefix: Vec<ContentBlock> = Vec::new();
-    for (_, extra_blocks) in annotations {
-        for block in extra_blocks {
+    for (_, resp) in annotations {
+        for block in resp.content {
             if !prefix.contains(&block) && !parsed.contains(&block) {
                 prefix.push(block);
             }
@@ -412,8 +435,6 @@ pub(crate) async fn call_tool(
             })
             .collect(),
         is_error,
-        started_at: None,
-        ended_at: None,
     }
 }
 

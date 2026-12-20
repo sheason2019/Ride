@@ -1,13 +1,12 @@
 //! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:ratatui@0.1.2`.
 
-use crate::model::tildify;
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{Dimension, SurfaceTone, Tone};
 use crate::ui;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpCard {
-    pub workspace: String,
+    pub welcome_meta: Option<String>,
     pub agent_name: String,
     pub agent_model: String,
     pub commands: Vec<(String, String)>,
@@ -18,25 +17,28 @@ pub const SHORTCUT_HINTS: [&str; 9] = [
     "2. Ctrl+W — 删词；Ctrl+U — 删至行首；Ctrl+A / Ctrl+E — 行首 / 行尾。",
     "3. Alt+B / Alt+F — 按词移动；Ctrl+P / Ctrl+N — 上下移动行。",
     "4. ↑ / ↓ — 翻阅输入历史；空输入按 ↑ 撤回最新排队消息。",
-    "5. Ctrl+V / Alt+V — 粘贴剪贴板图片；粘贴图片路径也可附带，空退格移除附件。",
+    "5. Ctrl+V / Alt+V — 粘贴剪贴板图片；空退格移除附件。",
     "6. 空输入按 ← — 切换工作区会话；Esc — 关闭菜单 / 中断回复 / 二次清空草稿。",
-    "7. 空输入按 ↓（当子任务面板出现时）— 进入底部子任务树。",
-    "8. F2 工作区 · F3 模型 · Ctrl+K 命令面板 · Ctrl+D 守护进程页。",
-    "9. 点击思考 / 工具 / 进度标题行可单独折叠或展开（或 Ctrl+T 切换最新项）。",
+    "7. 空输入按 ↓（当底部面板出现时）— 切换焦点到底部扩展面板。",
+    "8. F2 会话列表 · F3 模型 · Ctrl+K 命令面板 · Ctrl+D 守护进程页。",
+    "9. 点击折叠卡片标题行可单独展开或收起（或 Ctrl+T 切换最新项）。",
 ];
 
-pub fn welcome_lines(data: &HelpCard) -> [String; 4] {
-    let ws_shown = if data.workspace.is_empty() {
-        "未探测到工作目录".to_string()
-    } else {
-        tildify(&data.workspace)
-    };
-    [
+pub fn welcome_lines(data: &HelpCard) -> Vec<String> {
+    let mut lines = vec![
         "* 欢迎使用 Ride！".to_string(),
         "输入 /help 查看说明，/new 开启新对话，/models 切换模型".to_string(),
-        format!("目录  {ws_shown}"),
-        format!("会话  {} · {}", data.agent_name, data.agent_model),
-    ]
+    ];
+    if let Some(meta) = data
+        .welcome_meta
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(meta.to_string());
+    }
+    lines.push(format!("会话  {} · {}", data.agent_name, data.agent_model));
+    lines
 }
 
 pub fn build(surface: &Surface, data: &HelpCard) -> Node {
@@ -59,8 +61,9 @@ pub fn build(surface: &Surface, data: &HelpCard) -> Node {
         &hdr_s,
     ));
     banner.append_child(&ui::text(surface, &lines[1], Tone::Muted));
-    banner.append_child(&ui::text(surface, &lines[2], Tone::Secondary));
-    banner.append_child(&ui::text(surface, &lines[3], Tone::Secondary));
+    for line in &lines[2..] {
+        banner.append_child(&ui::text(surface, line, Tone::Secondary));
+    }
 
     let mut root_s = ui::col();
     root_s.gap = 1;
@@ -109,17 +112,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn help_card_includes_workspace_commands_and_shortcuts() {
-        let card = HelpCard {
-            workspace: "/tmp/proj".into(),
+    fn help_card_omits_meta_line_when_no_extension_contributes_one() {
+        let empty = HelpCard {
+            welcome_meta: None,
             agent_name: "默认".into(),
             agent_model: "gpt-5".into(),
             commands: vec![("/help".into(), "查看帮助".into())],
         };
-        let lines = welcome_lines(&card);
+        let lines = welcome_lines(&empty);
+        assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("欢迎使用 Ride"));
-        assert!(lines[2].contains("/tmp/proj"));
-        assert!(lines[3].contains("默认 · gpt-5"));
-        assert!(SHORTCUT_HINTS.iter().any(|h| h.contains("空输入按 ←")));
+        assert!(lines[2].contains("默认 · gpt-5"));
+
+        let with_meta = HelpCard {
+            welcome_meta: Some("目录  ~/proj".into()),
+            ..empty
+        };
+        let meta_lines = welcome_lines(&with_meta);
+        assert_eq!(meta_lines.len(), 4);
+        assert_eq!(meta_lines[2], "目录  ~/proj");
     }
 }

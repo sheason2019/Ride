@@ -1,12 +1,10 @@
 //! The chat as a screen draws it: the view model. Core keeps a conversation
-//! as records of typed content; what a row looks like — narration against
-//! dialogue, a call's state, a thought folded away — is decided here, once,
-//! for every client. The GUI and the TUI read these values and only lay them
-//! out.
+//! as records of typed content; what a row looks like is decided here, once,
+//! for every client. Extension-specific decorations (time badges, folded reports,
+//! structured process sections) arrive progressively via `view::slots`.
 
 use std::collections::HashMap;
 
-use chrono::Utc;
 use serde_json::Value;
 
 pub use super::markdown::MediaStat;
@@ -19,14 +17,12 @@ use crate::ride::std_provider::types::{
 use crate::sync::{InboxEntry, Record, State};
 
 pub use crate::{
-    ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension, MessageDraft, NoticePart,
-    PromptRole, PromptStatus, PromptView, SenderView, ThinkingPart, ToolDisplayStyle, ToolPart,
-    ToolStatus, VideoPart,
+    BadgeTone, ChatPart, ContentPart, FilePart, FoldedPart, I18nLabel, ImageAttachment,
+    ImageDimension, MessageDraft, NoticePart, PromptRole, PromptStatus, PromptView, SlotBadge,
+    ThinkingPart, ToolDisplayStyle, ToolPart, ToolSection, ToolStatus, VideoPart,
 };
 
-/// A message draft: its words, and the media it carries as URLs. A picture
-/// is staged and uploaded before it comes here, so what travels is the URL
-/// the conversation holds, never the bytes.
+/// A message draft: its words, and the media it carries as URLs.
 pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
     let text = content
         .iter()
@@ -43,8 +39,6 @@ pub fn draft_of(content: &[ContentBlock]) -> MessageDraft {
             _ => None,
         })
         .collect();
-    // The one line a screen prints, computed here from the words and the
-    // media the draft carries — the two values never drift apart.
     let mut lines: Vec<&str> = Vec::new();
     if !text.trim().is_empty() {
         lines.push(&text);
@@ -66,25 +60,24 @@ pub fn inbox_draft(entry: &InboxEntry) -> MessageDraft {
     draft
 }
 
-/// Shapes one row from the record's typed prompt and the results its calls
-/// returned. Nothing here serializes a prompt to guess what it said: the
-/// document's own enums are the answer.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordedTool<'a> {
+    pub result: &'a ToolResult,
+    pub running: bool,
+}
+
+/// Shapes one base row from the record's typed prompt and tool results.
+/// Extension-specific badges, folding, and structured output sections are
+/// layered on afterwards by `view::slots::decorate_row`.
 pub fn row(
     record: &Record,
-    answers: &HashMap<String, &ToolResult>,
+    answers: &HashMap<String, RecordedTool<'_>>,
     index: usize,
     len: usize,
     sizes: &HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
 ) -> PromptView {
     let last = index + 1 == len;
-    let (sender, reported) =
-        sender(record).map_or((None, false), |(card, report)| (Some(card), report));
-    // A thought's moments are the record's, beside the prompt rather than in
-    // it: a screen formats them, so they leave as the moments they name.
-    let thinking_started = record.thinking_started_at.clone();
-    let thinking_ended = record.thinking_ended_at.clone();
-
     let extra = record.extra();
     let kind = extra.get("kind").and_then(Value::as_str);
     let content: &[ContentBlock] = &record.prompt.content;
@@ -99,9 +92,6 @@ pub fn row(
         Some("compaction") => (PromptRole::Compaction, None),
         _ => {
             let role = match record.prompt.role {
-                // A sub-agent's report is a message the task sent, not a
-                // person: it reads as a report, not as a turn of the chat.
-                CoreRole::User if reported => PromptRole::Report,
                 CoreRole::User => PromptRole::User,
                 CoreRole::Assistant => PromptRole::Assistant,
                 _ => PromptRole::Other,
@@ -113,7 +103,7 @@ pub fn row(
     let parts = match notice {
         Some(part) => vec![ChatPart::Notice(part)],
         None => match role {
-            PromptRole::User | PromptRole::Report => {
+            PromptRole::User => {
                 let text = text_of(content);
                 if text.is_empty() {
                     Vec::new()
@@ -124,15 +114,9 @@ pub fn row(
                     })]
                 }
             }
-            PromptRole::Compaction | PromptRole::Assistant => answer_parts(
-                content,
-                answers,
-                last,
-                sizes,
-                kinds,
-                thinking_started.as_deref(),
-                thinking_ended.as_deref(),
-            ),
+            PromptRole::Compaction | PromptRole::Assistant => {
+                answer_parts(record, answers, last, sizes, kinds)
+            }
             _ => Vec::new(),
         },
     };
@@ -161,23 +145,31 @@ pub fn row(
             State::Cut => PromptStatus::Interrupted,
             State::Done => PromptStatus::Complete,
         },
-        sender,
+        badges: Vec::new(),
         images,
         parts,
     }
 }
 
+fn convert_i18n(list: Option<&Vec<crate::ride::std_provider::types::I18nLabel>>) -> Vec<I18nLabel> {
+    list.into_iter()
+        .flatten()
+        .map(|entry| I18nLabel {
+            lang: entry.lang.clone(),
+            text: entry.text.clone(),
+        })
+        .collect()
+}
+
 fn answer_parts(
-    content: &[ContentBlock],
-    answers: &HashMap<String, &ToolResult>,
+    record: &Record,
+    answers: &HashMap<String, RecordedTool<'_>>,
     last: bool,
     sizes: &HashMap<String, MediaStat>,
     kinds: &HashMap<String, &'static str>,
-    thinking_started: Option<&str>,
-    thinking_ended: Option<&str>,
 ) -> Vec<ChatPart> {
+    let content: &[ContentBlock] = &record.prompt.content;
     let mut parts = Vec::new();
-    let mut thinking_shown = false;
     for (at, block) in content.iter().enumerate() {
         match block {
             ContentBlock::Text(text) => place_markdown(&mut parts, text, kinds, sizes),
@@ -185,28 +177,27 @@ fn answer_parts(
                 if thought.text.trim().is_empty() {
                     continue;
                 }
-                // The thought whole, whether or not it is open. What a screen
-                // has unfolded is the screen's own business, not the row's.
-                let ended = at + 1 < content.len() || thinking_ended.is_some();
+                let ended = record.state != State::Writing
+                    || record.thinking_ended == Some(true)
+                    || at + 1 < content.len();
                 parts.push(ChatPart::Thinking(ThinkingPart {
                     text: thought.text.clone(),
-                    started_at: (!thinking_shown)
-                        .then(|| thinking_started.map(str::to_string))
-                        .flatten(),
-                    ended_at: (!thinking_shown)
-                        .then(|| thinking_ended.map(str::to_string))
-                        .flatten(),
                     ended,
+                    badges: Vec::new(),
                 }));
-                thinking_shown = true;
             }
             ContentBlock::ToolCall(call) => {
-                let result = answers.get(&call.id).copied();
+                let entry = answers.get(&call.id).copied();
+                let result = entry.map(|e| e.result);
                 let input = call.input();
                 let mut part = ToolPart {
                     call_id: call.id.clone(),
                     name: call.name.clone(),
-                    verb: None,
+                    icon: None,
+                    label: None,
+                    label_i18n: Vec::new(),
+                    running_label: None,
+                    running_label_i18n: Vec::new(),
                     summary: None,
                     location: None,
                     display_style: ToolDisplayStyle::Code,
@@ -221,23 +212,24 @@ fn answer_parts(
                             item.get("url").and_then(Value::as_str).map(str::to_string)
                         })
                         .collect(),
-                    output: None,
-                    stderr: None,
-                    exit_code: None,
-                    status: match result {
-                        Some(result) if result.is_error => ToolStatus::Failed,
+                    preview: None,
+                    sections: Vec::new(),
+                    badges: Vec::new(),
+                    status: match entry {
+                        Some(e) if e.running => ToolStatus::Running,
+                        Some(e) if e.result.is_error => ToolStatus::Failed,
                         Some(_) => ToolStatus::Succeeded,
                         None if last => ToolStatus::Running,
                         None => ToolStatus::Unfinished,
                     },
-                    started_at: None,
-                    elapsed_ms: None,
                 };
-                // Presentation metadata travels with the tool schema; a
-                // shell only renders it, never guesses from the tool's name.
                 match &call.display {
                     Some(display) => {
-                        part.verb = display.verb.clone();
+                        part.icon = display.icon.clone();
+                        part.label = display.label.clone();
+                        part.label_i18n = convert_i18n(display.label_i18n.as_ref());
+                        part.running_label = display.running_label.clone();
+                        part.running_label_i18n = convert_i18n(display.running_label_i18n.as_ref());
                         part.display_style = match display.style {
                             CoreDisplayStyle::Code => ToolDisplayStyle::Code,
                             CoreDisplayStyle::Prose => ToolDisplayStyle::Prose,
@@ -259,11 +251,15 @@ fn answer_parts(
                 }
                 if let Some(result) = result {
                     let answer = result_text_of(&result.content);
-                    if !structured_process_answer(&answer, &mut part) && !answer.is_empty() {
-                        part.output = Some(answer);
+                    if !answer.is_empty() {
+                        part.preview = Some(answer.clone());
+                        part.sections.push(ToolSection {
+                            label: "output".into(),
+                            text: answer,
+                            tone: BadgeTone::Muted,
+                        });
                     }
                 }
-                timed(&mut part, result);
                 parts.push(ChatPart::Tool(part));
                 parts.extend(result_media(result, sizes, kinds));
             }
@@ -273,9 +269,6 @@ fn answer_parts(
     parts
 }
 
-/// Media a viewing tool returned: the videos join the row — an image does
-/// not, for it went to the model's input already, and where it is stands
-/// written in the tool's own answer: a picture is not shown twice.
 fn result_media(
     result: Option<&ToolResult>,
     sizes: &HashMap<String, MediaStat>,
@@ -313,37 +306,6 @@ fn result_media(
     parts
 }
 
-/// Adds to `part` how long its call took. The moments are the result's,
-/// whether it answered or is still being written.
-fn timed(part: &mut ToolPart, result: Option<&ToolResult>) {
-    let Some(started) = result
-        .and_then(|result| result.started_at.as_deref())
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.with_timezone(&Utc))
-    else {
-        return;
-    };
-    if let Some(ended) = result
-        .and_then(|result| result.ended_at.as_deref())
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.with_timezone(&Utc))
-    {
-        let ms = ended.signed_duration_since(started).num_milliseconds();
-        if ms >= 0 {
-            part.elapsed_ms = Some(ms as u64);
-        }
-        return;
-    }
-    // No end yet: the call is still running, wherever its row sits.
-    part.status = ToolStatus::Running;
-    part.started_at = Some(started.to_rfc3339());
-    let ms = Utc::now().signed_duration_since(started).num_milliseconds();
-    if ms > 0 {
-        part.elapsed_ms = Some(ms as u64);
-    }
-}
-
-/// A trimmed string field of a call's input.
 fn field(input: &Value, key: &str) -> Option<String> {
     input[key]
         .as_str()
@@ -352,8 +314,6 @@ fn field(input: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Formats tool arguments using display metadata when a compact single-field
-/// tail preview is requested; otherwise pretty-prints non-empty JSON input.
 fn tool_arguments(
     display: Option<&crate::ride::std_provider::types::ToolDisplayMeta>,
     input: &Value,
@@ -369,36 +329,6 @@ fn tool_arguments(
         return None;
     }
     serde_json::to_string_pretty(input).ok()
-}
-
-/// Parses a structured process outcome JSON payload (`exit_code`/`stdout`/`stderr`)
-/// into tool card fields; returns `false` when the answer is plain text or another schema.
-#[derive(serde::Deserialize)]
-struct ProcessOutcome {
-    exit_code: i32,
-    stdout: String,
-    stderr: String,
-    cut: Option<bool>,
-}
-
-fn structured_process_answer(answer: &str, part: &mut ToolPart) -> bool {
-    let text = answer.trim_end();
-    let Ok(outcome) = serde_json::from_str::<ProcessOutcome>(text) else {
-        return false;
-    };
-    let stdout = outcome.stdout.trim_end();
-    if !stdout.is_empty() {
-        part.output = Some(stdout.to_string());
-    }
-    let stderr = outcome.stderr.trim_end();
-    if !stderr.is_empty() {
-        part.stderr = Some(stderr.to_string());
-    }
-    part.exit_code = Some(outcome.exit_code);
-    if outcome.cut.unwrap_or(false) {
-        part.status = ToolStatus::TimedOut;
-    }
-    true
 }
 
 fn text_of(content: &[ContentBlock]) -> String {
@@ -419,53 +349,28 @@ fn image_source_url(source: &ImageSource) -> Option<String> {
     }
 }
 
-/// What each call answered, as a row reads it: the results the document
-/// holds, keyed by call id and kept typed.
 pub fn answers<'a>(
-    recorded: impl IntoIterator<Item = &'a ToolResult>,
-) -> HashMap<String, &'a ToolResult> {
+    recorded: impl IntoIterator<Item = RecordedTool<'a>>,
+) -> HashMap<String, RecordedTool<'a>> {
     recorded
         .into_iter()
-        .map(|result| (result.tool_use_id.clone(), result))
+        .map(|entry| (entry.result.tool_use_id.clone(), entry))
         .collect()
 }
 
-/// Every tool result a record's content carries.
-pub(crate) fn record_results(records: &[Record]) -> Vec<&ToolResult> {
+pub(crate) fn record_results(records: &[Record]) -> Vec<RecordedTool<'_>> {
     let mut results = Vec::new();
-    for result in records {
-        for block in &result.prompt.content {
+    for record in records {
+        let running = record.state == State::Writing;
+        for block in &record.prompt.content {
             if let ContentBlock::ToolResult(result) = block {
-                results.push(result);
+                results.push(RecordedTool { result, running });
             }
         }
     }
     results
 }
 
-/// Who sent a record: its card, and whether it is a sub-agent's report.
-fn sender(record: &Record) -> Option<(SenderView, bool)> {
-    let extra = record.extra();
-    let source = extra.get("source").and_then(Value::as_str)?.trim();
-    if source.is_empty() || source == "user" {
-        return None;
-    }
-    let reported = extra.get("kind").and_then(Value::as_str) == Some("report");
-    let label = if reported {
-        source.strip_prefix("agent:").unwrap_or(source).to_string()
-    } else {
-        source.to_string()
-    };
-    let sent_at = extra
-        .get("time")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| (!record.created_at.is_empty()).then(|| record.created_at.clone()));
-    Some((SenderView { label, sent_at }, reported))
-}
-
-/// Every `asset:<path>` a record names, in its text, its images and its tool
-/// results.
 pub(crate) fn media_paths(records: &[Record]) -> Vec<String> {
     let mut paths = std::collections::HashSet::new();
     for record in records {
@@ -513,7 +418,6 @@ fn collect_media_paths(text: &str, paths: &mut std::collections::HashSet<String>
     }
 }
 
-/// The text of a result's non-recursive blocks, joined with newlines.
 fn result_text_of(blocks: &[ToolResultBlock]) -> String {
     blocks
         .iter()
@@ -528,100 +432,21 @@ fn result_text_of(blocks: &[ToolResultBlock]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::types_ext::Extra;
-    use crate::ride::std_provider::types::Prompt as CorePrompt;
-
-    fn record_with(extra: Extra) -> Record {
-        Record {
-            id: uuid::Uuid::now_v7().to_string(),
-            parent_id: None,
-            created_at: Utc::now().to_rfc3339(),
-            prompt: CorePrompt::with_extra(CoreRole::User, vec![], extra),
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            state: State::Done,
-            thinking_started_at: None,
-            thinking_ended_at: None,
-        }
-    }
-
-    fn extra(pairs: &[(&str, &str)]) -> Extra {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
-            .collect()
-    }
+    use crate::ride::std_provider::types::{Prompt as CorePrompt, ToolDisplayMeta};
+    use chrono::Utc;
 
     #[test]
-    fn a_user_source_shows_no_card() {
-        let row = record_with(extra(&[("source", "user"), ("machine", "a@b:c")]));
-        assert!(sender(&row).is_none());
-    }
-
-    #[test]
-    fn an_agent_source_shows_its_name_without_report_flag() {
-        let row = record_with(extra(&[("source", "agent:worker")]));
-        let (card, reported) = sender(&row).expect("a card");
-        assert_eq!(card.label, "agent:worker");
-        assert!(!reported);
-    }
-
-    #[test]
-    fn a_report_kind_strips_the_agent_prefix_and_flags_report() {
-        let row = record_with(extra(&[("source", "agent:worker"), ("kind", "report")]));
-        let (card, reported) = sender(&row).expect("a card");
-        assert_eq!(card.label, "worker");
-        assert!(reported);
-    }
-
-    #[test]
-    fn a_channel_source_keeps_its_label_and_time() {
-        let row = record_with(extra(&[
-            ("source", "lark:Alice"),
-            ("time", "2026-01-01T00:00:00Z"),
-        ]));
-        let (card, reported) = sender(&row).expect("a card");
-        assert_eq!(card.label, "lark:Alice");
-        assert_eq!(card.sent_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-        assert!(!reported);
-    }
-
-    #[test]
-    fn structured_process_answer_extracts_streams_and_timeout() {
-        let mut part = ToolPart {
-            call_id: "1".into(),
-            name: "any_runner".into(),
-            verb: None,
-            summary: None,
-            location: None,
-            display_style: ToolDisplayStyle::Code,
-            tail_preview: false,
-            arguments: None,
-            media: Vec::new(),
-            output: None,
-            stderr: None,
-            exit_code: None,
-            status: ToolStatus::Succeeded,
-            started_at: None,
-            elapsed_ms: None,
-        };
-        let payload = r#"{"exit_code":1,"stdout":"out\n","stderr":"err\n","cut":true}"#;
-        assert!(structured_process_answer(payload, &mut part));
-        assert_eq!(part.output.as_deref(), Some("out"));
-        assert_eq!(part.stderr.as_deref(), Some("err"));
-        assert_eq!(part.exit_code, Some(1));
-        assert!(matches!(part.status, ToolStatus::TimedOut));
-        assert!(!structured_process_answer("plain text", &mut part));
-    }
-
-    #[test]
-    fn tool_arguments_uses_display_summary_key_when_tail_preview() {
-        use crate::ride::std_provider::types::{ToolDisplayMeta, ToolDisplayStyle as CoreStyle};
+    fn tool_display_meta_copies_self_describing_fields_and_generic_output_section() {
         let meta = ToolDisplayMeta {
-            verb: Some("run".into()),
-            style: CoreStyle::Code,
+            icon: Some("terminal".into()),
+            label: Some("Command".into()),
+            label_i18n: Some(vec![crate::ride::std_provider::types::I18nLabel {
+                lang: "zh".into(),
+                text: "执行命令".into(),
+            }]),
+            running_label: Some("Running".into()),
+            running_label_i18n: None,
+            style: CoreDisplayStyle::Code,
             tail_preview: true,
             summary_key: Some("command".into()),
             location_key: None,
@@ -631,24 +456,70 @@ mod tests {
             tool_arguments(Some(&meta), &input).as_deref(),
             Some("echo hi")
         );
-        assert!(
-            tool_arguments(None, &input)
-                .as_deref()
-                .is_some_and(|s| s.contains("\"command\""))
+
+        let tool_res = ToolResult {
+            tool_use_id: "c1".into(),
+            name: "bash".into(),
+            content: vec![
+                ToolResultBlock::Info("[time: elapsed=1000ms]".into()),
+                ToolResultBlock::Text("hello".into()),
+            ],
+            is_error: false,
+        };
+        let asst_rec = Record {
+            id: "a1".into(),
+            parent_id: None,
+            created_at: Utc::now().to_rfc3339(),
+            prompt: CorePrompt {
+                role: CoreRole::Assistant,
+                content: vec![
+                    ContentBlock::Info("internal".into()),
+                    ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        input_json: r#"{"command":"echo ok"}"#.into(),
+                        display: Some(meta),
+                    }),
+                ],
+                extra_json: None,
+            },
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            state: State::Done,
+            thinking_ended: None,
+        };
+        let mut ans = HashMap::new();
+        ans.insert(
+            "c1".to_string(),
+            RecordedTool {
+                result: &tool_res,
+                running: false,
+            },
         );
+        let view = row(&asst_rec, &ans, 1, 2, &HashMap::new(), &HashMap::new());
+        assert!(view.badges.is_empty());
+        let ChatPart::Tool(part) = &view.parts[0] else {
+            panic!("expected Tool part");
+        };
+        assert_eq!(part.icon.as_deref(), Some("terminal"));
+        assert_eq!(part.label.as_deref(), Some("Command"));
+        assert_eq!(part.label_i18n[0].text, "执行命令");
+        assert_eq!(part.preview.as_deref(), Some("hello"));
+        assert_eq!(part.sections.len(), 1);
+        assert_eq!(part.sections[0].label, "output");
+        assert!(part.badges.is_empty());
     }
 
     #[test]
-    fn info_blocks_never_leak_into_view_rows_or_drafts() {
+    fn info_blocks_never_leak_into_base_rows_or_drafts() {
         let user_content = vec![
             ContentBlock::Info("[time: 2026-12-06T05:30:00Z]".into()),
-            ContentBlock::Info("[machine: m1@host:/repo]".into()),
-            ContentBlock::Info("[source: user]".into()),
             ContentBlock::Text("actual user text".into()),
         ];
         assert_eq!(draft_of(&user_content).text, "actual user text");
-
-        let user_rec = Record {
+        let rec = Record {
             id: "u1".into(),
             parent_id: None,
             created_at: Utc::now().to_rfc3339(),
@@ -662,11 +533,10 @@ mod tests {
             cache_read_tokens: None,
             cache_write_tokens: None,
             state: State::Done,
-            thinking_started_at: None,
-            thinking_ended_at: None,
+            thinking_ended: None,
         };
-        let user_view = row(
-            &user_rec,
+        let view = row(
+            &rec,
             &HashMap::new(),
             0,
             1,
@@ -674,63 +544,50 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(
-            user_view.parts,
+            view.parts,
             vec![ChatPart::Content(ContentPart {
                 text: "actual user text".into(),
                 image_sizes: Vec::new(),
             })]
         );
+    }
 
-        let tool_res = ToolResult {
-            tool_use_id: "c1".into(),
-            name: "bash".into(),
-            content: vec![
-                ToolResultBlock::Info(
-                    "[time: started=2026-12-06T05:30:00Z ended=2026-12-06T05:30:01Z elapsed=1000ms]"
-                        .into(),
-                ),
-                ToolResultBlock::Text(
-                    r#"{"exit_code":0,"stdout":"ok\n","stderr":""}"#.into(),
-                ),
-            ],
-            is_error: false,
-            started_at: Some("2026-12-06T05:30:00Z".into()),
-            ended_at: Some("2026-12-06T05:30:01Z".into()),
-        };
-        let asst_rec = Record {
+    #[test]
+    fn thinking_part_marks_ended_for_closed_thought_done_or_cut_records() {
+        let make = |state: State, thinking_ended: Option<bool>| Record {
             id: "a1".into(),
             parent_id: None,
             created_at: Utc::now().to_rfc3339(),
             prompt: CorePrompt {
                 role: CoreRole::Assistant,
-                content: vec![
-                    ContentBlock::Info("internal annotation".into()),
-                    ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
-                        id: "c1".into(),
-                        name: "bash".into(),
-                        input_json: r#"{"command":"echo ok"}"#.into(),
-                        display: None,
-                    }),
-                ],
+                content: vec![ContentBlock::Thinking(
+                    crate::ride::std_provider::types::Thinking {
+                        text: "reasoning".into(),
+                        signature: None,
+                    },
+                )],
                 extra_json: None,
             },
             input_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
-            state: State::Done,
-            thinking_started_at: None,
-            thinking_ended_at: None,
+            state,
+            thinking_ended,
         };
-        let mut ans = HashMap::new();
-        ans.insert("c1".to_string(), &tool_res);
-        let asst_view = row(&asst_rec, &ans, 1, 2, &HashMap::new(), &HashMap::new());
-        assert_eq!(asst_view.parts.len(), 1);
-        let ChatPart::Tool(part) = &asst_view.parts[0] else {
-            panic!("expected Tool part");
-        };
-        assert_eq!(part.output.as_deref(), Some("ok"));
-        assert_eq!(part.exit_code, Some(0));
-        assert_eq!(part.elapsed_ms, Some(1000));
+        let is_ended =
+            |rec: &Record| match row(rec, &HashMap::new(), 0, 1, &HashMap::new(), &HashMap::new())
+                .parts
+                .first()
+            {
+                Some(ChatPart::Thinking(t)) => t.ended,
+                other => panic!("expected thinking part, got {other:?}"),
+            };
+
+        assert!(!is_ended(&make(State::Writing, None)));
+        assert!(!is_ended(&make(State::Writing, Some(false))));
+        assert!(is_ended(&make(State::Writing, Some(true))));
+        assert!(is_ended(&make(State::Cut, None)));
+        assert!(is_ended(&make(State::Done, None)));
     }
 }

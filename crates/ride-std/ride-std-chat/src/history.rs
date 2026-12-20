@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use crate::model::{CLIENT_TARGET, ChatPart, PromptRole, PromptStatus, PromptView, StepMove};
+use crate::model::{CLIENT_TARGET, ChatPart, PromptStatus, PromptView, StepMove};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
@@ -306,16 +306,11 @@ impl HistoryState {
                     continue;
                 };
                 let view = &slot.item.view;
-                match view.role {
-                    PromptRole::Report => Some(format!("{}:report", view.id)),
-                    PromptRole::Assistant => view
-                        .parts
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find_map(|(pi, part)| part_key(&view.id, pi, part)),
-                    _ => None,
-                }
+                view.parts
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(pi, part)| part_key(&view.id, pi, part))
             };
             if let Some(k) = key {
                 let next_open = !self.open_activity.get(&k).copied().unwrap_or(false);
@@ -392,14 +387,14 @@ pub(crate) fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ContentPart;
+    use crate::model::{ContentPart, PromptRole};
 
     fn assistant_streaming(id: &str, text: &str) -> PromptView {
         PromptView {
             id: id.into(),
             role: PromptRole::Assistant,
             status: PromptStatus::Streaming,
-            sender: None,
+            badges: vec![],
             images: vec![],
             parts: vec![ChatPart::Content(ContentPart { text: text.into() })],
         }

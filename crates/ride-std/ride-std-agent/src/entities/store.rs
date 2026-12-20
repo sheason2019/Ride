@@ -22,23 +22,15 @@ pub struct AgentRecord {
     pub effort: Option<String>,
     pub created_at: DateTime<FixedOffset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
+    pub group: Option<String>,
     pub description: Option<String>,
     pub avatar: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_owner: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub subagent: bool,
+    pub extra_json: Option<String>,
     #[serde(default)]
     pub cached_spent: Spent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_active_at: Option<String>,
-}
-
-impl AgentRecord {
-    pub fn media_owner(&self) -> &str {
-        self.media_owner.as_deref().unwrap_or(&self.id)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +77,17 @@ impl Store {
         }
         let home = self.agent(id);
         std::fs::metadata(home.join(AGENT)).ok().map(|_| home)
+    }
+
+    pub fn agent_dir(&self, id: &str) -> Option<PathBuf> {
+        if !plain(id) {
+            return None;
+        }
+        let home = self.agent(id);
+        std::fs::metadata(&home)
+            .ok()
+            .filter(std::fs::Metadata::is_dir)
+            .map(|_| home)
     }
 
     pub async fn agent_rows(&self) -> Result<Vec<AgentRecord>, AgentError> {
@@ -138,6 +141,13 @@ impl Store {
 
     pub async fn remove_dir(&self, path: &Path) -> Result<(), AgentError> {
         let _gate = self.gate.lock().await;
+        for child in ["conversation", MEDIA] {
+            match std::fs::remove_dir_all(path.join(child)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
         match std::fs::remove_dir_all(path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -193,9 +203,8 @@ pub(crate) fn new_record(
     name: &str,
     model: Option<String>,
     effort: Option<String>,
-    parent_id: Option<String>,
-    media_owner: Option<String>,
-    subagent: bool,
+    group: Option<String>,
+    extra_json: Option<String>,
 ) -> AgentRecord {
     AgentRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -203,12 +212,42 @@ pub(crate) fn new_record(
         model,
         effort,
         created_at: Utc::now().fixed_offset(),
-        parent_id,
+        group,
         description: None,
         avatar: None,
-        media_owner,
-        subagent,
+        extra_json,
         cached_spent: Spent::default(),
         last_active_at: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_dir_and_remove_dir_clean_normal_and_orphan_agent_directories() {
+        let root =
+            std::env::temp_dir().join(format!("ride-agent-store-del-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(&root);
+
+        let full = store.agent("full-agent");
+        std::fs::create_dir_all(full.join("conversation")).unwrap();
+        std::fs::create_dir_all(full.join(MEDIA)).unwrap();
+        std::fs::write(full.join(AGENT), b"{}").unwrap();
+        std::fs::write(full.join("conversation/conversation.db"), b"db").unwrap();
+        assert!(store.agent_dir("full-agent").is_some());
+        futures::executor::block_on(store.remove_dir(&full)).unwrap();
+        assert!(!full.exists());
+
+        let orphan = store.agent("orphan-agent");
+        std::fs::create_dir_all(orphan.join("conversation")).unwrap();
+        std::fs::write(orphan.join("conversation/conversation.db"), b"db").unwrap();
+        assert!(store.agent_home("orphan-agent").is_none());
+        assert!(store.agent_dir("orphan-agent").is_some());
+        futures::executor::block_on(store.remove_dir(&orphan)).unwrap();
+        assert!(!orphan.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

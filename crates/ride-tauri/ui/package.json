@@ -1,7 +1,7 @@
 {
   "name": "ride-tauri-ui",
   "private": true,
-  "version": "0.1.2-dev.2",
+  "version": "0.1.2-dev.3",
   "type": "module",
   "scripts": {
     "tauri": "node -e \"import('node:path').then(p => import('node:child_process').then(c => process.exit(c.spawnSync(process.execPath, [p.resolve('node_modules/@tauri-apps/cli/tauri.js'), ...process.argv.slice(1)], { cwd: '..', stdio: 'inherit' }).status ?? 1)))\"",

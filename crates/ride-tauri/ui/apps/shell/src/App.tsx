@@ -507,7 +507,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   return (
     <SandboxPoolContext.Provider value={poolContextValue}>
       <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
-        <div aria-hidden="true" className="ride-ambient-canvas" />
+        {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
 
         <AnimatePresence initial={false}>
           {viewKind === 'daemon' ? (

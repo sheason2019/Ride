@@ -101,15 +101,12 @@ fn cut_writing_event(
                 name: String::new(),
                 content: Vec::new(),
                 is_error: true,
-                started_at: None,
-                ended_at: None,
             });
         match tool_note {
             Some(note) => result.content.push(ToolResultBlock::Text(note.into())),
             None => result.content = vec![ToolResultBlock::Text(UNANSWERED.into())],
         }
         result.is_error = true;
-        result.ended_at = Some(at.to_string());
         Some(vec![ContentBlock::ToolResult(result)])
     } else {
         None
@@ -126,7 +123,7 @@ fn cut_writing_event(
     ))
 }
 
-fn owed_after_tool_results(records: &[Record], note: &str, at: &str) -> Option<Vec<ToolResult>> {
+fn owed_after_tool_results(records: &[Record], note: &str) -> Option<Vec<ToolResult>> {
     let mut answered: HashSet<String> = HashSet::new();
     let mut asked: Option<&Record> = None;
     for rec in records.iter().rev() {
@@ -157,8 +154,6 @@ fn owed_after_tool_results(records: &[Record], note: &str, at: &str) -> Option<V
                 name: call.name.clone(),
                 content: vec![ToolResultBlock::Text(note.into())],
                 is_error: true,
-                started_at: None,
-                ended_at: Some(at.to_string()),
             }),
             _ => None,
         })
@@ -169,7 +164,7 @@ fn owed_after_tool_results(records: &[Record], note: &str, at: &str) -> Option<V
 fn append_owed(held: &HeldDoc, agent_id: &str, note: &str, at: &str) -> bool {
     let owed = held
         .conversation
-        .read(|d| owed_after_tool_results(&d.context_slice(), note, at));
+        .read(|d| owed_after_tool_results(&d.context_slice(), note));
     let Some(results) = owed else {
         return false;
     };
@@ -388,8 +383,7 @@ mod tests {
             cache_read_tokens: None,
             cache_write_tokens: None,
             state,
-            thinking_started_at: None,
-            thinking_ended_at: None,
+            thinking_ended: None,
         }
     }
 
@@ -422,8 +416,6 @@ mod tests {
                         name: "bash".into(),
                         content: Vec::new(),
                         is_error: false,
-                        started_at: None,
-                        ended_at: None,
                     })],
                 ),
                 2,

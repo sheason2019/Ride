@@ -71,8 +71,6 @@ impl ToolResult {
             name: String::new(),
             content: Vec::new(),
             is_error: false,
-            started_at: None,
-            ended_at: None,
         }
     }
 }

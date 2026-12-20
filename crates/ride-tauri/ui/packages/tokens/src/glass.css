@@ -12,17 +12,6 @@
     radial-gradient(46% 42% at 82% 18%, var(--ride-caustic-amethyst), transparent 76%);
 }
 
-/* Tier-2 main corner caustic bleed: same light source as the ambient
-   canvas, corners only. Lives in a stylesheet class (not inline) so the
-   prefers-reduced-transparency block below can clear it. */
-.ride-tier2-caustic {
-  background-image:
-    radial-gradient(38% 32% at 0% 0%, var(--ride-caustic-cobalt), transparent 72%),
-    radial-gradient(34% 30% at 100% 0%, var(--ride-caustic-amethyst), transparent 74%),
-    radial-gradient(40% 34% at 100% 100%, var(--ride-caustic-amber), transparent 74%),
-    radial-gradient(30% 26% at 0% 100%, var(--ride-caustic-amethyst), transparent 76%);
-}
-
 /* Native OS Vibrancy (macOS NSVisualEffectView / Windows Acrylic): keep root
    transparent so blurred windows/wallpaper breathe through. The tier's
    variable values live in the generated tokens.css blocks
@@ -153,10 +142,6 @@
   :root[data-native-vibrancy="true"] .ride-ambient-canvas,
   .ride-ambient-canvas {
     background-color: var(--background) !important;
-    background-image: none !important;
-  }
-
-  .ride-tier2-caustic {
     background-image: none !important;
   }
 

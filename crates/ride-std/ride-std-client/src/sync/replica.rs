@@ -28,7 +28,15 @@ static REPLICAS: LazyLock<RwLock<HashMap<String, Arc<HeldReplica>>>> =
 static SELECTED: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
 
 pub(crate) fn clear_replicas() {
-    REPLICAS.write().unwrap_or_else(|e| e.into_inner()).clear();
+    let drained: Vec<Arc<HeldReplica>> = REPLICAS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, held)| held)
+        .collect();
+    for held in drained {
+        held.close();
+    }
     *SELECTED.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -72,10 +80,13 @@ pub(crate) fn unselect() {
 }
 
 pub(crate) fn forget(agent_id: &str) {
-    REPLICAS
+    let removed = REPLICAS
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .remove(agent_id);
+    if let Some(held) = removed {
+        held.close();
+    }
     if let Ok(db_path) = db_file_for(agent_id)
         && let Some(conv_dir) = db_path.parent()
     {
@@ -242,6 +253,15 @@ impl HeldReplica {
             inner,
             flusher: Some(flusher),
         })
+    }
+
+    fn close(&self) {
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.dirty_meta = false;
+        st.dirty_rows.clear();
+        st.dirty_truncate = None;
+        st.pending_replace_all = false;
+        st.db.close();
     }
 
     fn mark_dirty(&self) {
@@ -639,9 +659,7 @@ impl ReplicaState {
                 None,
             )),
             AgentEvent::DraftDelta(ev) => self.on_draft_delta(&ev.delta)?,
-            AgentEvent::ThinkingMarked(ev) => {
-                self.on_thinking_marked(ev.started_at.as_deref(), ev.ended_at.as_deref())?
-            }
+            AgentEvent::ThinkingMarked(ev) => self.on_thinking_marked(ev.ended)?,
             AgentEvent::AssistantFinished(ev) => self.on_assistant_finished(ev)?,
             AgentEvent::ToolStarted(ev) => self.on_tool_started(ev),
             AgentEvent::ToolOutput(ev) => self.on_tool_output(&ev.call_id, &ev.chunk)?,
@@ -730,18 +748,9 @@ impl ReplicaState {
         })
     }
 
-    fn on_thinking_marked(
-        &mut self,
-        started_at: Option<&str>,
-        ended_at: Option<&str>,
-    ) -> Option<RowMove> {
+    fn on_thinking_marked(&mut self, ended: bool) -> Option<RowMove> {
         let (idx, mut rec) = self.find_writing_row(false, None)?;
-        if let Some(at) = started_at {
-            rec.thinking_started_at = Some(at.to_string());
-        }
-        if let Some(at) = ended_at {
-            rec.thinking_ended_at = Some(at.to_string());
-        }
+        rec.thinking_ended = ended.then_some(true);
         self.dirty_rows.insert(idx, rec);
         Some(RowMove::Rows {
             listing: None,
@@ -763,11 +772,9 @@ impl ReplicaState {
             rec.cache_read_tokens = usage.cache_read_tokens;
             rec.cache_write_tokens = usage.cache_write_tokens;
         }
-        if ev.thinking_started_at.is_some() {
-            rec.thinking_started_at = ev.thinking_started_at.clone();
-        }
-        if ev.thinking_ended_at.is_some() {
-            rec.thinking_ended_at = ev.thinking_ended_at.clone();
+        rec.thinking_ended = None;
+        if ev.extra_json.is_some() {
+            rec.prompt.extra_json = ev.extra_json.clone();
         }
         self.dirty_rows.insert(at as u64, rec);
         Some(RowMove::Rows {
@@ -790,8 +797,6 @@ impl ReplicaState {
                     name: ev.name.clone(),
                     content: Vec::new(),
                     is_error: false,
-                    started_at: Some(ev.created_at.clone()),
-                    ended_at: None,
                 })],
                 extra_json: None,
             },
@@ -825,17 +830,11 @@ impl ReplicaState {
     ) -> Option<RowMove> {
         let at = self.place_of(&ev.id)?;
         let mut rec = self.record_at(at)?;
-        let started_at = match rec.prompt.content.first() {
-            Some(ContentBlock::ToolResult(kept)) => kept.started_at.clone(),
-            _ => Some(rec.created_at.clone()),
-        };
         rec.prompt.content = vec![ContentBlock::ToolResult(ToolResult {
             tool_use_id: ev.call_id.clone(),
             name: ev.name.clone(),
             content: ev.content.clone(),
             is_error: ev.is_error,
-            started_at,
-            ended_at: Some(ev.ended_at.clone()),
         })];
         rec.state = State::Done;
         self.dirty_rows.insert(at as u64, rec);
@@ -894,9 +893,7 @@ impl ReplicaState {
         if let Some(content) = &ev.content {
             rec.prompt.content = content.clone();
         }
-        if rec.thinking_started_at.is_some() && rec.thinking_ended_at.is_none() {
-            rec.thinking_ended_at = Some(ev.ended_at.clone());
-        }
+        rec.thinking_ended = None;
         rec.state = State::Cut;
         self.dirty_rows.insert(at as u64, rec);
         Some(RowMove::Rows {
@@ -939,8 +936,7 @@ fn make_rec(
         cache_read_tokens: usage.and_then(|u| u.cache_read_tokens),
         cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
         state,
-        thinking_started_at: None,
-        thinking_ended_at: None,
+        thinking_ended: None,
     }
 }
 
@@ -965,4 +961,19 @@ fn apply_delta(blocks: &mut Vec<ContentBlock>, delta: &PromptDelta) -> Option<()
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PeerDb;
+
+    #[test]
+    fn close_releases_peer_sqlite_file_lock_immediately() {
+        let dir = std::env::temp_dir().join(format!("ride-peer-db-close-{}", uuid::Uuid::new_v4()));
+        let conv = dir.join("conversation");
+        let db = PeerDb::open_path(&conv.join("conversation.db")).unwrap();
+        db.close();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!dir.exists());
+    }
 }

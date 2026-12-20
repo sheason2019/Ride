@@ -193,15 +193,7 @@ export function ChatNavDrawer({ sdk, open, onOpenChange }: ChatNavDrawerProps) {
       }}
     >
       <div className="flex items-center justify-between px-1 pt-1">
-        <span className="flex items-center gap-2 text-base font-semibold tracking-tight">
-          <span
-            aria-hidden="true"
-            className="glass-pane-cobalt inline-flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-bold text-primary"
-          >
-            R
-          </span>
-          <span>Ride</span>
-        </span>
+        <span className="px-2 text-base font-semibold tracking-tight">Ride</span>
         <IconButton
           variant="tonal"
           size="sm"

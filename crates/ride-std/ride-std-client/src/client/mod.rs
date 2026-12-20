@@ -23,9 +23,8 @@ use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
 use crate::exports::ride::std_client::view::{
     CommandAction, ConversationMove, ConversationSnapshot, ConversationStep, CreateAgentRequest,
-    EffortAssignment, ExtHttpCall, ExtHttpReply, ImportSummary, MediaUploadBytes, MessageDraft,
-    ModelAssignment, ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest,
-    WatchEvent,
+    EffortAssignment, ExtHttpCall, ExtHttpReply, MediaUploadBytes, MessageDraft, ModelAssignment,
+    ModelView, PromptView, ReloadOutcome, SlashAnswer, StartAgentRequest, WatchEvent,
 };
 use crate::protocol::wire::Failure;
 use crate::ride::std_provider::types::{ContentBlock, ImageSource};
@@ -120,12 +119,7 @@ pub(crate) async fn prompt_at(
     let reply = conversation::rows(&agent_id, index as usize)
         .await
         .map_err(from_api_err)?;
-    Ok(conversation::row_view(
-        &client.media_cache,
-        &agent_id,
-        index as usize,
-        reply,
-    ))
+    Ok(conversation::row_view(&client.media_cache, &agent_id, index as usize, reply).await)
 }
 
 async fn init(url: String) -> Result<String, ClientError> {
@@ -144,10 +138,14 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
     let mut held = client.conversation();
     let mut moves = client.watch_moves();
 
+    let mut ext_changed = crate::view::slots::subscribe_ext_changed();
+
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
         let init_agents = agents.borrow_and_update().clone();
         if let Some(list) = init_agents
-            && write_agents(&mut writer, &list).await.is_err()
+            && write_agents(&mut writer, client.selected().as_deref(), &list)
+                .await
+                .is_err()
         {
             return;
         }
@@ -158,10 +156,20 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
             return;
         }
 
-        // The catalog as it stands when the stream opens, pushed again
-        // whenever it changes: a composer filters what it is given.
+        let mut cmds = catalog();
+        cmds.extend(crate::view::slots::gather_commands().await);
         if writer
-            .write_one(Ok(WatchEvent::Commands(catalog())))
+            .write_one(Ok(WatchEvent::Commands(cmds)))
+            .await
+            .is_some()
+        {
+            return;
+        }
+        let init_raw_agents = agents.borrow().clone().unwrap_or_default();
+        let init_chrome =
+            crate::view::slots::gather_chrome(client.selected().as_deref(), &init_raw_agents).await;
+        if writer
+            .write_one(Ok(WatchEvent::Chrome(init_chrome)))
             .await
             .is_some()
         {
@@ -187,7 +195,36 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
                 Ok(()) = agents.changed() => {
                     let held = agents.borrow_and_update().clone();
                     if let Some(list) = held
-                        && write_agents(&mut writer, &list).await.is_err()
+                        && write_agents(&mut writer, client.selected().as_deref(), &list).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(()) = ext_changed.recv() => {
+                    let mut cmds = catalog();
+                    cmds.extend(crate::view::slots::gather_commands().await);
+                    if writer.write_one(Ok(WatchEvent::Commands(cmds))).await.is_some() {
+                        break;
+                    }
+                    let raw = agents.borrow().clone().unwrap_or_default();
+                    let chrome =
+                        crate::view::slots::gather_chrome(client.selected().as_deref(), &raw).await;
+                    if writer.write_one(Ok(WatchEvent::Chrome(chrome))).await.is_some() {
+                        break;
+                    }
+                    if !raw.is_empty()
+                        && write_agents(&mut writer, client.selected().as_deref(), &raw).await.is_err()
+                    {
+                        break;
+                    }
+                    let snapshot = current_conversation(held.borrow().as_ref());
+                    if writer
+                        .write_one(Ok(WatchEvent::Conversation(ConversationStep {
+                            snapshot,
+                            moved: ConversationMove::Whole,
+                        })))
+                        .await
+                        .is_some()
                     {
                         break;
                     }
@@ -230,6 +267,7 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
                         // The client is gone, and with it its conversation.
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
+                    let is_whole = matches!(moved, ConversationMove::Whole);
                     let snapshot = current_conversation(held.borrow().as_ref());
                     if writer
                         .write_one(Ok(WatchEvent::Conversation(ConversationStep {
@@ -240,6 +278,15 @@ pub fn watch() -> Result<wit_bindgen::StreamReader<Result<WatchEvent, ClientErro
                         .is_some()
                     {
                         break;
+                    }
+                    if is_whole {
+                        let raw = agents.borrow().clone().unwrap_or_default();
+                        if write_chrome_and_panels(&mut writer, client.selected().as_deref(), &raw)
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -263,14 +310,47 @@ pub(crate) fn current_conversation(held: Option<&Snapshot>) -> Option<Conversati
     })
 }
 
-async fn write_agents(
+async fn write_chrome_and_panels(
     writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, ClientError>>,
+    selected: Option<&str>,
     list: &[AgentInfo],
 ) -> Result<(), ()> {
-    let views: Vec<crate::exports::ride::std_client::view::AgentView> =
-        list.iter().map(crate::view::agent_view).collect();
+    let chrome = crate::view::slots::gather_chrome(selected, list).await;
+    if writer
+        .write_one(Ok(WatchEvent::Chrome(chrome)))
+        .await
+        .is_some()
+    {
+        return Err(());
+    }
+    let panels = crate::view::slots::gather_panels(selected, list).await;
+    if writer
+        .write_one(Ok(WatchEvent::Panels(panels)))
+        .await
+        .is_some()
+    {
+        Err(())
+    } else {
+        Ok(())
+    }
+}
+
+async fn write_agents(
+    writer: &mut wit_bindgen::StreamWriter<Result<WatchEvent, ClientError>>,
+    selected: Option<&str>,
+    list: &[AgentInfo],
+) -> Result<(), ()> {
+    let views = crate::view::slots::build_agent_views(selected, list).await;
     if writer
         .write_one(Ok(WatchEvent::Agents(views)))
+        .await
+        .is_some()
+    {
+        return Err(());
+    }
+    let panels = crate::view::slots::gather_panels(selected, list).await;
+    if writer
+        .write_one(Ok(WatchEvent::Panels(panels)))
         .await
         .is_some()
     {
@@ -351,9 +431,12 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
 
 /// The command a submitted line names, its arguments and which side answers
 /// it. `None` when the line is not a command line.
-pub(crate) fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
+pub(crate) fn resolve_slash_with(
+    line: &str,
+    selected: u32,
+    commands: &[crate::SlashCommand],
+) -> Option<SlashAnswer> {
     let (name, args) = slash::parse(line)?;
-    let commands = catalog();
     let matched = commands
         .iter()
         .find(|command| command.name == name)
@@ -379,6 +462,13 @@ pub(crate) fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
         scope,
         action,
     })
+}
+
+pub(crate) async fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnswer> {
+    let _ = slash::parse(line)?;
+    let mut commands = catalog();
+    commands.extend(crate::view::slots::gather_commands().await);
+    resolve_slash_with(line, selected, &commands)
 }
 
 /// Run a local slash command against the active agent. The catalog owns the
@@ -420,7 +510,11 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
                 .map_err(from_api_err)?;
             Ok(())
         }
-        _ => Ok(()),
+        other => {
+            let _ =
+                crate::view::slots::run_ext_command(Some(&agent_id), other, args, &line).await?;
+            Ok(())
+        }
     }
 }
 
@@ -440,7 +534,7 @@ pub(crate) async fn start_agent(
     if (!draft.text.trim().is_empty() || !draft.media.is_empty())
         && let Err(err) = send_chat(agent.id.clone(), draft).await
     {
-        let _ = client.agents.delete(&agent.id).await;
+        let _ = delete_agent_by_id(&client, agent.id.clone()).await;
         return Err(err);
     }
     let _ = client.select(&agent.id).await;
@@ -489,11 +583,12 @@ async fn chat(
 }
 
 /// Offers the outgoing client turn to `ride-std::ext::prompt-ingest` so client
-/// extensions (such as `ride-std-ext-dispatch`) can attach `info` blocks before sending.
+/// extensions can attach `info` blocks before sending.
 async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
     let request = crate::ride::std_agent::ext::PromptIngestRequest {
         agent_id: agent_id.to_string(),
         content: content.clone(),
+        extra_json: None,
         notification: false,
     };
     let Ok(request_bytes) = serde_json::to_vec(&request) else {
@@ -651,11 +746,17 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         crate::client::run_slash(agent_id, line).await
     }
 
+    async fn run_panel_action(row_id: String, action: String) -> Result<(), ClientError> {
+        let selected = current_client().ok().and_then(|c| c.selected());
+        let _ = crate::view::slots::run_panel_action(selected.as_deref(), &row_id, &action).await?;
+        Ok(())
+    }
+
     async fn resolve_slash(
         line: String,
         selected: u32,
     ) -> Result<Option<SlashAnswer>, ClientError> {
-        Ok(crate::client::resolve_slash(&line, selected))
+        Ok(crate::client::resolve_slash(&line, selected).await)
     }
 
     async fn start_agent(
@@ -686,16 +787,9 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
         Ok(crate::view::agent_view(&info))
     }
 
-    async fn delete_agent(id: String) -> Result<Vec<String>, ClientError> {
+    async fn delete_agent(id: String) -> Result<String, ClientError> {
         let client = current_client()?;
-        let removed = client.agents.delete(&id).await.map_err(from_api_err)?;
-        for removed_id in &removed {
-            client.forget(removed_id).await;
-        }
-        if !removed.contains(&id) {
-            client.forget(&id).await;
-        }
-        Ok(removed)
+        delete_agent_by_id(&client, id).await
     }
 
     async fn ext_http(req: ExtHttpCall) -> Result<ExtHttpReply, ClientError> {
@@ -721,22 +815,6 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
             .set_effort(&assignment.agent_id, assignment.effort.as_deref())
             .await
             .map(|_| ())
-            .map_err(from_api_err)
-    }
-
-    async fn export_bundle(agent_id: String) -> Result<Vec<u8>, ClientError> {
-        current_client()?
-            .agents
-            .export(&agent_id)
-            .await
-            .map_err(from_api_err)
-    }
-
-    async fn import_bundle(bytes: Vec<u8>) -> Result<ImportSummary, ClientError> {
-        current_client()?
-            .agents
-            .import_bundle(bytes)
-            .await
             .map_err(from_api_err)
     }
 
@@ -779,6 +857,22 @@ impl crate::exports::ride::std_client::api::Guest for crate::ClientComponent {
     async fn media_ok(path: String) -> Result<bool, ClientError> {
         Ok(crate::protocol::wire::is_safe_relative(&path))
     }
+}
+
+pub(crate) async fn delete_agent_by_id(
+    client: &DaemonClient,
+    id: String,
+) -> Result<String, ClientError> {
+    let removed = match client.agents.delete(&id).await.map_err(from_api_err) {
+        Ok(removed) => removed,
+        Err(ClientError::UnknownAgent(_)) => id.clone(),
+        Err(err) => return Err(err),
+    };
+    client.forget(&removed).await;
+    if removed != id {
+        client.forget(&id).await;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]

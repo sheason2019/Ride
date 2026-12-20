@@ -26,6 +26,7 @@ use crate::ride::kernel::bus::{self, Delivery, RequestOptions};
 use crate::view::ModelEntry;
 use crate::view::slash::catalog;
 
+pub const CLIENT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
 pub const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#stream";
 const KERNEL_STREAM_CHANNEL: &str = "host/kernel#module/stream";
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
@@ -60,15 +61,13 @@ fn agent_json(agent: &AgentView) -> Value {
         "effort": agent.effort,
         "description": agent.description,
         "avatar": agent.avatar,
-        "parent_id": agent.parent_id,
         "state": agent.state,
-        "seen_at": agent.seen_at,
         "usage": agent.usage,
         "busy": busy,
         "interrupted": interrupted,
         "failed": failed,
         "state_label": agent.state_label,
-        "time_label": agent.time_label,
+        "badges": agent.badges,
         "status_label": agent.status_label,
         "usage_parts": agent.usage_parts,
         "context_label": agent.context_label,
@@ -152,8 +151,9 @@ enum ClientRpc {
     },
     Unselect,
     Selected,
-    OpenSubAgent {
-        agent_id: String,
+    PanelAction {
+        row_id: String,
+        action: String,
     },
     RowCount {
         #[serde(default)]
@@ -234,12 +234,6 @@ enum ClientRpc {
         #[serde(default)]
         effort: Option<String>,
     },
-    ExportBundle {
-        agent_id: String,
-    },
-    ImportBundle {
-        bytes_base64: String,
-    },
     ReloadConfig,
     UploadMediaBytes {
         scope: String,
@@ -286,7 +280,7 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
         | ClientRpc::Select { .. }
         | ClientRpc::Unselect
         | ClientRpc::Selected
-        | ClientRpc::OpenSubAgent { .. }
+        | ClientRpc::PanelAction { .. }
         | ClientRpc::RowCount { .. }
         | ClientRpc::PromptAt { .. }
         | ClientRpc::LiveState
@@ -302,9 +296,7 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
         | ClientRpc::GetAgent { .. }
         | ClientRpc::DeleteAgent { .. }
         | ClientRpc::SetModel { .. }
-        | ClientRpc::SetEffort { .. }
-        | ClientRpc::ExportBundle { .. }
-        | ClientRpc::ImportBundle { .. } => run_agent_rpc(&client, req).await,
+        | ClientRpc::SetEffort { .. } => run_agent_rpc(&client, req).await,
         ClientRpc::ReloadConfig => run_config_rpc(&client).await,
         ClientRpc::UploadMediaBytes { .. }
         | ClientRpc::MediaSize { .. }
@@ -316,17 +308,13 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
 async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, String> {
     match req {
         ClientRpc::Snapshot => {
-            let agents: Vec<Value> = client
-                .agent_list()
-                .borrow()
-                .as_ref()
-                .map(|list| {
-                    list.iter()
-                        .map(crate::view::agent_view)
-                        .map(|v| agent_json(&v))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let selected = client.selected();
+            let raw_agents = client.agent_list().borrow().clone().unwrap_or_default();
+            let views =
+                crate::view::slots::build_agent_views(selected.as_deref(), &raw_agents).await;
+            let panel_rows =
+                crate::view::slots::gather_panels(selected.as_deref(), &raw_agents).await;
+            let agents: Vec<Value> = views.iter().map(agent_json).collect();
             let models: Vec<Value> = client
                 .models()
                 .borrow()
@@ -338,13 +326,18 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
                         .collect()
                 })
                 .unwrap_or_default();
-            let commands: Vec<Value> = catalog().into_iter().map(|c| command_json(&c)).collect();
-            let selected = client.selected();
+            let mut cmd_list = catalog();
+            cmd_list.extend(crate::view::slots::gather_commands().await);
+            let commands: Vec<Value> = cmd_list.into_iter().map(|c| command_json(&c)).collect();
+            let chrome_slots =
+                crate::view::slots::gather_chrome(selected.as_deref(), &raw_agents).await;
             let live = live_state_json(client.conversation().borrow().as_ref());
             Ok(json!({
                 "agents": agents,
                 "models": models,
                 "commands": commands,
+                "chrome_slots": chrome_slots,
+                "panel_rows": panel_rows,
                 "selected": selected,
                 "live_state": live,
             }))
@@ -364,20 +357,15 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             Ok(json!({ "ok": true }))
         }
         ClientRpc::Selected => Ok(json!(client.selected())),
-        ClientRpc::OpenSubAgent { agent_id } => {
-            let info = client
-                .agents
-                .get(&agent_id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            if info.meta.parent_id.is_none() {
-                return Err("this agent is not a sub-agent".into());
-            }
-            client
-                .select(&agent_id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            Ok(agent_json(&crate::view::agent_view(&info)))
+        ClientRpc::PanelAction { row_id, action } => {
+            let handled = crate::view::slots::run_panel_action(
+                client.selected().as_deref(),
+                &row_id,
+                &action,
+            )
+            .await
+            .map_err(err_str)?;
+            Ok(json!({ "handled": handled }))
         }
         ClientRpc::RowCount { agent_id } => {
             let target = agent_id.filter(|s| !s.is_empty());
@@ -452,7 +440,7 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             run_slash(agent_id, line).await.map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
-        ClientRpc::ResolveSlash { line, selected } => Ok(resolve_slash_json(&line, selected)),
+        ClientRpc::ResolveSlash { line, selected } => Ok(resolve_slash_json(&line, selected).await),
         _ => unreachable!(),
     }
 }
@@ -501,17 +489,9 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
             Ok(agent_json(&crate::view::agent_view(&info)))
         }
         ClientRpc::DeleteAgent { id } => {
-            let removed = client
-                .agents
-                .delete(&id)
+            let removed = crate::client::delete_agent_by_id(client, id)
                 .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            for removed_id in &removed {
-                client.forget(removed_id).await;
-            }
-            if !removed.contains(&id) {
-                client.forget(&id).await;
-            }
+                .map_err(err_str)?;
             Ok(json!(removed))
         }
         ClientRpc::SetModel { agent_id, model } => {
@@ -531,23 +511,6 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
                 .await
                 .map_err(|e| err_str(from_api_err(e)))?;
             Ok(json!({ "ok": true }))
-        }
-        ClientRpc::ExportBundle { agent_id } => {
-            let bytes = client
-                .agents
-                .export(&agent_id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            Ok(json!({ "bytes_base64": crate::protocol::wire::encode_bytes(&bytes) }))
-        }
-        ClientRpc::ImportBundle { bytes_base64 } => {
-            let bytes = decode_bytes(&bytes_base64).map_err(|f| f.message)?;
-            let summary = client
-                .agents
-                .import_bundle(bytes)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            Ok(json!(summary))
         }
         _ => unreachable!(),
     }
@@ -704,6 +667,38 @@ fn push_move(pending: &mut Option<ConversationMove>, incoming: ConversationMove)
     });
 }
 
+async fn emit_models(subscription_id: &str, items: &[ModelEntry]) {
+    let list: Vec<Value> = items
+        .iter()
+        .map(crate::view::model_view)
+        .map(|v| model_json(&v))
+        .collect();
+    emit_stream_event(subscription_id, json!({ "type": "models", "data": list })).await;
+}
+
+async fn emit_chrome_and_panels(
+    subscription_id: &str,
+    selected: Option<&str>,
+    raw: &[crate::view::AgentInfo],
+) {
+    let chrome = crate::view::slots::gather_chrome(selected, raw).await;
+    emit_stream_event(subscription_id, json!({ "type": "chrome", "data": chrome })).await;
+    let panels = crate::view::slots::gather_panels(selected, raw).await;
+    emit_stream_event(subscription_id, json!({ "type": "panels", "data": panels })).await;
+}
+
+async fn emit_agents_and_panels(
+    subscription_id: &str,
+    selected: Option<&str>,
+    raw: &[crate::view::AgentInfo],
+) {
+    let views = crate::view::slots::build_agent_views(selected, raw).await;
+    let panels = crate::view::slots::gather_panels(selected, raw).await;
+    let list: Vec<Value> = views.iter().map(agent_json).collect();
+    emit_stream_event(subscription_id, json!({ "type": "agents", "data": list })).await;
+    emit_stream_event(subscription_id, json!({ "type": "panels", "data": panels })).await;
+}
+
 fn spawn_subscription(subscription_id: String) -> JoinHandle<()> {
     let client = ensure_client();
     spawn_local(async move {
@@ -712,43 +707,33 @@ fn spawn_subscription(subscription_id: String) -> JoinHandle<()> {
         let mut errors = client.errors();
         let held = client.conversation();
         let mut moves = client.watch_moves();
+        let mut ext_changed = crate::view::slots::subscribe_ext_changed();
 
-        let init_agents: Vec<Value> = agents
-            .borrow_and_update()
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .map(crate::view::agent_view)
-                    .map(|v| agent_json(&v))
-                    .collect()
-            })
-            .unwrap_or_default();
-        emit_stream_event(
+        let init_raw_agents = agents.borrow_and_update().clone().unwrap_or_default();
+        emit_agents_and_panels(
             &subscription_id,
-            json!({ "type": "agents", "data": init_agents }),
+            client.selected().as_deref(),
+            &init_raw_agents,
         )
         .await;
 
-        let init_models: Vec<Value> = models
-            .borrow_and_update()
-            .as_ref()
-            .map(|list| {
-                list.iter()
-                    .map(crate::view::model_view)
-                    .map(|v| model_json(&v))
-                    .collect()
-            })
-            .unwrap_or_default();
-        emit_stream_event(
-            &subscription_id,
-            json!({ "type": "models", "data": init_models }),
-        )
-        .await;
+        let init_models = models.borrow_and_update().clone().unwrap_or_default();
+        emit_models(&subscription_id, &init_models).await;
 
-        let cmds: Vec<Value> = catalog().into_iter().map(|c| command_json(&c)).collect();
+        let mut cmd_list = catalog();
+        cmd_list.extend(crate::view::slots::gather_commands().await);
+        let cmds: Vec<Value> = cmd_list.into_iter().map(|c| command_json(&c)).collect();
         emit_stream_event(
             &subscription_id,
             json!({ "type": "commands", "data": cmds }),
+        )
+        .await;
+
+        let init_chrome =
+            crate::view::slots::gather_chrome(client.selected().as_deref(), &init_raw_agents).await;
+        emit_stream_event(
+            &subscription_id,
+            json!({ "type": "chrome", "data": init_chrome }),
         )
         .await;
 
@@ -768,6 +753,7 @@ fn spawn_subscription(subscription_id: String) -> JoinHandle<()> {
         let sub_for_moves = subscription_id.clone();
         let client_for_moves = client.clone();
         let held_for_moves = held.clone();
+        let agents_for_moves = agents.clone();
         let mut move_task = spawn_local(async move {
             loop {
                 let first = match batch_rx.recv().await {
@@ -790,17 +776,23 @@ fn spawn_subscription(subscription_id: String) -> JoinHandle<()> {
                     }
                 }
                 if let Some(moved) = pending.take() {
+                    let is_whole = matches!(moved, ConversationMove::Whole);
+                    let sel = client_for_moves.selected();
                     let live = live_state_json(held_for_moves.borrow().as_ref());
                     emit_stream_event(
                         &sub_for_moves,
                         json!({
                             "type": "conversation_step",
-                            "selected": client_for_moves.selected(),
+                            "selected": sel,
                             "step": move_json(&moved),
                             "live": live,
                         }),
                     )
                     .await;
+                    if is_whole {
+                        let raw = agents_for_moves.borrow().clone().unwrap_or_default();
+                        emit_chrome_and_panels(&sub_for_moves, sel.as_deref(), &raw).await;
+                    }
                 }
             }
         });
@@ -808,32 +800,23 @@ fn spawn_subscription(subscription_id: String) -> JoinHandle<()> {
         loop {
             tokio::select! {
                 Ok(()) = agents.changed() => {
-                    let list: Vec<Value> = agents
-                        .borrow_and_update()
-                        .as_ref()
-                        .map(|items| {
-                            items
-                                .iter()
-                                .map(crate::view::agent_view)
-                                .map(|v| agent_json(&v))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    emit_stream_event(&subscription_id, json!({ "type": "agents", "data": list })).await;
+                    let raw = agents.borrow_and_update().clone().unwrap_or_default();
+                    emit_agents_and_panels(&subscription_id, client.selected().as_deref(), &raw).await;
+                }
+                Ok(()) = ext_changed.recv() => {
+                    let mut cmd_list = catalog();
+                    cmd_list.extend(crate::view::slots::gather_commands().await);
+                    let cmds: Vec<Value> = cmd_list.into_iter().map(|c| command_json(&c)).collect();
+                    emit_stream_event(&subscription_id, json!({ "type": "commands", "data": cmds })).await;
+                    let raw = agents.borrow().clone().unwrap_or_default();
+                    let chrome = crate::view::slots::gather_chrome(client.selected().as_deref(), &raw).await;
+                    emit_stream_event(&subscription_id, json!({ "type": "chrome", "data": chrome })).await;
+                    emit_agents_and_panels(&subscription_id, client.selected().as_deref(), &raw).await;
+                    let _ = batch_tx.send(ConversationMove::Whole);
                 }
                 Ok(()) = models.changed() => {
-                    let list: Vec<Value> = models
-                        .borrow_and_update()
-                        .as_ref()
-                        .map(|items| {
-                            items
-                                .iter()
-                                .map(crate::view::model_view)
-                                .map(|v| model_json(&v))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    emit_stream_event(&subscription_id, json!({ "type": "models", "data": list })).await;
+                    let list = models.borrow_and_update().clone().unwrap_or_default();
+                    emit_models(&subscription_id, &list).await;
                 }
                 Ok(()) = errors.changed() => {
                     let err = errors.borrow_and_update().clone();
@@ -889,8 +872,8 @@ pub(crate) async fn handle_stream(d: &Delivery) -> Result<Vec<u8>, String> {
     Ok(br#"{"ok":true}"#.to_vec())
 }
 
-fn resolve_slash_json(line: &str, selected: u32) -> Value {
-    json!(resolve_slash(line, selected))
+async fn resolve_slash_json(line: &str, selected: u32) -> Value {
+    json!(resolve_slash(line, selected).await)
 }
 
 #[cfg(test)]
@@ -899,39 +882,52 @@ mod tests {
 
     #[test]
     fn resolve_slash_json_returns_full_slash_answer_payload() {
-        let val = resolve_slash_json("/models gpt-5", 0);
+        let commands = crate::client::catalog();
+        let val = json!(crate::client::resolve_slash_with(
+            "/models gpt-5",
+            0,
+            &commands
+        ));
         assert_eq!(val["line"], "/models gpt-5");
         assert_eq!(val["name"], "models");
         assert_eq!(val["args"], "gpt-5");
         assert!(val["scope"].is_string());
         assert!(val["action"].is_string());
 
-        let local = resolve_slash_json("/he", 0);
+        let local = json!(crate::client::resolve_slash_with("/he", 0, &commands));
         assert_eq!(local["line"], "/help");
         assert_eq!(local["name"], "help");
         assert_eq!(local["args"], "");
         assert_eq!(local["scope"], "Local");
         assert_eq!(local["action"], "Help");
 
-        assert!(resolve_slash_json("plain text", 0).is_null());
+        assert!(
+            json!(crate::client::resolve_slash_with(
+                "plain text",
+                0,
+                &commands
+            ))
+            .is_null()
+        );
     }
 
     #[test]
     fn prompt_view_json_contract_uses_pascal_variants_and_snake_fields() {
         use crate::exports::ride::std_client::view::{
-            ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension, NoticePart,
-            PromptRole, PromptStatus, PromptView, SenderView, ThinkingPart, ToolDisplayStyle,
-            ToolPart, ToolStatus, VideoPart,
+            BadgeTone, ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension,
+            NoticePart, PromptRole, PromptStatus, PromptView, SlotBadge, ThinkingPart,
+            ToolDisplayStyle, ToolPart, ToolSection, ToolStatus, VideoPart,
         };
         let samples = vec![
             PromptView {
                 id: "u0".into(),
                 role: PromptRole::User,
                 status: PromptStatus::Complete,
-                sender: Some(SenderView {
-                    label: "alice".into(),
-                    sent_at: Some("2026-12-09T06:00:00Z".into()),
-                }),
+                badges: vec![SlotBadge {
+                    text: Some("alice".into()),
+                    live_since_ms: None,
+                    tone: BadgeTone::Accent,
+                }],
                 images: vec![ImageAttachment {
                     url: "media/1.png".into(),
                     width: Some(100),
@@ -950,31 +946,36 @@ mod tests {
                 id: "a1".into(),
                 role: PromptRole::Assistant,
                 status: PromptStatus::Complete,
-                sender: None,
+                badges: vec![],
                 images: vec![],
                 parts: vec![
                     ChatPart::Thinking(ThinkingPart {
                         text: "step by step".into(),
-                        started_at: Some("2026-12-09T06:00:01Z".into()),
-                        ended_at: Some("2026-12-09T06:00:02Z".into()),
                         ended: true,
+                        badges: vec![],
                     }),
                     ChatPart::Tool(ToolPart {
                         call_id: "call_1".into(),
                         name: "bash".into(),
-                        verb: Some("Run".into()),
+                        icon: Some("terminal".into()),
+                        label: Some("Run".into()),
+                        label_i18n: vec![],
+                        running_label: None,
+                        running_label_i18n: vec![],
                         summary: Some("cargo test".into()),
                         location: Some("crates/ride-ratatui".into()),
                         display_style: ToolDisplayStyle::Code,
                         tail_preview: false,
                         arguments: Some("{\"cmd\":\"cargo test\"}".into()),
                         media: vec![],
-                        output: Some("ok".into()),
-                        stderr: None,
-                        exit_code: Some(0),
+                        preview: Some("ok".into()),
+                        sections: vec![ToolSection {
+                            label: "output".into(),
+                            text: "ok".into(),
+                            tone: BadgeTone::Muted,
+                        }],
+                        badges: vec![],
                         status: ToolStatus::Succeeded,
-                        started_at: Some("2026-12-09T06:00:02Z".into()),
-                        elapsed_ms: Some(120),
                     }),
                     ChatPart::Content(ContentPart {
                         text: "**Final** answer".into(),
@@ -999,10 +1000,11 @@ mod tests {
         let v = serde_json::to_value(&samples).expect("serialize PromptView");
         assert_eq!(v[0]["role"], "User");
         assert_eq!(v[0]["status"], "Complete");
-        assert_eq!(v[0]["sender"]["sent_at"], "2026-12-09T06:00:00Z");
+        assert_eq!(v[0]["badges"][0]["text"], "alice");
         assert!(v[0]["parts"][0]["Content"]["text"].is_string());
         assert_eq!(v[1]["role"], "Assistant");
-        assert!(v[1]["parts"][0]["Thinking"]["started_at"].is_string());
+        assert!(v[1]["parts"][0]["Thinking"]["badges"].is_array());
+        assert_eq!(v[1]["parts"][1]["Tool"]["icon"], "terminal");
         assert_eq!(v[1]["parts"][1]["Tool"]["display_style"], "Code");
         assert_eq!(v[1]["parts"][1]["Tool"]["status"], "Succeeded");
         assert_eq!(v[1]["parts"][5]["Notice"]["Failed"], "boom");

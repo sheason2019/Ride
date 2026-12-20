@@ -48,9 +48,7 @@ export const MODULE_CONFIGS = {
   "ride-std-ext-dispatch": {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-dispatch/module.json",
-    description: "Ride optional local and remote filesystem/bash/instructions tool dispatcher and machines UI",
-    uiTarget: "dispatch",
-    uiSource: "crates/ride-std/ui/dist/dispatch",
+    description: "Ride optional local and remote filesystem/bash/instructions tool dispatcher",
   },
   "ride-std-ext-subagents": {
     group: "ride-std-ext",
@@ -71,11 +69,6 @@ export const MODULE_CONFIGS = {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-time/module.json",
     description: "Ride optional timestamp annotation aspect module",
-  },
-  "ride-std-ext-publish": {
-    group: "ride-std-ext",
-    manifestPath: "crates/ride-std-ext/ride-std-ext-publish/module.json",
-    description: "Ride optional in-session bundle build and install module",
   },
   "ride-std-ext": {
     group: "ride-std-ext",
@@ -124,7 +117,7 @@ function buildModuleUis(root, targets) {
   const buildScript = path.join(root, "crates/ride-std/ui/build.mjs");
   if (!fs.existsSync(buildScript) || targets.length === 0) return;
   const args = [buildScript];
-  if (targets.length < 3) {
+  if (targets.length < 2) {
     args.push("--only", targets.join(","));
   }
   execFileSync(process.execPath, args, {

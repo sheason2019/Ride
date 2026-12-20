@@ -13,6 +13,80 @@ export interface TokenMeter {
   context_window?: number | null;
 }
 
+export type BadgeTone = 'Muted' | 'Accent' | 'Success' | 'Warning' | 'Error';
+
+export interface I18nLabel {
+  lang: string;
+  text: string;
+}
+
+export interface SlotBadge {
+  text?: string | null;
+  live_since_ms?: number | null;
+  tone: BadgeTone;
+}
+
+export interface ToolSection {
+  label: string;
+  text: string;
+  tone: BadgeTone;
+}
+
+export interface FoldedPart {
+  header: string;
+  header_i18n?: I18nLabel[];
+  summary?: string | null;
+  text: string;
+  badges?: SlotBadge[];
+}
+
+export interface ChromeSlotItem {
+  slot: string;
+  text: string;
+}
+
+export interface PanelKeyBinding {
+  key: string;
+  action: string;
+  label?: string | null;
+  blur: boolean;
+}
+
+export interface PanelSlotRow {
+  id: string;
+  label: string;
+  active: boolean;
+  status_text: string;
+  tone: BadgeTone;
+  spinner: boolean;
+  badges?: SlotBadge[];
+  bindings?: PanelKeyBinding[];
+}
+
+export function chromeSlotText(
+  slots: ChromeSlotItem[] | undefined,
+  name: string,
+): string | null {
+  if (!slots || slots.length === 0) return null;
+  const parts = slots
+    .filter((item) => item.slot === name)
+    .map((item) => item.text.trim())
+    .filter((text) => text.length > 0);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export function resolveI18nLabel(
+  defaultLabel: string,
+  labels: I18nLabel[] | undefined,
+  lang: string,
+): string {
+  const prefix = (lang || '').split('-')[0]?.toLowerCase() ?? '';
+  const hit = labels?.find(
+    (entry) => entry.lang.toLowerCase() === prefix && entry.text.trim().length > 0,
+  );
+  return hit ? hit.text : defaultLabel;
+}
+
 export interface AgentView {
   id: string;
   name: string;
@@ -20,15 +94,13 @@ export interface AgentView {
   effort?: string | null;
   description?: string | null;
   avatar?: string | null;
-  parent_id?: string | null;
   state: unknown;
-  seen_at?: string | null;
   usage?: TokenMeter | null;
   busy: boolean;
   interrupted: boolean;
   failed: string | null;
   state_label: string;
-  time_label: string;
+  badges?: SlotBadge[];
   status_label: string;
   usage_parts: string[];
   context_label: string | null;
@@ -85,6 +157,8 @@ export interface ClientSnapshot {
   agents: AgentView[];
   models: ModelView[];
   commands: SlashCommand[];
+  chrome_slots?: ChromeSlotItem[];
+  panel_rows?: PanelSlotRow[];
   selected: string | null;
   live_state: LiveState;
 }
@@ -93,6 +167,8 @@ export type ClientStreamPayload =
   | { type: 'agents'; data: AgentView[] }
   | { type: 'models'; data: ModelView[] }
   | { type: 'commands'; data: SlashCommand[] }
+  | { type: 'chrome'; data: ChromeSlotItem[] }
+  | { type: 'panels'; data: PanelSlotRow[] }
   | {
       type: 'conversation_step';
       selected: string | null;
@@ -101,7 +177,7 @@ export type ClientStreamPayload =
     }
   | { type: 'error'; error: { code?: string; message?: string } };
 
-export type PromptRole = 'User' | 'Assistant' | 'Report' | 'Compaction' | 'Notice' | 'Other';
+export type PromptRole = 'User' | 'Assistant' | 'Compaction' | 'Notice' | 'Other';
 export type PromptStatus = 'Streaming' | 'Complete' | 'Interrupted';
 export type ToolStatus = 'Running' | 'Succeeded' | 'Failed' | 'TimedOut' | 'Unfinished';
 export type ToolDisplayStyle = 'Code' | 'Path' | 'Prose';
@@ -116,9 +192,8 @@ export interface ContentChatPart {
 export interface ThinkingChatPart {
   Thinking: {
     text: string;
-    started_at?: string | null;
-    ended_at?: string | null;
     ended: boolean;
+    badges?: SlotBadge[];
   };
 }
 
@@ -126,20 +201,26 @@ export interface ToolChatPart {
   Tool: {
     call_id: string;
     name: string;
-    verb?: string | null;
+    icon?: string | null;
+    label?: string | null;
+    label_i18n?: I18nLabel[];
+    running_label?: string | null;
+    running_label_i18n?: I18nLabel[];
     summary?: string | null;
     location?: string | null;
     display_style: ToolDisplayStyle;
     tail_preview: boolean;
     arguments?: string | null;
     media: string[];
-    output?: string | null;
-    stderr?: string | null;
-    exit_code?: number | null;
+    preview?: string | null;
+    sections?: ToolSection[];
+    badges?: SlotBadge[];
     status: ToolStatus;
-    started_at?: string | null;
-    elapsed_ms?: number | null;
   };
+}
+
+export interface FoldedChatPart {
+  Folded: FoldedPart;
 }
 
 export interface VideoChatPart {
@@ -168,6 +249,7 @@ export type ChatPart =
   | ContentChatPart
   | ThinkingChatPart
   | ToolChatPart
+  | FoldedChatPart
   | VideoChatPart
   | FileChatPart
   | NoticeChatPart;
@@ -176,21 +258,9 @@ export interface PromptView {
   id: string;
   role: PromptRole;
   status: PromptStatus;
-  sender?: { label: string; sent_at?: string | null } | null;
+  badges?: SlotBadge[];
   images: Array<{ url: string; width?: number | null; height?: number | null }>;
   parts: ChatPart[];
-}
-
-export interface MachineEntry {
-  machine?: string;
-  id?: string;
-  name?: string | null;
-  host?: string | null;
-  os?: string | null;
-  arch?: string | null;
-  status?: string | null;
-  online?: boolean;
-  last_seen?: string | null;
 }
 
 export interface ConfigModelSpec {

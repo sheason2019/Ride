@@ -1,8 +1,7 @@
-//! Domain entity registry, media storage, bundle export/import, and unified API.
+//! Domain entity registry, media storage, and unified API.
 
 pub mod agents;
 pub mod api;
-pub mod bundle;
 pub mod error;
 pub mod live;
 pub mod media;

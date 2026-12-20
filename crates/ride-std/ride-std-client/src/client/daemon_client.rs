@@ -144,11 +144,15 @@ impl DaemonClient {
 
     /// Forgets this agent's cached copy: what a delete leaves behind.
     pub async fn forget(&self, agent_id: &str) {
-        if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
-            self.running.state.select(None);
-        }
-        sync::forget(agent_id);
-        self.running.state.forget_row(agent_id);
+        self.running.state.agent_list.send_if_modified(|list| {
+            let Some(items) = list.as_mut() else {
+                return false;
+            };
+            let before = items.len();
+            items.retain(|info| info.meta.id != agent_id);
+            items.len() != before
+        });
+        self.running.state.evict(agent_id);
     }
 
     /// Every move the engine publishes for the selected conversation, as
@@ -371,13 +375,21 @@ impl State {
                 let kept: Vec<&str> = all.iter().map(|info| info.meta.id.as_str()).collect();
                 for id in before {
                     if !kept.contains(&id.as_str()) {
-                        self.forget_row(&id);
+                        self.evict(&id);
                     }
                 }
             }
             AgentChange::Changed(info) => self.keep_row(&info.meta.id, "agent.json", info),
-            AgentChange::Removed(id) => self.forget_row(id),
+            AgentChange::Removed(id) => self.evict(id),
         }
+    }
+
+    fn evict(&self, agent_id: &str) {
+        if lock(&self.selected).as_deref() == Some(agent_id) {
+            self.select(None);
+        }
+        sync::forget(agent_id);
+        self.forget_row(agent_id);
     }
 
     fn keep_row(&self, owner: &str, file: &str, row: &impl serde::Serialize) {

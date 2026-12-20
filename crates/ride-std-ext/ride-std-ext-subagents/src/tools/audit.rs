@@ -13,15 +13,15 @@ pub(super) const NAME: &str = "audit";
 const PREVIEW_CHARS: usize = 240;
 const SEARCH_HITS: u32 = 50;
 
-pub(super) const DESCRIPTION: &str = "直接审计原始会话历史：不读摘要，读记录本身。压缩后的检查点承载当前任务的完整交接上下文；需要核对更早的逐字原文、\
-    完整代码片段或未截断的工具输出时用它。`action`：\n\
-    - `history`：按时间列出记录（record id、时间、发送者、状态、正文开头），新的一页在前；`before` \
+pub(super) const DESCRIPTION: &str = "审查下级子 agent 的原始会话历史：不读摘要，读记录本身。需要核对子 agent \
+    的逐字原文、完整代码片段或未截断的工具输出时用它。`action`：\n\
+    - `history`：按顺序分页列出记录（record id、附加标记、状态、正文开头），新的一页在前；`before` \
     给某一页里最早那条的 record id 占位继续往更早翻，`limit` 默认 20、最多 100。\n\
     - `read`：按 record id 直读原文，压缩之前的历史也在；`offset`/`max_chars` 分页读完一条长记录（默认 \
     4000、最多 8000 字符），按 `next_offset` 继续。\n\
     - `search`：在全部记录的正文里做大小写不敏感的子串搜索，返回命中的 record 与前后文。\n\
-    `agent` 省略时审计你自己；填名字时审计你的后代 agent（含孙辈），别人的会被拒绝；有谁、各自什么状态，用 `sub_agents` \
-    看。子 agent 死了、卡住或没汇报，先用 `sub_agents` 看状态，再用 `audit` 查它到底做了什么。\
+    `agent` 必填，只能审查你的下级子 agent（含孙辈），不能审查自己或其他无关 agent；有谁、各自什么状态，先用 `sub_agents` \
+    查看。子 agent 死了、卡住或没汇报，先用 `sub_agents` 看状态，再用 `audit` 查它到底做了什么。\
     只能到达当前会话所选分支，包括它共享的祖先。区分用户指令、模型建议、工具报告的结果，以及虚构的叙述或对白；标记为 cut 的条目是不完整的。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -39,9 +39,8 @@ pub(super) enum AuditAction {
 #[serde(deny_unknown_fields)]
 pub(super) struct AuditInput {
     action: AuditAction,
-    /// 省略时审计你自己；填名字时审计该下级 agent（含孙辈）。
-    #[serde(default)]
-    agent: Option<String>,
+    /// 要审查的下级子 agent 名字（含孙辈）。
+    agent: String,
     /// `history` 的游标：返回它之前的记录。
     #[serde(default)]
     before: Option<String>,
@@ -68,27 +67,31 @@ pub(super) fn spec() -> ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
-        display: display("audit", ToolDisplayStyle::Prose),
+        display: display(
+            "history",
+            "Audited history",
+            "审计了历史",
+            "Auditing history",
+            "正在审计历史",
+            ToolDisplayStyle::Prose,
+            None,
+        ),
     }
 }
 
 pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
     let input: AuditInput = serde_json::from_str(arguments_json)
         .map_err(|err| format!("invalid audit arguments: {err}"))?;
-    let target = match input
-        .agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => agent_id.to_string(),
-        Some(name) => api::descendants(agent_id)
-            .await?
-            .into_iter()
-            .find(|row| row.name == name)
-            .map(|row| row.agent_id)
-            .ok_or_else(|| format!("agent `{name}` is not yours to audit"))?,
-    };
+    let name = input.agent.trim();
+    if name.is_empty() {
+        return Err("audit requires a descendant sub-agent name".into());
+    }
+    let target = api::descendants(agent_id)
+        .await?
+        .into_iter()
+        .find(|row| row.name == name)
+        .map(|row| row.agent_id)
+        .ok_or_else(|| format!("agent `{name}` is not yours to audit"))?;
     match input.action {
         AuditAction::History => {
             let limit = input.limit.unwrap_or(20).clamp(1, 100);
@@ -157,7 +160,6 @@ fn listed(record: &RecordEntry) -> Value {
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
     json!({
         "record": record.id,
-        "at": record.created_at,
         "extra": extra,
         "state": state_str(record.state),
         "total_chars": kept(record).chars().count(),
@@ -219,8 +221,7 @@ mod tests {
             cache_read_tokens: None,
             cache_write_tokens: None,
             state: State::Done,
-            thinking_started_at: None,
-            thinking_ended_at: None,
+            thinking_ended: None,
         }
     }
 
@@ -238,6 +239,13 @@ mod tests {
         let listed = listed(&entry);
         assert_eq!(listed["preview"], json!("hello"));
         assert_eq!(listed["state"], json!("done"));
+        assert!(listed.get("at").is_none());
+    }
+
+    #[test]
+    fn audit_requires_a_subagent_name() {
+        let parsed = serde_json::from_str::<AuditInput>(r#"{"action":"history"}"#);
+        assert!(parsed.is_err());
     }
 
     #[test]
@@ -250,8 +258,6 @@ mod tests {
                     name: "bash".into(),
                     content: vec![ToolResultBlock::Text("half the output".into())],
                     is_error: false,
-                    started_at: None,
-                    ended_at: None,
                 },
             )],
         ));

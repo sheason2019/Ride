@@ -1,16 +1,16 @@
 //! Two-row subtle status bar below the composer via WIT `ride:ratatui@0.1.2`.
 
-use crate::model::{AgentInfo, WorkspaceMeta, tildify, translate_agent_status};
+use crate::model::{AgentInfo, translate_agent_status};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{Dimension, Justify, SurfaceTone, TextAlign, TextWrap, Tone};
 use crate::ui;
 
 pub struct StatusBarInput<'a> {
-    pub workspace: &'a WorkspaceMeta,
+    pub primary_meta: Option<&'a str>,
+    pub secondary_meta: Option<&'a str>,
     pub active_agent: Option<&'a AgentInfo>,
     pub pending_model: Option<&'a str>,
     pub last_error: Option<&'a str>,
-    pub busy_sub_agents: usize,
     pub following_tail: bool,
 }
 
@@ -59,18 +59,7 @@ impl StatusBarNodes {
     }
 
     pub fn update(&self, input: &StatusBarInput<'_>) {
-        let cwd = input
-            .workspace
-            .workspace_dir
-            .as_deref()
-            .map(tildify)
-            .unwrap_or_default();
-        let path_str = match (cwd.is_empty(), &input.workspace.git_branch) {
-            (false, Some(branch)) => format!("{cwd} ({branch})"),
-            (false, None) => cwd,
-            (true, Some(branch)) => format!("({branch})"),
-            (true, None) => String::new(),
-        };
+        let path_str = input.primary_meta.unwrap_or_default();
 
         let (agent_label, agent_status) = match input.active_agent {
             Some(a) => {
@@ -91,8 +80,8 @@ impl StatusBarNodes {
             Some(err) => (err.to_string(), Tone::Error),
             None => (agent_status, Tone::Muted),
         };
-        let r2_txt = if input.busy_sub_agents > 0 {
-            format!("{} 个子任务", input.busy_sub_agents)
+        let r2_txt = if let Some(meta) = input.secondary_meta {
+            meta.to_string()
         } else if !input.following_tail {
             "已向上滚动".to_string()
         } else {
@@ -100,7 +89,7 @@ impl StatusBarNodes {
         };
 
         self.left1
-            .set_text(&path_str, TextWrap::Truncate, TextAlign::Left);
+            .set_text(path_str, TextWrap::Truncate, TextAlign::Left);
         self.right1
             .set_text(&agent_label, TextWrap::Wrap, TextAlign::Left);
         let mut l2_s = ui::col();

@@ -35,7 +35,15 @@ pub(super) fn spec() -> ToolSpec {
         name: NAME.into(),
         description: DESCRIPTION.into(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
-        display: display("delegate", ToolDisplayStyle::Code),
+        display: display(
+            "git-branch",
+            "Delegated",
+            "委派了子任务",
+            "Delegating",
+            "正在委派子任务",
+            ToolDisplayStyle::Code,
+            Some("name"),
+        ),
     }
 }
 
@@ -55,7 +63,9 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         .iter()
         .find(|view| view.meta.id == agent_id)
         .ok_or_else(|| format!("agent `{agent_id}` not found"))?;
-    let owner_name = owner.meta.name.clone();
+    let owner_name = crate::relation_of(owner)
+        .map(|r| r.name)
+        .unwrap_or_else(|| owner.meta.name.clone());
     let owner_model = owner.meta.model.clone();
 
     let existing = api::descendants_of(&views, agent_id)
@@ -65,8 +75,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         Some(row) => row.agent_id,
         None => {
             let model = input.model.or(owner_model);
-            let top = api::top_agent_id_of(&views, agent_id);
-            let child = api::create(&requested, model.as_deref(), agent_id, &top).await?;
+            let child = api::create(&requested, model.as_deref(), agent_id).await?;
             child.meta.id
         }
     };

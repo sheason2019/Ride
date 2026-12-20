@@ -607,8 +607,6 @@ mod tool_choice_tests {
                         ToolResultBlock::Text("file body".into()),
                     ],
                     is_error: false,
-                    started_at: None,
-                    ended_at: None,
                 })],
             ),
         ];

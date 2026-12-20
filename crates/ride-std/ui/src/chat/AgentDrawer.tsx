@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -14,6 +14,7 @@ import {
   ProgressRing,
 } from '@ride/ui';
 import type { AgentView } from '../shared/types';
+import { SlotBadges } from './SlotBadges';
 
 export interface AgentDrawerProps {
   open: boolean;
@@ -23,43 +24,10 @@ export interface AgentDrawerProps {
   onSelectAgent: (agentId: string) => void;
   onNewAgent: () => void;
   onDeleteAgent?: (agent: AgentView) => Promise<void>;
+  footerText?: string | null;
 }
 
 const PANEL_ID = 'ride-agent-drawer-panel';
-
-interface OrderedAgent {
-  agent: AgentView;
-  depth: number;
-}
-
-function orderAgentsTree(agents: AgentView[]): OrderedAgent[] {
-  const byId = new Set(agents.map((a) => a.id));
-  const childrenByParent = new Map<string, AgentView[]>();
-  const roots: AgentView[] = [];
-  for (const agent of agents) {
-    if (agent.parent_id && byId.has(agent.parent_id)) {
-      const list = childrenByParent.get(agent.parent_id) ?? [];
-      list.push(agent);
-      childrenByParent.set(agent.parent_id, list);
-    } else {
-      roots.push(agent);
-    }
-  }
-  const ordered: OrderedAgent[] = [];
-  const visit = (node: AgentView, depth: number) => {
-    ordered.push({ agent: node, depth });
-    const children = childrenByParent.get(node.id);
-    if (children) {
-      for (const child of children) {
-        visit(child, depth + 1);
-      }
-    }
-  };
-  for (const root of roots) {
-    visit(root, 0);
-  }
-  return ordered;
-}
 
 export function AgentDrawer({
   open,
@@ -69,11 +37,11 @@ export function AgentDrawer({
   onSelectAgent,
   onNewAgent,
   onDeleteAgent,
+  footerText,
 }: AgentDrawerProps) {
   const { t } = useTranslation();
   const [deleteTarget, setDeleteTarget] = useState<AgentView | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const ordered = useMemo(() => orderAgentsTree(agents), [agents]);
   const anyBusy = agents.some((a) => a.busy);
   const close = () => onOpenChange(false);
 
@@ -154,12 +122,12 @@ export function AgentDrawer({
       <div aria-hidden="true" className="mx-1 shrink-0 border-t border-glass-lead-line-subtle" />
 
       <nav aria-label={t('agents')} className="flex shrink-0 flex-col gap-1">
-        {ordered.length === 0 ? (
+        {agents.length === 0 ? (
           <p className="m-0 px-3 py-2 text-xs text-muted-foreground">{t('noAgentsYet')}</p>
         ) : (
-          ordered.map(({ agent, depth }) => {
+          agents.map((agent) => {
             const active = agent.id === selectedAgentId;
-            const meta = [agent.model, agent.time_label].filter(Boolean).join(' · ');
+            const badges = agent.badges ?? [];
             const rowButton = (
               <button
                 type="button"
@@ -188,8 +156,11 @@ export function AgentDrawer({
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-sm leading-tight">{agent.name}</span>
-                  {meta && (
-                    <span className="truncate text-[11px] text-muted-foreground">{meta}</span>
+                  {(agent.model || badges.length > 0) && (
+                    <span className="flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
+                      {agent.model && <span className="truncate">{agent.model}</span>}
+                      {badges.length > 0 && <SlotBadges badges={badges} />}
+                    </span>
                   )}
                 </span>
                 {agent.failed ? (
@@ -206,10 +177,7 @@ export function AgentDrawer({
               </button>
             );
             return (
-              <div
-                key={agent.id}
-                style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
-              >
+              <div key={agent.id}>
                 {onDeleteAgent ? (
                   <ContextMenu>
                     <ContextMenuTrigger render={rowButton} />
@@ -232,6 +200,14 @@ export function AgentDrawer({
           })
         )}
       </nav>
+      {footerText && (
+        <div
+          data-testid="agent-drawer-footer"
+          className="px-3 pt-1 text-[11px] text-muted-foreground"
+        >
+          {footerText}
+        </div>
+      )}
     </MorphDrawer>
 
     <Dialog

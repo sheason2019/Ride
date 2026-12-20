@@ -183,9 +183,6 @@ impl Bus {
                 self.handle_module_stream_emit(&caller, &payload);
                 return Ok(Vec::new());
             }
-            crate::bundle::BUNDLE_PUBLISH_CHANNEL => {
-                return crate::bundle::channel::handle_publish(self, &caller, &payload).await;
-            }
             _ => {}
         }
 

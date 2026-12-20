@@ -187,26 +187,6 @@ pub(crate) fn scope_ext_namespace(caller: &str, namespace: &str) -> Result<Strin
     Ok(format!("{caller}::{trimmed}"))
 }
 
-pub(crate) async fn snapshot_bytes(agent_id: &str) -> Result<Vec<u8>, Failure> {
-    let held = ensure_open(agent_id).await?;
-    held.snapshot_bytes().await
-}
-
-pub(crate) fn import_snapshot_bytes(agent_id: &str, bytes: &[u8]) -> Result<(), Failure> {
-    let home = agent_home(agent_id)?;
-    let tmp_dir = PathBuf::from("/bundle/tmp");
-    std::fs::create_dir_all(&tmp_dir)
-        .map_err(|err| Failure::new("io", format!("{}: {err}", tmp_dir.display())))?;
-    let tmp_path = tmp_dir.join(format!("import-{}.staging", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp_path, bytes)
-        .map_err(|err| Failure::new("io", format!("{}: {err}", tmp_path.display())))?;
-    let res = persist::import_snapshot(&home, &tmp_path);
-    let _ = std::fs::remove_file(&tmp_path);
-    res.map_err(|err| Failure::new("corrupt", err))?;
-    DOCS.remove(agent_id);
-    Ok(())
-}
-
 pub(crate) async fn handle_agent_events(peer: String, frame: String) {
     #[derive(serde::Deserialize)]
     struct Peek<'a> {

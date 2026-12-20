@@ -2,20 +2,22 @@
 
 use serde_json::{Value, json};
 
-use crate::composer::{ComposerAction, ComposerState, StagedAttachment, detect_image_path};
+use crate::composer::{ComposerAction, ComposerState, StagedAttachment};
 use crate::dom::ChatDom;
 use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
-    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ClientSnapshot, ClientStreamEvent, DISPATCH_TARGET,
-    LiveState, ROUTE_AGENTS, ROUTE_MODELS, SlashAnswer, SlashCommandItem, SlashRouteDecision,
-    StepMove, TOPIC_ACTIVE_AGENT, WithdrawReply, WorkspaceMeta, route_slash_answer,
+    AgentInfo, CHAT_EXT_PASTE, CLIENT_STREAM, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot,
+    ClientStreamEvent, LiveState, ROUTE_AGENTS, ROUTE_MODELS, SlashAnswer, SlashCommandItem,
+    SlashRouteDecision, StepMove, TOPIC_ACTIVE_AGENT, WithdrawReply, chrome_slot_text,
+    route_slash_answer,
 };
+use crate::panel_slot::{BottomPanelSlot, PanelAction};
 use crate::pending_model;
+use crate::ride::kernel::bus;
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{HostAction, KeyEvent, LogLevel, Tone, UiEvent};
-use crate::sub_agent_panel::{SubAgentAction, SubAgentPanel};
 use crate::ui;
 
 const MOD_CTRL: u8 = 1 << 1;
@@ -27,11 +29,11 @@ pub struct ChatView {
     pub(crate) commands: Vec<SlashCommandItem>,
     pub(crate) active_agent_id: Option<String>,
     pub(crate) pending_model: Option<String>,
-    pub(crate) workspace_meta: WorkspaceMeta,
+    pub(crate) chrome_slots: Vec<ChromeSlotItem>,
     pub(crate) live_state: LiveState,
     pub(crate) history: HistoryState,
     pub(crate) composer: ComposerState,
-    pub(crate) sub_agents: SubAgentPanel,
+    pub(crate) bottom_panel: BottomPanelSlot,
     pub(crate) optimistic_busy: bool,
     pub(crate) esc_armed: bool,
     pub(crate) show_help: bool,
@@ -59,7 +61,7 @@ pub async fn run_surface(surface: Surface) {
             match wake {
                 Some(None) => break 'outer,
                 Some(Some(ev)) => {
-                    let handled = view.on_event(&surface, &mut dom, ev);
+                    let handled = view.on_event(&surface, &mut dom, ev).await;
                     pending_ver = pending_model::version();
                     surface.commit();
                     surface.ack(handled);
@@ -78,7 +80,7 @@ pub async fn run_surface(surface: Surface) {
 }
 
 impl ChatView {
-    fn on_event(&mut self, surface: &Surface, dom: &mut ChatDom, event: UiEvent) -> bool {
+    async fn on_event(&mut self, surface: &Surface, dom: &mut ChatDom, event: UiEvent) -> bool {
         match event {
             UiEvent::Mount(_) => {
                 self.init_session(surface, dom);
@@ -88,9 +90,8 @@ impl ChatView {
             }
             UiEvent::Activate(_) => {
                 self.sync_topics(surface, dom);
-                self.fetch_workspace_meta();
                 self.sync_all(surface, dom);
-                if self.composer.focused && !self.sub_agents.is_focused() {
+                if self.composer.focused && !self.bottom_panel.is_focused() {
                     surface.focus(&dom.composer.input);
                 }
                 true
@@ -188,7 +189,7 @@ impl ChatView {
                 h
             }
             UiEvent::Paste(text) => {
-                let h = self.on_paste(surface, dom, &text);
+                let h = self.on_paste(surface, dom, &text).await;
                 if h {
                     self.sync_all(surface, dom);
                 }
@@ -228,12 +229,12 @@ impl ChatView {
         {
             self.agents = snap.agents;
             self.commands = snap.commands;
+            self.chrome_slots = snap.chrome_slots;
+            self.bottom_panel.sync(snap.panel_rows);
             self.active_agent_id = snap.selected;
             self.live_state = snap.live_state;
             self.reset_history_with_list(surface, dom);
-            self.sync_sub_agents();
         }
-        self.fetch_workspace_meta();
         self.sync_topics(surface, dom);
     }
 
@@ -251,14 +252,6 @@ impl ChatView {
         } else {
             self.history
                 .reset(surface, None, self.active_agent_id.as_deref(), 0);
-        }
-    }
-
-    fn fetch_workspace_meta(&mut self) {
-        if let Ok((200, body)) = host::ext_http(DISPATCH_TARGET, "GET", "/meta", &[], &[])
-            && let Ok(meta) = serde_json::from_slice::<WorkspaceMeta>(&body)
-        {
-            self.workspace_meta = meta;
         }
     }
 
@@ -304,11 +297,6 @@ impl ChatView {
         false
     }
 
-    fn sync_sub_agents(&mut self) {
-        self.sub_agents
-            .sync(self.active_agent_id.as_deref(), &self.agents);
-    }
-
     fn switch_selected_agent(
         &mut self,
         surface: &Surface,
@@ -332,7 +320,6 @@ impl ChatView {
         }
         self.refresh_live_state();
         self.reset_history_with_list(surface, dom);
-        self.sync_sub_agents();
     }
 
     fn refresh_live_state(&mut self) {
@@ -355,13 +342,22 @@ impl ChatView {
         match ev {
             ClientStreamEvent::Agents { data } => {
                 self.agents = data;
-                self.sync_sub_agents();
                 dom.sync_chrome(surface, self);
                 true
             }
             ClientStreamEvent::Models => false,
             ClientStreamEvent::Commands { data } => {
                 self.commands = data;
+                dom.sync_chrome(surface, self);
+                true
+            }
+            ClientStreamEvent::Chrome { data } => {
+                self.chrome_slots = data;
+                dom.sync_chrome(surface, self);
+                true
+            }
+            ClientStreamEvent::Panels { data } => {
+                self.bottom_panel.sync(data);
                 dom.sync_chrome(surface, self);
                 true
             }
@@ -377,9 +373,16 @@ impl ChatView {
                 let prev_live = std::mem::replace(&mut self.live_state, live);
                 let live_changed = prev_live != self.live_state;
                 if selected != self.active_agent_id {
-                    self.active_agent_id = selected;
+                    self.active_agent_id = selected.clone();
+                    match &selected {
+                        Some(id) => {
+                            let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, id);
+                        }
+                        None => {
+                            let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
+                        }
+                    }
                     self.reset_history_with_list(surface, dom);
-                    self.sync_sub_agents();
                     self.sync_all(surface, dom);
                     return true;
                 }
@@ -423,27 +426,31 @@ impl ChatView {
         self.live_state.busy || self.optimistic_busy
     }
 
-    fn on_paste(&mut self, _surface: &Surface, dom: &ChatDom, text: &str) -> bool {
+    async fn on_paste(&mut self, _surface: &Surface, dom: &ChatDom, text: &str) -> bool {
         if !self.composer.focused || text.is_empty() {
             return false;
         }
         self.esc_armed = false;
-        if let Some(path) = detect_image_path(text)
-            && let Ok((200, body)) = host::ext_http(
-                DISPATCH_TARGET,
-                "POST",
-                "/read_image",
-                &[],
-                serde_json::to_vec(&json!({ "path": path }))
-                    .unwrap_or_default()
-                    .as_slice(),
-            )
-            && let Ok(val) = serde_json::from_slice::<Value>(&body)
-            && let Some(b64) = val["bytes_base64"].as_str()
+        if let Ok(payload) = serde_json::to_vec(&json!({ "text": text }))
+            && let Ok(contributions) =
+                bus::gather(CHAT_EXT_PASTE.to_string(), payload, Some(2_000)).await
         {
-            self.composer.attach_base64(b64.to_string());
-            dom.composer.set_value(&self.composer.input);
-            return true;
+            let mut attached = false;
+            for c in contributions {
+                if let Ok(bytes) = c.outcome
+                    && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                    && let Some(items) = val["attachments_base64"].as_array()
+                {
+                    for b64 in items.iter().filter_map(Value::as_str) {
+                        self.composer.attach_base64(b64.to_string());
+                        attached = true;
+                    }
+                }
+            }
+            if attached {
+                dom.composer.set_value(&self.composer.input);
+                return true;
+            }
         }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut next = self.composer.input.clone();
@@ -471,7 +478,7 @@ impl ChatView {
                 return true;
             }
             "F6" => {
-                self.sub_agents.blur();
+                self.bottom_panel.blur();
                 self.composer.focused = !self.composer.focused;
                 if self.composer.focused {
                     surface.focus(&dom.composer.input);
@@ -507,8 +514,8 @@ impl ChatView {
             _ => {}
         }
 
-        if self.sub_agents.is_focused() {
-            return self.handle_subagent_key(surface, dom, key);
+        if self.bottom_panel.is_focused() {
+            return self.handle_panel_key(surface, dom, key);
         }
 
         if !self.composer.focused {
@@ -547,7 +554,7 @@ impl ChatView {
 
         let prev_input = self.composer.input.clone();
         let has_inbox = !self.live_state.inbox.is_empty();
-        let has_panel = self.sub_agents.height() > 0;
+        let has_panel = self.bottom_panel.height() > 0;
         let action =
             self.composer
                 .handle_key(key, &self.commands, self.is_busy(), has_inbox, has_panel);
@@ -569,8 +576,8 @@ impl ChatView {
                 let _ = surface.open_modal(ROUTE_AGENTS, None);
                 true
             }
-            ComposerAction::FocusSubAgents => {
-                self.sub_agents.focus();
+            ComposerAction::FocusBottomPanel => {
+                self.bottom_panel.focus();
                 self.composer.focused = false;
                 surface.blur();
                 true
@@ -605,32 +612,31 @@ impl ChatView {
         }
     }
 
-    fn handle_subagent_key(
-        &mut self,
-        surface: &Surface,
-        dom: &mut ChatDom,
-        key: &KeyEvent,
-    ) -> bool {
-        match self.sub_agents.handle_key(key) {
-            SubAgentAction::Ignored => false,
-            SubAgentAction::Redraw => true,
-            SubAgentAction::Blur => {
+    fn handle_panel_key(&mut self, surface: &Surface, dom: &mut ChatDom, key: &KeyEvent) -> bool {
+        match self.bottom_panel.handle_key(key) {
+            PanelAction::Ignored => false,
+            PanelAction::Redraw => true,
+            PanelAction::Blur => {
                 self.composer.focused = true;
                 surface.focus(&dom.composer.input);
                 true
             }
-            SubAgentAction::OpenAgent(id) => {
-                self.composer.focused = true;
-                surface.focus(&dom.composer.input);
-                self.switch_selected_agent(surface, dom, Some(id.clone()));
-                let _ = ui::topic_set_json(surface, TOPIC_ACTIVE_AGENT, &id);
+            PanelAction::Trigger {
+                row_id,
+                action,
+                blur,
+            } => {
+                if blur {
+                    self.composer.focused = true;
+                    surface.focus(&dom.composer.input);
+                }
+                let _ = ui::rpc_json::<_, Value>(
+                    CLIENT_TARGET,
+                    &json!({ "op": "panel_action", "row_id": row_id, "action": action }),
+                );
                 true
             }
-            SubAgentAction::InterruptAgent(id) => {
-                self.interrupt_agent(surface, &id);
-                true
-            }
-            SubAgentAction::ScrollUp => {
+            PanelAction::ScrollUp => {
                 self.history.scroll_by(
                     surface,
                     dom.history_box.as_ref(),
@@ -639,7 +645,7 @@ impl ChatView {
                 );
                 true
             }
-            SubAgentAction::ScrollDown => {
+            PanelAction::ScrollDown => {
                 self.history.scroll_by(
                     surface,
                     dom.history_box.as_ref(),
@@ -902,11 +908,7 @@ impl ChatView {
             ),
         };
         HelpCard {
-            workspace: self
-                .workspace_meta
-                .workspace_dir
-                .clone()
-                .unwrap_or_default(),
+            welcome_meta: chrome_slot_text(&self.chrome_slots, "welcome_meta"),
             agent_name,
             agent_model,
             commands: self
@@ -934,7 +936,7 @@ impl ChatView {
             };
             return Some((label, Tone::Accent));
         }
-        if !self.composer.focused && !self.sub_agents.is_focused() {
+        if !self.composer.focused && !self.bottom_panel.is_focused() {
             return Some(("历史浏览 · 按 i 或 Esc 返回输入", Tone::Muted));
         }
         None

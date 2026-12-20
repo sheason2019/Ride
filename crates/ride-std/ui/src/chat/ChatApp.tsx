@@ -20,8 +20,10 @@ import {
   CLIENT_RPC_TARGET,
   CLIENT_STREAM_CHANNEL,
   EMPTY_LIVE_STATE,
+  chromeSlotText,
   uint8ArrayToBase64,
   type AgentView,
+  type ChromeSlotItem,
   type ClientSnapshot,
   type ClientStreamPayload,
   type ConversationMove,
@@ -38,6 +40,11 @@ import { ChatRow } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
 import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
+import {
+  REATTACH_THRESHOLD,
+  useChatScrollAnchor,
+  type ScrollAnchorVirtualizer,
+} from './useChatScrollAnchor';
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
 
@@ -45,12 +52,13 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const atEndRef = useRef(true);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const virtualizerRef = useRef<ScrollAnchorVirtualizer | null>(null);
+  const [isPinned, setIsPinned] = useState(true);
 
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [models, setModels] = useState<ModelView[]>([]);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
+  const [chromeSlots, setChromeSlots] = useState<ChromeSlotItem[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [liveState, setLiveState] = useState<LiveState>(EMPTY_LIVE_STATE);
   const [tick, setTick] = useState<{ seq: number; step: ConversationMove }>({
@@ -60,6 +68,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const [rowCount, setRowCount] = useState(0);
   const [rowSlots, setRowSlots] = useState<Record<number, PromptView | null>>({});
+  const [trailingSlotRev, setTrailingSlotRev] = useState(0);
   const inFlightRef = useRef<Set<number>>(new Set());
   const queuedRef = useRef<Set<number>>(new Set());
 
@@ -120,10 +129,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const deleteAgent = useCallback(
     async (agent: AgentView) => {
       try {
-        const removed = await rpc<string[]>({ op: 'delete_agent', id: agent.id });
-        const removedList = Array.isArray(removed) ? removed : [agent.id];
+        const removed = await rpc<string>({ op: 'delete_agent', id: agent.id });
         const currentId = selectedAgentRef.current;
-        if (currentId && (currentId === agent.id || removedList.includes(currentId))) {
+        if (currentId && (currentId === agent.id || currentId === removed)) {
           await selectAgent(null);
         }
       } catch (err) {
@@ -142,6 +150,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setAgents(snap.agents ?? []);
         setModels(snap.models ?? []);
         setCommands(snap.commands ?? []);
+        setChromeSlots(snap.chrome_slots ?? []);
         setSelectedAgentId(snap.selected ?? null);
         setLiveState(snap.live_state ?? EMPTY_LIVE_STATE);
         setRowCount(snap.live_state?.row_count ?? 0);
@@ -162,11 +171,26 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             const heldId = selectedAgentRef.current;
             if (heldId) {
               reselectingId = heldId;
-              void selectAgent(heldId).finally(() => {
-                if (reselectingId === heldId) {
-                  reselectingId = null;
-                }
-              });
+              void selectAgent(heldId)
+                .catch(async () => {
+                  await new Promise((r) => setTimeout(r, 150));
+                  if (alive && selectedAgentRef.current === heldId) {
+                    await selectAgent(heldId);
+                  }
+                })
+                .catch(() => {
+                  if (alive && selectedAgentRef.current === heldId) {
+                    setSelectedAgentId(null);
+                    setLiveState(EMPTY_LIVE_STATE);
+                    setRowCount(0);
+                    setRowSlots({});
+                  }
+                })
+                .finally(() => {
+                  if (reselectingId === heldId) {
+                    reselectingId = null;
+                  }
+                });
             }
           } else if (activeStreamSubId === null) {
             activeStreamSubId = ev.subscription_id;
@@ -174,11 +198,18 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         }
         const msg = ev.payload;
         if (msg.type === 'agents') {
-          setAgents(msg.data ?? []);
+          const nextAgents = msg.data ?? [];
+          setAgents(nextAgents);
+          const cur = selectedAgentRef.current;
+          if (cur && !nextAgents.some((a) => a.id === cur)) {
+            void selectAgent(null);
+          }
         } else if (msg.type === 'models') {
           setModels(msg.data ?? []);
         } else if (msg.type === 'commands') {
           setCommands(msg.data ?? []);
+        } else if (msg.type === 'chrome') {
+          setChromeSlots(msg.data ?? []);
         } else if (msg.type === 'conversation_step') {
           if (!msg.selected && reselectingId !== null) {
             return;
@@ -204,6 +235,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   );
 
   const topBarTitle = selectedAgent ? selectedAgent.name : t('newAgent');
+  const welcomeMeta = chromeSlotText(chromeSlots, 'welcome_meta');
+  const agentsFooter = chromeSlotText(chromeSlots, 'agents_footer');
 
   useEffect(() => {
     if (navDrawerOpen || agentDrawerOpen) {
@@ -257,6 +290,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             return;
           }
           setRowSlots((prev) => ({ ...prev, [idx]: row ?? null }));
+          setTrailingSlotRev((prev) => prev + 1);
           if (queuedRef.current.delete(idx)) {
             fetchRow(targetAgent, idx);
           }
@@ -281,8 +315,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     inFlightRef.current.clear();
     queuedRef.current.clear();
     setOpenActivity({});
-    atEndRef.current = true;
-    setShowScrollBottom(false);
     if (selectedAgentId) {
       void rpc<number>({ op: 'row_count', agent_id: selectedAgentId })
         .then((count) => {
@@ -305,13 +337,16 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollContainerRef.current,
+    anchorTo: 'end',
+    followOnAppend: isPinned,
+    scrollEndThreshold: isPinned ? REATTACH_THRESHOLD : -1,
     estimateSize: (index) => {
       const slot = rowSlots[index];
       if (slot === null) return 0;
       if (slot === undefined) {
         return activityPhase !== null && index === rowCount - 1 ? 0 : DEFAULT_ESTIMATED_ROW_HEIGHT;
       }
-      if (slot.role !== 'User' && slot.parts.length === 0 && !slot.sender) {
+      if (slot.role !== 'User' && slot.parts.length === 0 && (slot.badges?.length ?? 0) === 0) {
         return 0;
       }
       return DEFAULT_ESTIMATED_ROW_HEIGHT;
@@ -320,10 +355,32 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     getItemKey: (index) => `${selectedAgentId ?? 'draft'}:${index}`,
   });
 
+  virtualizerRef.current = virtualizer;
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
   const virtualItemsRef = useRef(virtualItems);
   virtualItemsRef.current = virtualItems;
+
+  const {
+    scrollContentRef,
+    showScrollBottom,
+    pinToBottom,
+    onWheel: handleScrollWheel,
+    onTouchStart: handleScrollTouchStart,
+    onTouchMove: handleScrollTouchMove,
+    onPointerDown: handleScrollPointerDown,
+    onScroll: handleScroll,
+  } = useChatScrollAnchor({
+    selectedAgentId,
+    rowCount,
+    totalSize,
+    tickSeq: tick.seq,
+    trailingSlotRev,
+    hasActivity: activityPhase !== null,
+    scrollContainerRef,
+    virtualizerRef,
+    onPinnedChange: setIsPinned,
+  });
 
   useEffect(() => {
     if (!selectedAgentId) return;
@@ -396,16 +453,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     const timer = setTimeout(() => setSending(false), 1500);
     return () => clearTimeout(timer);
   }, [sending, liveState.busy, selectedAgent?.busy]);
-
-  useEffect(() => {
-    if (!atEndRef.current || (rowCount <= 0 && !activityPhase)) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const id = requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-    return () => cancelAnimationFrame(id);
-  }, [rowCount, totalSize, tick.seq, activityPhase]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -485,7 +532,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           media: mediaHandles,
         });
       }
-      atEndRef.current = true;
+      pinToBottom(true, true);
     } catch (err) {
       setSending(false);
       showToast(err instanceof Error ? err.message : String(err), 'error');
@@ -568,7 +615,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           media: item.media,
         });
       }
-      atEndRef.current = true;
+      pinToBottom(true, true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -618,14 +665,12 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         <div
           ref={scrollContainerRef}
           data-testid="chat-scroll-viewport"
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const distFromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-            const isAtEnd = distFromEnd <= 40;
-            atEndRef.current = isAtEnd;
-            setShowScrollBottom(!isAtEnd && rowCount > 0);
-          }}
-          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4"
+          onWheel={handleScrollWheel}
+          onTouchStart={handleScrollTouchStart}
+          onTouchMove={handleScrollTouchMove}
+          onPointerDown={handleScrollPointerDown}
+          onScroll={handleScroll}
+          className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 [overflow-anchor:none]"
           style={{
             paddingTop: 'calc(var(--ride-chrome-top, 72px) - var(--ride-window-chrome-top, 0px) + 8px)',
             paddingBottom: 12,
@@ -633,7 +678,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         >
           <PageTransition
             transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 || activityPhase !== null ? 'stream' : 'empty'}`}
+            className="origin-bottom"
           >
+            <div ref={scrollContentRef}>
             {!selectedAgentId && rowCount === 0 && !activityPhase && (
             <div
               data-testid="new-chat-empty-state"
@@ -645,6 +692,14 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               <p className="m-0 max-w-md text-sm leading-relaxed text-muted-foreground">
                 {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
               </p>
+              {welcomeMeta && (
+                <p
+                  data-testid="chat-welcome-meta"
+                  className="m-0 font-mono text-xs text-muted-foreground/75"
+                >
+                  {welcomeMeta}
+                </p>
+              )}
               {models.length === 0 && (
                 <Button variant="tonal" onClick={openModelsSettings}>
                   {t('configureModels')}
@@ -700,6 +755,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             </div>
             )}
             <AgentActivityFooter phase={activityPhase} />
+            </div>
           </PageTransition>
         </div>
       </SafeArea>
@@ -723,16 +779,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                       label={t('scrollToBottom')}
                       title=""
                       data-testid="scroll-bottom-btn"
-                      onClick={() => {
-                        atEndRef.current = true;
-                        setShowScrollBottom(false);
-                        const el = scrollContainerRef.current;
-                        if (el) {
-                          el.scrollTop = el.scrollHeight;
-                        } else if (rowCount > 0) {
-                          virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
-                        }
-                      }}
+                      onClick={() => pinToBottom(true, true)}
                       className="pointer-events-auto h-9 w-9"
                     >
                       <ArrowDown size={16} />
@@ -856,6 +903,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         onSelectAgent={(id) => void selectAgent(id)}
         onNewAgent={() => void selectAgent(null)}
         onDeleteAgent={deleteAgent}
+        footerText={agentsFooter}
       />
 
       <ImageLightbox
