@@ -55,11 +55,6 @@ export const MODULE_CONFIGS = {
     manifestPath: "crates/ride-std-ext/ride-std-ext-subagents/module.json",
     description: "Ride optional subagent delegation module",
   },
-  "ride-std-ext-persona": {
-    group: "ride-std-ext",
-    manifestPath: "crates/ride-std-ext/ride-std-ext-persona/module.json",
-    description: "Ride optional persona & memory tree module",
-  },
   "ride-std-ext-sources": {
     group: "ride-std-ext",
     manifestPath: "crates/ride-std-ext/ride-std-ext-sources/module.json",

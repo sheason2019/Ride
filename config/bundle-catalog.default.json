@@ -8,7 +8,6 @@
     "ride-std-provider": "ghcr.io/sheason2019/ride-std-provider",
     "ride-std-ext-dispatch": "ghcr.io/sheason2019/ride-std-ext-dispatch",
     "ride-std-ext-subagents": "ghcr.io/sheason2019/ride-std-ext-subagents",
-    "ride-std-ext-persona": "ghcr.io/sheason2019/ride-std-ext-persona",
     "ride-std-ext-sources": "ghcr.io/sheason2019/ride-std-ext-sources",
     "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time"
   },
@@ -23,7 +22,7 @@
     {
       "id": "ride-std-ext",
       "title": "Ride 可选扩展模块集",
-      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、人设与记忆、外部源与时间戳）",
+      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、外部源与时间戳）",
       "reference": "ghcr.io/sheason2019/ride-std-ext",
       "official": true
     },
@@ -60,13 +59,6 @@
       "title": "Ride 工具与命令派发",
       "description": "可选增强模块：文件读写、Bash 执行、指令加载与多机命令派发工具集",
       "reference": "ghcr.io/sheason2019/ride-std-ext-dispatch",
-      "official": true
-    },
-    {
-      "id": "ride-std-ext-persona",
-      "title": "Ride 人设与记忆增强",
-      "description": "可选增强模块：长期记忆与角色人设管理",
-      "reference": "ghcr.io/sheason2019/ride-std-ext-persona",
       "official": true
     },
     {

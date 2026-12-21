@@ -7,7 +7,6 @@ members = [
     "crates/ride-std/ride-std-chat",
     "crates/ride-std-ext/ride-std-ext-dispatch",
     "crates/ride-std-ext/ride-std-ext-subagents",
-    "crates/ride-std-ext/ride-std-ext-persona",
     "crates/ride-std-ext/ride-std-ext-sources",
     "crates/ride-std-ext/ride-std-ext-time",
     "crates/ride-ratatui",

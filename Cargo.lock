@@ -4794,17 +4794,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-ext-persona"
-version = "0.1.2-dev.3"
-dependencies = [
- "chrono",
- "schemars 1.2.3",
- "serde",
- "serde_json",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
 name = "ride-std-ext-sources"
 version = "0.1.2-dev.3"
 dependencies = [
