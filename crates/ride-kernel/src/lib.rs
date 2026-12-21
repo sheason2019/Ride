@@ -13,15 +13,18 @@ pub mod http_client;
 pub mod hub;
 pub mod module_channel;
 pub mod runtime;
+pub mod shared_config;
+pub mod shared_state;
 pub mod socket;
 pub mod storage;
 pub mod transport;
 pub mod wasm;
 
 pub use auth::{
-    ACCESS_TTL, AuthGate, ClientCredential, CredentialError, DaemonEntry, SESSION_COOKIE, Stretch,
-    TokenIssuer, forget_daemon, list_daemons, proof, remember_daemon, remember_token,
-    session_cookie, stored_token,
+    ACCESS_TTL, AuthGate, ClientCredential, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
+    SESSION_COOKIE, Stretch, TokenIssuer, client_connect_id, forget_daemon, list_daemons,
+    load_daemon_prefs, proof, remember_daemon, remember_token, session_cookie, set_current_daemon,
+    stored_token,
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
@@ -43,6 +46,15 @@ pub use runtime::{
     KernelConfig, KernelRuntime, MountedModule, SyncReason, SyncedModule,
 };
 
+pub use shared_config::{
+    KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_CHANNEL, RESERVED_CONFIG_SECTIONS,
+    SharedConfigStore, authorize_reload, authorize_section, is_reserved_section,
+    is_valid_section_name, read_disk_object, update_config_object, write_disk_object_atomic,
+};
+pub use shared_state::{
+    KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_CHANNEL, MAX_SHARED_STATE_BYTES, SharedStateMap,
+    SharedStateStore, SharedStateUpdate, authorize_state_patch, is_valid_state_key,
+};
 pub use wasm::{
     BundleContext, BundlePermissions, Bus, BusModule, DangerousPermission, Delivery, DeliveryMeta,
     HostExtension, KernelError, ModuleKey, ModuleManifest, NodeRole, Orchestrator,

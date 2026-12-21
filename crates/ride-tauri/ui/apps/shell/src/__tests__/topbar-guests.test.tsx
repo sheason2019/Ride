@@ -14,9 +14,9 @@ i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type {
   NavigationStateSnapshot,
-  PreferencesSnapshot,
   RideModuleContext,
   RideModuleSdk,
+  SharedStateMap,
 } from '@ride/sdk';
 import type { SyncedUiModule } from '../state/hostTypes';
 import { AgentDrawer } from '../../../../../../ride-std/ui/src/chat/AgentDrawer';
@@ -87,7 +87,7 @@ function makeGuestSdk(opts: {
 }): RideModuleSdk {
   const ctx = guestContext();
   const navState = opts.navState ?? makeNavState();
-  const prefs: PreferencesSnapshot = { theme: 'light', locale: 'en' };
+  const state: SharedStateMap = { theme: 'light', locale: 'en' };
   return {
     ext: {
       http:
@@ -116,12 +116,22 @@ function makeGuestSdk(opts: {
         return () => {};
       },
     },
-    preferences: {
-      get: vi.fn().mockResolvedValue(prefs),
-      setTheme: opts.setTheme ?? vi.fn().mockResolvedValue(undefined),
-      setLocale: opts.setLocale ?? vi.fn().mockResolvedValue(undefined),
+    state: {
+      getSnapshot: () => ({ ...state }),
+      get: <T = unknown>(key: string) => state[key] as T | undefined,
+      load: vi.fn().mockResolvedValue(state),
+      patch: vi.fn().mockImplementation(async (entries: Record<string, unknown>) => {
+        if ('theme' in entries) await opts.setTheme?.(entries.theme);
+        if ('locale' in entries) await opts.setLocale?.(entries.locale);
+        return { ...state, ...entries };
+      }),
+      set: vi.fn().mockImplementation(async (key: string, value: unknown) => {
+        if (key === 'theme') await opts.setTheme?.(value);
+        if (key === 'locale') await opts.setLocale?.(value);
+        return { ...state, [key]: value };
+      }),
       subscribe: (cb) => {
-        cb(prefs);
+        cb(state, Object.keys(state));
         return () => {};
       },
     },

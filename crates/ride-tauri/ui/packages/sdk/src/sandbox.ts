@@ -1,17 +1,15 @@
 import type {
-  LocalePreference,
   MediaProxyInfo,
   ModuleStreamEvent,
   NavigationStateSnapshot,
   PlatformName,
-  PreferencesSnapshot,
   RideModuleContext,
   RideModuleSdk,
   RideThemeSnapshot,
   SandboxLayoutMeta,
+  SharedStateMap,
   SubscribeInsetsOptions,
   SystemInsets,
-  ThemePreference,
 } from './types';
 
 import { normalizeSystemInsets, sameSystemInsets } from './insets';
@@ -34,7 +32,7 @@ export interface SandboxInitPayload {
   platform: PlatformName;
   subPath: string;
   navigationState?: NavigationStateSnapshot;
-  preferences?: PreferencesSnapshot;
+  sharedState?: SharedStateMap;
   /** First-frame remaining insets & titlebar height; later updates use ride:insets. */
   insets?: SystemInsets;
   windowChromeTop?: number;
@@ -110,6 +108,36 @@ function isTargetCallAllowed(
   );
 }
 
+function missingStatePatchCapability(
+  declared: ReadonlySet<string>,
+  payload: unknown,
+): string | null {
+  if (declared.has('*') || declared.has('state:*') || declared.has('state:write')) {
+    return null;
+  }
+  const entries =
+    typeof payload === 'object' &&
+    payload !== null &&
+    'entries' in payload &&
+    typeof (payload as { entries?: unknown }).entries === 'object' &&
+    (payload as { entries?: unknown }).entries !== null
+      ? (payload as { entries: Record<string, unknown> }).entries
+      : null;
+  if (!entries) {
+    return 'state:write';
+  }
+  const keys = Object.keys(entries);
+  if (keys.length === 0) {
+    return 'state:write';
+  }
+  for (const key of keys) {
+    if (!declared.has(`state:${key}`)) {
+      return `state:${key}`;
+    }
+  }
+  return null;
+}
+
 export function requiredCapability(
   kind: string,
   payload: unknown,
@@ -132,16 +160,15 @@ export function requiredCapability(
     case 'context:get':
     case 'navigation:pushSubPath':
     case 'media:streamInfo':
+    case 'state:load':
       return null;
     case 'navigation:navigateApp':
     case 'navigation:navigateModule':
     case 'navigation:goBack':
     case 'navigation:getState':
       return 'navigation';
-    case 'preferences:get':
-    case 'preferences:setTheme':
-    case 'preferences:setLocale':
-      return 'preferences';
+    case 'state:patch':
+      return missingStatePatchCapability(new Set(), payload);
     default:
       return `unknown:${kind}`;
   }
@@ -165,11 +192,15 @@ export function isCapabilityAllowed(
   if (kind === 'module:streamSubscribe') {
     return isTargetCallAllowed(declared, ['module_stream'], payload, caller);
   }
+  if (kind === 'state:patch') {
+    return missingStatePatchCapability(declared, payload) === null;
+  }
   if (
     kind === 'module:streamUnsubscribe' ||
     kind === 'media:streamInfo' ||
     kind === 'context:get' ||
-    kind === 'navigation:pushSubPath'
+    kind === 'navigation:pushSubPath' ||
+    kind === 'state:load'
   ) {
     return true;
   }
@@ -215,7 +246,8 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
       let currentContext = data.context;
       let currentLocale = data.context.locale || 'en';
       let currentNavState = data.navigationState;
-      let currentPreferences = data.preferences;
+      let currentSharedState: SharedStateMap = data.sharedState ?? {};
+      let hasInitialSharedState = data.sharedState !== undefined;
       let currentInsets = normalizeSystemInsets(data.insets);
       let currentWindowChromeTop = normalizeChromeTop(data.windowChromeTop);
       let currentKeyboardAnimating = data.keyboardAnimating === true;
@@ -235,7 +267,9 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
         (insets: SystemInsets, meta: SandboxLayoutMeta) => void
       >();
       const navStateListeners = new Set<(state: NavigationStateSnapshot) => void>();
-      const preferencesListeners = new Set<(prefs: PreferencesSnapshot) => void>();
+      const stateListeners = new Set<
+        (state: SharedStateMap, changedKeys: string[]) => void
+      >();
 
       const currentMeta = (): SandboxLayoutMeta => ({
         windowChromeTop: currentWindowChromeTop,
@@ -256,7 +290,7 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
               windowChromeTop?: number;
             }
           | { type: 'ride:nav-state'; state: NavigationStateSnapshot }
-          | { type: 'ride:preferences'; prefs: PreferencesSnapshot }
+          | { type: 'ride:state'; state: SharedStateMap; changedKeys?: string[] }
           | { type: 'ride:dispose' }
           | undefined;
         if (!payload) return;
@@ -264,7 +298,7 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           subPaths.dispose();
           streamListeners.clear();
           navStateListeners.clear();
-          preferencesListeners.clear();
+          stateListeners.clear();
           insetListeners.clear();
           frameInsetListeners.clear();
           hooks?.onDispose?.();
@@ -292,9 +326,11 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           } else if (payload.type === 'ride:nav-state') {
             currentNavState = payload.state;
             for (const cb of navStateListeners) cb(currentNavState);
-          } else if (payload.type === 'ride:preferences') {
-            currentPreferences = payload.prefs;
-            for (const cb of preferencesListeners) cb(currentPreferences);
+          } else if (payload.type === 'ride:state') {
+            currentSharedState = payload.state;
+            hasInitialSharedState = true;
+            const changedKeys = payload.changedKeys ?? Object.keys(currentSharedState);
+            for (const cb of stateListeners) cb(currentSharedState, changedKeys);
           } else if (payload.type === 'ride:insets') {
             const next = normalizeSystemInsets(payload.insets);
             const nextWindowChromeTop =
@@ -431,25 +467,47 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
             return () => navStateListeners.delete(cb);
           },
         },
-        preferences: {
-          get: () => call<PreferencesSnapshot>('preferences:get'),
-          setTheme: (theme: ThemePreference) => call('preferences:setTheme', { theme }),
-          setLocale: (locale: LocalePreference) => call('preferences:setLocale', { locale }),
+        state: {
+          getSnapshot: () => ({ ...currentSharedState }),
+          get: <T = unknown>(key: string) => currentSharedState[key] as T | undefined,
+          load: async () => {
+            const loaded = await call<SharedStateMap>('state:load');
+            currentSharedState = loaded;
+            hasInitialSharedState = true;
+            return { ...currentSharedState };
+          },
+          patch: async (entries: Record<string, unknown>) => {
+            const updated = await call<SharedStateMap>('state:patch', { entries });
+            currentSharedState = updated;
+            hasInitialSharedState = true;
+            return { ...currentSharedState };
+          },
+          set: async (key: string, value: unknown) => {
+            const updated = await call<SharedStateMap>('state:patch', {
+              entries: { [key]: value },
+            });
+            currentSharedState = updated;
+            hasInitialSharedState = true;
+            return { ...currentSharedState };
+          },
           subscribe: (cb) => {
-            if (!isCapabilityAllowed(declared, 'preferences:get', undefined, caller)) {
-              throw new Error(`capability denied (preferences) for module ${data.id}`);
-            }
-            preferencesListeners.add(cb);
-            if (currentPreferences) cb(currentPreferences);
-            else {
-              void call<PreferencesSnapshot>('preferences:get')
-                .then((p) => {
-                  if (!currentPreferences) currentPreferences = p;
-                  if (preferencesListeners.has(cb)) cb(currentPreferences);
+            stateListeners.add(cb);
+            if (hasInitialSharedState) {
+              cb(currentSharedState, Object.keys(currentSharedState));
+            } else {
+              void call<SharedStateMap>('state:load')
+                .then((loaded) => {
+                  if (!hasInitialSharedState) {
+                    currentSharedState = loaded;
+                    hasInitialSharedState = true;
+                  }
+                  if (stateListeners.has(cb)) {
+                    cb(currentSharedState, Object.keys(currentSharedState));
+                  }
                 })
                 .catch(() => {});
             }
-            return () => preferencesListeners.delete(cb);
+            return () => stateListeners.delete(cb);
           },
         },
         layout: {

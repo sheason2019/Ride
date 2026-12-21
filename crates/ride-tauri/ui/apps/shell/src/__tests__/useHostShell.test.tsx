@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { HashRouter } from 'react-router';
 import '../i18n';
-import type { HostEventFrame, PrefsSnapshot, SyncedUiModule } from '../state/hostTypes';
+import type { HostEventFrame, SyncedUiModule } from '../state/hostTypes';
 import type { HostBridge } from '../state/hostBridge';
 import { useHostShell } from '../state/useHostShell';
 
@@ -27,16 +27,14 @@ const sampleModule: SyncedUiModule = {
 };
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
-  const prefs: PrefsSnapshot = {
-    theme: 'light',
-    locale: 'en',
-    daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
-    current: '',
-    token: '',
-  };
   return {
-    prefsLoad: vi.fn().mockResolvedValue(prefs),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
+    statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
+    daemonsLoad: vi.fn().mockResolvedValue({
+      daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
+      current: '',
+      token: '',
+    }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
@@ -408,9 +406,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     });
     const subscribeHostEvents = vi.fn().mockResolvedValue(undefined);
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'en',
+      daemonsLoad: vi.fn().mockResolvedValue({
         daemons: [],
         current: 'https://remote.example',
         token: 'secret-tok',

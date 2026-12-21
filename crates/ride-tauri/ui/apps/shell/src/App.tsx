@@ -17,7 +17,6 @@ import {
   normalizeGuestSubPath,
   type NavigationRouteItem,
   type NavigationStateSnapshot,
-  type PreferencesSnapshot,
   type RideModuleContext,
   type RideThemeSnapshot,
 } from '@ride/sdk';
@@ -300,14 +299,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     pendingBundleCount,
   ]);
 
-  const preferencesSnapshot: PreferencesSnapshot = useMemo(
-    () => ({
-      theme: shell.theme,
-      locale: shell.locale,
-    }),
-    [shell.theme, shell.locale],
-  );
-
   const platform = detectPlatform();
   const isMobile = platform === 'ios' || platform === 'android';
   // Mobile retains all three Tier-2 guests so page transitions cross-fade
@@ -323,7 +314,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       platform,
       windowChromeTop: windowChromeTopPx,
       navigationState,
-      preferences: preferencesSnapshot,
+      sharedState: shell.sharedState,
     });
   }
   const poolManager = poolManagerRef.current;
@@ -340,7 +331,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       platform,
       windowChromeTop: windowChromeTopPx,
       navigationState,
-      preferences: preferencesSnapshot,
+      sharedState: shell.sharedState,
     });
   }, [
     poolManager,
@@ -350,7 +341,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     platform,
     windowChromeTopPx,
     navigationState,
-    preferencesSnapshot,
+    shell.sharedState,
   ]);
 
   useEffect(() => {
@@ -489,8 +480,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           shell.openDaemonPage();
         }
       },
-      setThemePreference: (theme) => shell.setTheme(theme),
-      setLocalePreference: (locale) => shell.setLocale(locale),
+      stateLoad: shell.bridge.stateLoad,
+      statePatch: (caller, entries) => shell.patchSharedState(entries, caller),
     }),
     [shell, poolManager, navigateModule, navigate, location.pathname, location.search],
   );

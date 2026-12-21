@@ -53,6 +53,7 @@ pub struct KernelConfig {
     pub allow_takeover: bool,
     pub connect_id: Option<String>,
     pub extensions: Vec<Arc<dyn HostExtension>>,
+    pub shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
 }
 
 impl Default for KernelConfig {
@@ -75,6 +76,7 @@ impl KernelConfig {
             allow_takeover: false,
             connect_id: None,
             extensions: Vec::new(),
+            shared_state: None,
         }
     }
 
@@ -117,6 +119,7 @@ impl KernelConfig {
             allow_takeover: true,
             connect_id: None,
             extensions: Vec::new(),
+            shared_state: None,
         }
     }
 
@@ -188,6 +191,14 @@ impl KernelConfig {
         self
     }
 
+    pub fn with_shared_state(
+        mut self,
+        shared_state: Arc<crate::shared_state::SharedStateStore>,
+    ) -> Self {
+        self.shared_state = Some(shared_state);
+        self
+    }
+
     pub fn with_connect_id(mut self, connect_id: impl Into<String>) -> Self {
         let cid = connect_id.into().trim().to_string();
         self.connect_id = (!cid.is_empty()).then_some(cid);
@@ -254,6 +265,7 @@ pub(crate) struct KernelRuntimeInner {
     pub(crate) paths: RidePaths,
     pub(crate) orchestrator: Orchestrator,
     pub(crate) bus: Bus,
+    pub(crate) shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
     pub(crate) mode: RuntimeMode,
 }
 
@@ -295,6 +307,7 @@ pub(crate) async fn boot_orchestrator(
     peer_auth: Option<(ClientCredential, bool)>,
     connect_id: Option<String>,
     extensions: Vec<Arc<dyn HostExtension>>,
+    shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?.clone().with_extensions(extensions);
     let mut loader_ctx = LoaderContext::new(wasm, paths.clone(), role);
@@ -302,7 +315,7 @@ pub(crate) async fn boot_orchestrator(
         loader_ctx = loader_ctx.with_client(cred.clone(), *allow_takeover);
     }
     let loader = Arc::new(ModuleLoader::new(loader_ctx));
-    let orchestrator = Orchestrator::for_role(role).with_loader(loader.clone());
+    let mut orchestrator = Orchestrator::for_role(role).with_loader(loader.clone());
     match peer_auth {
         Some((cred, allow_takeover)) => {
             orchestrator.init_connections_with_id(
@@ -310,9 +323,17 @@ pub(crate) async fn boot_orchestrator(
                 allow_takeover.then(|| paths.clone()),
                 connect_id,
             );
+            if let Some(store) = shared_state {
+                orchestrator = orchestrator.with_shared_state(store);
+            }
             init_boot_modules(&orchestrator, false).await?;
         }
         None => {
+            orchestrator = orchestrator
+                .with_shared_config(crate::shared_config::SharedConfigStore::new(paths.config()));
+            if let Some(store) = shared_state {
+                orchestrator = orchestrator.with_shared_state(store);
+            }
             orchestrator.init_connections_with_id(None, None, connect_id);
             if let Err(err) = loader.mount_installed(&orchestrator) {
                 eprintln!("warning: {err}");
@@ -375,6 +396,10 @@ impl KernelRuntime {
 
     pub fn bus(&self) -> &Bus {
         &self.inner.bus
+    }
+
+    pub fn shared_state(&self) -> Option<&Arc<crate::shared_state::SharedStateStore>> {
+        self.inner.shared_state.as_ref()
     }
 
     pub fn shutdown(&self) {

@@ -9,21 +9,14 @@ import { createSandboxClientSdk, type RideModuleSdk } from '@ride/sdk';
 import type {
   BundleView,
   HostEventFrame,
-  PrefsSnapshot,
   SyncedUiModule,
 } from '../state/hostTypes';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
-  const prefs: PrefsSnapshot = {
-    theme: 'light',
-    locale: 'en',
-    daemons: [],
-    current: '',
-    token: '',
-  };
   return {
-    prefsLoad: vi.fn().mockResolvedValue(prefs),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
+    statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
+    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
@@ -237,13 +230,8 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     ];
 
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
-        daemons: [],
-        current: '',
-        token: '',
-      }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
       uiModulesList: vi.fn().mockResolvedValue(uiModules),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         eventCb = cb;
@@ -515,13 +503,8 @@ describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
     };
 
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
-        daemons: [],
-        current: '',
-        token: '',
-      }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
       uiModulesList: vi.fn().mockResolvedValue([multiRouteMod]),
     });
 

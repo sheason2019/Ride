@@ -1,7 +1,7 @@
 //! Socket-boundary authentication owned by the native host.
 //!
 //! The host alone holds `<ride_home>/jwt-key`, the in-memory challenge state
-//! for a configured `remote_secret`, and the `gui-daemons` sign-in history.
+//! for a configured `remote_secret`, and the `daemons.json` sign-in history.
 //! Guest bundles never see a key or a token: the Axum gateway verifies the
 //! session cookie before a request reaches the bus, and the client dialer
 //! injects one on the way out.
@@ -562,7 +562,8 @@ fn same_origin(headers: &[(String, String)]) -> bool {
 }
 
 pub use super::auth_store::{
-    DaemonEntry, forget_daemon, list_daemons, remember_daemon, remember_token, stored_token,
+    DaemonEntry, DaemonPrefsSnapshot, client_connect_id, forget_daemon, list_daemons,
+    load_daemon_prefs, remember_daemon, remember_token, set_current_daemon, stored_token,
 };
 
 #[cfg(test)]

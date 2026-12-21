@@ -8,7 +8,7 @@ import {
   type RideModuleContext,
   type RideModuleSdk,
 } from '@ride/sdk';
-import type { HostEventFrame, PrefsSnapshot, SyncedUiModule } from '../state/hostTypes';
+import type { HostEventFrame, SyncedUiModule } from '../state/hostTypes';
 import { ToastProvider } from '@ride/ui';
 import { App } from '../App';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
@@ -62,16 +62,10 @@ function connectRawPortIframe(iframe: HTMLIFrameElement): Promise<MessagePort> {
 
 function makeShellBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   const fallback = createBrowserFallbackBridge();
-  const prefs: PrefsSnapshot = {
-    theme: 'light',
-    locale: 'en',
-    daemons: [],
-    current: '',
-    token: '',
-  };
   return {
     ...fallback,
-    prefsLoad: vi.fn().mockResolvedValue(prefs),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
+    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,

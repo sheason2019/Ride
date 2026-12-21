@@ -9,7 +9,7 @@ import { App } from '../App';
 import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
 import { looksLikeOciSpec } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { BundleView, HostEventFrame, PrefsSnapshot, SyncedUiModule } from '../state/hostTypes';
+import type { BundleView, HostEventFrame, SyncedUiModule } from '../state/hostTypes';
 
 const sampleRideStdUiModules: SyncedUiModule[] = [
   {
@@ -39,16 +39,14 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
 ];
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
-  const prefs: PrefsSnapshot = {
-    theme: 'light',
-    locale: 'en',
-    daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
-    current: '',
-    token: '',
-  };
   return {
-    prefsLoad: vi.fn().mockResolvedValue(prefs),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
+    statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
+    daemonsLoad: vi.fn().mockResolvedValue({
+      daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+      current: '',
+      token: '',
+    }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: false,
@@ -103,15 +101,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('opens centered Daemon list by default, adjusts theme/locale via bottom-right settings icon, drills into detail and back, and enters Tier-2 workspace', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    const prefs: PrefsSnapshot = {
-      theme: 'system',
-      locale: 'system',
+    const daemonState = {
       daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
       current: '',
       token: '',
     };
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockImplementation(async () => prefs),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'system' }),
+      daemonsLoad: vi.fn().mockImplementation(async () => ({ ...daemonState })),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -120,10 +117,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
       uiModulesList: vi.fn().mockImplementation(async () =>
-        prefs.current ? sampleRideStdUiModules : [],
+        daemonState.current ? sampleRideStdUiModules : [],
       ),
       daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
-        prefs.current = targetUrl;
+        daemonState.current = targetUrl;
         return {
           ready: true,
           connection_ready: true,
@@ -243,15 +240,15 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(screen.getByTestId('daemon-settings-popover')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('settings-theme-dark'));
-    expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
+    expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' }, undefined);
     await user.click(screen.getByTestId('settings-locale-zh'));
-    expect(bridge.prefsSave).toHaveBeenCalledWith('locale', 'zh');
+    expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'zh' }, undefined);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-title')).toHaveTextContent('选择服务器');
       expect(screen.getByTestId('daemon-add-connection-btn')).toHaveTextContent('添加服务器');
     });
     await user.click(screen.getByTestId('settings-locale-en'));
-    expect(bridge.prefsSave).toHaveBeenCalledWith('locale', 'en');
+    expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'en' }, undefined);
     await waitFor(() => {
       expect(screen.getByTestId('daemon-list-title')).toHaveTextContent('Select Server');
       expect(screen.getByTestId('daemon-add-connection-btn')).toHaveTextContent('Add Server');
@@ -411,13 +408,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       },
     ];
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
-        daemons: [],
-        current: '',
-        token: '',
-      }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -507,13 +499,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
-        daemons: [],
-        current: '',
-        token: '',
-      }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -555,9 +542,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       git_sha: 'cafe0101dead',
     };
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({
         daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
         current: '',
         token: '',
@@ -1048,13 +1034,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
-        daemons: [],
-        current: '',
-        token: '',
-      }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
@@ -1203,9 +1184,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({
         daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
         current: '',
         token: '',
@@ -1296,13 +1276,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         .fn()
         .mockRejectedValueOnce({ code: 'api', message: 'client bundle ABI mismatch (retry)' });
       const bridge = makeBridge({
-        prefsLoad: vi.fn().mockResolvedValue({
-          theme: 'light',
-          locale: 'zh',
-          daemons: [],
-          current: '',
-          token: '',
-        }),
+        stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+        daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
         bootStatus: vi.fn().mockResolvedValue({
           ready: true,
           connection_ready: false,
@@ -1450,7 +1425,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
       });
       await user.click(screen.getByTestId('settings-theme-dark'));
-      expect(bridge.prefsSave).toHaveBeenCalledWith('theme', 'dark');
+      expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' }, undefined);
       await user.keyboard('{Escape}');
 
       // Drilling into ride-std module detail still works cleanly without opening the incompatibility dialog
@@ -1492,9 +1467,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     try {
       let daemons = [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }];
       const bridge = makeBridge({
-        prefsLoad: vi.fn().mockImplementation(async () => ({
-          theme: 'system',
-          locale: 'zh',
+        stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'zh' }),
+        daemonsLoad: vi.fn().mockImplementation(async () => ({
           daemons,
           current: '',
           token: '',
@@ -1620,9 +1594,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('keeps active/embedded server row resting background uniform without permanent highlight tint while preserving status indicator', async () => {
     await i18n.changeLanguage('zh');
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'light',
-        locale: 'zh',
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({
         daemons: [{ url: 'http://203.0.113.10:17433', token: '', last_used: '2026-12-08T00:00:00Z' }],
         current: '',
         token: '',
@@ -1831,13 +1804,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       return { id: 'ghcr.io/example/starter-pack', version: '0.1.0', enabled: true, pending: [] };
     });
     const bridge = makeBridge({
-      prefsLoad: vi.fn().mockResolvedValue({
-        theme: 'system',
-        locale: 'zh',
-        daemons: [],
-        current: '',
-        token: '',
-      }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'zh' }),
+      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,

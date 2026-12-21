@@ -1,8 +1,11 @@
-//! Provider control plane: `/bundle/providers.json` state, `models` live
-//! stream, `rpc`, `kernel::ext_http` / `kernel::module_rpc`, and
+//! Provider control plane: shared `config.json["providers"]` state, `models`
+//! live stream, `rpc`, `kernel::ext_http` / `kernel::module_rpc`, and
 //! `ride-std::provider::catalog` / `models-changed`.
 
-use crate::config::{ModelEntry, ProvidersConfig, ProvidersConfigPatch, load_config, save_config};
+use crate::config::{
+    ModelEntry, ProvidersConfig, ProvidersConfigPatch, load_config, reload_shared_config,
+    save_config,
+};
 use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_provider::provider::CatalogResponse;
 use crate::ride::std_provider::rpc::{RpcOp, RpcOutcome, RpcReply, RpcRequest, RpcResponse};
@@ -23,6 +26,7 @@ pub(crate) const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#rpc"
 pub(crate) const EXT_HTTP_CHANNEL: &str = "host/kernel#ext/http";
 pub(crate) const MODULE_RPC_CHANNEL: &str = "host/kernel#module/rpc";
 pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
+pub(crate) const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
 const MODELS_CHANGED_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models-changed";
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -74,10 +78,31 @@ fn state() -> Result<Arc<ProviderState>, Failure> {
         .ok_or_else(|| failure_with_status("unavailable", "provider state not initialized", 503))
 }
 
-pub(crate) fn open_provider() -> Result<(), String> {
-    let config = load_config()?;
+pub(crate) async fn open_provider() -> Result<(), String> {
+    let config = load_config().await?;
     let held = ProviderState::open(config);
     *STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(held);
+    Ok(())
+}
+
+pub(crate) async fn handle_config_changed(payload: &[u8]) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct ChangedEvent {
+        #[serde(default)]
+        sections: Vec<String>,
+    }
+    let event: ChangedEvent = match serde_json::from_slice(payload) {
+        Ok(event) => event,
+        Err(_) => return Ok(()),
+    };
+    if !event.sections.iter().any(|s| s == "providers") {
+        return Ok(());
+    }
+    let ps = state().map_err(|e| e.message)?;
+    let cfg = load_config().await?;
+    if cfg != *ps.config() {
+        ps.reload(cfg).await;
+    }
     Ok(())
 }
 
@@ -98,7 +123,7 @@ pub(crate) async fn apply_config(
     if let Some(issue) = config.issues().first() {
         return Err(invalid_request(issue.message()));
     }
-    save_config(&config).map_err(invalid_request)?;
+    save_config(&config).await.map_err(invalid_request)?;
     ps.reload(config).await;
     Ok(ModelEntry::list(&ps.config()))
 }
@@ -136,7 +161,7 @@ async fn dispatch_op(op: RpcOp) -> Result<RpcReply, Failure> {
     let ps = state()?;
     match op {
         RpcOp::ReloadConfig => {
-            let cfg = load_config().map_err(invalid_request)?;
+            let cfg = reload_shared_config().await.map_err(invalid_request)?;
             ps.reload(cfg).await;
             Ok(RpcReply::Json(to_json(&ModelEntry::list(&ps.config()))?))
         }
@@ -202,7 +227,7 @@ pub(crate) async fn handle_ext_http(d: &Delivery) -> Result<Vec<u8>, String> {
             },
         },
         ("POST", "/config/reload") => match state() {
-            Ok(ps) => match load_config() {
+            Ok(ps) => match reload_shared_config().await {
                 Ok(cfg) => {
                     ps.reload(cfg).await;
                     let models = ModelEntry::list(&ps.config());
@@ -273,7 +298,7 @@ pub(crate) async fn handle_module_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
         }
         ProviderModuleRpc::ReloadConfig => {
             let ps = state().map_err(|e| e.message)?;
-            let cfg = load_config()?;
+            let cfg = reload_shared_config().await?;
             ps.reload(cfg).await;
             let models = ModelEntry::list(&ps.config());
             let summary = models_summary(&models);

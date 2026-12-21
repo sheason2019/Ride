@@ -234,9 +234,11 @@ pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
     let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
         return !channel.is_empty();
     };
-    matches!(path, "ext/http" | "module/rpc" | "flush")
-        || (!is_wildcard_channel(channel)
-            && (path.starts_with("link/") || path.starts_with("machine/")))
+    matches!(
+        path,
+        "ext/http" | "module/rpc" | "flush" | "config/changed" | "state/changed"
+    ) || (!is_wildcard_channel(channel)
+        && (path.starts_with("link/") || path.starts_with("machine/")))
 }
 
 fn is_safe_manifest_rel(raw: &str) -> bool {

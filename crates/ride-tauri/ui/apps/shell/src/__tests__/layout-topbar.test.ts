@@ -3,10 +3,10 @@ import { waitFor } from '@testing-library/react';
 import {
   createSandboxClientSdk,
   type NavigationStateSnapshot,
-  type PreferencesSnapshot,
   type RideModuleContext,
   type RideThemeSnapshot,
   type SandboxRpcRequest,
+  type SharedStateMap,
 } from '@ride/sdk';
 import { attachSandboxChannel } from '../microfrontends/sandboxChannel';
 
@@ -48,10 +48,6 @@ function makeNavState(activeNavKey = 'mod:local/notes:/'): NavigationStateSnapsh
   };
 }
 
-function makePrefs(theme: PreferencesSnapshot['theme'] = 'light'): PreferencesSnapshot {
-  return { theme, locale: 'en' };
-}
-
 function makeFakeIframe() {
   let transferredPort: MessagePort | null = null;
   const iframe = {
@@ -70,8 +66,8 @@ function makeFakeIframe() {
   return iframe;
 }
 
-describe('navigation state & preferences sandbox channel', () => {
-  it('syncs init snapshot + pushed updates for nav-state and preferences and routes RPC calls', async () => {
+describe('navigation state & shared state sandbox channel', () => {
+  it('syncs init snapshot + pushed updates for nav-state and shared state and routes RPC calls', async () => {
     const requests: SandboxRpcRequest[] = [];
     const iframe = makeFakeIframe();
     const sdkPromise = createSandboxClientSdk();
@@ -79,15 +75,20 @@ describe('navigation state & preferences sandbox channel', () => {
       iframe,
       id: 'local/notes',
       storageKey: 'local_notes--000000000000',
-      capabilities: ['navigation', 'preferences'],
+      capabilities: ['navigation', 'state:write'],
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',
       navigationState: makeNavState(),
-      preferences: makePrefs('light'),
+      sharedState: { theme: 'light', locale: 'en' },
       onRequest: vi.fn(async (req: SandboxRpcRequest) => {
         requests.push(req);
-        return req.kind === 'navigation:getState' ? makeNavState() : null;
+        if (req.kind === 'navigation:getState') return makeNavState();
+        if (req.kind === 'state:patch') {
+          const p = req.payload as { entries: SharedStateMap };
+          return { theme: 'light', locale: 'en', ...p.entries };
+        }
+        return {};
       }),
     });
     const clientSdk = await sdkPromise;
@@ -103,37 +104,40 @@ describe('navigation state & preferences sandbox channel', () => {
     });
     unsubNav();
 
-    const seenPrefs: PreferencesSnapshot[] = [];
-    const unsubPrefs = clientSdk.preferences?.subscribe((p) => seenPrefs.push(p)) ?? (() => {});
-    expect(seenPrefs).toEqual([makePrefs('light')]);
+    const seenState: Array<{ state: SharedStateMap; changed: string[] }> = [];
+    const unsubState =
+      clientSdk.state?.subscribe((s, changed) => seenState.push({ state: s, changed })) ??
+      (() => {});
+    expect(seenState.at(0)?.state).toEqual({ theme: 'light', locale: 'en' });
 
-    channel.pushPreferences({ theme: 'dark', locale: 'zh' });
+    channel.pushSharedState({ theme: 'dark', locale: 'zh' }, ['theme', 'locale']);
     await waitFor(() => {
-      expect(seenPrefs.at(-1)).toEqual({ theme: 'dark', locale: 'zh' });
+      expect(seenState.at(-1)).toEqual({
+        state: { theme: 'dark', locale: 'zh' },
+        changed: ['theme', 'locale'],
+      });
     });
-    unsubPrefs();
+    unsubState();
 
-    await clientSdk.preferences?.setTheme('dark');
-    await clientSdk.preferences?.setLocale('zh');
-    expect(requests.map((r) => r.kind)).toEqual([
-      'preferences:setTheme',
-      'preferences:setLocale',
-    ]);
+    await clientSdk.state?.set('theme', 'dark');
+    await clientSdk.state?.patch({ locale: 'zh' });
+    expect(requests.map((r) => r.kind)).toEqual(['state:patch', 'state:patch']);
     channel.dispose();
   });
 
-  it('denies sandbox RPCs without declared navigation / preferences capabilities', async () => {
-    const onRequest = vi.fn().mockResolvedValue(null);
+  it('allows open shared state reads/subscribe while gating writes by capability', async () => {
+    const onRequest = vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' });
     const iframe = makeFakeIframe();
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe,
       id: 'local/notes',
       storageKey: 'local_notes--000000000000',
-      capabilities: [],
+      capabilities: ['state:theme'],
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',
+      sharedState: { theme: 'light', locale: 'en' },
       onRequest,
     });
     const clientSdk = await sdkPromise;
@@ -141,16 +145,20 @@ describe('navigation state & preferences sandbox channel', () => {
     await expect(clientSdk.navigation.getState?.()).rejects.toThrow(
       'capability denied (navigation) for module local/notes',
     );
-    await expect(clientSdk.preferences?.setTheme('dark')).rejects.toThrow(
-      'capability denied (preferences) for module local/notes',
-    );
     expect(() => clientSdk.navigation.subscribeState?.(() => {})).toThrow(
       'capability denied (navigation) for module local/notes',
     );
-    expect(() => clientSdk.preferences?.subscribe(() => {})).toThrow(
-      'capability denied (preferences) for module local/notes',
+
+    const seen: SharedStateMap[] = [];
+    const unsub = clientSdk.state?.subscribe((s) => seen.push(s)) ?? (() => {});
+    expect(seen).toEqual([{ theme: 'light', locale: 'en' }]);
+    unsub();
+
+    await clientSdk.state?.set('theme', 'dark');
+    await expect(clientSdk.state?.set('locale', 'zh')).rejects.toThrow(
+      'capability denied (state:locale) for module local/notes',
     );
-    expect(onRequest).not.toHaveBeenCalled();
+    expect(onRequest).toHaveBeenCalledTimes(1);
     channel.dispose();
   });
 });

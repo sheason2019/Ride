@@ -11,6 +11,7 @@ import type {
   HostFailure,
   SyncedUiModule,
 } from './hostTypes';
+import type { SharedStateMap } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
@@ -50,6 +51,7 @@ export interface HostShellState {
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
+  sharedState: SharedStateMap;
   activeNav: NavDestination | null;
   defaultNav: NavDestination | null;
   workspaceLoc: { moduleId: string; pathOnly: string; subPath: string } | null;
@@ -67,6 +69,14 @@ function readInitialThemePreference(): ThemePreference {
     // ignore storage errors in restricted contexts
   }
   return 'system';
+}
+
+function themeFromState(state: SharedStateMap): ThemePreference {
+  return state.theme === 'light' || state.theme === 'dark' ? state.theme : 'system';
+}
+
+function localeFromState(state: SharedStateMap): LocalePreference {
+  return state.locale === 'en' || state.locale === 'zh' ? state.locale : 'system';
 }
 
 function deriveConnectionReady(status: BootStatus): boolean {
@@ -105,6 +115,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [error, setError] = useState<HostFailure | null>(null);
   const [theme, setThemeState] = useState<ThemePreference>(() => readInitialThemePreference());
   const [locale, setLocaleState] = useState<LocalePreference>('system');
+  const [sharedState, setSharedState] = useState<SharedStateMap>({});
   const [rememberedNav, setRememberedNav] = useState<NavDestination | null>(null);
 
   const prevConnectionReadyRef = useRef(false);
@@ -214,6 +225,19 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const handleEvent = useCallback((frame: HostEventFrame) => {
     switch (frame.type) {
+      case 'shared_state': {
+        const nextState = frame.data?.state ?? {};
+        setSharedState(nextState);
+        if (frame.data?.changed_keys?.includes('theme')) {
+          setThemeState(themeFromState(nextState));
+        }
+        if (frame.data?.changed_keys?.includes('locale')) {
+          const nextLocale = localeFromState(nextState);
+          setLocaleState(nextLocale);
+          void i18n.changeLanguage(resolveLocale(nextLocale));
+        }
+        break;
+      }
       case 'bundles':
         // The watch's initial `None` arrives as a `data: null` frame
         // before any real listing exists; only an actual listing may
@@ -341,16 +365,19 @@ export function useHostShell(customBridge?: HostBridge) {
   const boot = useCallback(
     () =>
       runBootAttempt(async () => {
-        const [prefs, status] = await Promise.all([bridge.prefsLoad(), bridge.bootStatus()]);
-        const themePref: ThemePreference =
-          prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system';
-        const localePref: LocalePreference =
-          prefs.locale === 'en' || prefs.locale === 'zh' ? prefs.locale : 'system';
+        const [initialState, daemonPrefs, status] = await Promise.all([
+          bridge.stateLoad(),
+          bridge.daemonsLoad(),
+          bridge.bootStatus(),
+        ]);
+        const themePref = themeFromState(initialState);
+        const localePref = localeFromState(initialState);
+        setSharedState(initialState);
         setThemeState(themePref);
         setLocaleState(localePref);
         void i18n.changeLanguage(resolveLocale(localePref));
-        setDaemons(prefs.daemons);
-        setRemoteUrl(prefs.current);
+        setDaemons(daemonPrefs.daemons);
+        setRemoteUrl(daemonPrefs.current);
         return status;
       }),
     [bridge, runBootAttempt],
@@ -365,21 +392,35 @@ export function useHostShell(customBridge?: HostBridge) {
     [bridge, runBootAttempt],
   );
 
-  const setTheme = useCallback(
-    async (next: ThemePreference) => {
-      setThemeState(next);
-      await bridge.prefsSave('theme', next);
+  const patchSharedState = useCallback(
+    async (entries: Record<string, unknown>, caller?: string | null): Promise<SharedStateMap> => {
+      if ('theme' in entries) {
+        setThemeState(themeFromState(entries));
+      }
+      if ('locale' in entries) {
+        const nextLocale = localeFromState(entries);
+        setLocaleState(nextLocale);
+        void i18n.changeLanguage(resolveLocale(nextLocale));
+      }
+      const next = await bridge.statePatch(entries, caller);
+      setSharedState(next);
+      return next;
     },
     [bridge],
   );
 
+  const setTheme = useCallback(
+    async (next: ThemePreference) => {
+      await patchSharedState({ theme: next });
+    },
+    [patchSharedState],
+  );
+
   const setLocale = useCallback(
     async (next: LocalePreference) => {
-      setLocaleState(next);
-      void i18n.changeLanguage(resolveLocale(next));
-      await bridge.prefsSave('locale', next);
+      await patchSharedState({ locale: next });
     },
-    [bridge],
+    [patchSharedState],
   );
 
   const refreshBundles = useCallback(async () => {
@@ -425,10 +466,10 @@ export function useHostShell(customBridge?: HostBridge) {
     async (targetUrl: string, secret?: string | null): Promise<HostFailure | null> => {
       try {
         const status = await bridge.daemonSwitch(targetUrl, secret ?? null);
-        const prefs = await bridge.prefsLoad();
+        const daemonPrefs = await bridge.daemonsLoad();
         const connReady = deriveConnectionReady(status);
-        setDaemons(prefs.daemons);
-        setRemoteUrl(prefs.current);
+        setDaemons(daemonPrefs.daemons);
+        setRemoteUrl(daemonPrefs.current);
         setReady(status.ready);
         setConnectionReady(connReady);
         setUrl(status.url);
@@ -482,6 +523,7 @@ export function useHostShell(customBridge?: HostBridge) {
     error,
     theme,
     locale,
+    sharedState,
     activeNav,
     defaultNav,
     workspaceLoc,
@@ -494,6 +536,7 @@ export function useHostShell(customBridge?: HostBridge) {
     reconnectDaemon,
     setTheme,
     setLocale,
+    patchSharedState,
     switchDaemon,
     forgetDaemon,
     refreshBundles,

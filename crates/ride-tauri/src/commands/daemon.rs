@@ -1,15 +1,32 @@
+use ride_kernel::auth::{
+    DaemonEntry, DaemonPrefsSnapshot, forget_daemon, list_daemons, load_daemon_prefs,
+    remember_daemon, set_current_daemon, stored_token,
+};
 use ride_kernel::http_client::{login, probe};
 use tauri::State;
 
 use crate::error::Failure;
-use crate::prefs::{self, DaemonEntry};
 
 use super::boot::connect_client;
 use super::{BootStatus, HostState};
 
+fn io_failure(err: std::io::Error) -> Failure {
+    Failure {
+        code: "pref_io".into(),
+        message: err.to_string(),
+        status: None,
+        detail: None,
+    }
+}
+
 #[tauri::command]
-pub fn daemon_list() -> Result<Vec<DaemonEntry>, Failure> {
-    prefs::list_daemons()
+pub fn daemons_load(state: State<'_, HostState>) -> Result<DaemonPrefsSnapshot, Failure> {
+    load_daemon_prefs(state.paths().root()).map_err(io_failure)
+}
+
+#[tauri::command]
+pub fn daemon_list(state: State<'_, HostState>) -> Result<Vec<DaemonEntry>, Failure> {
+    Ok(list_daemons(state.paths().root()))
 }
 
 #[tauri::command]
@@ -30,13 +47,14 @@ pub async fn daemon_connect(
 ) -> Result<BootStatus, Failure> {
     let clean_url = url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let status = connect_client(&state, clean_url.clone(), token.clone()).await?;
+    let root = state.paths().root();
     match clean_url {
         Some(remote) => {
-            prefs::remember_daemon(&remote, token.as_deref())?;
-            prefs::save_pref("daemon_current", &remote)?;
+            remember_daemon(root, &remote, token.as_deref()).map_err(io_failure)?;
+            set_current_daemon(root, &remote).map_err(io_failure)?;
         }
         None => {
-            prefs::save_pref("daemon_current", "")?;
+            set_current_daemon(root, "").map_err(io_failure)?;
         }
     }
     Ok(status)
@@ -48,17 +66,18 @@ pub async fn daemon_switch(
     url: String,
     secret: Option<String>,
 ) -> Result<BootStatus, Failure> {
+    let root = state.paths().root();
     let clean = url.trim().to_string();
     if clean.is_empty() {
         let status = connect_client(&state, None, None).await?;
-        prefs::save_pref("daemon_current", "")?;
+        set_current_daemon(root, "").map_err(io_failure)?;
         return Ok(status);
     }
 
     let normalized = ride_kernel::daemon_url(&clean).map_err(Failure::invalid)?;
     let token = match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(secret) => Some(login(&normalized, secret).await?),
-        None => prefs::token_for(&normalized)?,
+        None => stored_token(root, &normalized),
     };
 
     if !ride_kernel::is_loopback(&normalized) || token.is_some() {
@@ -66,8 +85,8 @@ pub async fn daemon_switch(
     }
 
     let status = connect_client(&state, Some(normalized.clone()), token.clone()).await?;
-    prefs::remember_daemon(&normalized, token.as_deref())?;
-    prefs::save_pref("daemon_current", &normalized)?;
+    remember_daemon(root, &normalized, token.as_deref()).map_err(io_failure)?;
+    set_current_daemon(root, &normalized).map_err(io_failure)?;
     Ok(status)
 }
 
@@ -78,13 +97,24 @@ pub fn daemon_reconnect(state: State<'_, HostState>) -> Result<(), Failure> {
 }
 
 #[tauri::command]
-pub fn daemon_remember(url: String, token: Option<String>) -> Result<Vec<DaemonEntry>, Failure> {
-    prefs::remember_daemon(&url, token.as_deref())
+pub fn daemon_remember(
+    state: State<'_, HostState>,
+    url: String,
+    token: Option<String>,
+) -> Result<Vec<DaemonEntry>, Failure> {
+    let root = state.paths().root();
+    remember_daemon(root, &url, token.as_deref()).map_err(io_failure)?;
+    Ok(list_daemons(root))
 }
 
 #[tauri::command]
-pub fn daemon_forget(url: String) -> Result<Vec<DaemonEntry>, Failure> {
-    prefs::forget_daemon(&url)
+pub fn daemon_forget(
+    state: State<'_, HostState>,
+    url: String,
+) -> Result<Vec<DaemonEntry>, Failure> {
+    let root = state.paths().root();
+    forget_daemon(root, &url).map_err(io_failure)?;
+    Ok(list_daemons(root))
 }
 
 #[tauri::command]
@@ -98,8 +128,8 @@ pub fn daemon_is_loopback(url: String) -> bool {
 }
 
 #[tauri::command]
-pub fn daemon_token(url: String) -> Result<Option<String>, Failure> {
-    prefs::token_for(&url)
+pub fn daemon_token(state: State<'_, HostState>, url: String) -> Result<Option<String>, Failure> {
+    Ok(stored_token(state.paths().root(), &url))
 }
 
 #[cfg(test)]

@@ -29,14 +29,9 @@ import type { ClientSnapshot, PromptView } from '../../../../../../ride-std/ui/s
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
-    prefsLoad: vi.fn().mockResolvedValue({
-      theme: 'light',
-      locale: 'en',
-      daemons: [],
-      current: '',
-      token: '',
-    }),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
+    statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
+    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,

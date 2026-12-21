@@ -26,14 +26,9 @@ function resolved<T>(value: T) {
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
-    prefsLoad: resolved({
-      theme: 'light',
-      locale: 'en',
-      daemons: [],
-      current: '',
-      token: '',
-    }),
-    prefsSave: resolved(undefined),
+    stateLoad: resolved({ theme: 'light', locale: 'en' }),
+    statePatch: resolved({ theme: 'light', locale: 'en' }),
+    daemonsLoad: resolved({ daemons: [], current: '', token: '' }),
     bootStatus: resolved({
       ready: true,
       connection_ready: true,

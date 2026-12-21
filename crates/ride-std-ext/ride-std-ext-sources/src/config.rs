@@ -1,11 +1,12 @@
-//! `/bundle/sources.json` ownership: schema, validation, and atomic disk
-//! persistence inside `ride-std-ext-sources`.
+//! `config.json["sources"]` ownership: schema and validation backed by
+//! `host/kernel#config`.
 
+use crate::ride::kernel::bus::{self, RequestOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::Path;
 
-const SOURCES_FILE: &str = "/bundle/sources.json";
+const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+const SECTION: &str = "sources";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceConfig {
@@ -38,28 +39,51 @@ pub(crate) fn validate(sources: &BTreeMap<String, SourceConfig>) -> Result<(), S
     Ok(())
 }
 
-pub(crate) fn load() -> Result<BTreeMap<String, SourceConfig>, String> {
-    let path = Path::new(SOURCES_FILE);
-    if !path.exists() {
-        return Ok(BTreeMap::new());
-    }
-    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
-    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-    if stripped.trim().is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    serde_json::from_str(stripped).map_err(|err| err.to_string())
+#[derive(Serialize)]
+struct GetSourcesReq<'a> {
+    op: &'a str,
+    section: &'a str,
 }
 
-pub(crate) fn save(sources: &BTreeMap<String, SourceConfig>) -> Result<(), String> {
-    validate(sources)?;
-    let path = Path::new(SOURCES_FILE);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+#[derive(Serialize)]
+struct SetSourcesReq<'a> {
+    op: &'a str,
+    section: &'a str,
+    value: &'a BTreeMap<String, SourceConfig>,
+}
+
+fn default_opts() -> RequestOptions {
+    RequestOptions {
+        allow_draining: false,
+        target: None,
+        timeout_ms: None,
     }
-    let mut body = serde_json::to_string_pretty(sources).map_err(|err| err.to_string())?;
-    body.push('\n');
-    std::fs::write(path, body).map_err(|err| err.to_string())
+}
+
+pub(crate) async fn load() -> Result<BTreeMap<String, SourceConfig>, String> {
+    let payload = serde_json::to_vec(&GetSourcesReq {
+        op: "get",
+        section: SECTION,
+    })
+    .map_err(|err| err.to_string())?;
+    let raw = bus::request(KERNEL_CONFIG_CHANNEL.to_string(), payload, default_opts()).await?;
+    let sources: Option<BTreeMap<String, SourceConfig>> =
+        serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    let sources = sources.unwrap_or_default();
+    validate(&sources)?;
+    Ok(sources)
+}
+
+pub(crate) async fn save(sources: &BTreeMap<String, SourceConfig>) -> Result<(), String> {
+    validate(sources)?;
+    let payload = serde_json::to_vec(&SetSourcesReq {
+        op: "set",
+        section: SECTION,
+        value: sources,
+    })
+    .map_err(|err| err.to_string())?;
+    let _ = bus::request(KERNEL_CONFIG_CHANNEL.to_string(), payload, default_opts()).await?;
+    Ok(())
 }
 
 #[cfg(test)]

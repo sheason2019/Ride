@@ -379,12 +379,12 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     channel.dispose();
   });
 
-  it('enforces navigation and preferences capabilities on L2SandboxHost', async () => {
-    const setThemePreference = vi.fn().mockResolvedValue(undefined);
-    const host: L2HostAdapter = { setThemePreference };
+  it('enforces navigation and state write capabilities on L2SandboxHost', async () => {
+    const statePatch = vi.fn().mockResolvedValue({ theme: 'dark' });
+    const host: L2HostAdapter = { statePatch };
     for (const [caps, expectedDenied] of [
-      [['navigation'], 'preferences'],
-      [['preferences'], 'navigation'],
+      [['navigation'], 'state:theme'],
+      [['state:write'], 'navigation'],
     ] as const) {
       const mod = makeSandboxMod('notes-cap', [...caps]);
       const { unmount } = render(
@@ -415,22 +415,22 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       });
       fireEvent.load(iframe);
       const guestSdk = await guestPromise;
-      if (expectedDenied === 'preferences') {
+      if (expectedDenied === 'state:theme') {
         await expect(guestSdk.navigation.getState?.()).resolves.toMatchObject({
           activeAppPath: '/',
         });
-        await expect(guestSdk.preferences?.setTheme('dark')).rejects.toThrow(
-          /capability denied \(preferences\)/,
+        await expect(guestSdk.state?.set('theme', 'dark')).rejects.toThrow(
+          /capability denied \(state:theme\)/,
         );
       } else {
-        await guestSdk.preferences?.setTheme('dark');
+        await guestSdk.state?.set('theme', 'dark');
         await expect(guestSdk.navigation.getState?.()).rejects.toThrow(
           /capability denied \(navigation\)/,
         );
       }
       unmount();
     }
-    expect(setThemePreference).toHaveBeenCalledWith('dark');
+    expect(statePatch).toHaveBeenCalledWith('local/notes-cap', { theme: 'dark' });
   });
 
   it('keeps @ride/sdk zero-dependency and free of host-only exports', () => {

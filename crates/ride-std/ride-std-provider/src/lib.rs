@@ -1,4 +1,4 @@
-//! The provider module: config ownership (`/bundle/providers.json`),
+//! The provider module: shared config (`config.json["providers"]`),
 //! catalog & live `models` stream, wire protocols (`openai_chat_complete`,
 //! `openai_responses`, `anthropic_messages`), and the WASI HTTP SSE client.
 
@@ -70,11 +70,12 @@ async fn start_peer(ctx: ModuleContext) -> Result<(), String> {
 }
 
 async fn start_center(ctx: ModuleContext) -> Result<(), String> {
-    control::open_provider()?;
+    control::open_provider().await?;
 
     let channels = [
         control::MODELS_STREAM,
         control::RPC_CHANNEL,
+        control::CONFIG_CHANGED_CHANNEL,
         network::LINK_GONE,
         network::LINK_ERROR,
         control::EXT_HTTP_CHANNEL,
@@ -110,6 +111,10 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
 async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
         control::CATALOG_CHANNEL => control::handle_catalog(),
+        control::CONFIG_CHANGED_CHANNEL => {
+            control::handle_config_changed(&d.payload()).await?;
+            Ok(Vec::new())
+        }
         control::EXT_HTTP_CHANNEL => control::handle_ext_http(d).await,
         control::MODULE_RPC_CHANNEL => control::handle_module_rpc(d).await,
         control::MODELS_STREAM => {

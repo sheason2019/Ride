@@ -6,6 +6,7 @@ import {
   type MediaProxyInfo,
   type ModuleStreamEvent,
   type PlatformName,
+  type SharedStateMap,
   type SystemInsets,
 } from '@ride/sdk';
 import type {
@@ -14,9 +15,9 @@ import type {
   BundleReport,
   BundleSyncState,
   BundleView,
+  DaemonPrefsSnapshot,
   GcReport,
   HostEventFrame,
-  PrefsSnapshot,
   RemoteBundlePreview,
   SyncedUiModule,
 } from './hostTypes';
@@ -118,8 +119,10 @@ export function decodeHostEventPayload<Frame = HostEventFrame>(
 export const hostApi = {
   bootStatus: () => invoke<BootStatus>('boot_status'),
   bootRetry: () => invoke<BootStatus>('boot_retry'),
-  prefsLoad: () => invoke<PrefsSnapshot>('prefs_load'),
-  prefsSave: (name: string, value: string) => invoke<void>('prefs_save', { name, value }),
+  stateLoad: () => invoke<SharedStateMap>('state_load'),
+  statePatch: (patch: Record<string, unknown>, caller?: string | null) =>
+    invoke<SharedStateMap>('state_patch', { patch, caller: caller ?? null }),
+  daemonsLoad: () => invoke<DaemonPrefsSnapshot>('daemons_load'),
   windowAction: (
     action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen',
   ) => invoke<boolean>('window_action', { action }),
@@ -127,7 +130,7 @@ export const hostApi = {
     invoke<void>('window_set_theme', { theme }),
   getSystemInsets: () => invoke<SystemInsets>('get_system_insets'),
 
-  daemonList: () => invoke<PrefsSnapshot['daemons']>('daemon_list'),
+  daemonList: () => invoke<DaemonPrefsSnapshot['daemons']>('daemon_list'),
   daemonProbe: (url: string, token?: string | null) =>
     invoke<void>('daemon_probe', { url, token: token ?? null }),
   daemonLogin: (url: string, secret: string) =>
@@ -138,8 +141,8 @@ export const hostApi = {
     invoke<BootStatus>('daemon_switch', { url, secret: secret ?? null }),
   daemonReconnect: () => invoke<void>('daemon_reconnect'),
   daemonRemember: (url: string, token?: string | null) =>
-    invoke<PrefsSnapshot['daemons']>('daemon_remember', { url, token: token ?? null }),
-  daemonForget: (url: string) => invoke<PrefsSnapshot['daemons']>('daemon_forget', { url }),
+    invoke<DaemonPrefsSnapshot['daemons']>('daemon_remember', { url, token: token ?? null }),
+  daemonForget: (url: string) => invoke<DaemonPrefsSnapshot['daemons']>('daemon_forget', { url }),
   daemonUrl: (raw: string) => invoke<string>('daemon_url', { raw }),
   daemonIsLoopback: (url: string) => invoke<boolean>('daemon_is_loopback', { url }),
   daemonToken: (url: string) => invoke<string | null>('daemon_token', { url }),

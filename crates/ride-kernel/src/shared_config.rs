@@ -1,0 +1,433 @@
+//! Centralized shared configuration (`<center-home>/config.json`) served on
+//! `host/kernel#config` with per-section capability isolation and name-only
+//! invalidation notifications on `host/kernel#config/changed`.
+
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::wasm::{Bus, ModuleKey};
+
+pub const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+pub const KERNEL_CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
+
+pub const RESERVED_CONFIG_SECTIONS: &[&str] = &[
+    "remote_secret",
+    "bundle_aliases",
+    "bundle_catalog",
+    "oci_mirrors",
+    "require_signed_bundles",
+    "trusted_bundle_keys",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum ConfigRequest {
+    Get { section: String },
+    Set { section: String, value: Value },
+    Reload,
+}
+
+#[derive(Debug, Serialize)]
+struct ConfigChangedEvent<'a> {
+    sections: &'a [String],
+}
+
+pub fn is_valid_section_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if name.len() > 64 || !first.is_ascii_lowercase() && !first.is_ascii_digit() {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+pub fn is_reserved_section(name: &str) -> bool {
+    RESERVED_CONFIG_SECTIONS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+}
+
+pub fn authorize_section(
+    caller: &ModuleKey,
+    capabilities: Option<&[String]>,
+    section: &str,
+) -> Result<(), String> {
+    if !is_valid_section_name(section) {
+        return Err(format!("invalid config section `{section}`"));
+    }
+    if caller.is_host() {
+        return Ok(());
+    }
+    if is_reserved_section(section) {
+        return Err(format!(
+            "config section `{section}` is reserved for the kernel host"
+        ));
+    }
+    let Some(caps) = capabilities else {
+        return Err(format!("module `{caller}` is not active"));
+    };
+    let needed = format!("config:{section}");
+    if caps.iter().any(|cap| cap == "config:*" || cap == &needed) {
+        Ok(())
+    } else {
+        Err(format!("module `{caller}` lacks `{needed}` capability"))
+    }
+}
+
+pub fn authorize_reload(caller: &ModuleKey, capabilities: Option<&[String]>) -> Result<(), String> {
+    if caller.is_host() {
+        return Ok(());
+    }
+    let Some(caps) = capabilities else {
+        return Err(format!("module `{caller}` is not active"));
+    };
+    let allowed = caps
+        .iter()
+        .any(|cap| cap == "config:*" || cap == "config:reload" || cap.starts_with("config:"));
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!("module `{caller}` lacks `config:*` capability"))
+    }
+}
+
+pub fn read_disk_object(path: &Path) -> Result<Map<String, Value>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Map::new()),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    if stripped.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let parsed: Value = serde_json::from_str(stripped)
+        .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+    match parsed {
+        Value::Object(map) => Ok(map),
+        _ => Err(format!("{} must be a JSON object", path.display())),
+    }
+}
+
+pub fn write_disk_object_atomic(path: &Path, map: &Map<String, Value>) -> Result<(), String> {
+    let mut encoded = serde_json::to_string_pretty(map).map_err(|err| err.to_string())?;
+    encoded.push('\n');
+    crate::storage::write_bytes_atomic(path, encoded.as_bytes())
+        .map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// Atomically updates `<path>` as a JSON object via `mutate`.
+pub fn update_config_object<R>(
+    path: &Path,
+    mutate: impl FnOnce(&mut Map<String, Value>) -> Result<(bool, R), String>,
+) -> Result<R, String> {
+    let mut map = read_disk_object(path)?;
+    let (changed, out) = mutate(&mut map)?;
+    if changed {
+        write_disk_object_atomic(path, &map)?;
+    }
+    Ok(out)
+}
+
+fn diff_non_reserved_sections(old: &Map<String, Value>, fresh: &Map<String, Value>) -> Vec<String> {
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for key in old.keys().chain(fresh.keys()) {
+        if !is_reserved_section(key) {
+            keys.insert(key.as_str());
+        }
+    }
+    keys.into_iter()
+        .filter(|key| old.get(*key) != fresh.get(*key))
+        .map(str::to_string)
+        .collect()
+}
+
+pub struct SharedConfigStore {
+    path: PathBuf,
+    cache: Mutex<Option<Map<String, Value>>>,
+}
+
+impl SharedConfigStore {
+    pub fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            cache: Mutex::new(None),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn get_section(&self, section: &str) -> Result<Value, String> {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(read_disk_object(&self.path)?);
+        }
+        Ok(guard
+            .as_ref()
+            .and_then(|map| map.get(section))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    fn set_section(&self, section: &str, value: Value) -> Result<bool, String> {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut disk = read_disk_object(&self.path)?;
+        let prev = disk.get(section).cloned();
+        let changed = if value.is_null() {
+            disk.remove(section).is_some()
+        } else {
+            let next_same = prev.as_ref() == Some(&value);
+            if !next_same {
+                disk.insert(section.to_string(), value);
+            }
+            !next_same
+        };
+        if changed {
+            write_disk_object_atomic(&self.path, &disk)?;
+        }
+        *guard = Some(disk);
+        Ok(changed)
+    }
+
+    fn reload_disk(&self) -> Result<Vec<String>, String> {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = read_disk_object(&self.path)?;
+        let empty = Map::new();
+        let prev = guard.as_ref().unwrap_or(&empty);
+        let changed_sections = diff_non_reserved_sections(prev, &fresh);
+        *guard = Some(fresh);
+        Ok(changed_sections)
+    }
+
+    async fn publish_changed(&self, bus: &Bus, sections: &[String]) {
+        if sections.is_empty() {
+            return;
+        }
+        if let Ok(payload) = serde_json::to_vec(&ConfigChangedEvent { sections }) {
+            let _ = bus
+                .publish_from(
+                    ModuleKey::host("kernel"),
+                    None,
+                    KERNEL_CONFIG_CHANGED_CHANNEL,
+                    payload,
+                    None,
+                )
+                .await;
+        }
+    }
+
+    pub(crate) async fn handle_bus_request(
+        &self,
+        bus: &Bus,
+        caller: &ModuleKey,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let req: ConfigRequest = serde_json::from_slice(payload)
+            .map_err(|err| format!("invalid config request: {err}"))?;
+        let caps = if caller.is_host() {
+            None
+        } else {
+            bus.module_capabilities(caller)
+        };
+        let reply: Value = match req {
+            ConfigRequest::Get { section } => {
+                authorize_section(caller, caps.as_deref(), &section)?;
+                self.get_section(&section)?
+            }
+            ConfigRequest::Set { section, value } => {
+                authorize_section(caller, caps.as_deref(), &section)?;
+                let changed = self.set_section(&section, value)?;
+                if changed {
+                    self.publish_changed(bus, std::slice::from_ref(&section))
+                        .await;
+                }
+                json!({ "ok": true, "changed": changed })
+            }
+            ConfigRequest::Reload => {
+                authorize_reload(caller, caps.as_deref())?;
+                let changed_sections = self.reload_disk()?;
+                if !changed_sections.is_empty() {
+                    self.publish_changed(bus, &changed_sections).await;
+                }
+                json!({ "reloaded": true, "changed_sections": changed_sections })
+            }
+        };
+        serde_json::to_vec(&reply).map_err(|err| err.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasm::{BusModule, ModuleManifest, Orchestrator, RequestOptions};
+
+    struct StubModule {
+        manifest: ModuleManifest,
+    }
+
+    impl BusModule for StubModule {
+        fn manifest(&self) -> ModuleManifest {
+            self.manifest.clone()
+        }
+    }
+
+    fn mount_stub(orch: &Orchestrator, id: &str, caps: &[&str]) -> ModuleKey {
+        let mut manifest = ModuleManifest::new(id);
+        manifest.capabilities = caps.iter().map(|s| (*s).to_string()).collect();
+        orch.bus()
+            .mount_local(Arc::new(StubModule { manifest }))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn config_isolates_sections_preserves_siblings_and_broadcasts_names_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "remote_secret": "top-secret-pw",
+                "providers": { "openai": { "api_key": "sk-live" } },
+                "sources": { "feishu": { "command": "bot" } }
+            }"#,
+        )
+        .unwrap();
+
+        let store = SharedConfigStore::new(path.clone());
+        let orch = Orchestrator::new().with_shared_config(Arc::clone(&store));
+        let prov = mount_stub(&orch, "local/provider", &["config:providers"]);
+        let src = mount_stub(&orch, "local/sources", &["config:sources"]);
+        let wildcard = mount_stub(&orch, "local/admin", &["config:*"]);
+        let none = mount_stub(&orch, "local/guest", &[]);
+        let bus = orch.bus();
+
+        let get_prov = bus
+            .request_from(
+                prov.clone(),
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({ "op": "get", "section": "providers" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .unwrap();
+        let val: Value = serde_json::from_slice(&get_prov).unwrap();
+        assert_eq!(val["openai"]["api_key"], "sk-live");
+
+        // Cross-section and reserved-section access must be denied.
+        assert!(
+            bus.request_from(
+                prov.clone(),
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({ "op": "get", "section": "sources" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            bus.request_from(
+                wildcard.clone(),
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({ "op": "get", "section": "remote_secret" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            bus.request_from(
+                none,
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({ "op": "reload" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .is_err()
+        );
+
+        // Set preserves sibling keys including remote_secret and sources.
+        let set_reply = bus
+            .request_from(
+                prov,
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({
+                    "op": "set",
+                    "section": "providers",
+                    "value": { "anthropic": { "api_key": "sk-ant" } }
+                }))
+                .unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .unwrap();
+        let set_json: Value = serde_json::from_slice(&set_reply).unwrap();
+        assert_eq!(set_json["changed"], true);
+
+        let disk = read_disk_object(&path).unwrap();
+        assert_eq!(disk["remote_secret"], "top-secret-pw");
+        assert_eq!(disk["sources"]["feishu"]["command"], "bot");
+        assert_eq!(disk["providers"]["anthropic"]["api_key"], "sk-ant");
+
+        // Malformed JSON on reload returns Err and leaves cache untouched.
+        std::fs::write(&path, "{broken json").unwrap();
+        assert!(
+            bus.request_from(
+                src.clone(),
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({ "op": "reload" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .is_err()
+        );
+        let still_cached = store.get_section("providers").unwrap();
+        assert_eq!(still_cached["anthropic"]["api_key"], "sk-ant");
+
+        // Valid external edit triggers reload diff with changed section names only.
+        std::fs::write(
+            &path,
+            r#"{
+                "remote_secret": "top-secret-pw",
+                "providers": { "anthropic": { "api_key": "sk-ant" } },
+                "sources": { "feishu": { "command": "bot-v2" } }
+            }"#,
+        )
+        .unwrap();
+        let reload_reply = bus
+            .request_from(
+                src,
+                None,
+                KERNEL_CONFIG_CHANNEL,
+                serde_json::to_vec(&json!({ "op": "reload" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .unwrap();
+        let reload_json: Value = serde_json::from_slice(&reload_reply).unwrap();
+        assert_eq!(reload_json["changed_sections"], json!(["sources"]));
+
+        // Reserved key rejection via direct helper also holds case-insensitively.
+        assert!(authorize_section(&wildcard, Some(&["config:*".into()]), "REMOTE_SECRET").is_err());
+        assert!(authorize_section(&wildcard, Some(&["config:*".into()]), "../evil").is_err());
+
+        // Setting null deletes the section key cleanly.
+        let changed = store.set_section("sources", Value::Null).unwrap();
+        assert!(changed);
+        assert!(!read_disk_object(&path).unwrap().contains_key("sources"));
+    }
+}

@@ -1,33 +1,32 @@
-import type { PrefsSnapshot } from '../../state/hostTypes';
+import type { SharedStateMap } from '@ride/sdk';
+import type { DaemonPrefsSnapshot } from '../../state/hostTypes';
 import type { HostBridge } from '../../state/hostBridge';
 
-const DEFAULT_PREFS: PrefsSnapshot = {
-  theme: 'system',
-  locale: 'system',
-  daemons: [],
-  current: '',
-  token: '',
-};
-
 export function createBrowserFallbackBridge(): HostBridge {
-  let prefs = { ...DEFAULT_PREFS };
+  let state: SharedStateMap = { theme: 'system', locale: 'system' };
+  let daemonPrefs: DaemonPrefsSnapshot = { daemons: [], current: '', token: '' };
   return {
-    async prefsLoad() {
-      return { ...prefs };
+    async stateLoad() {
+      return { ...state };
     },
-    async prefsSave(name, value) {
-      if (name === 'theme' && (value === 'system' || value === 'light' || value === 'dark')) {
-        prefs = { ...prefs, theme: value };
-      } else if (name === 'locale' && (value === 'system' || value === 'en' || value === 'zh')) {
-        prefs = { ...prefs, locale: value };
+    async statePatch(patch) {
+      const next = { ...state };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete next[k];
+        else next[k] = v;
       }
+      state = next;
+      return { ...state };
+    },
+    async daemonsLoad() {
+      return { ...daemonPrefs };
     },
     async bootStatus() {
       return {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: prefs.current || 'http://127.0.0.1:17433',
+        url: daemonPrefs.current || 'http://127.0.0.1:17433',
         bundle_sync: {
           phase: 'ready',
           module_count: 0,
@@ -40,7 +39,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: prefs.current || 'http://127.0.0.1:17433',
+        url: daemonPrefs.current || 'http://127.0.0.1:17433',
         bundle_sync: {
           phase: 'ready',
           module_count: 0,
@@ -51,16 +50,16 @@ export function createBrowserFallbackBridge(): HostBridge {
     async daemonSwitch(url) {
       const clean = url.trim();
       if (clean) {
-        prefs = {
-          ...prefs,
+        daemonPrefs = {
+          ...daemonPrefs,
           current: clean,
           daemons: [
             { url: clean, token: '', last_used: new Date().toISOString() },
-            ...prefs.daemons.filter((d) => d.url !== clean),
+            ...daemonPrefs.daemons.filter((d) => d.url !== clean),
           ].slice(0, 10),
         };
       } else {
-        prefs = { ...prefs, current: '' };
+        daemonPrefs = { ...daemonPrefs, current: '' };
       }
       return {
         ready: true,
@@ -75,11 +74,11 @@ export function createBrowserFallbackBridge(): HostBridge {
       };
     },
     async daemonForget(url) {
-      prefs = {
-        ...prefs,
-        daemons: prefs.daemons.filter((d) => d.url !== url),
+      daemonPrefs = {
+        ...daemonPrefs,
+        daemons: daemonPrefs.daemons.filter((d) => d.url !== url),
       };
-      return prefs.daemons;
+      return daemonPrefs.daemons;
     },
     async daemonReconnect() {},
     async bundleInstallUrl(spec) {

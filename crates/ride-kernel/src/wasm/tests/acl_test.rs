@@ -30,6 +30,8 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
         "ghcr.io/bob/api#ext/hook",
         "host/kernel#ext/http",
         "host/kernel#machine/join",
+        "host/kernel#config/changed",
+        "host/kernel#state/changed",
     ] {
         assert!(
             crate::wasm::manifest::is_allowed_guest_subscribe(allowed),
@@ -42,6 +44,8 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
         "host/kernel#module/retired",
         "host/kernel#module/stream",
         "host/kernel#egress",
+        "host/kernel#config",
+        "host/kernel#state",
         "host/kernel#*",
     ] {
         assert!(

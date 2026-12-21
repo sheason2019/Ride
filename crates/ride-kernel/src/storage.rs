@@ -81,6 +81,22 @@ fn read_store(path: &Path) -> Result<BTreeMap<String, String>, KernelError> {
         .map_err(|err| KernelError::invalid(err.to_string()))
 }
 
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn write_store_atomic(path: &Path, map: &BTreeMap<String, String>) -> Result<(), KernelError> {
     let encoded = serde_json::to_vec(map).map_err(|err| KernelError::invalid(err.to_string()))?;
     if encoded.len() > MAX_MODULE_STORAGE_BYTES {
@@ -88,17 +104,7 @@ fn write_store_atomic(path: &Path, map: &BTreeMap<String, String>) -> Result<(),
             "module storage quota exceeded (limit {MAX_MODULE_STORAGE_BYTES} bytes)"
         )));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| KernelError::internal(err.to_string()))?;
-    }
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
-    std::fs::write(&tmp, &encoded).map_err(|err| KernelError::internal(err.to_string()))?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(KernelError::internal(err.to_string()));
-    }
-    Ok(())
+    write_bytes_atomic(path, &encoded).map_err(|err| KernelError::internal(err.to_string()))
 }
 
 pub fn storage_get(

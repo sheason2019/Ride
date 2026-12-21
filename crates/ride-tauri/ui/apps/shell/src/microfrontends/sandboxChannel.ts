@@ -7,12 +7,12 @@ import {
   type ModuleStreamEvent,
   type NavigationStateSnapshot,
   type PlatformName,
-  type PreferencesSnapshot,
   type RideModuleContext,
   type RideThemeSnapshot,
   type SandboxInitPayload,
   type SandboxRpcRequest,
   type SandboxRpcResponse,
+  type SharedStateMap,
   type SystemInsets,
 } from '@ride/sdk';
 
@@ -26,7 +26,7 @@ export interface SandboxChannelHandle {
     windowChromeTop?: number,
   ) => void;
   pushNavigationState: (state: NavigationStateSnapshot) => void;
-  pushPreferences: (prefs: PreferencesSnapshot) => void;
+  pushSharedState: (state: SharedStateMap, changedKeys: string[]) => void;
   dispose: () => void;
 }
 
@@ -72,7 +72,7 @@ export function attachSandboxChannel(opts: {
   platform: PlatformName;
   subPath?: string;
   navigationState?: NavigationStateSnapshot;
-  preferences?: PreferencesSnapshot;
+  sharedState?: SharedStateMap;
   insets?: SystemInsets;
   windowChromeTop?: number;
   keyboardAnimating?: boolean;
@@ -189,7 +189,7 @@ export function attachSandboxChannel(opts: {
     platform: opts.platform,
     subPath: opts.subPath ?? '/',
     navigationState: opts.navigationState,
-    preferences: opts.preferences,
+    sharedState: opts.sharedState,
     insets: opts.insets ? normalizeSystemInsets(opts.insets) : undefined,
     windowChromeTop: opts.windowChromeTop,
     keyboardAnimating: opts.keyboardAnimating ?? false,
@@ -225,8 +225,8 @@ export function attachSandboxChannel(opts: {
     pushNavigationState(state) {
       channel.port1.postMessage({ type: 'ride:nav-state', state });
     },
-    pushPreferences(prefs) {
-      channel.port1.postMessage({ type: 'ride:preferences', prefs });
+    pushSharedState(state, changedKeys) {
+      channel.port1.postMessage({ type: 'ride:state', state, changedKeys });
     },
     dispose() {
       for (const unsub of streamUnsubs.values()) {

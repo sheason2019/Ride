@@ -12,6 +12,7 @@
     "dangerous": []
   },
   "capabilities": [
+    "config:providers",
     "ext_http:self",
     "ui.clipboard",
     "ui.pick_files",

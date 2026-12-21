@@ -14,7 +14,6 @@ import type {
   BootStatus,
   BundleView,
   HostEventFrame,
-  PrefsSnapshot,
   SyncedUiModule,
 } from '../state/hostTypes';
 
@@ -29,16 +28,10 @@ function deferred<T>() {
 }
 
 function makePersistedBridge(overrides: Partial<HostBridge> = {}): HostBridge {
-  const prefs: PrefsSnapshot = {
-    theme: 'light',
-    locale: 'en',
-    daemons: [],
-    current: '',
-    token: '',
-  };
   return {
-    prefsLoad: vi.fn().mockResolvedValue(prefs),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
+    statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
+    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,

@@ -1,17 +1,15 @@
 import { createContext, useContext } from 'react';
 import type {
   ExtHttpReply,
-  LocalePreference,
   MediaProxyInfo,
   ModuleStreamEvent,
   NavigationStateSnapshot,
   PlatformName,
-  PreferencesSnapshot,
   RideModuleContext,
   RideThemeSnapshot,
+  SharedStateMap,
   SystemInsets,
 } from '@ride/sdk';
-import type { ThemePreference } from '@ride/tokens';
 import {
   isAllowedRemoteUiUrl,
   resolveL2ModuleEntry,
@@ -41,7 +39,7 @@ export interface SandboxEnvironmentState {
   /** Host desktop titlebar / traffic-light strip height pushed to guests as windowChromeTop. */
   windowChromeTop?: number;
   navigationState?: NavigationStateSnapshot;
-  preferences?: PreferencesSnapshot;
+  sharedState?: SharedStateMap;
 }
 
 export interface L2HostAdapter {
@@ -76,8 +74,8 @@ export interface L2HostAdapter {
     params: Record<string, unknown>,
   ) => Promise<void>;
   goBack?: () => Promise<void>;
-  setThemePreference?: (theme: ThemePreference) => void | Promise<void>;
-  setLocalePreference?: (locale: LocalePreference) => void | Promise<void>;
+  stateLoad?: () => Promise<SharedStateMap>;
+  statePatch?: (caller: string, entries: Record<string, unknown>) => Promise<SharedStateMap>;
 }
 
 export class SandboxPoolManager {
@@ -260,16 +258,27 @@ export class SandboxPoolManager {
       next.navigationState !== undefined &&
       this.env.navigationState !== next.navigationState &&
       JSON.stringify(this.env.navigationState) !== JSON.stringify(next.navigationState);
-    const prefsChanged =
-      next.preferences !== undefined &&
-      (this.env.preferences?.theme !== next.preferences.theme ||
-        this.env.preferences?.locale !== next.preferences.locale);
+    const prevShared = this.env.sharedState;
+    const nextShared = next.sharedState;
+    const changedStateKeys: string[] = [];
+    if (nextShared !== undefined && prevShared !== nextShared) {
+      const keys = new Set([
+        ...Object.keys(prevShared ?? {}),
+        ...Object.keys(nextShared),
+      ]);
+      for (const k of keys) {
+        if (JSON.stringify(prevShared?.[k]) !== JSON.stringify(nextShared[k])) {
+          changedStateKeys.push(k);
+        }
+      }
+      changedStateKeys.sort();
+    }
     const ctxChanged =
       this.env.baseContext !== next.baseContext || themeChanged || localeChanged;
     this.env = {
       ...next,
       navigationState: next.navigationState ?? this.env.navigationState,
-      preferences: next.preferences ?? this.env.preferences,
+      sharedState: next.sharedState ?? this.env.sharedState,
     };
     for (const entry of this.pool.values()) {
       const slot = entry.value;
@@ -289,8 +298,8 @@ export class SandboxPoolManager {
       if (navStateChanged && next.navigationState) {
         slot.channel?.pushNavigationState(next.navigationState);
       }
-      if (prefsChanged && next.preferences) {
-        slot.channel?.pushPreferences(next.preferences);
+      if (changedStateKeys.length > 0 && nextShared) {
+        slot.channel?.pushSharedState(nextShared, changedStateKeys);
       }
     }
   }

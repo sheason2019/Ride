@@ -1,4 +1,4 @@
-import type { LocalePreference, ThemePreference } from '@ride/sdk';
+import type { SharedStateMap } from '@ride/sdk';
 
 export interface HostFailure {
   code: string;
@@ -13,12 +13,15 @@ export interface DaemonEntry {
   last_used: string;
 }
 
-export interface PrefsSnapshot {
-  theme: ThemePreference | '';
-  locale: LocalePreference | '';
+export interface DaemonPrefsSnapshot {
   daemons: DaemonEntry[];
   current: string;
   token: string;
+}
+
+export interface SharedStateUpdatePayload {
+  state: SharedStateMap;
+  changed_keys: string[];
 }
 
 export interface BootStatus {
@@ -204,6 +207,7 @@ export interface BundleModulesUpdatedEvent {
 }
 
 export type HostEventFrame =
+  | { type: 'shared_state'; data: SharedStateUpdatePayload }
   | { type: 'bundles'; data: BundleView[] | null }
   | { type: 'bundle_sync'; data: BundleSyncState }
   | { type: 'connection_state'; data: ConnectionState }

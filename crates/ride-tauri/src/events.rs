@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ride_kernel::bundle::BundleView;
-use ride_kernel::{BundleModulesUpdated, KernelRuntime, SyncedModule};
+use ride_kernel::{BundleModulesUpdated, KernelRuntime, SharedStateStore, SyncedModule};
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, Response};
 use tokio::sync::broadcast::error::RecvError;
@@ -32,11 +32,19 @@ pub fn encode_frame(value: &Value) -> Vec<u8> {
 pub fn spawn_host_event_stream(
     client: KernelRuntime,
     registry: Arc<TauriRouteRegistry>,
+    shared_state: Arc<SharedStateStore>,
     channel: Channel<Response>,
     mut stopped: watch::Receiver<bool>,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
     let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Value>();
     let mut handles = vec![
+        spawn_watch_forwarder(
+            shared_state.watch(),
+            "shared_state",
+            frame_tx.clone(),
+            stopped.clone(),
+            |update| serde_json::to_value(update).unwrap_or(Value::Null),
+        ),
         spawn_watch_forwarder(
             client.bundle_channel().expect("peer").watch(),
             "bundles",

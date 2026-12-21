@@ -87,7 +87,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
     assert!(
         !ride_kernel::list_daemons(home.path()).is_empty(),
-        "expected added daemon persisted in gui-daemons"
+        "expected added daemon persisted in daemons.json"
     );
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;

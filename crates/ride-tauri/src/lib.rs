@@ -2,7 +2,6 @@ pub mod commands;
 pub mod error;
 pub mod events;
 pub mod ext_host;
-pub mod prefs;
 pub mod protocol;
 pub mod vibrancy;
 
@@ -67,7 +66,10 @@ pub fn run() {
         create_main_window(app.handle(), None)?;
         #[cfg(desktop)]
         if let Some(window) = app.get_webview_window("main") {
-            let initial_theme = prefs::load_prefs().ok().map(|p| p.theme);
+            let initial_theme = app
+                .try_state::<HostState>()
+                .and_then(|s| s.shared_state().get("theme"))
+                .and_then(|v| v.as_str().map(str::to_string));
             vibrancy::apply_native_window_chrome(&window, initial_theme.as_deref());
         }
         #[cfg(target_os = "linux")]
@@ -105,11 +107,12 @@ pub fn run() {
         commands::boot::boot_status,
         commands::boot::boot_retry,
         commands::boot::subscribe_host_events,
-        commands::boot::prefs_load,
-        commands::boot::prefs_save,
+        commands::boot::state_load,
+        commands::boot::state_patch,
         commands::boot::window_action,
         commands::boot::window_set_theme,
         commands::boot::get_system_insets,
+        commands::daemon::daemons_load,
         commands::daemon::daemon_list,
         commands::daemon::daemon_probe,
         commands::daemon::daemon_login,

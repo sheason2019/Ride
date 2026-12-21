@@ -1,6 +1,6 @@
 //! The external-sources extension: real stdio JSON-RPC supervision and
-//! `/bundle/sources.json` ownership. Its inbound messages reach agents directly
-//! over `ride-std::agent::api`.
+//! shared `config.json["sources"]` ownership. Its inbound messages reach agents
+//! directly over `ride-std::agent::api`.
 
 mod config;
 mod supervisor;
@@ -30,6 +30,7 @@ pub struct SourcesComponent;
 
 const SOURCES_TOOL: &str = "sources";
 const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
+const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
 const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-row";
 const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/chat#ext/changed";
 
@@ -61,13 +62,14 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
             "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
             "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
             "ghcr.io/sheason2019/ride-api/agent#event",
+            CONFIG_CHANGED_CHANNEL,
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
             subs.push((ch, ctx.subscribe(ch.to_string()).await?));
         }
         supervisor::init_pending("/bundle/pending.json");
-        match config::load() {
+        match config::load().await {
             Ok(sources) => supervisor::reconcile(sources),
             Err(err) => eprintln!("sources: init config load failed: {err}"),
         }
@@ -90,6 +92,9 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
                                     .await
                                     .map(|()| Vec::new())
                             }
+                            CONFIG_CHANGED_CHANNEL => handle_config_changed(&d.payload())
+                                .await
+                                .map(|()| Vec::new()),
                             other => {
                                 Err(format!("ride-std-ext-sources does not listen on `{other}`"))
                             }
@@ -304,6 +309,23 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
+async fn handle_config_changed(payload: &[u8]) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct ChangedEvent {
+        #[serde(default)]
+        sections: Vec<String>,
+    }
+    let Ok(event) = serde_json::from_slice::<ChangedEvent>(payload) else {
+        return Ok(());
+    };
+    if !event.sections.iter().any(|s| s == "sources") {
+        return Ok(());
+    }
+    let sources = config::load().await?;
+    supervisor::reconcile(sources);
+    Ok(())
+}
+
 async fn apply(caller_agent_id: &str, input: SourcesInput) -> Result<String, String> {
     if matches!(input.action, SourcesAction::Send) {
         let name = input
@@ -328,7 +350,7 @@ async fn apply(caller_agent_id: &str, input: SourcesInput) -> Result<String, Str
         return serde_json::to_string_pretty(&json!({ "sent": true, "source": name }))
             .map_err(|e| e.to_string());
     }
-    let mut sources = config::load()?;
+    let mut sources = config::load().await?;
     match input.action {
         SourcesAction::List | SourcesAction::Send => {}
         SourcesAction::Remove => {
@@ -391,7 +413,7 @@ async fn apply(caller_agent_id: &str, input: SourcesInput) -> Result<String, Str
         }
     }
     if !matches!(input.action, SourcesAction::List) {
-        config::save(&sources)?;
+        config::save(&sources).await?;
         supervisor::reconcile(sources.clone());
     }
     let entries: Vec<Value> = sources

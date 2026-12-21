@@ -183,6 +183,19 @@ impl Bus {
                 self.handle_module_stream_emit(&caller, &payload);
                 return Ok(Vec::new());
             }
+            crate::shared_config::KERNEL_CONFIG_CHANNEL => {
+                let store = self.shared_config.as_ref().ok_or_else(|| {
+                    "shared config is only available on center daemon".to_string()
+                })?;
+                return store.handle_bus_request(self, &caller, &payload).await;
+            }
+            crate::shared_state::KERNEL_STATE_CHANNEL => {
+                let store = self
+                    .shared_state
+                    .as_ref()
+                    .ok_or_else(|| "shared state is not mounted on this runtime".to_string())?;
+                return store.handle_bus_request(self, &caller, &payload).await;
+            }
             _ => {}
         }
 

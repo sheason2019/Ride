@@ -1,18 +1,19 @@
-//! Provider config `/bundle/providers.json`: schema, validation, patch
+//! Provider config (`config.json["providers"]`): schema, validation, patch
 //! semantics, model resolution, `CatalogResponse`, and `ModelEntry` projection.
 
+use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
 use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
 
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
-const PROVIDERS_FILE: &str = "/bundle/providers.json";
+const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+const SECTION: &str = "providers";
 
-/// `/bundle/providers.json`, owning endpoints and their models inside the
-/// provider module's isolated `/bundle` sandbox.
+/// The `providers` section inside shared `config.json`, wrapped to preserve
+/// the L2 HTTP/RPC shape `{ "providers": { ... } }`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProvidersConfig {
     #[serde(default)]
@@ -290,27 +291,47 @@ impl ModelEntry {
     }
 }
 
-pub(crate) fn load_config() -> Result<ProvidersConfig, String> {
-    let path = Path::new(PROVIDERS_FILE);
-    if !path.exists() {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        }
-        std::fs::write(path, "{\n  \"providers\": {}\n}\n").map_err(|err| err.to_string())?;
-    }
-    let raw = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
-    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-    serde_json::from_str(stripped).map_err(|err| err.to_string())
+async fn config_request(body: Value) -> Result<Value, String> {
+    let payload = serde_json::to_vec(&body).map_err(|err| err.to_string())?;
+    let raw = bus::request(
+        KERNEL_CONFIG_CHANNEL.to_string(),
+        payload,
+        RequestOptions {
+            allow_draining: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await?;
+    serde_json::from_slice(&raw).map_err(|err| err.to_string())
 }
 
-pub(crate) fn save_config(config: &ProvidersConfig) -> Result<(), String> {
-    let path = Path::new(PROVIDERS_FILE);
-    let mut body = serde_json::to_string_pretty(config).map_err(|err| err.to_string())?;
-    body.push('\n');
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+pub(crate) async fn load_config() -> Result<ProvidersConfig, String> {
+    let value = config_request(json!({ "op": "get", "section": SECTION })).await?;
+    if value.is_null() {
+        return Ok(ProvidersConfig::default());
     }
-    std::fs::write(path, body).map_err(|err| err.to_string())
+    if !value.is_object() {
+        return Err(format!("config section `{SECTION}` must be a JSON object"));
+    }
+    let providers: BTreeMap<String, Value> =
+        serde_json::from_value(value).map_err(|err| err.to_string())?;
+    Ok(ProvidersConfig { providers })
+}
+
+pub(crate) async fn save_config(config: &ProvidersConfig) -> Result<(), String> {
+    let _ = config_request(json!({
+        "op": "set",
+        "section": SECTION,
+        "value": &config.providers,
+    }))
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn reload_shared_config() -> Result<ProvidersConfig, String> {
+    let _ = config_request(json!({ "op": "reload" })).await?;
+    load_config().await
 }
 
 #[cfg(test)]

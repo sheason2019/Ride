@@ -3,13 +3,11 @@ import {
   detectPlatform,
   normalizeGuestSubPath,
   normalizeSystemInsets,
-  type LocalePreference,
   type RideModuleContext,
   type RideThemeSnapshot,
   type SandboxRpcRequest,
   type SystemInsets,
 } from '@ride/sdk';
-import type { ThemePreference } from '@ride/tokens';
 import { cn } from '@ride/ui';
 import { ViewLayer } from '../components/ViewLayer';
 import { hostApi, isTauriEnvironment, type SyncedUiModule } from '../state/hostApi';
@@ -292,17 +290,18 @@ export function L2SandboxHost({
             pendingBundleCount: 0,
           }
         );
-      case 'preferences:get':
-        return manager.getEnvironment().preferences ?? { theme: 'system', locale: 'system' };
-      case 'preferences:setTheme': {
-        const p = req.payload as { theme: ThemePreference };
-        await adapter?.setThemePreference?.(p.theme);
-        return null;
-      }
-      case 'preferences:setLocale': {
-        const p = req.payload as { locale: LocalePreference };
-        await adapter?.setLocalePreference?.(p.locale);
-        return null;
+      case 'state:load':
+        if (adapter?.stateLoad) {
+          return await adapter.stateLoad();
+        }
+        return manager.getEnvironment().sharedState ?? {};
+      case 'state:patch': {
+        const p = (req.payload ?? {}) as { entries?: Record<string, unknown> };
+        const entries = p.entries ?? {};
+        if (adapter?.statePatch) {
+          return await adapter.statePatch(slot.mod.id, entries);
+        }
+        return await hostApi.statePatch(entries, slot.mod.id);
       }
       default:
         throw new Error(`Unsupported sandbox RPC: ${req.kind}`);
@@ -324,7 +323,7 @@ export function L2SandboxHost({
       platform,
       subPath: slot.subPath,
       navigationState: env.navigationState,
-      preferences: env.preferences,
+      sharedState: env.sharedState,
       insets: initialInsets,
       windowChromeTop: initialWindowChromeTop,
       keyboardAnimating: keyboardAnimatingRef.current,

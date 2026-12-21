@@ -224,6 +224,14 @@ impl RidePaths {
         self.root.join("config.json")
     }
 
+    pub fn state_file(&self) -> PathBuf {
+        self.root.join("state.json")
+    }
+
+    pub fn daemons_file(&self) -> PathBuf {
+        self.root.join("daemons.json")
+    }
+
     pub fn jwt_key(&self) -> PathBuf {
         self.root.join("jwt-key")
     }

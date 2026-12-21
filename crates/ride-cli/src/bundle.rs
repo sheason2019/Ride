@@ -388,42 +388,20 @@ fn update_config_mirrors(
     mutate: impl FnOnce(&mut serde_json::Map<String, Value>) -> bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let path = paths.config();
-    let mut root = match std::fs::read_to_string(&path) {
-        Ok(raw) => {
-            let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-            serde_json::from_str::<Value>(stripped)?
+    let changed = ride_kernel::update_config_object(&path, |obj| {
+        let mirrors_val = obj
+            .entry("oci_mirrors")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let mirrors_map = mirrors_val
+            .as_object_mut()
+            .ok_or("`oci_mirrors` in config.json must be a JSON object")?;
+        let changed = mutate(mirrors_map);
+        if changed && mirrors_map.is_empty() {
+            obj.remove("oci_mirrors");
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Value::Object(serde_json::Map::new())
-        }
-        Err(err) => return Err(err.into()),
-    };
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| format!("{} must be a JSON object", path.display()))?;
-    let mirrors_val = obj
-        .entry("oci_mirrors")
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    let mirrors_map = mirrors_val
-        .as_object_mut()
-        .ok_or("`oci_mirrors` in config.json must be a JSON object")?;
-    let changed = mutate(mirrors_map);
-    if !changed {
-        return Ok(false);
-    }
-    if mirrors_map.is_empty() {
-        obj.remove("oci_mirrors");
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, format!("{}\n", serde_json::to_string_pretty(&root)?))?;
-    if let Err(err) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
-    }
-    Ok(true)
+        Ok((changed, changed))
+    })?;
+    Ok(changed)
 }
 
 fn run_pack(

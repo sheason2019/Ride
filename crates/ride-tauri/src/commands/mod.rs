@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use ride_kernel::bundle::BundleView;
-use ride_kernel::{BundleSyncState, KernelRuntime};
+use ride_kernel::{BundleSyncState, KernelRuntime, RidePaths, SharedStateStore};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -30,8 +30,9 @@ pub struct BootStatus {
     pub error: Option<Failure>,
 }
 
-#[derive(Default)]
 pub struct HostState {
+    paths: RidePaths,
+    shared_state: Arc<SharedStateStore>,
     client: RwLock<Option<KernelRuntime>>,
     tauri_registry: RwLock<Option<Arc<TauriRouteRegistry>>>,
     boot_lock: tokio::sync::Mutex<()>,
@@ -44,7 +45,45 @@ pub struct HostState {
     last_window_state: Mutex<Option<(bool, bool)>>,
 }
 
+impl Default for HostState {
+    fn default() -> Self {
+        Self::new(RidePaths::default())
+    }
+}
+
 impl HostState {
+    pub fn new(paths: RidePaths) -> Self {
+        let shared_state = SharedStateStore::open(paths.state_file()).unwrap_or_else(|err| {
+            eprintln!("warning: failed to load shared state: {err}");
+            SharedStateStore::open(
+                std::env::temp_dir()
+                    .join(format!("ride-state-fallback-{}.json", uuid::Uuid::new_v4())),
+            )
+            .expect("empty fallback state store")
+        });
+        Self {
+            paths,
+            shared_state,
+            client: RwLock::new(None),
+            tauri_registry: RwLock::new(None),
+            boot_lock: tokio::sync::Mutex::new(()),
+            boot_attempted: AtomicBool::new(false),
+            boot_error: RwLock::new(None),
+            stream_stop: Mutex::new(None),
+            stream_handles: Mutex::new(Vec::new()),
+            module_streams: Arc::new(Mutex::new(HashMap::new())),
+            media_proxy: Mutex::new(None),
+            last_window_state: Mutex::new(None),
+        }
+    }
+
+    pub fn paths(&self) -> &RidePaths {
+        &self.paths
+    }
+
+    pub fn shared_state(&self) -> &Arc<SharedStateStore> {
+        &self.shared_state
+    }
     pub fn client(&self) -> Result<KernelRuntime, Failure> {
         self.client
             .read()

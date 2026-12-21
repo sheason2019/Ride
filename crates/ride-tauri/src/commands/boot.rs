@@ -1,7 +1,12 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ride_kernel::{KernelConfig, KernelRuntime};
+use ride_kernel::auth::{client_connect_id, load_daemon_prefs};
+use ride_kernel::{
+    CanonicalId, KernelConfig, KernelRuntime, SharedStateMap, authorize_state_patch,
+};
 use serde::Serialize;
+use serde_json::Value;
 use tauri::ipc::{Channel, Response};
 use tauri::{State, WebviewWindow};
 use tokio::sync::watch;
@@ -9,7 +14,6 @@ use tokio::sync::watch;
 use crate::error::Failure;
 use crate::events::spawn_host_event_stream;
 use crate::ext_host::{TauriHostExtension, TauriRouteRegistry};
-use crate::prefs::{self, PrefsSnapshot};
 
 use super::{BootStatus, HostState};
 
@@ -55,11 +59,13 @@ async fn connect_client_locked(
     {
         cid
     } else {
-        prefs::gui_connect_id()
+        client_connect_id(state.paths().root())
     };
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let mut cfg = KernelConfig::peer(base)
+        .with_paths(state.paths().clone())
+        .with_shared_state(Arc::clone(state.shared_state()))
         .with_connect_id(connect_id)
         .with_extensions(vec![ext]);
     if let Some(ref token) = clean_token {
@@ -80,8 +86,13 @@ pub async fn connect_client(
     connect_client_locked(state, url, token).await
 }
 
-fn prefs_target() -> Result<(Option<String>, Option<String>), Failure> {
-    let prefs = prefs::load_prefs()?;
+fn daemon_target(state: &HostState) -> Result<(Option<String>, Option<String>), Failure> {
+    let prefs = load_daemon_prefs(state.paths().root()).map_err(|err| Failure {
+        code: "pref_io".into(),
+        message: err.to_string(),
+        status: None,
+        detail: None,
+    })?;
     let url = (!prefs.current.trim().is_empty()).then_some(prefs.current);
     let token = (!prefs.token.trim().is_empty()).then_some(prefs.token);
     Ok((url, token))
@@ -95,7 +106,7 @@ pub async fn ensure_booted(state: &HostState) -> BootStatus {
     if state.is_boot_attempted() {
         return state.boot_status_snapshot();
     }
-    let outcome = match prefs_target() {
+    let outcome = match daemon_target(state) {
         Ok((url, token)) => connect_client_locked(state, url, token).await,
         Err(err) => Err(err),
     };
@@ -114,7 +125,7 @@ pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failu
     if state.optional_client().is_some() {
         return Ok(state.boot_status_snapshot());
     }
-    let (url, token) = prefs_target()?;
+    let (url, token) = daemon_target(&state)?;
     match connect_client_locked(&state, url, token).await {
         Ok(status) => Ok(status),
         Err(err) => {
@@ -134,19 +145,49 @@ pub async fn subscribe_host_events(
         .tauri_registry()
         .unwrap_or_else(|| Arc::new(TauriRouteRegistry::new()));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let handles = spawn_host_event_stream(client, registry, on_event, stop_rx);
+    let handles = spawn_host_event_stream(
+        client,
+        registry,
+        Arc::clone(state.shared_state()),
+        on_event,
+        stop_rx,
+    );
     state.set_event_stream(stop_tx, handles);
     Ok(())
 }
 
 #[tauri::command]
-pub fn prefs_load() -> Result<PrefsSnapshot, Failure> {
-    prefs::load_prefs()
+pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
+    state.shared_state().snapshot()
 }
 
 #[tauri::command]
-pub fn prefs_save(name: String, value: String) -> Result<(), Failure> {
-    prefs::save_pref(&name, &value)
+pub async fn state_patch(
+    state: State<'_, HostState>,
+    patch: BTreeMap<String, Value>,
+    caller: Option<String>,
+) -> Result<SharedStateMap, Failure> {
+    if let Some(raw_caller) = caller.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && raw_caller != "host"
+        && !raw_caller.starts_with("host/")
+        && raw_caller != "shell"
+        && !raw_caller.starts_with("shell/")
+    {
+        CanonicalId::parse(raw_caller).map_err(Failure::invalid)?;
+        let client = state.client()?;
+        let modules = client.current_modules();
+        let caps = modules
+            .iter()
+            .find(|m| m.id == raw_caller)
+            .map(|m| m.capabilities.as_slice());
+        authorize_state_patch(caps, raw_caller, &patch).map_err(Failure::from)?;
+    }
+    let updated = state
+        .shared_state()
+        .patch(patch)
+        .await
+        .map_err(Failure::from)?;
+    Ok(updated.state)
 }
 
 #[tauri::command]

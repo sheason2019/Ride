@@ -1,5 +1,5 @@
 import { open } from '@tauri-apps/plugin-dialog';
-import type { ExtHttpReply, MediaProxyInfo, ModuleStreamEvent } from '@ride/sdk';
+import type { ExtHttpReply, MediaProxyInfo, ModuleStreamEvent, SharedStateMap } from '@ride/sdk';
 import {
   hostApi,
   isTauriEnvironment,
@@ -8,21 +8,22 @@ import {
   type BundleReport,
   type BundleSyncState,
   type BundleView,
+  type DaemonPrefsSnapshot,
   type HostEventFrame,
   type HostFailure,
-  type PrefsSnapshot,
   type RemoteBundlePreview,
   type SyncedUiModule,
 } from './hostApi';
 
 export interface HostBridge {
-  prefsLoad(): Promise<PrefsSnapshot>;
-  prefsSave(name: string, value: string): Promise<void>;
+  stateLoad(): Promise<SharedStateMap>;
+  statePatch(patch: Record<string, unknown>, caller?: string | null): Promise<SharedStateMap>;
+  daemonsLoad(): Promise<DaemonPrefsSnapshot>;
   bootStatus(): Promise<BootStatus>;
   bootRetry?(): Promise<BootStatus>;
   daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
   daemonReconnect?(): Promise<void>;
-  daemonForget(url: string): Promise<PrefsSnapshot['daemons']>;
+  daemonForget(url: string): Promise<DaemonPrefsSnapshot['daemons']>;
   bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
   bundleInspectRemote?(spec: string): Promise<RemoteBundlePreview>;
   bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
@@ -66,9 +67,7 @@ export interface HostBridge {
   mediaStreamInfo?(): Promise<MediaProxyInfo | null>;
 }
 
-const DEFAULT_PREFS: PrefsSnapshot = {
-  theme: 'system',
-  locale: 'system',
+const DEFAULT_DAEMONS: DaemonPrefsSnapshot = {
   daemons: [],
   current: '',
   token: '',
@@ -82,9 +81,19 @@ function createBrowserDevStub(): HostBridge {
     url: url ?? '',
     bundle_sync: { phase: 'error', message: 'Tauri runtime unavailable' },
   });
+  let state: SharedStateMap = { theme: 'system', locale: 'system' };
   return {
-    prefsLoad: async () => ({ ...DEFAULT_PREFS }),
-    prefsSave: async () => {},
+    stateLoad: async () => ({ ...state }),
+    statePatch: async (patch) => {
+      const next = { ...state };
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null) delete next[k];
+        else next[k] = v;
+      }
+      state = next;
+      return { ...state };
+    },
+    daemonsLoad: async () => ({ ...DEFAULT_DAEMONS }),
     bootStatus: async () => unavailable(),
     bootRetry: async () => unavailable(),
     daemonSwitch: async (url) => unavailable(url),
@@ -103,8 +112,9 @@ function createBrowserDevStub(): HostBridge {
 
 export function createTauriBridge(): HostBridge {
   return {
-    prefsLoad: () => hostApi.prefsLoad(),
-    prefsSave: (name, value) => hostApi.prefsSave(name, value),
+    stateLoad: () => hostApi.stateLoad(),
+    statePatch: (patch, caller) => hostApi.statePatch(patch, caller),
+    daemonsLoad: () => hostApi.daemonsLoad(),
     bootStatus: () => hostApi.bootStatus(),
     bootRetry: () => hostApi.bootRetry(),
     daemonSwitch: (url, secret) => hostApi.daemonSwitch(url, secret),

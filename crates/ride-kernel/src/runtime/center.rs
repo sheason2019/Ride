@@ -137,6 +137,7 @@ pub(crate) async fn start_center(
         None,
         config.connect_id,
         config.extensions,
+        config.shared_state.clone(),
     )
     .await
     .map_err(KernelBootError::Wasm)?;
@@ -160,6 +161,7 @@ pub(crate) async fn start_center(
             paths: config.paths,
             orchestrator,
             bus,
+            shared_state: config.shared_state,
             mode: RuntimeMode::Center(CenterState {
                 port,
                 server: AbortGuard(server),

@@ -24,6 +24,6 @@
     "topic:read:ride-std.active-agent",
     "topic:write:ride-std.active-agent",
     "navigation",
-    "preferences"
+    "state:write"
   ]
 }

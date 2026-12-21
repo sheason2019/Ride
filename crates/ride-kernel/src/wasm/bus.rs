@@ -56,6 +56,20 @@ impl Orchestrator {
         self
     }
 
+    pub fn with_shared_config(
+        mut self,
+        config: Arc<crate::shared_config::SharedConfigStore>,
+    ) -> Self {
+        self.shared_config = Some(config);
+        self
+    }
+
+    pub fn with_shared_state(mut self, state: Arc<crate::shared_state::SharedStateStore>) -> Self {
+        self.shared_state = Some(Arc::clone(&state));
+        state.attach_bus(self.bus());
+        self
+    }
+
     pub fn bundle_channel(&self) -> Option<crate::bundle::channel::BundleChannel> {
         self.bundles
             .as_ref()
@@ -283,6 +297,8 @@ pub struct Orchestrator {
     kernel_dispatch: Option<Arc<crate::module_channel::KernelModuleDispatch>>,
     client_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
     draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
+    shared_config: Option<Arc<crate::shared_config::SharedConfigStore>>,
+    shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
 }
 
 #[derive(Clone)]
@@ -295,6 +311,8 @@ pub struct Bus {
     pub(super) kernel_dispatch: Option<Arc<crate::module_channel::KernelModuleDispatch>>,
     pub(super) client_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
     pub(super) draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
+    pub(super) shared_config: Option<Arc<crate::shared_config::SharedConfigStore>>,
+    pub(super) shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
 }
 
 impl Orchestrator {
@@ -327,6 +345,8 @@ impl Orchestrator {
             kernel_dispatch,
             client_dispatch,
             draining: Arc::default(),
+            shared_config: None,
+            shared_state: None,
         }
     }
 
@@ -377,6 +397,8 @@ impl Orchestrator {
             kernel_dispatch: self.kernel_dispatch.clone(),
             client_dispatch: self.client_dispatch.clone(),
             draining: Arc::clone(&self.draining),
+            shared_config: self.shared_config.clone(),
+            shared_state: self.shared_state.clone(),
         }
     }
 
@@ -417,6 +439,24 @@ impl Bus {
             .iter()
             .find(|entry| entry.key == key)
             .and_then(|entry| entry.module.sandbox_dir())
+    }
+
+    pub fn module_capabilities(&self, key: &ModuleKey) -> Option<Vec<String>> {
+        self.table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|entry| entry.key == *key)
+            .map(|entry| entry.manifest.capabilities.clone())
+            .or_else(|| {
+                self.draining
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .find(|m| m.manifest().id == key.0)
+                    .map(|m| m.manifest().capabilities)
+            })
     }
 
     pub fn has_module(&self, id: &str) -> bool {

@@ -439,8 +439,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
   it('replaces native select in ModelsApp and native checkbox in BundleDialogs with shadcn Select & Switch', async () => {
     await i18n.changeLanguage('en');
     const bridge = {
-      prefsLoad: vi.fn(),
-      prefsSave: vi.fn(),
+      stateLoad: vi.fn(),
+      statePatch: vi.fn(),
+      daemonsLoad: vi.fn(),
       bootStatus: vi.fn(),
       daemonSwitch: vi.fn(),
       daemonForget: vi.fn(),

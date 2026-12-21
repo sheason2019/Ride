@@ -85,9 +85,15 @@ export interface NavigationStateSnapshot {
   pendingBundleCount: number;
 }
 
-export interface PreferencesSnapshot {
-  theme: ThemePreference;
-  locale: LocalePreference;
+export type SharedStateMap = Record<string, unknown>;
+
+export interface RideSharedStateSdk {
+  getSnapshot(): SharedStateMap;
+  get<T = unknown>(key: string): T | undefined;
+  load(): Promise<SharedStateMap>;
+  patch(entries: Record<string, unknown>): Promise<SharedStateMap>;
+  set(key: string, value: unknown): Promise<SharedStateMap>;
+  subscribe(cb: (state: SharedStateMap, changedKeys: string[]) => void): () => void;
 }
 
 export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
@@ -144,12 +150,7 @@ export interface RideModuleSdk {
     getState?(): Promise<NavigationStateSnapshot>;
     subscribeState?(cb: (state: NavigationStateSnapshot) => void): () => void;
   };
-  preferences?: {
-    get(): Promise<PreferencesSnapshot>;
-    setTheme(theme: ThemePreference): Promise<void>;
-    setLocale(locale: LocalePreference): Promise<void>;
-    subscribe(cb: (prefs: PreferencesSnapshot) => void): () => void;
-  };
+  state?: RideSharedStateSdk;
   layout: {
     /** Remaining system-bar/cutout insets for this module's box (already
      *  reduced by whatever the host chrome consumed), in CSS px. */

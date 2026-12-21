@@ -14,7 +14,6 @@ import {
   resolveL2ModuleEntry,
   type BundleView,
   type HostEventFrame,
-  type PrefsSnapshot,
   type SyncedUiModule,
 } from '../state/hostApi';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
@@ -54,16 +53,10 @@ function makeBridge(
   initialMods: SyncedUiModule[],
   onEventCb: (cb: (frame: HostEventFrame) => void) => void,
 ): HostBridge {
-  const prefs: PrefsSnapshot = {
-    theme: 'light',
-    locale: 'zh',
-    daemons: [],
-    current: '',
-    token: '',
-  };
   return {
-    prefsLoad: vi.fn().mockResolvedValue(prefs),
-    prefsSave: vi.fn().mockResolvedValue(undefined),
+    stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+    statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'zh', ...entries })),
+    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
@@ -156,7 +149,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushSubPath: vi.fn(),
       pushInsets: vi.fn(),
       pushNavigationState: vi.fn(),
-      pushPreferences: vi.fn(),
+      pushSharedState: vi.fn(),
       dispose: disposeA,
     };
     slotB1.channel = {
@@ -165,7 +158,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushSubPath: vi.fn(),
       pushInsets: vi.fn(),
       pushNavigationState: vi.fn(),
-      pushPreferences: vi.fn(),
+      pushSharedState: vi.fn(),
       dispose: vi.fn(),
     };
 
@@ -728,7 +721,7 @@ describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
       pushSubPath: vi.fn(),
       pushInsets: vi.fn(),
       pushNavigationState: vi.fn(),
-      pushPreferences: vi.fn(),
+      pushSharedState: vi.fn(),
       dispose,
     };
 

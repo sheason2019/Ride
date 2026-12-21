@@ -171,12 +171,18 @@ pub(crate) async fn start_peer(
         None => ClientCredential::key(&config.paths)
             .map_err(|err| KernelBootError::Auth(err.to_string()))?,
     };
+    let shared_state = match config.shared_state {
+        Some(store) => store,
+        None => crate::shared_state::SharedStateStore::open(config.paths.state_file())
+            .map_err(KernelBootError::Wasm)?,
+    };
     let orchestrator = boot_orchestrator(
         &config.paths,
         NodeRole::Peer,
         Some((credential.clone(), config.allow_takeover)),
         config.connect_id,
         config.extensions,
+        Some(Arc::clone(&shared_state)),
     )
     .await
     .map_err(KernelBootError::Wasm)?;
@@ -190,6 +196,7 @@ pub(crate) async fn start_peer(
         paths: config.paths,
         orchestrator,
         bus,
+        shared_state: Some(shared_state),
         mode: RuntimeMode::Peer(PeerState::new(credential, weak.clone())),
     });
     Ok(KernelRuntime { inner })

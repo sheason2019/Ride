@@ -17,5 +17,8 @@
     "dangerous": [
       "host_exec"
     ]
-  }
+  },
+  "capabilities": [
+    "config:sources"
+  ]
 }
