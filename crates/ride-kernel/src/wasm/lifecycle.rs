@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
-use super::bus::module_key_of;
-use super::{Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModuleKey, TEARDOWN_TIMEOUT, place};
+use super::bus::{DrainingEntry, ModuleEntry, module_key_of, spawn_observer_queue};
+use super::{
+    Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModuleKey, ModuleManifest, TEARDOWN_TIMEOUT,
+};
 
 struct Busy<'a> {
     bus: &'a Bus,
@@ -13,7 +15,7 @@ struct Busy<'a> {
 
 impl<'a> Busy<'a> {
     fn mark(bus: &'a Bus, key: &ModuleKey, stage: Lifecycle) -> Result<Self, String> {
-        let mut table = bus.table.write().expect("orchestrator lock");
+        let mut table = bus.0.table.write().expect("orchestrator lock");
         if let Some(stage) = table.lifecycle.get(key) {
             let what = match stage {
                 Lifecycle::Installing => "installing",
@@ -34,6 +36,7 @@ impl<'a> Busy<'a> {
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.bus
+            .0
             .table
             .write()
             .expect("orchestrator lock")
@@ -50,13 +53,35 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     if let Err(err) = module.start(bus).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    let placed = place(
-        &mut bus.table.write().expect("orchestrator lock"),
-        module,
-        manifest,
-    )?;
+    let placed = insert_entry(bus, module, manifest)?;
     drop(busy);
     Ok(placed)
+}
+
+fn insert_entry(
+    bus: &Bus,
+    module: Arc<dyn BusModule>,
+    manifest: ModuleManifest,
+) -> Result<ModuleKey, String> {
+    let key = ModuleKey::new(&manifest.id);
+    let permissions = module.permissions();
+    let pub_tx = spawn_observer_queue(bus, key.clone(), Arc::clone(&module));
+    let zenoh_subs = bus.build_decls_for(&key, &module, &pub_tx);
+    let (retired, _) = tokio::sync::watch::channel(false);
+    let mut table = bus.0.table.write().expect("orchestrator lock");
+    if table.modules.iter().any(|entry| entry.key == key) {
+        return Err(format!("module `{key}` is already mounted"));
+    }
+    table.modules.push(ModuleEntry {
+        key: key.clone(),
+        module,
+        manifest,
+        permissions,
+        retired,
+        zenoh_subs,
+        pub_tx,
+    });
+    Ok(key)
 }
 
 pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
@@ -77,11 +102,7 @@ pub(crate) async fn mount_probed(
     let key = module_key_of(module.as_ref());
     bus.fits(&key)?;
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let placed = place(
-        &mut bus.table.write().expect("orchestrator lock"),
-        module,
-        manifest,
-    )?;
+    let placed = insert_entry(bus, module, manifest)?;
     drop(busy);
     Ok(placed)
 }
@@ -111,23 +132,39 @@ fn replace_entry(
 ) -> Arc<dyn BusModule> {
     let manifest = module.manifest();
     let permissions = module.permissions();
-    let old = {
-        let mut table = bus.table.write().expect("orchestrator lock");
+    let new_pub_tx = spawn_observer_queue(bus, key.clone(), Arc::clone(&module));
+    let new_subs = bus.build_decls_for(key, &module, &new_pub_tx);
+    let (new_retired, _) = tokio::sync::watch::channel(false);
+    let (old, old_retired, old_subs, old_pub_tx) = {
+        let mut table = bus.0.table.write().expect("orchestrator lock");
         let entry = table
             .modules
             .iter_mut()
             .find(|entry| entry.key == *key)
             .expect("checked mounted under the busy mark");
         let old = entry.module.clone();
+        let old_retired = std::mem::replace(&mut entry.retired, new_retired);
+        let old_subs = std::mem::replace(&mut entry.zenoh_subs, new_subs);
+        let old_pub_tx = std::mem::replace(&mut entry.pub_tx, new_pub_tx);
         entry.module = module;
         entry.manifest = manifest;
         entry.permissions = permissions;
-        old
+        (old, old_retired, old_subs, old_pub_tx)
     };
-    bus.draining
+    let pubsub_guards = old_subs
+        .into_values()
+        .flat_map(|decl| [decl.bcast_sub, decl.node_sub])
+        .collect();
+    let _ = old_retired.send_replace(true);
+    bus.0
+        .draining
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(Arc::clone(&old));
+        .push(DrainingEntry {
+            module: Arc::clone(&old),
+            _pubsub_guards: pubsub_guards,
+            _pub_tx: old_pub_tx,
+        });
     drop(busy);
     old
 }
@@ -139,7 +176,6 @@ fn finish_swap(
     busy: Busy<'_>,
 ) -> Result<(), String> {
     let old = replace_entry(bus, key, module, busy);
-    bus.notify_module_retired(&key.0, "module_reloaded");
     let bus_retire = bus.clone();
     let module_name = key.to_string();
     super::host::wasm_executor().spawn(async move { retire(bus_retire, module_name, old).await });
@@ -171,16 +207,16 @@ pub(crate) async fn swap_probed(
 
 pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {
     let busy = Busy::mark(bus, key, Lifecycle::Draining)?;
-    let old = {
-        let mut table = bus.table.write().expect("orchestrator lock");
+    let removed = {
+        let mut table = bus.0.table.write().expect("orchestrator lock");
         let Some(at) = table.modules.iter().position(|entry| entry.key == *key) else {
             return Err(format!("module `{key}` is not mounted"));
         };
-        table.modules.remove(at).module
+        table.modules.remove(at)
     };
+    let _ = removed.retired.send_replace(true);
     drop(busy);
-    bus.notify_module_retired(&key.0, "module_unmounted");
-    retire(bus.clone(), key.to_string(), old).await;
+    retire(bus.clone(), key.to_string(), removed.module).await;
     Ok(())
 }
 
@@ -203,10 +239,14 @@ async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
         }
     }
     let mut draining = bus
+        .0
         .draining
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(pos) = draining.iter().position(|m| Arc::ptr_eq(m, &module)) {
+    if let Some(pos) = draining
+        .iter()
+        .position(|e| Arc::ptr_eq(&e.module, &module))
+    {
         draining.remove(pos);
     }
 }

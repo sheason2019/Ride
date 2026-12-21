@@ -1,5 +1,5 @@
 //! Provider config (`config.json["providers"]`): schema, validation, patch
-//! semantics, model resolution, `CatalogResponse`, and `ModelEntry` projection.
+//! semantics, model resolution, and `CatalogResponse` projection.
 
 use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
@@ -256,47 +256,13 @@ impl ProvidersConfigPatch {
     }
 }
 
-/// One model entry exposed on the `models` stream and `GET /models`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelEntry {
-    pub name: String,
-    pub provider: String,
-    #[serde(default)]
-    pub default: bool,
-    #[serde(flatten)]
-    pub model: Value,
-}
-
-impl ModelEntry {
-    pub fn list(config: &ProvidersConfig) -> Vec<Self> {
-        let default = config.default_model().unwrap_or_default();
-        config
-            .providers
-            .iter()
-            .flat_map(|(provider, entry)| {
-                entry
-                    .get("models")
-                    .and_then(Value::as_object)
-                    .into_iter()
-                    .flatten()
-                    .map(move |(name, model)| (provider, name, model))
-            })
-            .map(|(provider, name, model)| Self {
-                name: name.clone(),
-                provider: provider.clone(),
-                default: name == default,
-                model: model.clone(),
-            })
-            .collect()
-    }
-}
-
 async fn config_request(body: Value) -> Result<Value, String> {
     let payload = serde_json::to_vec(&body).map_err(|err| err.to_string())?;
     let raw = bus::request(
         KERNEL_CONFIG_CHANNEL.to_string(),
         payload,
         RequestOptions {
+            node: crate::ride::kernel::bus::RequestNode::Local,
             allow_draining: false,
             target: None,
             timeout_ms: None,

@@ -157,10 +157,10 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
     let daemon_paths = RidePaths::new(daemon_home.path());
     let client_paths = RidePaths::new(client_home.path());
     let admin_paths = RidePaths::new(admin_home.path());
-    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).unwrap();
-    std::fs::copy(daemon_paths.jwt_key(), admin_paths.jwt_key()).unwrap();
+    daemon_paths.copy_local_auth_to(&client_paths).unwrap();
+    daemon_paths.copy_local_auth_to(&admin_paths).unwrap();
 
-    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
+    let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
     let client = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths))
         .await
         .expect("peer client starts");
@@ -240,10 +240,12 @@ async fn runtime_hot_swap_keeps_websocket_connected_and_emits_structured_updates
             .contains(&"topic:read:shared.*".to_string())
     );
 
-    // 3. Downgrade back to v1 via local client -> Manual sync + generation deduplication (no duplicate HotReload).
+    // 3. Downgrade back to v1 via local client -> exactly one update via generation deduplication
+    // (either HotReload over Zenoh or the follow-up Manual sync may arrive first).
     client.bundles_install(archive_v1, &[]).await.unwrap();
     let ev3 = recv_matching(&mut updates_rx, |u| {
-        u.reason == SyncReason::Manual && u.generation > ev2.generation
+        matches!(u.reason, SyncReason::Manual | SyncReason::HotReload)
+            && u.generation > ev2.generation
     })
     .await;
     assert!(

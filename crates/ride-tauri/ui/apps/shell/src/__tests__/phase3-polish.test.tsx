@@ -10,9 +10,11 @@ i18n.addResourceBundle('en', 'translation', stdEn, true, true);
 i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import { ImageLightbox, ToastProvider } from '@ride/ui';
 import {
+  clearMediaUrlCache,
   createSandboxClientSdk,
-  mediaAssetUrl,
-  setMediaStreamProxy,
+  fallbackMediaAssetUrl,
+  resolveMediaAssetUrl,
+  setMediaUrlResolver,
   type RideModuleContext,
   type RideModuleSdk,
 } from '@ride/sdk';
@@ -78,7 +80,6 @@ function makeSdk(
 ): RideModuleSdk {
   const ctx = makeContext();
   return {
-    ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
     rpc: { call: vi.fn().mockResolvedValue({}) },
     stream: { subscribe: () => () => {} },
     context: {
@@ -97,7 +98,7 @@ function makeSdk(
       goBack: vi.fn().mockResolvedValue(undefined),
     },
     media: {
-      streamInfo: vi.fn().mockResolvedValue(null),
+      resolveUrl: vi.fn(async (scope: string, p: string) => `asset://${encodeURIComponent(scope)}/${p}`),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -141,48 +142,61 @@ function makeSandboxMod(module: string, order = 10, isDefault = false): SyncedUi
 }
 
 afterEach(() => {
-  setMediaStreamProxy(null);
+  setMediaUrlResolver(null);
+  clearMediaUrlCache();
 });
 
-describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & media proxy', () => {
-  it('routes Linux mediaAssetUrl through loopback Range proxy with token while keeping custom schemes on other platforms', () => {
-    setMediaStreamProxy({
-      base_url: 'http://127.0.0.1:41234',
-      token: 'secret-token-xyz',
-    });
+describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & protocol-asset', () => {
+  it('formats fallback asset URLs for native protocol-asset across platforms', () => {
+    expect(fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'linux')).toBe(
+      'asset://agent-1/images/demo.mp4',
+    );
+    expect(fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'macos')).toBe(
+      'asset://agent-1/images/demo.mp4',
+    );
+    expect(fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'ios')).toBe(
+      'asset://agent-1/images/demo.mp4',
+    );
+    expect(fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'windows')).toBe(
+      'https://asset.localhost/agent-1/images/demo.mp4',
+    );
+    expect(fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android')).toBe(
+      'https://asset.localhost/agent-1/images/demo.mp4',
+    );
+  });
 
-    expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'linux')).toBe(
-      'http://127.0.0.1:41234/agent-1/images/demo.mp4?token=secret-token-xyz',
-    );
-    expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'macos')).toBe(
-      'ride-media://agent-1/images/demo.mp4',
-    );
-    expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'ios')).toBe(
-      'ride-media://agent-1/images/demo.mp4',
-    );
-    expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'windows')).toBe(
-      'https://ride-media.localhost/agent-1/images/demo.mp4',
-    );
-    expect(mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android')).toBe(
-      'https://ride-media.localhost/agent-1/images/demo.mp4',
-    );
+  it('caches and deduplicates in-flight resolveMediaAssetUrl calls', async () => {
+    const resolver = vi.fn(async (scope: string, rel: string) => `asset://resolved/${scope}/${rel}`);
+    setMediaUrlResolver(resolver);
+
+    const [a, b] = await Promise.all([
+      resolveMediaAssetUrl('agent-1', 'asset:images/demo.png'),
+      resolveMediaAssetUrl('agent-1', 'images/demo.png'),
+    ]);
+    expect(a).toBe('asset://resolved/agent-1/images/demo.png');
+    expect(b).toBe('asset://resolved/agent-1/images/demo.png');
+    expect(resolver).toHaveBeenCalledTimes(1);
+
+    const c = await resolveMediaAssetUrl('agent-1', 'asset:images/demo.png');
+    expect(c).toBe('asset://resolved/agent-1/images/demo.png');
+    expect(resolver).toHaveBeenCalledTimes(1);
   });
 
   it('follows the tauri.localhost page protocol for custom-scheme URLs (http dev vs https release)', () => {
     // Android dev: hub is http://tauri.localhost, Wry only intercepts http.
     expect(
-      mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', null, 'http://tauri.localhost'),
-    ).toBe('http://ride-media.localhost/agent-1/images/demo.mp4');
+      fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', 'http://tauri.localhost'),
+    ).toBe('http://asset.localhost/agent-1/images/demo.mp4');
     expect(
       modAssetUrl('ride-std-chat_key', 'index.html', 'android', 'v1', 'http://tauri.localhost'),
     ).toBe('http://ride-mod.localhost/ride-std-chat_key/index.html?v=v1');
     // Android release / Windows: hub is https://tauri.localhost.
     expect(
-      mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', null, 'https://tauri.localhost'),
-    ).toBe('https://ride-media.localhost/agent-1/images/demo.mp4');
+      fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', 'https://tauri.localhost'),
+    ).toBe('https://asset.localhost/agent-1/images/demo.mp4');
     expect(
-      mediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'windows', null, 'https://tauri.localhost'),
-    ).toBe('https://ride-media.localhost/agent-1/images/demo.mp4');
+      fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'windows', 'https://tauri.localhost'),
+    ).toBe('https://asset.localhost/agent-1/images/demo.mp4');
     expect(
       modAssetUrl(
         'ride-std-workspace_key',
@@ -259,7 +273,7 @@ describe('Phase 3 multi-platform polish, shortcuts, lightbox, mobile insets & me
 
     render(
       <ImageLightbox
-        image={{ src: 'ride-media://agent-1/shot.png', alt: 'Screenshot' }}
+        image={{ src: 'asset://agent-1/shot.png', alt: 'Screenshot' }}
         onClose={onClose}
       />,
     );

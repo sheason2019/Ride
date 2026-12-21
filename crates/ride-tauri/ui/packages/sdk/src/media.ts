@@ -1,4 +1,4 @@
-import type { MediaProxyInfo, PlatformName } from './types';
+import type { PlatformName } from './types';
 
 export function detectPlatform(): PlatformName {
   if (typeof navigator === 'undefined') return 'macos';
@@ -37,35 +37,88 @@ export function customSchemeUrlBase(
   return `${protocol}://${scheme}.localhost/`;
 }
 
-let activeMediaProxy: MediaProxyInfo | null = null;
-
-export function setMediaStreamProxy(info: MediaProxyInfo | null): void {
-  activeMediaProxy = info;
-}
-
-export function mediaAssetUrl(
-  scope: string,
-  handleOrUrl: string,
-  platform: PlatformName = detectPlatform(),
-  proxyOverride?: MediaProxyInfo | null,
-  pageOrigin?: string,
-): string {
-  if (
+export function isDirectMediaUrl(handleOrUrl: string): boolean {
+  return (
     handleOrUrl.startsWith('data:') ||
     handleOrUrl.startsWith('http://') ||
     handleOrUrl.startsWith('https://') ||
     handleOrUrl.startsWith('blob:') ||
-    handleOrUrl.startsWith('ride-media://')
-  ) {
+    handleOrUrl.startsWith('asset://')
+  );
+}
+
+export function normalizeMediaRelPath(handleOrUrl: string): string {
+  if (handleOrUrl.startsWith('asset:') && !handleOrUrl.startsWith('asset://')) {
+    return handleOrUrl.slice('asset:'.length).replace(/^\/+/, '');
+  }
+  return handleOrUrl.replace(/^\/+/, '');
+}
+
+export function fallbackMediaAssetUrl(
+  scope: string,
+  handleOrUrl: string,
+  platform: PlatformName = detectPlatform(),
+  pageOrigin?: string,
+): string {
+  if (isDirectMediaUrl(handleOrUrl)) {
     return handleOrUrl;
   }
-  const cleanRel = handleOrUrl.startsWith('asset:')
-    ? handleOrUrl.slice('asset:'.length).replace(/^\/+/, '')
-    : handleOrUrl.replace(/^\/+/, '');
-  const proxy = proxyOverride !== undefined ? proxyOverride : activeMediaProxy;
-  if (platform === 'linux' && proxy) {
-    const base = proxy.base_url.replace(/\/+$/, '');
-    return `${base}/${encodeURIComponent(scope)}/${cleanRel}?token=${encodeURIComponent(proxy.token)}`;
+  const cleanRel = normalizeMediaRelPath(handleOrUrl);
+  return `${customSchemeUrlBase('asset', platform, pageOrigin)}${encodeURIComponent(scope)}/${cleanRel}`;
+}
+
+export type MediaUrlResolver = (scope: string, relPath: string) => Promise<string>;
+
+let activeResolver: MediaUrlResolver | null = null;
+const resolvedCache = new Map<string, string>();
+const inFlightCache = new Map<string, Promise<string>>();
+
+function mediaCacheKey(scope: string, cleanRel: string): string {
+  return `${scope}\0${cleanRel}`;
+}
+
+export function setMediaUrlResolver(resolver: MediaUrlResolver | null): void {
+  activeResolver = resolver;
+}
+
+export function clearMediaUrlCache(): void {
+  resolvedCache.clear();
+  inFlightCache.clear();
+}
+
+export function peekMediaAssetUrl(scope: string, handleOrUrl: string): string {
+  if (!handleOrUrl) return '';
+  if (isDirectMediaUrl(handleOrUrl)) return handleOrUrl;
+  const cleanRel = normalizeMediaRelPath(handleOrUrl);
+  const cached = resolvedCache.get(mediaCacheKey(scope, cleanRel));
+  if (cached) return cached;
+  if (!activeResolver) {
+    return fallbackMediaAssetUrl(scope, handleOrUrl);
   }
-  return `${customSchemeUrlBase('ride-media', platform, pageOrigin)}${encodeURIComponent(scope)}/${cleanRel}`;
+  return '';
+}
+
+export function resolveMediaAssetUrl(scope: string, handleOrUrl: string): Promise<string> {
+  if (!handleOrUrl) return Promise.resolve('');
+  if (isDirectMediaUrl(handleOrUrl)) return Promise.resolve(handleOrUrl);
+  const cleanRel = normalizeMediaRelPath(handleOrUrl);
+  const key = mediaCacheKey(scope, cleanRel);
+  const cached = resolvedCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const resolver = activeResolver;
+  if (!resolver) {
+    return Promise.resolve(fallbackMediaAssetUrl(scope, handleOrUrl));
+  }
+  const existing = inFlightCache.get(key);
+  if (existing) return existing;
+  const promise = resolver(scope, cleanRel)
+    .then((url) => {
+      if (url) resolvedCache.set(key, url);
+      return url;
+    })
+    .finally(() => {
+      inFlightCache.delete(key);
+    });
+  inFlightCache.set(key, promise);
+  return promise;
 }

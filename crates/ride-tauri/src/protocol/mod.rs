@@ -1,28 +1,13 @@
-pub mod media_proxy;
-pub mod media_scheme;
 pub mod mod_scheme;
 
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use tauri::http::{HeaderMap, HeaderValue, Request, Response, StatusCode, header};
-
-/// Maximum single chunk served per `Range` request when an open-ended range is
-/// requested on a large file (4 MiB), ensuring bounded memory usage.
-const MAX_OPEN_RANGE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUriTarget {
     pub scope: String,
     pub rel_path: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ByteRange {
-    Span { start: u64, end: u64 },
-    From { start: u64 },
-    Suffix { len: u64 },
 }
 
 /// Parses `<scheme>://<scope>/<rel>` (Apple/Linux direct), the
@@ -187,45 +172,6 @@ pub fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-pub fn parse_range_header(raw: &str) -> Result<ByteRange, StatusCode> {
-    let spec = raw
-        .strip_prefix("bytes=")
-        .ok_or(StatusCode::RANGE_NOT_SATISFIABLE)?
-        .trim();
-    if spec.contains(',') {
-        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
-    }
-    let (start_str, end_str) = spec
-        .split_once('-')
-        .ok_or(StatusCode::RANGE_NOT_SATISFIABLE)?;
-    let start_str = start_str.trim();
-    let end_str = end_str.trim();
-
-    if start_str.is_empty() {
-        let len = end_str
-            .parse::<u64>()
-            .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
-        if len == 0 {
-            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
-        }
-        return Ok(ByteRange::Suffix { len });
-    }
-
-    let start = start_str
-        .parse::<u64>()
-        .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
-    if end_str.is_empty() {
-        return Ok(ByteRange::From { start });
-    }
-    let end = end_str
-        .parse::<u64>()
-        .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
-    if end < start {
-        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
-    }
-    Ok(ByteRange::Span { start, end })
-}
-
 pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
     let origin = headers
         .get(header::ORIGIN)
@@ -263,124 +209,37 @@ pub fn allowed_origin(headers: &HeaderMap) -> &'static str {
     }
 }
 
-pub(super) fn options_preflight(origin: &str) -> Response<Vec<u8>> {
-    Response::builder()
-        .status(StatusCode::NO_CONTENT)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range, Content-Type")
-        .body(Vec::new())
-        .unwrap_or_else(|_| Response::new(Vec::new()))
-}
-
-pub fn serve_file_with_range(
+pub fn serve_static_file(
     request: &Request<Vec<u8>>,
     file_path: &Path,
     extra_headers: &[(&str, &str)],
 ) -> Response<Vec<u8>> {
     let origin = allowed_origin(request.headers());
     if request.method() == tauri::http::Method::OPTIONS {
-        return options_preflight(origin);
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+            .body(Vec::new())
+            .unwrap_or_else(|_| Response::new(Vec::new()));
     }
-
-    let Ok(mut file) = File::open(file_path) else {
+    let Ok(buf) = std::fs::read(file_path) else {
         return status_response(StatusCode::NOT_FOUND, origin);
     };
-    let Ok(meta) = file.metadata() else {
-        return status_response(StatusCode::INTERNAL_SERVER_ERROR, origin);
-    };
-    let total_len = meta.len();
-    let mime = mime_for_path(file_path);
-
-    if let Some(range_header) = request.headers().get(header::RANGE) {
-        let Ok(raw_range) = range_header.to_str() else {
-            return status_response(StatusCode::RANGE_NOT_SATISFIABLE, origin);
-        };
-        let range = match parse_range_header(raw_range) {
-            Ok(parsed) => parsed,
-            Err(status) => return range_unsatisfiable(total_len, origin, status),
-        };
-        if total_len == 0 {
-            return range_unsatisfiable(0, origin, StatusCode::RANGE_NOT_SATISFIABLE);
-        }
-        let (start, end) = match range {
-            ByteRange::Span { start, end } => {
-                if start >= total_len {
-                    return range_unsatisfiable(
-                        total_len,
-                        origin,
-                        StatusCode::RANGE_NOT_SATISFIABLE,
-                    );
-                }
-                (start, end.min(total_len - 1))
-            }
-            ByteRange::From { start } => {
-                if start >= total_len {
-                    return range_unsatisfiable(
-                        total_len,
-                        origin,
-                        StatusCode::RANGE_NOT_SATISFIABLE,
-                    );
-                }
-                let capped_end = start
-                    .saturating_add(MAX_OPEN_RANGE_BYTES - 1)
-                    .min(total_len - 1);
-                (start, capped_end)
-            }
-            ByteRange::Suffix { len } => {
-                let start = total_len.saturating_sub(len);
-                (start, total_len - 1)
-            }
-        };
-        let slice_len = (end - start + 1) as usize;
-        let mut buf = vec![0u8; slice_len];
-        if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
-            return status_response(StatusCode::INTERNAL_SERVER_ERROR, origin);
-        }
-        let mut builder = Response::builder()
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::CONTENT_LENGTH, slice_len.to_string())
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header(
-                header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{total_len}"),
-            )
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-            .header("X-Content-Type-Options", "nosniff");
-        builder = apply_extra_headers(builder, extra_headers);
-        return builder
-            .body(buf)
-            .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR, origin));
-    }
-
-    let mut buf = Vec::with_capacity(total_len as usize);
-    if file.read_to_end(&mut buf).is_err() {
-        return status_response(StatusCode::INTERNAL_SERVER_ERROR, origin);
-    }
     let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_TYPE, mime_for_path(file_path))
         .header(header::CONTENT_LENGTH, buf.len().to_string())
-        .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
         .header("X-Content-Type-Options", "nosniff");
-    builder = apply_extra_headers(builder, extra_headers);
-    builder
-        .body(buf)
-        .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR, origin))
-}
-
-fn apply_extra_headers(
-    mut builder: tauri::http::response::Builder,
-    extra: &[(&str, &str)],
-) -> tauri::http::response::Builder {
-    for (name, value) in extra {
+    for (name, value) in extra_headers {
         if let Ok(val) = HeaderValue::from_str(value) {
             builder = builder.header(*name, val);
         }
     }
     builder
+        .body(buf)
+        .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR, origin))
 }
 
 pub fn status_response(status: StatusCode, origin: &str) -> Response<Vec<u8>> {
@@ -388,16 +247,6 @@ pub fn status_response(status: StatusCode, origin: &str) -> Response<Vec<u8>> {
         .status(status)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
         .header("X-Content-Type-Options", "nosniff")
-        .body(Vec::new())
-        .unwrap_or_else(|_| Response::new(Vec::new()))
-}
-
-fn range_unsatisfiable(total_len: u64, origin: &str, status: StatusCode) -> Response<Vec<u8>> {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
         .body(Vec::new())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
@@ -433,24 +282,6 @@ mod tests {
                 "ride-std",
                 "ride-std-chat/index.html",
             ),
-            (
-                "ride-media://localhost/agent-1/uploads/clip.mp4",
-                "ride-media",
-                "agent-1",
-                "uploads/clip.mp4",
-            ),
-            (
-                "http://ride-media.localhost/agent-1/uploads/clip.mp4",
-                "ride-media",
-                "agent-1",
-                "uploads/clip.mp4",
-            ),
-            (
-                "ride-media://agent-1/uploads/clip.mp4",
-                "ride-media",
-                "agent-1",
-                "uploads/clip.mp4",
-            ),
         ] {
             let target = parse_scheme_target(uri, scheme).unwrap_or_else(|s| panic!("{uri}: {s}"));
             assert_eq!(target.scope, scope, "uri={uri}");
@@ -484,7 +315,6 @@ mod tests {
             ("http://ride-mod.localhost/demo/", "ride-mod", "demo"),
             ("ride-mod://localhost/demo", "ride-mod", "demo"),
             ("ride-mod://localhost/demo/", "ride-mod", "demo"),
-            ("ride-media://localhost/agent-1", "ride-media", "agent-1"),
         ] {
             let target = parse_scheme_target(uri, scheme).unwrap_or_else(|s| panic!("{uri}: {s}"));
             assert_eq!(target.scope, scope, "uri={uri}");
@@ -494,17 +324,11 @@ mod tests {
         for uri in [
             "ride-mod://localhost",
             "ride-mod://localhost/",
-            "ride-media://localhost/",
             "https://ride-mod.localhost/",
             "http://ride-mod.localhost",
         ] {
-            let scheme = if uri.contains("ride-media") {
-                "ride-media"
-            } else {
-                "ride-mod"
-            };
             assert_eq!(
-                parse_scheme_target(uri, scheme),
+                parse_scheme_target(uri, "ride-mod"),
                 Err(StatusCode::FORBIDDEN),
                 "uri={uri}"
             );

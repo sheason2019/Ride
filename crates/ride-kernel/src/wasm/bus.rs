@@ -1,17 +1,47 @@
-//! The module table, orchestrator, and cloned `Bus` handle.
+//! The module table, orchestrator, and single-session Zenoh-backed `Bus`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
-use super::dispatch::ObserverHub;
+use futures::stream::BoxStream;
+use tokio::sync::{Notify, mpsc};
+use zenoh::liveliness::LivelinessToken;
+use zenoh::pubsub::Subscriber;
+use zenoh::query::Queryable;
+use zenoh::sample::Locality;
+
+use super::dispatch::is_local_only_channel;
+use super::host::{ZenohGuard, run_zenoh_sync, wasm_executor};
 use super::*;
+use crate::zenoh_net::protocol::{
+    CENTER_NODE_SEG, KEY_BUS_PUB_PREFIX, WirePubMeta, bus_pub_key, decode_channel_tail, decode_seg,
+    gather_decl_key, node_pub_key, node_pub_prefix, node_query_prefix, node_query_sub,
+    peer_node_seg, read_attachment, sanitize_remote_caller,
+};
 
-#[derive(Clone)]
+pub(super) struct PatternDecl {
+    pub(super) bcast_sub: ZenohGuard<Subscriber<()>>,
+    pub(super) node_sub: ZenohGuard<Subscriber<()>>,
+    pub(super) _gather_q: Option<ZenohGuard<Queryable<()>>>,
+}
+
+pub(super) struct DrainingEntry {
+    pub(super) module: Arc<dyn BusModule>,
+    pub(super) _pubsub_guards: Vec<ZenohGuard<Subscriber<()>>>,
+    pub(super) _pub_tx: mpsc::UnboundedSender<Delivery>,
+}
+
 pub(crate) struct ModuleEntry {
     pub(super) key: ModuleKey,
     pub(super) module: Arc<dyn BusModule>,
     pub(super) manifest: ModuleManifest,
     pub(super) permissions: BundlePermissions,
+    pub(super) retired: tokio::sync::watch::Sender<bool>,
+    pub(super) zenoh_subs: HashMap<String, PatternDecl>,
+    pub(super) pub_tx: mpsc::UnboundedSender<Delivery>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,69 +61,201 @@ pub(crate) fn module_key_of(module: &dyn BusModule) -> ModuleKey {
     ModuleKey::new(module.manifest().id)
 }
 
-pub(crate) fn place(
-    table: &mut RoutingTable,
-    module: Arc<dyn BusModule>,
-    manifest: ModuleManifest,
-) -> Result<ModuleKey, String> {
-    let key = ModuleKey::new(&manifest.id);
-    if table.modules.iter().any(|entry| entry.key == key) {
-        return Err(format!("module `{key}` is already mounted"));
+pub(crate) enum ZenohLink {
+    Center(std::sync::Weak<crate::zenoh_net::ZenohCenter>),
+    Peer(Arc<crate::zenoh_net::ZenohPeer>),
+}
+
+pub(crate) struct BusInner {
+    pub(super) session: ZenohGuard<zenoh::Session>,
+    pub(super) node_seg: String,
+    pub(super) link: OnceLock<ZenohLink>,
+    pub(super) _node_queryable: OnceLock<ZenohGuard<Queryable<()>>>,
+    pub(super) table: RwLock<RoutingTable>,
+    pub(super) connect_id: String,
+    pub(super) loader: OnceLock<Arc<crate::bundle::ModuleLoader>>,
+    pub(super) draining: Mutex<Vec<DrainingEntry>>,
+    pub(super) observers_in_flight: Arc<AtomicUsize>,
+    pub(super) observers_drained: Arc<Notify>,
+}
+
+#[derive(Clone)]
+pub struct Bus(pub(super) Arc<BusInner>);
+
+#[derive(Clone)]
+pub struct Orchestrator {
+    bus: Bus,
+}
+
+impl Default for Orchestrator {
+    fn default() -> Self {
+        Self::for_role(NodeRole::Center)
     }
-    let permissions = module.permissions();
-    table.modules.push(ModuleEntry {
-        key: key.clone(),
-        module,
-        manifest,
-        permissions,
+}
+
+impl Deref for Orchestrator {
+    type Target = Bus;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bus
+    }
+}
+
+pub(crate) fn open_local_session() -> zenoh::Session {
+    run_zenoh_sync(async {
+        let cfg = crate::zenoh_net::protocol::build_local_session_config()
+            .expect("local zenoh config builds");
+        zenoh::open(cfg).await.expect("local zenoh session opens")
+    })
+}
+
+pub(super) fn spawn_observer_queue(
+    bus: &Bus,
+    key: ModuleKey,
+    module: Arc<dyn BusModule>,
+) -> mpsc::UnboundedSender<Delivery> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Delivery>();
+    let bus_w = bus.clone();
+    let in_flight = Arc::clone(&bus.0.observers_in_flight);
+    let drained = Arc::clone(&bus.0.observers_drained);
+    wasm_executor().spawn(async move {
+        while let Some(delivery) = rx.recv().await {
+            if let Err(err) = module.deliver_publish(&bus_w, delivery).await {
+                eprintln!("warning: observer `{key}` failed: {err}");
+            }
+            if in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+                drained.notify_waiters();
+            }
+        }
     });
-    Ok(key)
+    tx
 }
 
 impl Orchestrator {
-    pub fn with_loader(mut self, loader: Arc<crate::bundle::ModuleLoader>) -> Self {
-        self.loader = Some(loader);
-        self
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn with_shared_config(
-        mut self,
-        config: Arc<crate::shared_config::SharedConfigStore>,
+    pub fn for_role(role: NodeRole) -> Self {
+        let connect_id = crate::zenoh_net::fresh_connect_id();
+        let node_seg = match role {
+            NodeRole::Center => CENTER_NODE_SEG.to_string(),
+            NodeRole::Peer => peer_node_seg(&crate::zenoh_net::format_peer_uid(&connect_id)),
+        };
+        Self::with_session(role, open_local_session(), node_seg, connect_id, false)
+    }
+
+    pub fn with_session(
+        role: NodeRole,
+        session: zenoh::Session,
+        node_seg: String,
+        connect_id: String,
+        network_attached: bool,
     ) -> Self {
-        self.shared_config = Some(config);
+        let inner = Arc::new(BusInner {
+            session: ZenohGuard::new(session),
+            node_seg,
+            link: OnceLock::new(),
+            _node_queryable: OnceLock::new(),
+            table: RwLock::new(RoutingTable {
+                role,
+                ..RoutingTable::default()
+            }),
+            connect_id,
+            loader: OnceLock::new(),
+            draining: Mutex::default(),
+            observers_in_flight: Arc::new(AtomicUsize::new(0)),
+            observers_drained: Arc::new(Notify::new()),
+        });
+        let bus = Bus(inner);
+        if network_attached && let Some(q) = declare_node_queryable(&bus) {
+            let _ = bus.0._node_queryable.set(q);
+        }
+        Self { bus }
+    }
+
+    pub fn with_loader(self, loader: Arc<crate::bundle::ModuleLoader>) -> Self {
+        let _ = self.0.loader.set(loader);
+        if self.role() == NodeRole::Center && !self.is_mounted("host/bundles") {
+            let _ = self.mount_local(Arc::new(crate::bundle::channel::BundleControlModule));
+        }
         self
     }
 
-    pub fn with_shared_state(mut self, state: Arc<crate::shared_state::SharedStateStore>) -> Self {
-        self.shared_state = Some(Arc::clone(&state));
+    pub fn with_shared_config(self, config: Arc<crate::shared_config::SharedConfigStore>) -> Self {
+        if !self.is_mounted("host/config") {
+            let _ = self.mount_local(Arc::new(crate::shared_config::SharedConfigModule(config)));
+        }
+        self
+    }
+
+    pub fn with_shared_state(self, state: Arc<crate::shared_state::SharedStateStore>) -> Self {
         state.attach_bus(self.bus());
+        if !self.is_mounted("host/state") {
+            let _ = self.mount_local(Arc::new(crate::shared_state::SharedStateModule(state)));
+        }
         self
     }
 
-    pub fn bundle_channel(&self) -> Option<crate::bundle::channel::BundleChannel> {
-        self.bundles
-            .as_ref()
-            .map(|state| crate::bundle::channel::BundleChannel::new(self.bus(), Arc::clone(state)))
+    pub fn with_module(self, module: impl BusModule) -> Self {
+        self.mount_module(Arc::new(module));
+        self
     }
 
-    pub fn module_dispatch_channel(&self) -> Option<crate::module_channel::ModuleDispatchChannel> {
-        self.client_dispatch.as_ref().map(|state| {
-            crate::module_channel::ModuleDispatchChannel::new(self.bus(), Arc::clone(state))
-        })
+    pub fn mount_module(&self, module: Arc<dyn BusModule>) {
+        if let Err(err) = self.try_mount_module(module) {
+            panic!("{err}");
+        }
+    }
+
+    pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
+        self.mount_local(module).map(drop)
+    }
+
+    pub async fn mount_and_start(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
+        self.mount(module).await
+    }
+
+    pub async fn swap_module(&self, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
+        self.swap(name, module).await
+    }
+
+    pub async fn unmount_module(&self, name: &str) -> Result<(), String> {
+        self.unmount(name).await
+    }
+
+    pub fn bus(&self) -> Bus {
+        self.bus.clone()
+    }
+
+    pub(crate) fn attach_center(&self, center: &Arc<crate::zenoh_net::ZenohCenter>) {
+        let _ = self.0.link.set(ZenohLink::Center(Arc::downgrade(center)));
     }
 }
 
 impl Bus {
+    pub(crate) fn attach_peer(&self, peer: &Arc<crate::zenoh_net::ZenohPeer>) {
+        let _ = self.0.link.set(ZenohLink::Peer(Arc::clone(peer)));
+    }
+
+    pub(crate) fn session(&self) -> &zenoh::Session {
+        &self.0.session
+    }
+
+    pub(super) fn session_and_node(&self) -> (&zenoh::Session, &str) {
+        (&self.0.session, &self.0.node_seg)
+    }
+
     pub fn loader(&self) -> Option<Arc<crate::bundle::ModuleLoader>> {
-        self.loader.clone()
+        self.0.loader.get().cloned()
     }
 
     pub fn role(&self) -> NodeRole {
-        self.table.read().expect("orchestrator lock").role
+        self.0.table.read().expect("orchestrator lock").role
     }
 
     pub(crate) fn fits(&self, key: &ModuleKey) -> Result<(), String> {
-        let table = self.table.read().expect("orchestrator lock");
+        let table = self.0.table.read().expect("orchestrator lock");
         if table.modules.iter().any(|entry| entry.key == *key) {
             return Err(format!("module `{key}` is already mounted"));
         }
@@ -101,7 +263,8 @@ impl Bus {
     }
 
     pub fn lifecycle_busy(&self, id: &str) -> bool {
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .lifecycle
@@ -111,7 +274,8 @@ impl Bus {
 
     pub fn is_mounted(&self, id: &str) -> bool {
         let key = ModuleKey::new(id);
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -120,7 +284,8 @@ impl Bus {
     }
 
     pub fn mounted_modules(&self) -> Vec<String> {
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -129,18 +294,9 @@ impl Bus {
             .collect()
     }
 
-    pub fn mounted_keys(&self) -> Vec<ModuleKey> {
-        self.table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .map(|entry| entry.key.clone())
-            .collect()
-    }
-
     pub fn running_modules(&self) -> Vec<Arc<dyn BusModule>> {
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -150,7 +306,8 @@ impl Bus {
     }
 
     pub(crate) fn running_module_keys(&self) -> Vec<(ModuleKey, Arc<dyn BusModule>)> {
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -160,28 +317,43 @@ impl Bus {
     }
 
     pub(crate) fn remove_module_local(&self, id: &str) {
-        self.table
-            .write()
-            .expect("orchestrator lock")
-            .modules
-            .retain(|entry| entry.key.0 != id);
+        let mut table = self.0.table.write().expect("orchestrator lock");
+        let mut idx = 0;
+        while idx < table.modules.len() {
+            if table.modules[idx].key.0 == id {
+                let removed = table.modules.remove(idx);
+                let _ = removed.retired.send_replace(true);
+            } else {
+                idx += 1;
+            }
+        }
     }
 
     /// Synchronous mount for native modules or test stubs.
     pub fn mount_local(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
         let manifest = module.manifest();
-        place(
-            &mut self.table.write().expect("orchestrator lock"),
+        let key = ModuleKey::new(&manifest.id);
+        self.fits(&key)?;
+        let permissions = module.permissions();
+        let pub_tx = spawn_observer_queue(self, key.clone(), Arc::clone(&module));
+        let zenoh_subs = self.build_decls_for(&key, &module, &pub_tx);
+        let (retired, _) = tokio::sync::watch::channel(false);
+        let mut table = self.0.table.write().expect("orchestrator lock");
+        if table.modules.iter().any(|entry| entry.key == key) {
+            return Err(format!("module `{key}` is already mounted"));
+        }
+        table.modules.push(ModuleEntry {
+            key: key.clone(),
             module,
             manifest,
-        )
+            permissions,
+            retired,
+            zenoh_subs,
+            pub_tx,
+        });
+        Ok(key)
     }
 
-    pub(crate) fn stage_boot_local(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
-        self.mount_local(module)
-    }
-
-    /// Mount `module` after running its `start(ctx)` readiness probe.
     pub async fn mount(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
         lifecycle::mount(self, module).await
     }
@@ -216,223 +388,76 @@ impl Bus {
         lifecycle::unmount(self, &key).await
     }
 
-    pub(crate) async fn handle_bundles_ws_frame(
-        &self,
-        peer: &str,
-        value: &str,
-    ) -> Result<(), String> {
-        match self.role() {
-            NodeRole::Center => crate::bundle::channel::handle_ws_frame(self, peer, value).await,
-            NodeRole::Peer => {
-                if let Some(state) = &self.bundles {
-                    crate::bundle::channel_peer::handle_ws_frame(state, value);
-                }
-                Ok(())
-            }
+    pub(crate) fn validate_liveliness_channel(
+        manifest: &ModuleManifest,
+        caller: &ModuleKey,
+        raw_channel: &str,
+    ) -> Result<String, String> {
+        let channel = crate::bundle::resolve_channel(raw_channel, caller.as_str())?;
+        if crate::bundle::is_wildcard_channel(&channel) {
+            return Err(format!(
+                "liveliness token channel `{channel}` must not contain wildcards"
+            ));
         }
-    }
-
-    pub(crate) fn handle_modules_ws_frame(&self, peer: &str, value: &str) {
-        match self.role() {
-            NodeRole::Center => {
-                if let Some(dispatch) = &self.kernel_dispatch {
-                    dispatch.handle_ws_frame(self, peer, value);
-                }
-            }
-            NodeRole::Peer => {
-                if let Some(state) = &self.client_dispatch {
-                    crate::module_channel::client::handle_ws_frame(state, value);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn handle_module_stream_emit(&self, caller: &ModuleKey, payload: &[u8]) {
-        match self.role() {
-            NodeRole::Center => {
-                if let Some(dispatch) = &self.kernel_dispatch {
-                    dispatch.handle_stream_emit(self, caller, payload);
-                }
-            }
-            NodeRole::Peer => {
-                if let Some(state) = &self.client_dispatch {
-                    crate::module_channel::client::handle_local_stream(state, caller, payload);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn on_link_event(&self, channel: &str, peer: Option<&str>, payload: &[u8]) {
-        if let Some(state) = &self.bundles {
-            crate::bundle::channel_peer::on_link_event(self, state, channel, payload);
-        }
-        if let Some(state) = &self.client_dispatch {
-            crate::module_channel::client::on_link_event(state, channel);
-        }
-        if channel == LINK_GONE_CHANNEL
-            && let Some(peer) = peer
-            && let Some(dispatch) = &self.kernel_dispatch
-        {
-            dispatch.on_link_gone(peer);
-        }
-    }
-
-    pub(crate) fn notify_module_retired(&self, id: &str, reason: &str) {
-        if let Some(dispatch) = &self.kernel_dispatch {
-            dispatch.close_streams_for_module(self, id, reason);
-        }
-        if let Some(state) = &self.client_dispatch {
-            crate::module_channel::client::invalidate_local_target(state, id);
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct Orchestrator {
-    table: Arc<RwLock<RoutingTable>>,
-    connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
-    observers: Arc<ObserverHub>,
-    loader: Option<Arc<crate::bundle::ModuleLoader>>,
-    bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
-    kernel_dispatch: Option<Arc<crate::module_channel::KernelModuleDispatch>>,
-    client_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
-    draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
-    shared_config: Option<Arc<crate::shared_config::SharedConfigStore>>,
-    shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
-}
-
-#[derive(Clone)]
-pub struct Bus {
-    pub(super) table: Arc<RwLock<RoutingTable>>,
-    pub(super) connections: Arc<std::sync::Mutex<Option<crate::hub::ConnectionHub>>>,
-    pub(super) observers: Arc<ObserverHub>,
-    pub(super) loader: Option<Arc<crate::bundle::ModuleLoader>>,
-    pub(super) bundles: Option<Arc<crate::bundle::channel::BundleChannelState>>,
-    pub(super) kernel_dispatch: Option<Arc<crate::module_channel::KernelModuleDispatch>>,
-    pub(super) client_dispatch: Option<Arc<crate::module_channel::ModuleDispatchState>>,
-    pub(super) draining: Arc<std::sync::Mutex<Vec<Arc<dyn BusModule>>>>,
-    pub(super) shared_config: Option<Arc<crate::shared_config::SharedConfigStore>>,
-    pub(super) shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
-}
-
-impl Orchestrator {
-    pub fn new() -> Self {
-        Self::for_role(NodeRole::Center)
-    }
-
-    pub fn for_role(role: NodeRole) -> Self {
-        let (bundles, kernel_dispatch, client_dispatch) = match role {
-            NodeRole::Center => (
-                None,
-                Some(Arc::new(crate::module_channel::KernelModuleDispatch::new())),
-                None,
-            ),
-            NodeRole::Peer => (
-                Some(Arc::new(crate::bundle::channel::BundleChannelState::new())),
-                None,
-                Some(Arc::new(crate::module_channel::ModuleDispatchState::new())),
-            ),
+        let Some(origin) = crate::bundle::channel_origin(&channel) else {
+            return Err(format!("invalid liveliness channel `{channel}`"));
         };
-        Self {
-            table: Arc::new(RwLock::new(RoutingTable {
-                role,
-                ..RoutingTable::default()
-            })),
-            connections: Arc::default(),
-            observers: Arc::default(),
-            loader: None,
-            bundles,
-            kernel_dispatch,
-            client_dispatch,
-            draining: Arc::default(),
-            shared_config: None,
-            shared_state: None,
+        if origin == crate::bundle::KERNEL_ORIGIN {
+            return Err(format!(
+                "module `{caller}` cannot declare liveliness on kernel origin `{}`",
+                crate::bundle::KERNEL_ORIGIN
+            ));
         }
-    }
-
-    pub fn role(&self) -> NodeRole {
-        self.table.read().expect("orchestrator lock").role
-    }
-
-    pub fn with_module(self, module: impl BusModule) -> Self {
-        self.mount_module(Arc::new(module));
-        self
-    }
-
-    pub fn mount_module(&self, module: Arc<dyn BusModule>) {
-        if let Err(err) = self.try_mount_module(module) {
-            panic!("{err}");
+        let owns = manifest.id == origin
+            || caller.is_host()
+            || (manifest.provides_interface(origin)
+                && crate::bundle::same_publisher(&manifest.id, origin));
+        if !owns {
+            return Err(format!(
+                "module `{caller}` is not allowed to declare liveliness on `{channel}`"
+            ));
         }
+        Ok(channel)
     }
 
-    pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
-        let manifest = module.manifest();
-        place(
-            &mut self.table.write().expect("orchestrator lock"),
-            module,
-            manifest,
-        )
-        .map(drop)
-    }
-
-    pub async fn mount_and_start(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
-        self.bus().mount(module).await
-    }
-
-    pub async fn swap_module(&self, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
-        self.bus().swap(name, module).await
-    }
-
-    pub async fn unmount_module(&self, name: &str) -> Result<(), String> {
-        self.bus().unmount(name).await
-    }
-
-    pub fn bus(&self) -> Bus {
-        Bus {
-            table: Arc::clone(&self.table),
-            connections: Arc::clone(&self.connections),
-            observers: Arc::clone(&self.observers),
-            loader: self.loader.clone(),
-            bundles: self.bundles.clone(),
-            kernel_dispatch: self.kernel_dispatch.clone(),
-            client_dispatch: self.client_dispatch.clone(),
-            draining: Arc::clone(&self.draining),
-            shared_config: self.shared_config.clone(),
-            shared_state: self.shared_state.clone(),
-        }
-    }
-
-    pub fn module_sandbox_for(&self, id: &str) -> Option<std::path::PathBuf> {
-        self.bus().module_sandbox_for(id)
-    }
-
-    pub(crate) fn init_connections_with_id(
+    pub(crate) async fn declare_liveliness(
         &self,
-        auth: Option<crate::auth::ClientCredential>,
-        takeover: Option<crate::host::RidePaths>,
-        connect_id: Option<String>,
-    ) -> crate::hub::ConnectionHub {
-        self.connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(|| {
-                crate::hub::ConnectionHub::new_with_connect_id(auth, takeover, connect_id)
-            })
-            .clone()
+        manifest: &ModuleManifest,
+        caller: &ModuleKey,
+        raw_channel: &str,
+    ) -> Result<LivelinessToken, String> {
+        let channel = Self::validate_liveliness_channel(manifest, caller, raw_channel)?;
+        let node_id = match self.role() {
+            NodeRole::Center => CENTER_NODE_SEG.to_string(),
+            NodeRole::Peer => self.peer_uid(),
+        };
+        let key_expr =
+            crate::zenoh_net::protocol::guest_liveliness_key(&node_id, caller.as_str(), &channel)?;
+        self.0
+            .session
+            .liveliness()
+            .declare_token(&key_expr)
+            .await
+            .map_err(|err| err.to_string())
     }
 
-    pub fn connections(&self) -> Option<crate::hub::ConnectionHub> {
-        self.connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub(crate) async fn subscribe_liveliness(
+        &self,
+        pattern: &str,
+        history: bool,
+    ) -> Result<BoxStream<'static, LivelinessEventData>, String> {
+        crate::zenoh_net::protocol::subscribe_guest_liveliness_stream(
+            &self.0.session,
+            pattern,
+            history,
+        )
+        .await
     }
-}
 
-impl Bus {
     pub fn module_sandbox_for(&self, id: &str) -> Option<std::path::PathBuf> {
         let key = ModuleKey::new(id);
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -442,7 +467,8 @@ impl Bus {
     }
 
     pub fn module_capabilities(&self, key: &ModuleKey) -> Option<Vec<String>> {
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -450,22 +476,20 @@ impl Bus {
             .find(|entry| entry.key == *key)
             .map(|entry| entry.manifest.capabilities.clone())
             .or_else(|| {
-                self.draining
+                self.0
+                    .draining
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .iter()
-                    .find(|m| m.manifest().id == key.0)
-                    .map(|m| m.manifest().capabilities)
+                    .find(|e| e.module.manifest().id == key.0)
+                    .map(|e| e.module.manifest().capabilities)
             })
-    }
-
-    pub fn has_module(&self, id: &str) -> bool {
-        self.is_mounted(id)
     }
 
     pub fn has_module_listener(&self, id: &str, channel: &str) -> bool {
         let key = ModuleKey::new(id);
-        self.table
+        self.0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
@@ -475,7 +499,7 @@ impl Bus {
 
     /// Resolves an `interface:<url>` address to the single currently mounted module providing it.
     pub fn resolve_interface_provider(&self, interface_id: &str) -> Result<ModuleKey, KernelError> {
-        let table = self.table.read().expect("orchestrator lock");
+        let table = self.0.table.read().expect("orchestrator lock");
         let matches: Vec<ModuleKey> = table
             .modules
             .iter()
@@ -495,57 +519,360 @@ impl Bus {
         }
     }
 
-    pub(crate) fn connections(&self) -> Option<crate::hub::ConnectionHub> {
-        self.connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub(crate) fn zenoh_center(&self) -> Option<Arc<crate::zenoh_net::ZenohCenter>> {
+        match self.0.link.get()? {
+            ZenohLink::Center(weak) => weak.upgrade(),
+            ZenohLink::Peer(_) => None,
+        }
     }
 
-    fn modules(&self) -> Vec<Arc<dyn BusModule>> {
-        self.table
+    pub(crate) fn zenoh_peer(&self) -> Option<Arc<crate::zenoh_net::ZenohPeer>> {
+        match self.0.link.get()? {
+            ZenohLink::Peer(peer) => Some(Arc::clone(peer)),
+            ZenohLink::Center(_) => None,
+        }
+    }
+
+    pub fn connect_id(&self) -> String {
+        self.0.connect_id.clone()
+    }
+
+    pub(crate) fn peer_uid(&self) -> String {
+        if let Some(zpeer) = self.zenoh_peer() {
+            return zpeer.peer_uid().to_string();
+        }
+        crate::zenoh_net::format_peer_uid(&self.0.connect_id)
+    }
+
+    pub(super) fn build_decls_for(
+        &self,
+        key: &ModuleKey,
+        module: &Arc<dyn BusModule>,
+        pub_tx: &mpsc::UnboundedSender<Delivery>,
+    ) -> HashMap<String, PatternDecl> {
+        declare_patterns(self, key, module, pub_tx, module.subscriptions(), true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_draining(&self, module: Arc<dyn BusModule>) {
+        let key = module_key_of(module.as_ref());
+        let pub_tx = spawn_observer_queue(self, key.clone(), Arc::clone(&module));
+        let decls = declare_patterns(self, &key, &module, &pub_tx, module.subscriptions(), false);
+        let pubsub_guards = decls
+            .into_values()
+            .flat_map(|d| [d.bcast_sub, d.node_sub])
+            .collect();
+        self.0
+            .draining
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(DrainingEntry {
+                module,
+                _pubsub_guards: pubsub_guards,
+                _pub_tx: pub_tx,
+            });
+    }
+
+    pub(crate) fn sync_module_subscriptions(&self, key: &ModuleKey) {
+        let Some((module, pub_tx, wanted, existing)) = self
+            .0
+            .table
             .read()
             .expect("orchestrator lock")
             .modules
             .iter()
-            .map(|entry| entry.module.clone())
-            .collect()
-    }
-
-    pub async fn run_instance<T: Send + 'static>(
-        &self,
-        iface: &str,
-        task: InstanceTask,
-    ) -> Result<T, KernelError> {
-        self.run_selected_instance(None, iface, task).await
-    }
-
-    pub async fn run_module_instance<T: Send + 'static>(
-        &self,
-        id: &str,
-        iface: &str,
-        task: InstanceTask,
-    ) -> Result<T, KernelError> {
-        self.run_selected_instance(Some(id), iface, task).await
-    }
-
-    async fn run_selected_instance<T: Send + 'static>(
-        &self,
-        scope: Option<&str>,
-        iface: &str,
-        task: InstanceTask,
-    ) -> Result<T, KernelError> {
-        let module = self.modules().into_iter().find(|entry| {
-            let scope_ok = scope.is_none_or(|id| entry.manifest().id == id);
-            scope_ok && entry.exports_interface(iface)
-        });
-        let Some(module) = module else {
-            return Err(KernelError::not_found(iface));
+            .find(|e| e.key == *key)
+            .map(|e| {
+                (
+                    Arc::clone(&e.module),
+                    e.pub_tx.clone(),
+                    e.module.subscriptions(),
+                    e.zenoh_subs.keys().cloned().collect::<HashSet<_>>(),
+                )
+            })
+        else {
+            return;
         };
-        let boxed = module.run_instance(self, task).await?;
-        boxed
-            .downcast::<T>()
-            .map(|value| *value)
-            .map_err(|_| KernelError::internal("instance result type mismatch"))
+        let wanted_set: HashSet<String> = wanted.into_iter().collect();
+        let to_add: Vec<String> = wanted_set.difference(&existing).cloned().collect();
+        let to_drop: Vec<String> = existing.difference(&wanted_set).cloned().collect();
+        if to_add.is_empty() && to_drop.is_empty() {
+            return;
+        }
+        let added = declare_patterns(self, key, &module, &pub_tx, to_add, true);
+        let mut table = self.0.table.write().expect("orchestrator lock");
+        if let Some(entry) = table.modules.iter_mut().find(|e| e.key == *key) {
+            for pat in to_drop {
+                entry.zenoh_subs.remove(&pat);
+            }
+            for (pat, decl) in added {
+                entry.zenoh_subs.entry(pat).or_insert(decl);
+            }
+        }
     }
+
+    pub(super) fn decode_pub_sample(
+        &self,
+        prefix: &str,
+        sample: &zenoh::sample::Sample,
+    ) -> Option<(String, WirePubMeta, Vec<u8>)> {
+        let channel = decode_channel_tail(prefix, sample.key_expr().as_str()).ok()?;
+        let att = sample.attachment()?;
+        let mut meta = serde_json::from_slice::<WirePubMeta>(&att.to_bytes()).ok()?;
+        if self.role() == NodeRole::Center && !meta.local {
+            meta.caller = sanitize_remote_caller(Some(meta.caller)).0;
+        }
+        Some((channel, meta, sample.payload().to_bytes().into_owned()))
+    }
+
+    fn decode_gather_query(&self, query: &zenoh::query::Query) -> Option<DecodedGather> {
+        let att = read_attachment(query);
+        if !att.local && self.role() != NodeRole::Center {
+            return None;
+        }
+        let channel = decode_gather_channel(query.key_expr().as_str()).ok()?;
+        let caller = if self.role() == NodeRole::Center && !att.local {
+            sanitize_remote_caller(att.caller)
+        } else {
+            ModuleKey::new(att.caller.unwrap_or_else(|| "host/host".into()))
+        };
+        let payload = query
+            .payload()
+            .map(|p| p.to_bytes().into_owned())
+            .unwrap_or_default();
+        Some(DecodedGather {
+            caller,
+            peer: att.peer_uid,
+            channel,
+            payload,
+            timeout_ms: att.timeout_ms,
+        })
+    }
+}
+
+struct DecodedGather {
+    caller: ModuleKey,
+    peer: Option<String>,
+    channel: String,
+    payload: Vec<u8>,
+    timeout_ms: Option<u64>,
+}
+
+fn decode_gather_channel(key_expr: &str) -> Result<String, String> {
+    let mut parts = key_expr.splitn(7, '/');
+    let _ = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    );
+    let origin_seg = parts.next().ok_or("missing gather origin segment")?;
+    let path = parts.next().ok_or("missing gather channel path")?;
+    let origin = decode_seg(origin_seg)?;
+    crate::bundle::canonicalize_channel(&format!("{origin}#{path}"))
+}
+
+async fn declare_module_sub(
+    session: &zenoh::Session,
+    key_expr: &str,
+    prefix: String,
+    origin: Locality,
+    bus: Bus,
+    pub_tx: mpsc::UnboundedSender<Delivery>,
+    pattern: String,
+) -> Result<Subscriber<()>, String> {
+    session
+        .declare_subscriber(key_expr)
+        .allowed_origin(origin)
+        .callback(move |sample| {
+            let Some((channel, meta, payload)) = bus.decode_pub_sample(&prefix, &sample) else {
+                return;
+            };
+            bus.0.observers_in_flight.fetch_add(1, Ordering::AcqRel);
+            let delivery = Delivery {
+                meta: DeliveryMeta {
+                    channel,
+                    caller: ModuleKey::new(meta.caller),
+                    peer: meta.peer,
+                },
+                subscription: pattern.clone(),
+                payload,
+            };
+            if pub_tx.send(delivery).is_err()
+                && bus.0.observers_in_flight.fetch_sub(1, Ordering::AcqRel) == 1
+            {
+                bus.0.observers_drained.notify_waiters();
+            }
+        })
+        .await
+        .map_err(|err| err.to_string())
+}
+
+fn declare_patterns(
+    bus: &Bus,
+    key: &ModuleKey,
+    module: &Arc<dyn BusModule>,
+    pub_tx: &mpsc::UnboundedSender<Delivery>,
+    patterns: impl IntoIterator<Item = String>,
+    include_gather: bool,
+) -> HashMap<String, PatternDecl> {
+    let role = bus.role();
+    let mut seen = HashSet::new();
+    let list: Vec<String> = patterns
+        .into_iter()
+        .filter(|pat| seen.insert(pat.clone()))
+        .collect();
+    if list.is_empty() {
+        return HashMap::new();
+    }
+    let bus = bus.clone();
+    let session = (*bus.0.session).clone();
+    let node_seg = bus.0.node_seg.clone();
+    let key = key.clone();
+    let module = Arc::clone(module);
+    let pub_tx = pub_tx.clone();
+    run_zenoh_sync(async move {
+        let mut out = HashMap::with_capacity(list.len());
+        for pat in list {
+            let (Ok(bk), Ok(nk)) = (bus_pub_key(&pat), node_pub_key(&node_seg, &pat)) else {
+                continue;
+            };
+            let local_only = is_local_only_channel(&pat);
+            let origin = if local_only {
+                Locality::SessionLocal
+            } else {
+                Locality::Any
+            };
+            let Ok(bcast_sub) = declare_module_sub(
+                &session,
+                &bk,
+                KEY_BUS_PUB_PREFIX.to_string(),
+                origin,
+                bus.clone(),
+                pub_tx.clone(),
+                pat.clone(),
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok(node_sub) = declare_module_sub(
+                &session,
+                &nk,
+                node_pub_prefix(&node_seg),
+                origin,
+                bus.clone(),
+                pub_tx.clone(),
+                pat.clone(),
+            )
+            .await
+            else {
+                continue;
+            };
+            let gather_q = if include_gather
+                && let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat)
+            {
+                let gather_origin = if role == NodeRole::Center && !local_only {
+                    Locality::Any
+                } else {
+                    Locality::SessionLocal
+                };
+                let bus_g = bus.clone();
+                let key_g = key.clone();
+                let mod_g = Arc::clone(&module);
+                let pat_g = pat.clone();
+                session
+                    .declare_queryable(&gk)
+                    .allowed_origin(gather_origin)
+                    .callback(move |query| {
+                        let bus = bus_g.clone();
+                        let key = key_g.clone();
+                        let module = Arc::clone(&mod_g);
+                        let pattern = pat_g.clone();
+                        wasm_executor().spawn(async move {
+                            let Some(g) = bus.decode_gather_query(&query) else {
+                                return;
+                            };
+                            let delivery = Delivery {
+                                meta: DeliveryMeta {
+                                    channel: g.channel,
+                                    caller: g.caller,
+                                    peer: g.peer,
+                                },
+                                subscription: pattern,
+                                payload: g.payload,
+                            };
+                            let outcome = match g.timeout_ms.map(Duration::from_millis) {
+                                Some(dur) => {
+                                    match tokio::time::timeout(dur, module.deliver(&bus, delivery))
+                                        .await
+                                    {
+                                        Ok(res) => res,
+                                        Err(_) => Err(format!(
+                                            "gather subscriber `{key}` timed out after {}ms",
+                                            dur.as_millis()
+                                        )),
+                                    }
+                                }
+                                None => module.deliver(&bus, delivery).await,
+                            };
+                            match outcome {
+                                Ok(bytes) => {
+                                    let _ = query
+                                        .reply(query.key_expr().clone(), bytes)
+                                        .encoding(zenoh::bytes::Encoding::ZENOH_BYTES)
+                                        .attachment(key.as_str().as_bytes())
+                                        .await;
+                                }
+                                Err(err) => {
+                                    let _ = query
+                                        .reply(query.key_expr().clone(), err.into_bytes())
+                                        .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
+                                        .attachment(key.as_str().as_bytes())
+                                        .await;
+                                }
+                            }
+                        });
+                    })
+                    .await
+                    .ok()
+                    .map(ZenohGuard::new)
+            } else {
+                None
+            };
+            out.insert(
+                pat,
+                PatternDecl {
+                    bcast_sub: ZenohGuard::new(bcast_sub),
+                    node_sub: ZenohGuard::new(node_sub),
+                    _gather_q: gather_q,
+                },
+            );
+        }
+        out
+    })
+}
+
+fn declare_node_queryable(bus: &Bus) -> Option<ZenohGuard<Queryable<()>>> {
+    let sub_key = node_query_sub(&bus.0.node_seg);
+    let prefix = node_query_prefix(&bus.0.node_seg);
+    let session_c = (*bus.0.session).clone();
+    let bus_c = bus.clone();
+    run_zenoh_sync(async move {
+        session_c
+            .declare_queryable(&sub_key)
+            .complete(true)
+            .allowed_origin(Locality::Remote)
+            .callback(move |query| {
+                let bus = bus_c.clone();
+                let prefix = prefix.clone();
+                wasm_executor().spawn(async move {
+                    crate::zenoh_net::wire::handle_inbound_node_query(bus, prefix, query).await;
+                });
+            })
+            .await
+            .ok()
+            .map(ZenohGuard::new)
+    })
 }

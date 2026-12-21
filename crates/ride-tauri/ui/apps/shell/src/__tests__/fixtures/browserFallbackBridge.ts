@@ -26,7 +26,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: daemonPrefs.current || 'http://127.0.0.1:17433',
+        url: daemonPrefs.current || 'tcp/127.0.0.1:17433',
         bundle_sync: {
           phase: 'ready',
           module_count: 0,
@@ -39,7 +39,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: daemonPrefs.current || 'http://127.0.0.1:17433',
+        url: daemonPrefs.current || 'tcp/127.0.0.1:17433',
         bundle_sync: {
           phase: 'ready',
           module_count: 0,
@@ -65,7 +65,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: clean || 'http://127.0.0.1:17433',
+        url: clean || 'tcp/127.0.0.1:17433',
         bundle_sync: {
           phase: 'ready',
           module_count: 1,
@@ -116,9 +116,6 @@ export function createBrowserFallbackBridge(): HostBridge {
     async pickBundleArchive() {
       return null;
     },
-    async moduleExtHttp() {
-      return { status: 404, headers: {}, body: {} as never };
-    },
     async moduleRpc() {
       return null as never;
     },
@@ -128,8 +125,8 @@ export function createBrowserFallbackBridge(): HostBridge {
     async moduleStreamUnsubscribe() {
       return false;
     },
-    async mediaStreamInfo() {
-      return null;
+    async mediaResolveUrl(scope, path) {
+      return `asset://${encodeURIComponent(scope)}/${path.replace(/^asset:/, '').replace(/^\/+/, '')}`;
     },
   };
 }

@@ -1,29 +1,28 @@
-//! Unified `ride-std::agent::api`, `agent-rpc`, and `agents` WS stream for `ride-std-agent`.
+//! Unified `ride-std::agent::api` and coalesced `#agents/live` publisher for `ride-std-agent`.
 
 use super::agents::{self, Agents, CreateAgent};
 use super::error::{AgentError, failure_with_status};
 use super::media;
 use super::store::{AgentRecord, AgentView};
 use crate::model_cache;
+use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
 use crate::ride::std_agent::api::{
-    AgentChange, AgentMeta, AgentRpcRequest, AgentRpcResponse, AgentView as WireAgentView,
-    ApiReply, ApiRequest, ApiResponse, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
-    MediaWriteRequest, PostRequest, PutRequest,
+    AgentChange, AgentMeta, AgentView as WireAgentView, ApiReply, ApiRequest, ApiResponse,
+    CreateRequest, FieldPatch, GetRequest, PostRequest, PutRequest,
 };
 use crate::ride::std_agent::events::Failure;
 use crate::storage;
-use base64::Engine;
 use futures::StreamExt;
-use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
-use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) const AGENT_RPC: &str = "ghcr.io/sheason2019/ride-api/agent#rpc";
-pub(crate) const AGENTS_STREAM: &str = "ghcr.io/sheason2019/ride-api/agent#agents";
+pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents/live";
+pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/write";
+pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/read";
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
 
 fn ok_response(reply: ApiReply) -> Vec<u8> {
@@ -80,156 +79,33 @@ pub(crate) async fn handle_api(caller: &str, request: &[u8]) -> Vec<u8> {
     }
 }
 
-pub(crate) async fn handle_rpc(peer: String, text: String) {
-    let response = match serde_json::from_slice::<AgentRpcRequest>(text.as_bytes()) {
-        Ok(req) => {
-            let reply = answer("", req.request).await;
-            AgentRpcResponse {
-                id: req.id,
-                response: match reply {
-                    Ok(ok) => ApiResponse::Ok(ok),
-                    Err(err) => ApiResponse::Err(err),
-                },
-            }
-        }
-        Err(err) => {
-            let id = serde_json::from_str::<Value>(&text)
-                .ok()
-                .and_then(|v| v.get("id")?.as_str().map(str::to_string))
-                .unwrap_or_default();
-            AgentRpcResponse {
-                id,
-                response: ApiResponse::Err(failure_with_status(
-                    "usage",
-                    format!("the request did not read: {err}"),
-                    400,
-                )),
-            }
-        }
+pub(crate) fn spawn_agents_publisher() {
+    let Ok(reg) = agents::get() else {
+        return;
     };
-    if let Ok(frame) = serde_json::to_string(&response) {
-        crate::network::emit(AGENT_RPC, Some(&peer), frame).await;
-    }
-}
-
-type StreamKey = (String, String);
-
-static STREAMS: LazyLock<RwLock<HashMap<StreamKey, Arc<PeerAgentsStream>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-struct PeerAgentsStream {
-    key: StreamKey,
-    abort: futures::future::AbortHandle,
-}
-
-impl PeerAgentsStream {
-    fn open(channel: &str, peer: String) {
-        let key = (channel.to_string(), peer);
-        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = streams.remove(&key) {
-            old.abort.abort();
-        }
-        let (abort, reg) = futures::future::AbortHandle::new_pair();
-        let held = Arc::new(Self {
-            key: key.clone(),
-            abort,
-        });
-        streams.insert(key, held.clone());
-        drop(streams);
-        drop(spawn_local(async move {
-            let _ = futures::future::Abortable::new(held.serve(), reg).await;
-        }));
-    }
-
-    async fn serve(self: Arc<Self>) {
-        let (channel, peer) = &self.key;
-        let mut frames = match ws_agents().await {
-            Ok(stream) => stream,
-            Err(failure) => {
-                if let Ok(text) = error_frame(failure) {
-                    crate::network::emit(channel, Some(peer), text).await;
-                }
-                self.retire_self();
-                return;
-            }
-        };
-        while let Some(text) = frames.next().await {
-            if !crate::network::emit(channel, Some(peer), text).await {
-                break;
-            }
-        }
-        self.retire_self();
-    }
-
-    fn retire_self(&self) {
-        let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
-        if streams
-            .get(&self.key)
-            .is_some_and(|held| std::ptr::eq(Arc::as_ptr(held), self))
-        {
-            streams.remove(&self.key);
-        }
-    }
-}
-
-pub(crate) fn open_agents_stream(peer: String) {
-    PeerAgentsStream::open(AGENTS_STREAM, peer);
-}
-
-pub(crate) fn drop_peer_streams(peer: &str) {
-    let mut streams = STREAMS.write().unwrap_or_else(|e| e.into_inner());
-    let keys: Vec<StreamKey> = streams.keys().filter(|k| k.1 == peer).cloned().collect();
-    let taken: Vec<Arc<PeerAgentsStream>> = keys
-        .into_iter()
-        .filter_map(|k| streams.remove(&k))
-        .collect();
-    drop(streams);
-    for old in taken {
-        old.abort.abort();
-    }
-}
-
-pub(crate) async fn retire() {
-    let held: Vec<Arc<PeerAgentsStream>> = STREAMS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .drain()
-        .map(|(_, s)| s)
-        .collect();
-    for stream in held {
-        stream.abort.abort();
-        let (channel, peer) = &stream.key;
-        if let Ok(text) = error_frame(failure_with_status(
-            "stream_gone",
-            "the agent module was replaced; subscribe again",
-            503,
-        )) {
-            crate::network::emit(channel, Some(peer), text).await;
-        }
-    }
-}
-
-fn error_frame(failure: Failure) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&serde_json::json!({
-        "type": "error",
-        "failure": failure,
-    }))
-}
-
-async fn ws_agents() -> Result<BoxStream<'static, String>, Failure> {
-    let reg = agents::get().map_err(|e| e.failure())?;
     let rx = reg.changes().subscribe();
-    let views = reg.views().await.map_err(|e| e.failure())?;
-    let visible: Vec<WireAgentView> = views.into_iter().map(wire_view).collect();
-    let initial = serde_json::to_string(&AgentChange::Snapshot(visible)).ok();
-    let updates = throttled(broadcast_stream(rx)).filter_map(move |id| {
-        let reg = Arc::clone(&reg);
-        async move { read_change(&reg, id).await }
-    });
-    Ok(futures::stream::iter(initial).chain(updates).boxed())
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
+        let mut updates = std::pin::pin!(throttled(broadcast_stream(rx)));
+        while let Some(id) = updates.next().await {
+            if let Some(bytes) = read_change(&reg, id).await {
+                let _ = bus::publish(
+                    AGENTS_LIVE_CHANNEL.to_string(),
+                    bytes,
+                    PublishOptions {
+                        target: PublishTarget::Broadcast,
+                        ordering_key: None,
+                        congestion: CongestionControl::Block,
+                        priority: Priority::InteractiveLow,
+                        express: false,
+                    },
+                )
+                .await;
+            }
+        }
+    }));
 }
 
-async fn read_change(reg: &Arc<Agents>, id: String) -> Option<String> {
+async fn read_change(reg: &Arc<Agents>, id: String) -> Option<Vec<u8>> {
     let change = match reg.view(&id, false).await {
         Ok(view) => AgentChange::Changed(wire_view(view)),
         Err(AgentError::Agent { code, .. }) if code == "unknown_agent" => AgentChange::Removed(id),
@@ -238,7 +114,7 @@ async fn read_change(reg: &Arc<Agents>, id: String) -> Option<String> {
             return None;
         }
     };
-    serde_json::to_string(&change).ok()
+    serde_json::to_vec(&change).ok()
 }
 
 fn broadcast_stream(
@@ -284,7 +160,7 @@ fn throttled(
                         pending.insert(id);
                     }
                 }
-                _ = crate::network::sleep(
+                _ = crate::sleep(
                     due.unwrap_or_else(Instant::now)
                         .saturating_duration_since(Instant::now()),
                 ), if due.is_some() => {
@@ -374,23 +250,6 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
                 .map_err(|e| e.failure())?;
             Ok(ApiReply::Done)
         }
-        ApiRequest::MediaWrite(MediaWriteRequest {
-            owner,
-            relative,
-            bytes_base64,
-        }) => {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(bytes_base64.as_bytes())
-                .map_err(|err| {
-                    failure_with_status("usage", format!("the bytes are not base64: {err}"), 400)
-                })?;
-            reg.media()
-                .write(&owner, &relative, &bytes)
-                .await
-                .map_err(|e| e.failure())?;
-            Ok(ApiReply::Done)
-        }
-        ApiRequest::MediaRead(req) => media_read(&reg, req).await,
         ApiRequest::LastAnswer(id) => Ok(ApiReply::Text(storage::last_answer(&id).await?)),
         ApiRequest::Page(req) => Ok(ApiReply::Records(storage::page(req).await?)),
         ApiRequest::RecordById(req) => Ok(ApiReply::Entry(storage::record_by_id(req).await?)),
@@ -405,29 +264,82 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
     }
 }
 
-async fn media_read(
-    reg: &Agents,
-    MediaReadRequest { owner, relative }: MediaReadRequest,
-) -> Result<ApiReply, Failure> {
-    let relative = relative.trim_start_matches('/');
-    media::check_relative(relative).map_err(|reason| failure_with_status("usage", reason, 400))?;
-    let path = reg
-        .media()
-        .path(&owner, relative)
-        .await
-        .map_err(|e| e.failure())?;
-    let meta = std::fs::metadata(&path).map_err(|err| media_io_failure(&err))?;
-    if meta.len() > media::MAX_VIDEO_BYTES as u64 {
-        return Err(failure_with_status(
-            "too_large",
-            "media file is too large",
-            413,
-        ));
+#[derive(Debug, Serialize, Deserialize)]
+struct MediaTarget {
+    owner: String,
+    relative: String,
+}
+
+fn decode_media_write_frame(payload: &[u8]) -> Result<(MediaTarget, &[u8]), Failure> {
+    let bad = |msg: String| failure_with_status("usage", msg, 400);
+    if payload.len() < 4 {
+        return Err(bad("media write frame missing length header".into()));
     }
-    let bytes = std::fs::read(&path).map_err(|err| media_io_failure(&err))?;
-    Ok(ApiReply::Bytes(
-        base64::engine::general_purpose::STANDARD.encode(&bytes),
-    ))
+    let header_len = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+    let body_start = 4usize
+        .checked_add(header_len)
+        .filter(|&end| end <= payload.len())
+        .ok_or_else(|| bad("media write header length out of bounds".into()))?;
+    let target: MediaTarget = serde_json::from_slice(&payload[4..body_start])
+        .map_err(|err| bad(format!("invalid media write header: {err}")))?;
+    Ok((target, &payload[body_start..]))
+}
+
+pub(crate) async fn handle_media_write(payload: &[u8]) -> Vec<u8> {
+    let res: Result<(), Failure> = async {
+        let (target, bytes) = decode_media_write_frame(payload)?;
+        let reg = agents::get().map_err(|e| e.failure())?;
+        reg.media()
+            .write(&target.owner, &target.relative, bytes)
+            .await
+            .map_err(|e| e.failure())
+    }
+    .await;
+    serde_json::to_vec(&res).unwrap_or_default()
+}
+
+fn encode_media_read_err(failure: &Failure) -> Vec<u8> {
+    let json = serde_json::to_vec(failure).unwrap_or_default();
+    let mut out = Vec::with_capacity(1 + json.len());
+    out.push(0x01);
+    out.extend_from_slice(&json);
+    out
+}
+
+pub(crate) async fn handle_media_read(payload: &[u8]) -> Vec<u8> {
+    let res: Result<Vec<u8>, Failure> = async {
+        let target: MediaTarget = serde_json::from_slice(payload).map_err(|err| {
+            failure_with_status("usage", format!("invalid media read request: {err}"), 400)
+        })?;
+        let reg = agents::get().map_err(|e| e.failure())?;
+        let relative = target.relative.trim_start_matches('/');
+        media::check_relative(relative)
+            .map_err(|reason| failure_with_status("usage", reason, 400))?;
+        let path = reg
+            .media()
+            .path(&target.owner, relative)
+            .await
+            .map_err(|e| e.failure())?;
+        let meta = std::fs::metadata(&path).map_err(|err| media_io_failure(&err))?;
+        if meta.len() > media::MAX_VIDEO_BYTES as u64 {
+            return Err(failure_with_status(
+                "too_large",
+                "media file is too large",
+                413,
+            ));
+        }
+        std::fs::read(&path).map_err(|err| media_io_failure(&err))
+    }
+    .await;
+    match res {
+        Ok(bytes) => {
+            let mut out = Vec::with_capacity(1 + bytes.len());
+            out.push(0x00);
+            out.extend_from_slice(&bytes);
+            out
+        }
+        Err(failure) => encode_media_read_err(&failure),
+    }
 }
 
 fn media_io_failure(err: &std::io::Error) -> Failure {
@@ -569,4 +481,44 @@ async fn check_asset(reg: &Agents, id: &str, handle: &str) -> Result<(), Failure
                 400,
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_media_write_and_read_error_frames_roundtrip() {
+        let header = serde_json::to_vec(&MediaTarget {
+            owner: "agent-1".into(),
+            relative: "images/a.png".into(),
+        })
+        .unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(header.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(b"raw-img");
+
+        let (target, bytes) = decode_media_write_frame(&frame).unwrap();
+        assert_eq!(target.owner, "agent-1");
+        assert_eq!(target.relative, "images/a.png");
+        assert_eq!(bytes, b"raw-img");
+
+        assert_eq!(
+            decode_media_write_frame(&[0, 1]).unwrap_err().status,
+            Some(400)
+        );
+        assert_eq!(
+            decode_media_write_frame(&[0, 0, 0, 99, b'{'])
+                .unwrap_err()
+                .status,
+            Some(400)
+        );
+
+        let err_frame = encode_media_read_err(&failure_with_status("not_found", "missing", 404));
+        assert_eq!(err_frame[0], 0x01);
+        let decoded: Failure = serde_json::from_slice(&err_frame[1..]).unwrap();
+        assert_eq!(decoded.status, Some(404));
+        assert_eq!(decoded.message, "missing");
+    }
 }

@@ -37,7 +37,6 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
                 modal_route("/modal", "Modal", 3),
             ],
             commands: vec![],
-            topics: vec![],
             capabilities: vec![],
         }],
     );
@@ -156,28 +155,24 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
                 name: "healthy",
                 routes: vec![page_route("/page-a", "Healthy", 1, true)],
                 commands: vec![],
-                topics: vec![],
                 capabilities: vec![],
             },
             TestModuleSpec {
                 name: "looper",
                 routes: vec![page_route("/loop", "Loop", 2, false)],
                 commands: vec![],
-                topics: vec![],
                 capabilities: vec![],
             },
             TestModuleSpec {
                 name: "oomer",
                 routes: vec![page_route("/oom", "OOM", 3, false)],
                 commands: vec![],
-                topics: vec![],
                 capabilities: vec![],
             },
             TestModuleSpec {
                 name: "forbidder",
                 routes: vec![page_route("/forbid", "Forbid", 4, false)],
                 commands: vec![],
-                topics: vec![],
                 capabilities: vec![],
             },
         ],
@@ -228,8 +223,8 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
     let (forbid_screen, _) = render_frame_text(&mut host, 90, 24).await;
     assert!(!host.router.active_is_faulted());
     assert!(
-        forbid_screen.contains("rpc=403|sto=403|clip=403|top=403"),
-        "expected all 4 capability checks to return 403:\n{forbid_screen}"
+        forbid_screen.contains("rpc=403|clip=403|state=403"),
+        "expected all 3 capability checks to return 403:\n{forbid_screen}"
     );
 
     // 5. Sibling healthy route /page-a (Alt+1) remains completely unaffected.

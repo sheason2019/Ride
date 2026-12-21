@@ -19,10 +19,8 @@
     "dangerous": []
   },
   "capabilities": [
-    "module_rpc:interface:ghcr.io/sheason2019/ride-api/client",
-    "module_stream:interface:ghcr.io/sheason2019/ride-api/client",
-    "topic:read:ride-std.active-agent",
-    "topic:write:ride-std.active-agent",
+    "rpc:interface:ghcr.io/sheason2019/ride-api/client",
+    "stream:interface:ghcr.io/sheason2019/ride-api/client",
     "navigation",
     "state:write"
   ]

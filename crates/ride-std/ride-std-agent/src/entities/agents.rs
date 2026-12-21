@@ -274,7 +274,7 @@ impl Agents {
         let agents = self.clone();
         let agent_id = id.to_string();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            crate::network::sleep(std::time::Duration::from_millis(RECOVERY_DELAY_MS)).await;
+            crate::sleep(std::time::Duration::from_millis(RECOVERY_DELAY_MS)).await;
             let cancelled_or_interrupted = {
                 let live = agents.live.lock().unwrap_or_else(|e| e.into_inner());
                 live.get(&agent_id).is_none_or(|e| {

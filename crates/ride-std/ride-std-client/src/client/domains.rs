@@ -2,24 +2,26 @@
 
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
-use crate::client::session::{LiveStream, Session};
-use crate::protocol::wire::{content_path, decode_bytes, encode_bytes};
+use crate::client::session::Session;
+use crate::protocol::wire::content_path;
 use crate::ride::std_agent::api::{
-    ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, MediaReadRequest,
-    MediaWriteRequest, PostRequest, PutRequest, SendNowRequest, WithdrawRequest,
+    ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, PostRequest, PutRequest,
+    SendNowRequest, WithdrawRequest,
 };
-use crate::ride::std_provider::rpc::{RpcOp, RpcReply};
-use crate::ride::std_provider::types::{
-    ContentBlock, ExtHttpRequest, ExtHttpResponse, ImageSource,
-};
+use crate::ride::std_agent::events::Failure;
+use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::sync::InboxEntry;
-use crate::view::{AgentChange, AgentInfo, ModelEntry};
+use crate::view::{AgentInfo, CatalogResponse, PublicModel};
 use base64::Engine;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) const AGENTS_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents";
-pub(crate) const MODELS_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models";
+pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents/live";
+pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/write";
+pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/read";
+pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
+pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models/live";
+pub(crate) const PROVIDER_RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#reload";
 
 #[derive(Debug, Clone)]
 pub struct Agents {
@@ -65,37 +67,6 @@ impl Agents {
             ApiReply::View(view) => Ok(view),
             _ => Err(ApiError::Other("unexpected reply to agent get".into())),
         }
-    }
-
-    pub async fn ext_http(&self, req: crate::ExtHttpCall) -> Result<crate::ExtHttpReply, ApiError> {
-        use crate::ride::kernel::bus::{self, RequestOptions};
-        let payload = serde_json::to_vec(&ExtHttpRequest {
-            id: req.module.clone(),
-            method: req.method,
-            path: req.path,
-            query: req.query,
-            body: req.body,
-        })?;
-        let raw = bus::request(
-            "host/kernel#ext/http".to_string(),
-            payload,
-            RequestOptions {
-                allow_draining: false,
-                target: Some(req.module),
-                timeout_ms: None,
-            },
-        )
-        .await
-        .map_err(ApiError::Other)?;
-        if raw.is_empty() {
-            return Err(ApiError::Other("no response from ext_http target".into()));
-        }
-        let resp: ExtHttpResponse = serde_json::from_slice(&raw)?;
-        Ok(crate::ExtHttpReply {
-            status: resp.status,
-            content_type: resp.content_type,
-            body: resp.body,
-        })
     }
 
     pub async fn delete(&self, agent_id: &str) -> Result<String, ApiError> {
@@ -203,17 +174,27 @@ impl Agents {
         Ok(())
     }
 
-    pub fn changes(&self) -> LiveStream<AgentChange> {
-        self.session.live(AGENTS_CHANNEL, String::new)
+    pub async fn list(&self) -> Result<Vec<AgentInfo>, ApiError> {
+        match self.session.agent_call(ApiRequest::ListAgents).await? {
+            ApiReply::Views(views) => Ok(views),
+            _ => Err(ApiError::Other("unexpected reply to agent list".into())),
+        }
     }
 
-    pub fn watch_models(&self) -> LiveStream<Vec<ModelEntry>> {
-        self.session.live(MODELS_CHANNEL, String::new)
+    pub async fn models(&self) -> Result<Vec<PublicModel>, ApiError> {
+        let catalog: CatalogResponse = self
+            .session
+            .request_center_json(CATALOG_CHANNEL, &())
+            .await?;
+        Ok(catalog.models)
     }
 
-    pub async fn reload(&self) -> Result<Vec<ModelEntry>, ApiError> {
-        let RpcReply::Json(reply) = self.session.provider_call(RpcOp::ReloadConfig).await?;
-        Ok(serde_json::from_str(&reply)?)
+    pub async fn reload(&self) -> Result<Vec<PublicModel>, ApiError> {
+        let catalog: CatalogResponse = self
+            .session
+            .request_center_json(PROVIDER_RELOAD_CHANNEL, &())
+            .await?;
+        Ok(catalog.models)
     }
 }
 
@@ -232,13 +213,13 @@ impl Media {
     /// decoded attachment to a host temp file just to upload it.
     pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
         let relative = content_path(&bytes);
-        self.session
-            .agent_call(ApiRequest::MediaWrite(MediaWriteRequest {
-                owner: scope.to_string(),
-                relative: relative.clone(),
-                bytes_base64: encode_bytes(&bytes),
-            }))
+        let frame = encode_media_write_frame(scope, &relative, &bytes)?;
+        let raw = self
+            .session
+            .request_center_raw(MEDIA_WRITE_CHANNEL, frame)
             .await?;
+        let reply: Result<(), Failure> = serde_json::from_slice(&raw)?;
+        reply.map_err(ApiError::from)?;
         Ok(format!("asset:{relative}"))
     }
 
@@ -251,18 +232,16 @@ impl Media {
         if std::fs::metadata(&kept).is_ok() {
             return Ok(kept);
         }
-        let ApiReply::Bytes(encoded) = self
+        let req = serde_json::to_vec(&serde_json::json!({
+            "owner": context,
+            "relative": relative,
+        }))?;
+        let raw = self
             .session
-            .agent_call(ApiRequest::MediaRead(MediaReadRequest {
-                owner: context.to_string(),
-                relative: relative.to_string(),
-            }))
-            .await?
-        else {
-            return Err(ApiError::Other("unexpected reply to media read".into()));
-        };
-        let bytes = decode_bytes(&encoded).map_err(ApiError::from)?;
-        Session::write_file(&kept, &bytes)?;
+            .request_center_raw(MEDIA_READ_CHANNEL, req)
+            .await?;
+        let bytes = decode_media_read_reply(&raw)?;
+        Session::write_file(&kept, bytes)?;
         Ok(kept)
     }
 
@@ -281,5 +260,65 @@ impl Media {
             .ok()?;
         let url = self.upload_bytes(scope, bytes).await.ok()?;
         Some(ImageSource::Url(url))
+    }
+}
+
+fn encode_media_write_frame(
+    owner: &str,
+    relative: &str,
+    bytes: &[u8],
+) -> Result<Vec<u8>, ApiError> {
+    let header = serde_json::to_vec(&serde_json::json!({
+        "owner": owner,
+        "relative": relative,
+    }))?;
+    let len = u32::try_from(header.len())
+        .map_err(|_| ApiError::Other("media write header exceeds u32::MAX".into()))?;
+    let mut frame = Vec::with_capacity(4 + header.len() + bytes.len());
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(bytes);
+    Ok(frame)
+}
+
+fn decode_media_read_reply(raw: &[u8]) -> Result<&[u8], ApiError> {
+    match raw.split_first() {
+        Some((0x00, bytes)) => Ok(bytes),
+        Some((0x01, err_bytes)) => {
+            let failure: Failure = serde_json::from_slice(err_bytes)?;
+            Err(ApiError::from(failure))
+        }
+        Some((tag, _)) => Err(ApiError::Other(format!(
+            "unexpected media read frame tag 0x{tag:02x}"
+        ))),
+        None => Err(ApiError::Other("empty media read reply".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_media_frames_roundtrip_and_reject_invalid_tags() {
+        let frame = encode_media_write_frame("a1", "images/x.png", b"\x89PNG\r\n").unwrap();
+        let hdr_len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+        let hdr: serde_json::Value = serde_json::from_slice(&frame[4..4 + hdr_len]).unwrap();
+        assert_eq!(hdr["owner"], "a1");
+        assert_eq!(hdr["relative"], "images/x.png");
+        assert_eq!(&frame[4 + hdr_len..], b"\x89PNG\r\n");
+
+        let mut ok_reply = vec![0x00];
+        ok_reply.extend_from_slice(b"raw-bytes");
+        assert_eq!(decode_media_read_reply(&ok_reply).unwrap(), b"raw-bytes");
+
+        let mut err_reply = vec![0x01];
+        err_reply.extend_from_slice(
+            &serde_json::to_vec(&Failure::new("not_found", "missing").with_status(404)).unwrap(),
+        );
+        let err = decode_media_read_reply(&err_reply).unwrap_err();
+        assert_eq!(err.failure().status, Some(404));
+        assert!(decode_media_read_reply(&[]).is_err());
+        assert!(decode_media_read_reply(&[0x09]).is_err());
     }
 }

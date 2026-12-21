@@ -38,7 +38,7 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             single_input_body(
                 "节点地址 URL",
                 editor,
-                "http://127.0.0.1:17433",
+                "tcp/127.0.0.1:17433",
                 error.as_deref(),
                 "↵ 连接",
                 w,
@@ -135,7 +135,7 @@ fn add_daemon_body(
         &url_editor.input,
         Some(url_editor.cursor_byte()),
         !focus_secret,
-        "https://host:17433",
+        "tls/host:17433",
         w,
     );
     rows.push(blank_row(w, SurfaceTone::Modal));
@@ -319,7 +319,6 @@ fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<h::HostVNo
             };
             format!("OCI {label} · #{hash}")
         }
-        BundleSource::Live { url } => format!("Live {url}"),
     };
 
     let mut rows = Vec::new();

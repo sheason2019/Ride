@@ -1,7 +1,7 @@
-use ride_kernel::BundleSyncState;
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
 };
+use ride_kernel::{BundleRpcExt, BundleSyncState};
 use serde_json::{Value, json};
 use tauri::State;
 use tauri::ipc::Channel;
@@ -237,7 +237,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collect_ui_modules_never_falls_back_to_stale_disk_bundles() {
         let home =
             std::env::temp_dir().join(format!("ride-tauri-collect-ui-test-{}", std::process::id()));
@@ -249,7 +249,7 @@ mod tests {
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 
         let client = ride_kernel::KernelRuntime::start(
-            ride_kernel::KernelConfig::peer("http://127.0.0.1:1").with_paths(paths),
+            ride_kernel::KernelConfig::peer("tcp/127.0.0.1:1").with_paths(paths),
         )
         .await
         .unwrap();

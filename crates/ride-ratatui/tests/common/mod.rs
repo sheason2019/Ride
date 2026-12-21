@@ -79,7 +79,6 @@ pub struct TestModuleSpec<'a> {
     pub name: &'a str,
     pub routes: Vec<RouteSpec>,
     pub commands: Vec<CommandSpec>,
-    pub topics: Vec<&'a str>,
     pub capabilities: Vec<&'a str>,
 }
 
@@ -133,7 +132,6 @@ pub fn build_tui_package_tar(
     let cfg = serde_json::json!({
         "routes": spec.routes,
         "commands": spec.commands,
-        "topics": spec.topics,
     })
     .to_string();
     oci_tar::oci_tar_bytes(
@@ -191,15 +189,13 @@ pub fn build_bundle_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
                         presentation: Presentation::Modal,
                     },
                 ],
-                topics: vec!["shared.*"],
-                capabilities: vec!["topic:read:shared.*", "topic:write:shared.*"],
+                capabilities: vec!["state:shared.status"],
             },
             TestModuleSpec {
                 name: "beta",
                 routes: vec![page_route("/listener", "Beta Listener", 4, false)],
                 commands: vec![],
-                topics: vec!["shared.*"],
-                capabilities: vec!["topic:read:shared.*"],
+                capabilities: vec![],
             },
         ],
     )
@@ -216,7 +212,7 @@ pub async fn boot_isolated_daemon() -> (KernelRuntime, KernelRuntime, Arc<TuiRou
     .await
     .expect("center runtime boots");
     let port = server.port().unwrap();
-    let url = format!("http://127.0.0.1:{port}");
+    let url = format!("tcp/127.0.0.1:{port}");
     for _ in 0..50 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
@@ -313,7 +309,7 @@ pub async fn render_buffer(
     height: u16,
 ) -> (ratatui::buffer::Buffer, Position) {
     let area = Rect::new(0, 0, width, height);
-    host.drain_async(area).await;
+    host.drain_async().await;
     host.prepare_frame(area).await;
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();

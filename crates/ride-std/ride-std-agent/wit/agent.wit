@@ -337,17 +337,6 @@ interface api {
         notification: bool,
     }
 
-    record media-write-request {
-        owner: string,
-        relative: string,
-        bytes-base64: string,
-    }
-
-    record media-read-request {
-        owner: string,
-        relative: string,
-    }
-
     record page-read {
         agent-id: string,
         before: option<string>,
@@ -397,8 +386,6 @@ interface api {
         compact(string),
         withdraw(withdraw-request),
         send-now(send-now-request),
-        media-write(media-write-request),
-        media-read(media-read-request),
         last-answer(string),
         page(page-read),
         record-by-id(record-by-id-read),
@@ -437,7 +424,6 @@ interface api {
         item-id(string),
         withdrawn(option<inbox-entry>),
         deleted(string),
-        bytes(string),
         done,
         text(option<string>),
         records(list<record-entry>),
@@ -447,16 +433,6 @@ interface api {
     variant api-response {
         ok(api-reply),
         err(failure),
-    }
-
-    record agent-rpc-request {
-        id: string,
-        request: api-request,
-    }
-
-    record agent-rpc-response {
-        id: string,
-        response: api-response,
     }
 
     variant agent-change {

@@ -13,7 +13,7 @@ use super::extension_conv::{
     from_wit_level, from_wit_list_item, from_wit_modal, from_wit_span, from_wit_style,
     from_wit_tone, from_wit_wrap,
 };
-use super::proxy::{RouterCommand, check_topic_cap};
+use super::proxy::RouterCommand;
 
 use bindings::ride::ratatui::types as wit;
 
@@ -512,69 +512,6 @@ impl bindings::ride::ratatui::dom::HostSurface for HostState {
         if let Some(session) = get_surface(self, &self_) {
             session.finish_ack(handled);
         }
-    }
-
-    fn stream_open(
-        &mut self,
-        self_: Resource<HostSurface>,
-        target: String,
-        channel: String,
-        filter_json: Option<String>,
-    ) -> Result<u64, String> {
-        let session =
-            get_surface(self, &self_).ok_or_else(|| "surface is no longer active".to_string())?;
-        let services = session
-            .registry
-            .services()
-            .ok_or_else(|| "TUI host services are not attached".to_string())?;
-        let caller = ride_kernel::ModuleAddress::new(&self.module_manifest().id);
-        let target_addr = ride_kernel::ModuleAddress::new(target);
-        let sub_id = services.stream_open(
-            session.view_id,
-            &caller,
-            &target_addr,
-            &channel,
-            filter_json.as_deref(),
-        )?;
-        session.registry.record_stream(session.view_id, sub_id);
-        Ok(sub_id)
-    }
-
-    fn stream_close(&mut self, self_: Resource<HostSurface>, sub_id: u64) {
-        if let Some(session) = get_surface(self, &self_)
-            && let Some(services) = session.registry.services()
-        {
-            services.stream_close(sub_id);
-        }
-    }
-
-    fn topic_set(
-        &mut self,
-        self_: Resource<HostSurface>,
-        topic: String,
-        payload_json: String,
-    ) -> Result<(), String> {
-        let session =
-            get_surface(self, &self_).ok_or_else(|| "surface is no longer active".to_string())?;
-        let topics = session.registry.topics_for_instance(session.instance_id);
-        check_topic_cap(&self.module_manifest().capabilities, &topics, &topic, true)?;
-        let services = session
-            .registry
-            .services()
-            .ok_or_else(|| "TUI host services are not attached".to_string())?;
-        services
-            .topics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set(topic.clone(), payload_json.clone());
-        session.registry.push_command(
-            session.view_id,
-            RouterCommand::TopicUpdated {
-                topic,
-                payload_json,
-            },
-        );
-        Ok(())
     }
 
     fn navigate(

@@ -1,6 +1,6 @@
 //! The `ride-std-agent` microservice: agent entities, durable SQLite conversation
-//! storage, `agent-events` / `agents` / `agent-rpc` WS endpoints, multi-round
-//! turn loop, and history compaction.
+//! storage, direct `#api` / `#events/page` RPC endpoints, on-demand `#agents`
+//! and `#events/stream` streams, multi-round turn loop, and history compaction.
 
 mod bus;
 mod cancel;
@@ -8,7 +8,6 @@ mod compact;
 mod compact_policy;
 mod entities;
 mod model_cache;
-mod network;
 mod runner;
 mod runtime;
 mod storage;
@@ -36,7 +35,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wit_bindgen::rt::async_support::spawn_local;
 
 const API_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#api";
-const PROVIDER_DELTA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#provider-delta";
 const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
 
 static RETIRING: AtomicBool = AtomicBool::new(false);
@@ -47,6 +45,13 @@ pub(crate) fn is_retiring() -> bool {
 
 pub(crate) fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub(crate) async fn sleep(dur: std::time::Duration) {
+    let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
+    if nanos > 0 {
+        crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
+    }
 }
 
 pub(crate) type Extra = BTreeMap<String, Value>;
@@ -129,14 +134,12 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         entities::init()?;
 
         let channels: &[&str] = &[
-            entities::api::AGENT_RPC,
-            entities::api::AGENTS_STREAM,
-            network::AGENT_EVENTS,
-            network::LINK_GONE,
-            network::LINK_ERROR,
             API_CHANNEL,
-            PROVIDER_DELTA_CHANNEL,
-            model_cache::MODELS_CHANGED_CHANNEL,
+            entities::api::MEDIA_WRITE_CHANNEL,
+            entities::api::MEDIA_READ_CHANNEL,
+            storage::EVENTS_CATCHUP_CHANNEL,
+            storage::EVENTS_PAGE_CHANNEL,
+            model_cache::MODELS_LIVE_CHANNEL,
             TOOL_OUTPUT_CHANNEL,
         ];
         let mut subs = Vec::with_capacity(channels.len());
@@ -149,7 +152,11 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         for (ch, mut sub) in subs {
             let concurrent = matches!(
                 ch,
-                API_CHANNEL | entities::api::AGENT_RPC | network::AGENT_EVENTS
+                API_CHANNEL
+                    | entities::api::MEDIA_WRITE_CHANNEL
+                    | entities::api::MEDIA_READ_CHANNEL
+                    | storage::EVENTS_CATCHUP_CHANNEL
+                    | storage::EVENTS_PAGE_CHANNEL
             );
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
@@ -165,13 +172,14 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         }
 
         ctx.ready();
+        entities::api::spawn_agents_publisher();
         entities::recover_on_boot().await;
         ctx.wait_teardown().await;
 
         RETIRING.store(true, Ordering::Release);
         runtime::teardown().await;
         storage::teardown().await;
-        entities::teardown().await;
+        entities::teardown();
         Ok(())
     }
 }
@@ -190,11 +198,15 @@ async fn route(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
             let request = d.payload();
             Ok(entities::api::handle_api(&caller, &request).await)
         }
-        PROVIDER_DELTA_CHANNEL => {
-            bus::provider_delta(&d.payload());
-            Ok(Vec::new())
+        entities::api::MEDIA_WRITE_CHANNEL => {
+            Ok(entities::api::handle_media_write(&d.payload()).await)
         }
-        model_cache::MODELS_CHANGED_CHANNEL => {
+        entities::api::MEDIA_READ_CHANNEL => {
+            Ok(entities::api::handle_media_read(&d.payload()).await)
+        }
+        storage::EVENTS_CATCHUP_CHANNEL => storage::stream::handle_catchup(&d.payload()).await,
+        storage::EVENTS_PAGE_CHANNEL => storage::stream::handle_page(&d.payload()).await,
+        model_cache::MODELS_LIVE_CHANNEL => {
             model_cache::apply_changed(&d.payload());
             Ok(Vec::new())
         }
@@ -211,35 +223,6 @@ async fn route(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
                 chunk,
             }))
             .await;
-            Ok(Vec::new())
-        }
-        entities::api::AGENT_RPC => {
-            let peer = network::peer_of(d);
-            let frame = network::frame_of(d);
-            entities::api::handle_rpc(peer, frame).await;
-            Ok(Vec::new())
-        }
-        entities::api::AGENTS_STREAM => {
-            let peer = network::peer_of(d);
-            entities::api::open_agents_stream(peer);
-            Ok(Vec::new())
-        }
-        network::AGENT_EVENTS => {
-            let peer = network::peer_of(d);
-            let frame = network::frame_of(d);
-            storage::handle_agent_events(peer, frame).await;
-            Ok(Vec::new())
-        }
-        network::LINK_GONE => {
-            let peer = network::peer_of(d);
-            storage::drop_peer(&peer);
-            entities::api::drop_peer_streams(&peer);
-            Ok(Vec::new())
-        }
-        network::LINK_ERROR => {
-            let peer = network::peer_of(d);
-            let text = network::frame_of(d);
-            eprintln!("warning: link {peer} refused a write: {text}");
             Ok(Vec::new())
         }
         other => Err(format!("ride-std-agent does not listen on `{other}`")),

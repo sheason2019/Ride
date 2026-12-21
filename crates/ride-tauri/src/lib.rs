@@ -6,35 +6,11 @@ pub mod protocol;
 pub mod vibrancy;
 
 use commands::HostState;
-use protocol::media_scheme::handle_media_request;
 use protocol::mod_scheme::handle_mod_request_with_modules;
 use ride_kernel::RidePaths;
 #[cfg(desktop)]
 use tauri::Emitter;
 use tauri::{Manager, RunEvent, WindowEvent};
-
-#[cfg(target_os = "linux")]
-fn start_linux_media_proxy(app_handle: tauri::AppHandle) {
-    let resolver_handle = app_handle.clone();
-    let resolver: protocol::media_proxy::MediaResolver =
-        std::sync::Arc::new(move |scope: String, rel: String| {
-            let handle = resolver_handle.clone();
-            Box::pin(async move {
-                let client = handle
-                    .try_state::<HostState>()
-                    .and_then(|state| state.optional_client())?;
-                let path = commands::media::resolve_media_file(&client, &scope, &rel)
-                    .await
-                    .ok()?;
-                path.is_file().then_some(path)
-            })
-        });
-    if let Some(state) = app_handle.try_state::<HostState>()
-        && let Ok(server) = protocol::media_proxy::start_media_proxy(resolver)
-    {
-        state.set_media_proxy(server);
-    }
-}
 
 fn apply_platform_init_script<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -72,8 +48,6 @@ pub fn run() {
                 .and_then(|v| v.as_str().map(str::to_string));
             vibrancy::apply_native_window_chrome(&window, initial_theme.as_deref());
         }
-        #[cfg(target_os = "linux")]
-        start_linux_media_proxy(app.handle().clone());
         let boot_handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
             if let Some(state) = boot_handle.try_state::<HostState>() {
@@ -92,15 +66,6 @@ pub fn run() {
             .unwrap_or_else(|| (RidePaths::default(), Vec::new()));
         tauri::async_runtime::spawn_blocking(move || {
             responder.respond(handle_mod_request_with_modules(&paths, &modules, &request));
-        });
-    })
-    .register_asynchronous_uri_scheme_protocol("ride-media", |ctx, request, responder| {
-        let client = ctx
-            .app_handle()
-            .try_state::<HostState>()
-            .and_then(|state| state.optional_client());
-        tauri::async_runtime::spawn(async move {
-            responder.respond(handle_media_request(client, request).await);
         });
     })
     .invoke_handler(tauri::generate_handler![
@@ -138,11 +103,10 @@ pub fn run() {
         commands::bundles::bundle_version,
         commands::bundles::bundle_catalog,
         commands::bundles::ui_modules_list,
-        commands::ext::module_ext_http,
         commands::ext::module_rpc,
         commands::ext::module_stream_subscribe,
         commands::ext::module_stream_unsubscribe,
-        commands::media::media_stream_info,
+        commands::media::media_resolve_path,
     ]);
 
     let app = builder

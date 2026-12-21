@@ -135,14 +135,6 @@ pub(super) fn to_wit_event(ev: UiEvent) -> wit::UiEvent {
         UiEvent::Select { id, index } => wit::UiEvent::Select((id, index)),
         UiEvent::ActivateItem { id, index } => wit::UiEvent::ActivateItem((id, index)),
         UiEvent::Toggle { id, collapsed } => wit::UiEvent::Toggle((id, collapsed)),
-        UiEvent::StreamData {
-            sub_id,
-            payload_json,
-        } => wit::UiEvent::StreamData((sub_id, payload_json)),
-        UiEvent::TopicChanged {
-            topic,
-            payload_json,
-        } => wit::UiEvent::TopicChanged((topic, payload_json)),
     }
 }
 

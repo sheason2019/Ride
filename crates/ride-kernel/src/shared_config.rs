@@ -219,7 +219,10 @@ impl SharedConfigStore {
                     None,
                     KERNEL_CONFIG_CHANGED_CHANNEL,
                     payload,
-                    None,
+                    crate::wasm::PublishOptions {
+                        target: crate::wasm::PublishTarget::Local,
+                        ..crate::wasm::PublishOptions::default()
+                    },
                 )
                 .await;
         }
@@ -262,6 +265,32 @@ impl SharedConfigStore {
             }
         };
         serde_json::to_vec(&reply).map_err(|err| err.to_string())
+    }
+}
+
+pub(crate) struct SharedConfigModule(pub(crate) Arc<SharedConfigStore>);
+
+impl crate::wasm::BusModule for SharedConfigModule {
+    fn manifest(&self) -> crate::wasm::ModuleManifest {
+        crate::wasm::ModuleManifest::new("host/config")
+    }
+
+    fn subscriptions(&self) -> Vec<String> {
+        vec![KERNEL_CONFIG_CHANNEL.to_string()]
+    }
+
+    fn deliver(
+        &self,
+        bus: &Bus,
+        delivery: crate::wasm::Delivery,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, String>> {
+        let store = Arc::clone(&self.0);
+        let bus = bus.clone();
+        Box::pin(async move {
+            store
+                .handle_bus_request(&bus, &delivery.meta.caller, &delivery.payload)
+                .await
+        })
     }
 }
 

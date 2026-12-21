@@ -6,7 +6,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
-use ride_kernel::bundle::{BundleSource, BundleView, ModuleKind};
+use ride_kernel::bundle::{BundleSource, BundleView};
 use ride_kernel::wasm::DangerousPermission;
 use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
 use unicode_width::UnicodeWidthStr;
@@ -99,7 +99,6 @@ fn sample_bundles() -> Vec<BundleView> {
             has_assets: false,
             essential: false,
             order: 0,
-            module_kind: ModuleKind::Static,
             source: BundleSource::Oci {
                 reference: "ghcr.io/acme/tool-runner:1.2.0".to_string(),
                 digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
@@ -127,7 +126,6 @@ fn sample_bundles() -> Vec<BundleView> {
             has_assets: false,
             essential: true,
             order: 1,
-            module_kind: ModuleKind::Static,
             source: BundleSource::Binary,
             installed_at: String::new(),
             last_error: None,
@@ -139,7 +137,7 @@ fn connect_local(screen: &mut DaemonScreen) {
     let mut counts = HashMap::new();
     counts.insert("local/中文扩展包".to_string(), 4);
     screen.set_connection(
-        "http://127.0.0.1:17433",
+        "tcp/127.0.0.1:17433",
         true,
         ConnectionState::Connected { module_count: 11 },
         BundleSyncState::Ready { module_count: 11 },
@@ -156,18 +154,18 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.set_paths("/tmp/ride-home", "/tmp/ride-home/logs/tui.log");
     screen.set_saved_daemons(vec![
         DaemonEntry {
-            url: "https://remote.example:17433".to_string(),
+            url: "tls/remote.example:17433".to_string(),
             token: "tok".to_string(),
             last_used: "2026-01-01T00:00:00Z".to_string(),
         },
         DaemonEntry {
-            url: "http://10.0.2.15:17433".to_string(),
+            url: "tcp/10.0.2.15:17433".to_string(),
             token: String::new(),
             last_used: "2026-01-01T00:00:00Z".to_string(),
         },
     ]);
-    screen.set_probe_status("https://remote.example:17433", DaemonProbeStatus::Online);
-    screen.set_probe_status("http://10.0.2.15:17433", DaemonProbeStatus::Offline);
+    screen.set_probe_status("tls/remote.example:17433", DaemonProbeStatus::Online);
+    screen.set_probe_status("tcp/10.0.2.15:17433", DaemonProbeStatus::Offline);
 
     let theme = SurfaceTheme::dark(None);
     assert_eq!(screen.sub_view(), DaemonSubView::List);
@@ -199,7 +197,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.handle_key(key(KeyCode::Down), false);
     assert_eq!(
         screen.handle_key(ch('x'), false),
-        DaemonAction::ForgetDaemon("https://remote.example:17433".to_string())
+        DaemonAction::ForgetDaemon("tls/remote.example:17433".to_string())
     );
 
     screen.handle_key(ch('s'), false);
@@ -213,7 +211,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.handle_key(key(KeyCode::Esc), false);
 
     screen.handle_key(ch('a'), false);
-    for c in "https://other.example".chars() {
+    for c in "tls/other.example:17433".chars() {
         screen.handle_key(ch(c), false);
     }
     screen.handle_key(key(KeyCode::Tab), false);
@@ -224,7 +222,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     assert_eq!(
         act,
         DaemonAction::AddDaemon {
-            url: "https://other.example".to_string(),
+            url: "tls/other.example:17433".to_string(),
             secret: Some("sec".to_string()),
         }
     );
@@ -369,7 +367,7 @@ fn light_and_dark_surfaces_shadows_scrim_and_cjk_safety() {
         let mut screen = DaemonScreen::default();
         connect_local(&mut screen);
         screen.set_saved_daemons(vec![DaemonEntry {
-            url: "https://节点.example:17433".to_string(),
+            url: "tls/节点.example:17433".to_string(),
             token: "tok".to_string(),
             last_used: "2026-01-01T00:00:00Z".to_string(),
         }]);
@@ -530,7 +528,6 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
         has_assets: false,
         essential: true,
         order: 0,
-        module_kind: ModuleKind::Static,
         source: BundleSource::Binary,
         installed_at: String::new(),
         last_error: Some("module init failed: acl denied".to_string()),
@@ -564,7 +561,6 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         has_assets: false,
         essential: false,
         order: 0,
-        module_kind: ModuleKind::Static,
         source: BundleSource::Binary,
         installed_at: String::new(),
         last_error: None,

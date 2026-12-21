@@ -15,7 +15,7 @@ import {
   useToast,
   type LightboxImage,
 } from '@ride/ui';
-import { mediaAssetUrl, type RideModuleSdk } from '@ride/sdk';
+import { peekMediaAssetUrl, resolveMediaAssetUrl, type RideModuleSdk } from '@ride/sdk';
 import {
   CLIENT_RPC_TARGET,
   CLIENT_STREAM_CHANNEL,
@@ -63,7 +63,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const [liveState, setLiveState] = useState<LiveState>(EMPTY_LIVE_STATE);
   const [tick, setTick] = useState<{ seq: number; step: ConversationMove }>({
     seq: 0,
-    step: { kind: 'whole' },
+    step: 'Whole',
   });
 
   const [rowCount, setRowCount] = useState(0);
@@ -110,7 +110,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setRowSlots({});
         inFlightRef.current.clear();
         queuedRef.current.clear();
-        setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
+        setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
         return;
       }
       await rpc({ op: 'select', agent_id: agentId });
@@ -121,7 +121,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       setRowSlots({});
       inFlightRef.current.clear();
       queuedRef.current.clear();
-      setTick((p) => ({ seq: p.seq + 1, step: { kind: 'whole' } }));
+      setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
     },
     [rpc],
   );
@@ -216,7 +216,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           }
           setSelectedAgentId(msg.selected ?? null);
           setLiveState(msg.live ?? EMPTY_LIVE_STATE);
-          setTick((prev) => ({ seq: prev.seq + 1, step: msg.step ?? { kind: 'whole' } }));
+          setTick((prev) => ({ seq: prev.seq + 1, step: msg.step ?? 'Whole' }));
         } else if (msg.type === 'error' && msg.error?.message) {
           showToast(msg.error.message, 'error');
         }
@@ -385,9 +385,10 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   useEffect(() => {
     if (!selectedAgentId) return;
     const step = tick.step;
+    const isMoved = typeof step === 'object' && 'Rows' in step;
     const nextCount =
-      step.kind === 'moved' && typeof step.data.listing === 'number'
-        ? step.data.listing
+      isMoved && typeof step.Rows.listing === 'number'
+        ? step.Rows.listing
         : liveState.row_count;
     setRowCount(nextCount);
     setRowSlots((prev) => {
@@ -405,7 +406,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     });
     if (nextCount <= 0) return;
 
-    if (step.kind === 'whole') {
+    if (step === 'Whole') {
       const toRefresh = new Set<number>([nextCount - 1]);
       for (const item of virtualItemsRef.current) {
         if (item.index < nextCount) {
@@ -417,15 +418,15 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       }
       return;
     }
-    if (step.kind === 'moved') {
-      for (const idx of step.data.changed) {
+    if (isMoved) {
+      for (const idx of step.Rows.changed) {
         if (idx >= 0 && idx < nextCount) {
           fetchRow(selectedAgentId, idx);
         }
       }
       return;
     }
-    if (step.kind === 'live') {
+    if (step === 'Live') {
       fetchRow(selectedAgentId, nextCount - 1);
     }
   }, [tick, liveState.row_count, selectedAgentId, fetchRow]);
@@ -559,12 +560,16 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setComposerText((prev) => (prev.trim() ? `${nextText}\n${prev}` : nextText));
       }
       if (nextMedia.length > 0) {
-        const restored: ComposerAttachment[] = nextMedia.map((handle, idx) => ({
-          id: `withdrawn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2)}`,
-          handle,
-          previewUrl: mediaAssetUrl(selectedAgentId, handle),
-          label: handle.split('/').pop() || 'image.png',
-        }));
+        const restored: ComposerAttachment[] = await Promise.all(
+          nextMedia.map(async (handle, idx) => ({
+            id: `withdrawn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2)}`,
+            handle,
+            previewUrl:
+              peekMediaAssetUrl(selectedAgentId, handle) ||
+              (await resolveMediaAssetUrl(selectedAgentId, handle)),
+            label: handle.split('/').pop() || 'image.png',
+          })),
+        );
         setAttachments((prev) => [...restored, ...prev]);
       }
       requestAnimationFrame(() => {

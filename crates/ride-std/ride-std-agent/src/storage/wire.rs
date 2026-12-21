@@ -1,14 +1,9 @@
-//! `agent-events` sync frames, chunking, ACK pacing, and `Failure` helpers.
+//! `agent-events` typed catch-up, page-fetch, and live delta wire contracts.
 
 use super::types::{AgentEvent, Failure, InboxEntry, Record, Spent, Status};
-use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SNAPSHOT_WINDOW: usize = 200;
-pub const STREAM_GONE: &str = "stream_gone";
-pub const UPDATE_CHUNK_BYTES: usize = 256 * 1024;
-pub const UPDATE_WINDOW_BYTES: usize = UPDATE_CHUNK_BYTES * 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotData {
@@ -32,43 +27,47 @@ pub struct PatchData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SyncFrame {
-    Snapshot {
-        data: SnapshotData,
-    },
-    Patch {
-        patch: PatchData,
-    },
-    Event {
-        seq: u64,
-        event: AgentEvent,
-    },
-    Fetch {
-        start: u64,
-        limit: u32,
-    },
-    Page {
-        epoch: String,
-        records: Vec<(usize, Record)>,
-    },
-    Chunk {
-        id: u64,
-        offset: usize,
-        total: usize,
-        data: String,
-    },
-    Ack {
-        id: u64,
-        offset: usize,
-    },
-    Ready {
-        epoch: String,
-        seq: u64,
-    },
-    Error {
-        failure: Failure,
-    },
+pub struct CatchupRequest {
+    pub agent_id: String,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    pub since_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CatchupDelta {
+    Snapshot { data: SnapshotData },
+    Patch { patch: PatchData },
+    UpToDate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatchupReply {
+    pub epoch: String,
+    pub seq: u64,
+    pub delta: CatchupDelta,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageFetchRequest {
+    pub agent_id: String,
+    pub start: u64,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageFetchReply {
+    pub epoch: String,
+    pub records: Vec<(usize, Record)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveAgentFrame {
+    pub epoch: String,
+    pub prev_seq: u64,
+    pub seq: u64,
+    pub event: AgentEvent,
 }
 
 impl std::fmt::Display for Failure {
@@ -92,88 +91,5 @@ impl Failure {
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
         self
-    }
-}
-
-pub fn encode_bytes(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-static NEXT_FRAME_ID: AtomicU64 = AtomicU64::new(1);
-
-pub struct FrameChunks {
-    bytes: Vec<u8>,
-    id: u64,
-    offset: usize,
-    chunked: bool,
-    done: bool,
-}
-
-impl FrameChunks {
-    pub fn new(bytes: Vec<u8>, chunked: bool) -> Self {
-        let single = !chunked || bytes.len() <= UPDATE_CHUNK_BYTES;
-        Self {
-            id: NEXT_FRAME_ID.fetch_add(1, Ordering::Relaxed),
-            done: bytes.is_empty(),
-            chunked: !single,
-            offset: 0,
-            bytes,
-        }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn next_frame(&mut self) -> Option<(String, Option<usize>)> {
-        if self.done {
-            return None;
-        }
-        if !self.chunked {
-            self.done = true;
-            return String::from_utf8(std::mem::take(&mut self.bytes))
-                .ok()
-                .map(|text| (text, None));
-        }
-        let start = self.offset;
-        let end = (start + UPDATE_CHUNK_BYTES).min(self.bytes.len());
-        self.offset = end;
-        if end >= self.bytes.len() {
-            self.done = true;
-        }
-        let text = serde_json::to_string(&SyncFrame::Chunk {
-            id: self.id,
-            offset: start,
-            total: self.bytes.len(),
-            data: encode_bytes(&self.bytes[start..end]),
-        })
-        .ok()?;
-        Some((text, Some(start)))
-    }
-}
-
-pub struct AckWindow {
-    id: u64,
-    acked: usize,
-    limit: usize,
-}
-
-impl AckWindow {
-    pub fn new(id: u64, limit: usize) -> Self {
-        Self {
-            id,
-            acked: 0,
-            limit,
-        }
-    }
-
-    pub fn can_send(&self, chunk_start: usize) -> bool {
-        chunk_start.saturating_sub(self.acked) < self.limit
-    }
-
-    pub fn record_ack(&mut self, id: u64, offset: usize) {
-        if id == self.id {
-            self.acked = self.acked.max(offset);
-        }
     }
 }

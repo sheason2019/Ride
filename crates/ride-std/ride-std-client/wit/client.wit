@@ -231,6 +231,9 @@ interface view {
         description: option<string>,
         avatar: option<string>,
         state: agent-state,
+        busy: bool,
+        interrupted: bool,
+        failed: option<string>,
         usage: token-meter,
         state-label: string,
         badges: list<slot-badge>,
@@ -238,32 +241,32 @@ interface view {
         context-label: option<string>,
         status-label: string,
     }
-    record ext-http-call {
-        module: string,
-        method: string,
-        path: string,
-        query: list<tuple<string, string>>,
-        body: list<u8>,
-    }
-    record ext-http-reply {
-        status: u16,
-        content-type: string,
-        body: list<u8>,
-    }
     record model-view {
         name: string,
         provider: string,
         id: option<string>,
-        default-model: bool,
+        %default: bool,
         context-length: option<u32>,
         max-output-tokens: u32,
-        input-modalities: list<string>,
-        efforts: list<string>,
+        input: list<string>,
+        effort: list<string>,
         context-label: option<string>,
     }
-    record reload-outcome {
+    record live-state {
+        inbox: list<message-draft>,
+        busy: bool,
+        state-label: option<string>,
+        started: bool,
+        row-count: u64,
+    }
+    record client-snapshot {
+        agents: list<agent-view>,
         models: list<model-view>,
-        summary: string,
+        commands: list<slash-command>,
+        chrome-slots: list<chrome-slot-item>,
+        panel-rows: list<panel-slot-row>,
+        selected: option<string>,
+        live-state: live-state,
     }
     record conversation-snapshot {
         agent-id: string,
@@ -293,24 +296,6 @@ interface view {
         /// that asked for it.
         changed: list<u64>,
     }
-    /// One thing the selected conversation's stream says: the conversation
-    /// as it stands, and what moved in it. No snapshot: none is selected.
-    record conversation-step {
-        snapshot: option<conversation-snapshot>,
-        moved: conversation-move,
-    }
-    variant watch-event {
-        agents(list<agent-view>),
-        models(list<model-view>),
-        errors(option<client-error>),
-        /// Every slash command there is, as the catalog stands: pushed
-        /// when the stream opens and whenever it changes. A composer
-        /// filters this list itself.
-        commands(list<slash-command>),
-        chrome(list<chrome-slot-item>),
-        panels(list<panel-slot-row>),
-        conversation(conversation-step),
-    }
     record start-agent-request {
         name: string,
         model: option<string>,
@@ -322,63 +307,4 @@ interface view {
         model: option<string>,
         effort: option<string>,
     }
-    record model-assignment {
-        agent-id: string,
-        model: string,
-    }
-    record effort-assignment {
-        agent-id: string,
-        effort: option<string>,
-    }
-    record media-upload-bytes {
-        scope: string,
-        media-type: string,
-    }
-}
-interface session {
-    use view.{client-error, watch-event};
-    /// Opens this client on the daemon at `url`. The answer is the URL the
-    /// client holds.
-    init: async func(url: string) -> result<string, client-error>;
-    select: async func(agent-id: string) -> result<_, client-error>;
-    unselect: async func() -> result<_, client-error>;
-    watch: async func() -> result<stream<result<watch-event, client-error>>, client-error>;
-    watch-row: async func(agent-id: string, index: u64) -> result<stream<bool>, client-error>;
-}
-interface api {
-    use view.{
-        client-error,
-        agent-view, conversation-snapshot, create-agent-request, effort-assignment,
-        ext-http-call, ext-http-reply, media-upload-bytes, message-draft,
-        model-assignment, model-view, prompt-view, reload-outcome, slash-answer,
-        start-agent-request,
-    };
-    /// Sends the draft, staging any local file it names. The snapshot is
-    /// the selected conversation as it stands once the message is in this
-    /// client's copy: a screen applies it and waits for no stream. What
-    /// moved in it is the live state — the inbox the message joined, and
-    /// the state the send asked for.
-    send-chat: async func(agent-id: string, draft: message-draft) -> result<option<conversation-snapshot>, client-error>;
-    interrupt: async func(agent-id: string) -> result<_, client-error>;
-    compact: async func(agent-id: string) -> result<_, client-error>;
-    withdraw: async func(agent-id: string, item-id: option<string>) -> result<option<message-draft>, client-error>;
-    send-inbox-now: async func(agent-id: string, item-id: string) -> result<_, client-error>;
-    prompt-at: async func(agent-id: string, index: u64) -> result<option<prompt-view>, client-error>;
-    run-slash: async func(agent-id: string, line: string) -> result<_, client-error>;
-    run-panel-action: async func(row-id: string, action: string) -> result<_, client-error>;
-    resolve-slash: async func(line: string, selected: u32) -> result<option<slash-answer>, client-error>;
-    start-agent: async func(req: start-agent-request) -> result<agent-view, client-error>;
-    create-agent: async func(req: create-agent-request) -> result<agent-view, client-error>;
-    get-agent: async func(id: string) -> result<agent-view, client-error>;
-    delete-agent: async func(id: string) -> result<string, client-error>;
-    ext-http: async func(req: ext-http-call) -> result<ext-http-reply, client-error>;
-    set-model: async func(assignment: model-assignment) -> result<_, client-error>;
-    set-effort: async func(assignment: effort-assignment) -> result<_, client-error>;
-    reload-config: async func() -> result<reload-outcome, client-error>;
-    upload-media-bytes: async func(upload: media-upload-bytes, bytes: list<u8>) -> result<string, client-error>;
-    media-size: async func(scope: string, path: string) -> result<option<tuple<u32, u32>>, client-error>;
-    media-path: async func(scope: string, path: string) -> result<string, client-error>;
-    /// Whether `path` is a media path that stays under its owner: the rule
-    /// every module keeps media by, answered for a screen about to draw one.
-    media-ok: async func(path: string) -> result<bool, client-error>;
 }

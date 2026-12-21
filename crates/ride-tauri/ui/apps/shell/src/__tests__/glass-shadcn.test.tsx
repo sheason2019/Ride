@@ -456,38 +456,30 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     } as unknown as HostBridge;
 
     const moduleSdk = {
-      ext: {
-        http: vi.fn().mockImplementation(async ({ method, path: reqPath }) => {
-          if (method === 'GET' && reqPath === '/meta') {
+      rpc: {
+        call: vi.fn().mockImplementation(async ({ request }: { request: { op?: string } }) => {
+          if (request?.op === 'meta') {
             return {
-              status: 200,
-              headers: {},
-              body: {
-                efforts: ['low', 'medium', 'high'],
-                api_types: ['anthropic', 'openai-responses'],
-                default_api_type: 'anthropic',
-              },
+              efforts: ['low', 'medium', 'high'],
+              api_types: ['anthropic', 'openai-responses'],
+              default_api_type: 'anthropic',
             };
           }
-          if (method === 'GET' && reqPath === '/config') {
+          if (request?.op === 'get_config') {
             return {
-              status: 200,
-              headers: {},
-              body: {
-                providers: {
-                  claude: {
-                    apiType: 'anthropic',
-                    base_url: 'https://api.anthropic.com',
-                    models: { 'claude-4': {} },
-                  },
+              providers: {
+                claude: {
+                  apiType: 'anthropic',
+                  base_url: 'https://api.anthropic.com',
+                  models: { 'claude-4': {} },
                 },
               },
             };
           }
-          if (reqPath === '/config/issues') {
-            return { status: 200, headers: {}, body: { issues: [] } };
+          if (request?.op === 'config_issues') {
+            return { issues: [] };
           }
-          return { status: 200, headers: {}, body: {} };
+          return {};
         }),
       },
       ui: { toast: vi.fn() },
@@ -770,40 +762,32 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const moduleSdk = {
-      ext: {
-        http: vi.fn().mockImplementation(async ({ path: reqPath }: { path: string }) => {
-          if (reqPath === '/meta') {
+      rpc: {
+        call: vi.fn().mockImplementation(async ({ request }: { request: { op?: string } }) => {
+          if (request?.op === 'meta') {
             return {
-              status: 200,
-              headers: {},
-              body: {
-                efforts: ['low', 'medium', 'high'],
-                api_types: ['anthropic'],
-                default_api_type: 'anthropic',
-              },
+              efforts: ['low', 'medium', 'high'],
+              api_types: ['anthropic'],
+              default_api_type: 'anthropic',
             };
           }
-          if (reqPath === '/config') {
+          if (request?.op === 'get_config') {
             return {
-              status: 200,
-              headers: {},
-              body: {
-                providers: {
-                  claude: {
-                    apiType: 'anthropic',
-                    base_url: 'https://api.anthropic.com',
-                    models: {
-                      'claude-4': { id: 'claude-upstream', effort: ['high'] },
-                    },
+              providers: {
+                claude: {
+                  apiType: 'anthropic',
+                  base_url: 'https://api.anthropic.com',
+                  models: {
+                    'claude-4': { id: 'claude-upstream', effort: ['high'] },
                   },
                 },
               },
             };
           }
-          if (reqPath === '/config/issues') {
-            return { status: 200, headers: {}, body: { issues: [] } };
+          if (request?.op === 'config_issues') {
+            return { issues: [] };
           }
-          return { status: 200, headers: {}, body: {} };
+          return {};
         }),
       },
       ui: { toast: vi.fn() },

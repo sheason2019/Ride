@@ -241,14 +241,6 @@ export function ModuleDetailView({
   const status = getBundleStatus(t, bundle, isIncompatible);
   const dependencies = bundle.dependencies ?? [];
   const metaText = `${bundle.id} · ${bundle.version}`;
-  const liveSource =
-    bundle.source &&
-    typeof bundle.source === 'object' &&
-    'kind' in bundle.source &&
-    (bundle.source as { kind?: string }).kind === 'live'
-      ? (bundle.source as { kind: 'live'; url: string })
-      : null;
-  const isLive = bundle.module_kind === 'live' || liveSource !== null;
   const hasRollback = Boolean(
     bundle.source &&
       typeof bundle.source === 'object' &&
@@ -373,15 +365,6 @@ export function ModuleDetailView({
               <Badge variant="secondary">
                 {bundle.explicit === false ? t('bundleDependencyTag') : t('bundleExplicitTag')}
               </Badge>
-              {isLive && (
-                <Badge
-                  variant="default"
-                  data-testid="module-detail-live-badge"
-                  className="px-1.5 py-0 text-[10px] tracking-wide uppercase"
-                >
-                  {t('bundleLiveTag')}
-                </Badge>
-              )}
             </div>
 
             {((canUpgrade && !isIncompatible) || hasRollback || showSecondaryRemove) && (
@@ -422,17 +405,6 @@ export function ModuleDetailView({
               </div>
             )}
           </div>
-
-          {liveSource && (
-            <div
-              data-testid="module-detail-live-source"
-              className="flex flex-col gap-0.5 rounded-xl bg-glass-inset px-3 py-2 font-mono text-[11px] text-muted-foreground select-text"
-            >
-              <span className="truncate">
-                {t('bundleLiveEndpoint')}: {liveSource.url}
-              </span>
-            </div>
-          )}
 
           {bundle.last_error && (
             <div className="text-xs text-destructive select-text">{bundle.last_error}</div>

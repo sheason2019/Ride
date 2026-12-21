@@ -1,51 +1,26 @@
-# Ride 同步协议
+# Ride 同步与传输协议
 
-一份文档，一条连接，两个方向。协议层没有请求应答，也没有重试——只有「把自己知道的、
-对方不知道的 op 发过去」；断线由连接层自动重拨。
+一份会话状态源，一条纯 Zenoh 协议栈（默认监听 `tcp/<host>:17433`），零内部 HTTP / WebSocket。
 
-## 形态
+## 传输层与路由
 
-一条 WebSocket，一条 agent 的会话，连在 `GET /api/agents/{id}/events`。socket 上每个帧
-都套一层信封，`value` 是下面那几种帧的 JSON 文本：
+- **统一 Key Expression**：每个模块通道 `<origin>#<path>` 编码为 `<base64url(origin)>/<path>`，由 Zenoh Router 原生做段级 `*` / `**` 通配路由。
+- **单一节点 Queryable + `WireQueryMode`**：每节点只挂一个总线 Queryable，通过 attachment 中的 `mode` 字段区分语义：
+  - `unary`：请求-应答（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`、`host/kernel#bundles`）。
+  - `stream`：服务端多帧流式回复（首帧 `[STREAM_TAG_OPEN, ...responder_id]`，后续每帧 `[STREAM_TAG_CHUNK, ...payload]`，经 `BusCipher` AEAD 封装）。
+  - `gather`：中心节点并行收集多个订阅者结果。
+- **认证与加密**：客户端通过 `ride/v1/auth` 完成 `Probe` / `Challenge` / `Token` / `Open` 握手获取会话 `BusCipher`；所有总线载荷与流帧均经 AEAD 密封。
+- **活跃性与重连**：依赖原生 Zenoh session liveliness token 与传输层 keepalive / 自动重试退避；不设 HTTP `/ping` 或手动 sweeper。
 
-```jsonc
-{"channel": "agent-events", "source": "<connect uid>", "value": "<帧的 JSON 文本>"}
-```
+## 会话同步流（`request_stream`）
 
-订阅本身也是一帧，`value` 说订哪个 agent、带什么版本：
-
-```jsonc
-{"id": "<agent id>", "query": "vv=<base64url json>&chunks=1&ack=1"}
-```
-
-## 帧
-
-```jsonc
-// 服务端 → 客户端
-{"type": "update",       "update": "<base64 loro update>"}
-{"type": "update_start", "id": "<update id>", "total": 12345678}  // 字节数
-{"type": "update_chunk", "id": "<update id>", "offset": 0, "update": "<base64 片>"}  // 从第几字节起
-{"type": "update_end",   "id": "<update id>"}
-{"type": "ready",        "vv": "<base64url json>"}   // 打开时最后一帧，带服务端版本
-{"type": "error",        "failure": {"code": "…", "message": "…", "status": 503}}
-
-// 客户端 → 服务端
-{"type": "update",     "update": "<base64 loro update>"}
-{"type": "update_ack", "id": "<update id>", "offset": 262144}  // 已拼装到的字节偏移
-```
-
-- 带 `vv`：服务端发 `updates_since(vv)`，客户端缺什么补什么
-- 不带 `vv`：服务端发整份 snapshot（客户端第一次打开，或一次应用失败后的重读）
-  - 客户端手上留着的副本就是它的版本：打开对话时先读磁盘缓存，把副本的
-    `version_now` 作为 `vv` 传上去，缓存不比服务端旧时只补差集。
-- 带 `chunks=1`：超过 256KB 的一次更新以 `update_start` / 若干 `update_chunk` /
-  `update_end` 过来，一片一段字节，`offset` 说它从哪个字节开始。乱序或重复的片被拒绝。
-- 带 `ack=1`（与 `chunks=1` 配合）：客户端每拼装完一片回一条 `update_ack` 报出当前已收
-  字节偏移，服务端将未确认在途字节数控制在滑动窗口（8 片 / 2 MiB）内，避免大快照突发灌满
-  socket 出站队列或撑爆客户端接收内存。
-- 丢在半路：重拨时带 `&update=<id>&offset=<已收到的字节>`，从断处续；服务端拿不出那批
-  字节就换一个新 `id`，客户端从头来，不会把两份文档缝在一起。
-- `ready` 帧带上服务端自己的 `vv`；客户端拿到后把 `delta_since(server_vv)` 推回去，
-  服务端重启丢失的窗口或新建会话在打开流前写入的首条消息均由此收敛。
-- `error` 是一次拒绝，不是一次应答：流开不起来，或者 daemon 模块被换掉（`stream_gone`），
-  后者让客户端立刻按自己持有的版本重开。
+1. **Agent -> Client 同步**（`ghcr.io/sheason2019/ride-api/agent#events/stream` + `ghcr.io/sheason2019/ride-api/agent#events/page`）：
+   - `ride-std-client` 打开流时携带本地 SQLite 副本的 `(epoch, seq)`。
+   - 服务端发送初始快照/补丁并持续推送 `AgentEvent` 增量；若 `epoch` 不一致或出现序号断层，客户端立即重同步。
+   - 视图层需要的历史行通过 `events/page` 按视口索引按需分页拉取，避免全量解码。
+2. **Client -> UI 实时流**（`ghcr.io/sheason2019/ride-api/client#stream`）：
+   - `ride-std-client` 在连接建立时依次推送初始 `agents`、`models`、`commands`、`chrome`、`conversation_step`（`step: "Whole"`）帧。
+   - 高频流式增量按 20ms `BATCH_WINDOW` 合并为 `ConversationMove`（`"Whole"` | `"Live"` | `{ "Rows": { "listing": ..., "changed": [...] } }`），UI（Web `@ride/std-ui` 与 TUI `ride-std-chat`）共享 `ride-std-client/wit/client.wit` 契约类型，只刷新被点名的行和末尾活跃行。
+3. **语义化通道与权限**：
+   - 已彻底移除 `host/kernel#module/rpc` 复用通道。
+   - 显式指定 `target` 的调用（`rpc` / `stream`）统一校验 `rpc:<target>` / `stream:<target>` 能力（支持 `self`、`*`、`<module_id>`、`interface:<url>`）；未声明或非活跃调用方返回 `KernelError::Forbidden`（`code: "forbidden"`, `status: 403`）。

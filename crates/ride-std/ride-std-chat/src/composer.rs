@@ -2,7 +2,7 @@
 
 use base64::Engine;
 
-use crate::model::SlashCommandItem;
+use crate::model::SlashCommand;
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{Dimension, InputProps, KeyEvent, ListItem, SurfaceTone, Tone};
 use crate::ui;
@@ -122,10 +122,7 @@ impl ComposerState {
         naming_command(&self.input) && !self.slash_dismissed
     }
 
-    pub fn matching_slash<'a>(
-        &self,
-        commands: &'a [SlashCommandItem],
-    ) -> Vec<&'a SlashCommandItem> {
+    pub fn matching_slash<'a>(&self, commands: &'a [SlashCommand]) -> Vec<&'a SlashCommand> {
         if !naming_command(&self.input) {
             return Vec::new();
         }
@@ -143,14 +140,14 @@ impl ComposerState {
             .collect()
     }
 
-    pub fn set_text(&mut self, text: String, commands: &[SlashCommandItem]) {
+    pub fn set_text(&mut self, text: String, commands: &[SlashCommand]) {
         self.input = text;
         self.slash_dismissed = false;
         self.sync_attachments();
         self.refresh_slash_state(commands);
     }
 
-    pub fn apply_input_change(&mut self, next: String, commands: &[SlashCommandItem]) {
+    pub fn apply_input_change(&mut self, next: String, commands: &[SlashCommand]) {
         if let Some(removed) = self.detect_broken_attachment_index(&next) {
             let token = Self::attachment_token(removed);
             let stripped = next.replace(&token[..token.len().saturating_sub(1)], "");
@@ -214,7 +211,7 @@ impl ComposerState {
         self.history_draft.clear();
     }
 
-    pub fn refresh_slash_state(&mut self, commands: &[SlashCommandItem]) {
+    pub fn refresh_slash_state(&mut self, commands: &[SlashCommand]) {
         if naming_command(&self.input) {
             let n = self.matching_slash(commands).len();
             self.slash_selected = if n > 0 {
@@ -296,7 +293,7 @@ impl ComposerState {
     pub fn handle_key(
         &mut self,
         key: &KeyEvent,
-        commands: &[SlashCommandItem],
+        commands: &[SlashCommand],
         busy: bool,
         has_inbox: bool,
         has_bottom_panel: bool,
@@ -387,7 +384,7 @@ impl ComposerState {
         ComposerAction::Ignored
     }
 
-    pub fn slash_items(&self, commands: &[SlashCommandItem]) -> (Vec<ListItem>, Option<u32>) {
+    pub fn slash_items(&self, commands: &[SlashCommand]) -> (Vec<ListItem>, Option<u32>) {
         let filtered = self.matching_slash(commands);
         let items: Vec<ListItem> = filtered
             .iter()
@@ -475,7 +472,7 @@ impl ComposerNodes {
         &mut self,
         surface: &Surface,
         state: &ComposerState,
-        commands: &[SlashCommandItem],
+        commands: &[SlashCommand],
         meta: Option<(&str, Tone)>,
     ) {
         let rule_tone = meta.map(|(_, t)| t).unwrap_or(if state.focused {
@@ -548,25 +545,29 @@ mod tests {
         }
     }
 
-    fn sample_commands() -> Vec<SlashCommandItem> {
+    fn sample_commands() -> Vec<SlashCommand> {
+        use crate::model::{CommandAction, CommandScope};
         vec![
-            SlashCommandItem {
+            SlashCommand {
                 name: "help".into(),
                 usage: "/help".into(),
                 description: "查看帮助".into(),
-                ..Default::default()
+                scope: CommandScope::Local,
+                action: CommandAction::Help,
             },
-            SlashCommandItem {
+            SlashCommand {
                 name: "models".into(),
                 usage: "/models".into(),
                 description: "切换模型".into(),
-                ..Default::default()
+                scope: CommandScope::Local,
+                action: CommandAction::Models,
             },
-            SlashCommandItem {
+            SlashCommand {
                 name: "new".into(),
                 usage: "/new".into(),
                 description: "新建会话".into(),
-                ..Default::default()
+                scope: CommandScope::Local,
+                action: CommandAction::NewAgent,
             },
         ]
     }

@@ -3,7 +3,7 @@
 use super::conversation::ConversationStore;
 use super::db::{DB_FILE, DbConn};
 use super::types::status_is_busy;
-use crate::network::sleep;
+use crate::sleep;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -42,10 +42,66 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
     }
 }
 
+pub(super) enum DeliveryResponder {
+    Unary(tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>),
+    Stream(tokio::sync::mpsc::UnboundedSender<Result<Vec<u8>, String>>),
+}
+
 pub struct PendingDelivery {
     pub(super) meta: DeliveryMeta,
     pub(super) payload: Vec<u8>,
-    pub(super) reply: tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+    pub(super) responder: DeliveryResponder,
+}
+
+/// Removes a dynamic subscription from `active_subs` (or `staged_subs`) when
+/// the guest drops its `stream<delivery>` handle.
+pub(super) struct SubCleanupGuard {
+    pub(super) sub_id: u64,
+    pub(super) pattern: String,
+    pub(super) channels: Arc<ActorChannels>,
+    pub(super) bus: Bus,
+    pub(super) caller: ModuleKey,
+}
+
+impl Drop for SubCleanupGuard {
+    fn drop(&mut self) {
+        let (removed_active, became_empty) = {
+            let mut active = self
+                .channels
+                .active_subs
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(list) = active.get_mut(&self.pattern) {
+                let before = list.len();
+                list.retain(|(id, tx)| *id != self.sub_id && !tx.is_closed());
+                let removed = list.len() < before;
+                let empty = list.is_empty();
+                if empty {
+                    active.remove(&self.pattern);
+                }
+                (removed, empty)
+            } else {
+                (false, false)
+            }
+        };
+        if removed_active {
+            if became_empty && self.channels.ready_done.load(Ordering::Acquire) {
+                self.bus.sync_module_subscriptions(&self.caller);
+            }
+            return;
+        }
+        let mut staged = self
+            .channels
+            .staged_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = staged.get_mut(&self.pattern) {
+            list.retain(|(id, tx)| *id != self.sub_id && !tx.is_closed());
+            if list.is_empty() {
+                staged.remove(&self.pattern);
+            }
+        }
+    }
 }
 
 /// Pushes incoming channel deliveries into a guest's `stream<delivery>`,
@@ -57,6 +113,7 @@ pub(super) struct DeliveryStreamProducer {
     pub(super) active: Arc<AtomicUsize>,
     pub(super) retired: Arc<tokio::sync::Notify>,
     pub(super) draining: Arc<AtomicBool>,
+    pub(super) _cleanup: SubCleanupGuard,
 }
 
 impl StreamProducer<HostState> for DeliveryStreamProducer {
@@ -87,12 +144,13 @@ impl StreamProducer<HostState> for DeliveryStreamProducer {
             this.peeked = Some(delivery);
             return Poll::Ready(Ok(StreamResult::Completed));
         }
-        let guard = ActiveDeliveryGuard::enter(&this.active, &this.retired, &this.draining);
+        let guard = matches!(delivery.responder, DeliveryResponder::Unary(_))
+            .then(|| ActiveDeliveryGuard::enter(&this.active, &this.retired, &this.draining));
         let entry = HostDelivery {
             meta: delivery.meta,
             payload: delivery.payload,
-            reply: Some(delivery.reply),
-            _active: Some(guard),
+            responder: Some(delivery.responder),
+            _active: guard,
         };
         let resource = store.data_mut().table.push(entry)?;
         dst.set_buffer(Some(resource));

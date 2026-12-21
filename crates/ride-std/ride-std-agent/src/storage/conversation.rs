@@ -301,10 +301,12 @@ pub fn is_visible_row(record: &Record) -> bool {
     record.prompt.role != Role::ToolResult
 }
 
+pub(crate) type LiveItem = (String, u64, u64, AgentEvent);
+
 #[derive(Clone)]
 pub struct Conversation {
     store: Arc<Mutex<ConversationStore>>,
-    events: broadcast::Sender<(u64, AgentEvent)>,
+    events: broadcast::Sender<LiveItem>,
 }
 
 impl Conversation {
@@ -331,7 +333,7 @@ impl Conversation {
         Arc::clone(&self.store)
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<(u64, AgentEvent)> {
+    pub fn subscribe(&self) -> broadcast::Receiver<LiveItem> {
         self.events.subscribe()
     }
 
@@ -348,11 +350,13 @@ impl Conversation {
     pub fn project(&self, event: AgentEvent) -> Option<(u64, bool)> {
         let streaming = is_streaming_event(&event);
         let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_seq = guard.meta.seq;
         if !guard.apply_event(&event) {
             return None;
         }
+        let epoch = guard.meta.epoch.clone();
         let seq = guard.meta.seq;
-        let _ = self.events.send((seq, event));
+        let _ = self.events.send((epoch, prev_seq, seq, event));
         Some((seq, streaming))
     }
 }

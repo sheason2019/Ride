@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use ride_kernel::bundle::pack_module_dir_to_oci_tar;
 use ride_kernel::{
-    BundleModulesUpdated, DangerousPermission, KernelConfig, KernelRuntime, RidePaths, SyncReason,
+    BundleModulesUpdated, BundleRpcExt, DangerousPermission, KernelConfig, KernelRuntime,
+    RidePaths, SyncReason,
 };
 
 fn listener_fixture_wasm() -> Vec<u8> {
@@ -60,10 +61,12 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
     )
     .await
     .expect("daemon starts");
-    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+    daemon_paths
+        .copy_local_auth_to(&client_paths)
+        .expect("copy local auth");
 
     let client = KernelRuntime::start(
-        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
+        KernelConfig::peer(format!("tcp/127.0.0.1:{}", hosted.port().unwrap()))
             .with_paths(client_paths.clone()),
     )
     .await
@@ -176,8 +179,10 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     )
     .await
     .expect("daemon starts");
-    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
-    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
+    daemon_paths
+        .copy_local_auth_to(&client_paths)
+        .expect("copy local auth");
+    let url = format!("tcp/127.0.0.1:{}", hosted.port().unwrap());
 
     let client =
         KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths.clone()))
@@ -187,7 +192,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     let mut updates = client.modules_updated();
 
     let installer =
-        ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
+        ride_kernel::ZenohRpcClient::for_home(Some(url), &client_paths).expect("installer builds");
     write_plain_bundle(
         &plain_dir,
         "local/pushed",
@@ -195,7 +200,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         &[],
     );
     let report = installer
-        .bundles_install(pack_module_dir_to_oci_tar(&plain_dir).expect("pack"), &[])
+        .install(pack_module_dir_to_oci_tar(&plain_dir).expect("pack"), &[])
         .await
         .expect("external install");
     assert!(report.enabled, "{report:?}");
@@ -244,8 +249,10 @@ async fn start_daemon_and_client() -> (
     )
     .await
     .expect("daemon starts");
-    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
-    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
+    daemon_paths
+        .copy_local_auth_to(&client_paths)
+        .expect("copy local auth");
+    let url = format!("tcp/127.0.0.1:{}", hosted.port().unwrap());
     let client = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths))
         .await
         .expect("peer starts");
@@ -283,7 +290,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     let mut updates = client.modules_updated();
     let mut bundles_watch = client.bundle_channel().expect("peer").watch();
     let installer =
-        ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
+        ride_kernel::ZenohRpcClient::for_home(Some(url), &client_paths).expect("installer builds");
 
     write_plain_bundle(
         &dir_a,
@@ -298,11 +305,11 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         &[],
     );
     installer
-        .bundles_install(pack_module_dir_to_oci_tar(&dir_a).expect("pack a"), &[])
+        .install(pack_module_dir_to_oci_tar(&dir_a).expect("pack a"), &[])
         .await
         .expect("install mod-a");
     installer
-        .bundles_install(pack_module_dir_to_oci_tar(&dir_b).expect("pack b"), &[])
+        .install(pack_module_dir_to_oci_tar(&dir_b).expect("pack b"), &[])
         .await
         .expect("install mod-b");
 
@@ -319,7 +326,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     let cache_before = mod_a.assets_dir.clone().expect("mod-a unpacked");
 
     let report = installer
-        .bundles_set_enabled("local/mod-a", false, &[])
+        .set_enabled("local/mod-a", false, &[])
         .await
         .expect("disable mod-a");
     assert!(!report.enabled, "{report:?}");
@@ -357,7 +364,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     .expect("bundles stream announces the disabled package");
 
     installer
-        .bundles_set_enabled("local/mod-a", true, &[])
+        .set_enabled("local/mod-a", true, &[])
         .await
         .expect("module can be turned back on independently");
     let restored_notice = wait_for_module_presence(&mut updates, "local/mod-a", true).await;
@@ -380,7 +387,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
     client.sync_bundles().await.expect("initial sync");
     let mut updates = client.modules_updated();
     let installer =
-        ride_kernel::http_client::for_home(Some(url), &client_paths).expect("installer builds");
+        ride_kernel::ZenohRpcClient::for_home(Some(url), &client_paths).expect("installer builds");
 
     write_plain_bundle(
         &safe_dir,
@@ -395,7 +402,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         &["host_fs"],
     );
     let safe_report = installer
-        .bundles_install(
+        .install(
             pack_module_dir_to_oci_tar(&safe_dir).expect("pack safe"),
             &[],
         )
@@ -403,7 +410,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         .expect("safe install");
     assert!(safe_report.enabled, "{safe_report:?}");
     let risky_report = installer
-        .bundles_install(
+        .install(
             pack_module_dir_to_oci_tar(&risky_dir).expect("pack risky"),
             &[],
         )
@@ -421,7 +428,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         "risky-mod stays pending and unsynced"
     );
     let inline_approved = installer
-        .bundles_set_enabled("local/risky-mod", true, &["host_fs".to_string()])
+        .set_enabled("local/risky-mod", true, &["host_fs".to_string()])
         .await
         .expect("inline package approve succeeds");
     assert!(inline_approved.pending.is_empty(), "{inline_approved:?}");

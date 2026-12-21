@@ -27,7 +27,7 @@ async fn assert_disconnected_daemon_list(area: Rect) {
     let disconnected_home = TempDir::new().unwrap();
     let (reg, ext) = create_tui_extension();
     let disconnected_client = KernelRuntime::start(
-        KernelConfig::peer("http://127.0.0.1:1")
+        KernelConfig::peer("tcp/127.0.0.1:1")
             .with_paths(RidePaths::new(disconnected_home.path()))
             .with_extensions(vec![ext]),
     )
@@ -79,7 +79,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
 
     // Add a remote daemon on Page 1, return to List via Esc, and remove it via 'x'.
     host.handle_input(HostInput::Key(char_key('a')), area).await;
-    for ch in "https://saved.example:17433".chars() {
+    for ch in "tls/saved.example:17433".chars() {
         host.handle_input(HostInput::Key(char_key(ch)), area).await;
     }
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -108,7 +108,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
     let (detail_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
-        detail_view.contains("进入工作区") && detail_view.contains("扩展包 (0)"),
+        detail_view.contains("进入工作区") && detail_view.contains("模块 (0)"),
         "expected Daemon Detail page:\n{detail_view}"
     );
     assert!(
@@ -334,7 +334,6 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
                 modal_route("/modal", "Modal Box", 3),
             ],
             commands: Vec::<CommandSpec>::new(),
-            topics: vec![],
             capabilities: vec!["ui.clipboard"],
         },
     );

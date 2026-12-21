@@ -2,12 +2,17 @@
 //! `module-guest::start(ctx)`, live stream delivery, readiness probe, and
 //! graceful drain/teardown.
 
-use super::{ActorChannels, HostModuleContext, HostState, PendingDelivery, WasmRuntime};
-use crate::wasm::{
-    BundleContext, BundlePermissions, Bus, BusModule, Delivery, InstanceTask, KernelError,
-    ModuleManifest, wit_interface_matches,
+use super::{
+    ActorChannels, DeliveryResponder, HostModuleContext, HostState, PendingDelivery, SubMap,
+    WasmRuntime,
 };
+use crate::wasm::{
+    BundleContext, BundlePermissions, Bus, BusModule, Delivery, KernelError, ModuleManifest,
+    wit_interface_matches,
+};
+use futures::StreamExt;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -16,10 +21,6 @@ use wasmtime::component::{Accessor, Component, ComponentExportIndex, Instance, R
 
 enum WasmCommand {
     Shutdown,
-    WithInstance {
-        task: InstanceTask,
-        reply: tokio::sync::oneshot::Sender<Result<Box<dyn std::any::Any + Send>, KernelError>>,
-    },
 }
 
 pub(super) struct ActorHandle {
@@ -42,7 +43,7 @@ pub struct WasmModule {
     pub(super) bundle_ctx: BundleContext,
     pub(super) start_index: ComponentExportIndex,
     pub(super) exported_ifaces: Vec<String>,
-    pub(super) active_subs: Arc<RwLock<HashMap<String, UnboundedSender<PendingDelivery>>>>,
+    pub(super) active_subs: Arc<RwLock<SubMap>>,
     pub(super) draining: Arc<AtomicBool>,
     pub(super) active_deliveries: Arc<AtomicUsize>,
     pub(super) retired: Arc<tokio::sync::Notify>,
@@ -52,6 +53,58 @@ pub struct WasmModule {
     pub(super) finished_notify: Arc<tokio::sync::Notify>,
     pub(super) start_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     pub(super) actor: std::sync::Mutex<Option<ActorHandle>>,
+}
+
+pub(crate) fn drop_zenoh_safe<T: Send + 'static>(val: T) {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread)
+    {
+        wasm_executor().spawn_blocking(move || drop(val));
+    } else {
+        drop(val);
+    }
+}
+
+/// Drops any Zenoh RAII handle safely on `RuntimeFlavor::CurrentThread`.
+pub(crate) struct ZenohGuard<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> ZenohGuard<T> {
+    pub(crate) fn new(val: T) -> Self {
+        Self(Some(val))
+    }
+}
+
+impl<T: Send + 'static> std::ops::Deref for ZenohGuard<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("zenoh guard active")
+    }
+}
+
+impl<T: Send + 'static> Drop for ZenohGuard<T> {
+    fn drop(&mut self) {
+        if let Some(val) = self.0.take() {
+            drop_zenoh_safe(val);
+        }
+    }
+}
+
+/// Runs a Zenoh async operation on `wasm_executor()` and awaits its result synchronously
+/// without panicking on `current_thread` Tokio runtimes.
+pub(crate) fn run_zenoh_sync<T: Send + 'static>(
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    wasm_executor().spawn(async move {
+        let _ = tx.send(fut.await);
+    });
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| rx.recv().expect("zenoh sync task completed"))
+        }
+        _ => rx.recv().expect("zenoh sync task completed"),
+    }
 }
 
 pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
@@ -74,6 +127,30 @@ impl WasmModule {
     /// Whether the actor loop has ended and the store is dropped.
     pub fn is_finished(&self) -> bool {
         self.finished.load(Ordering::Acquire)
+    }
+
+    fn active_sub_sender(
+        &self,
+        subscription: &str,
+    ) -> Result<UnboundedSender<PendingDelivery>, String> {
+        if self.draining.load(Ordering::Acquire) && self.teardown_flag.load(Ordering::Acquire) {
+            return Err("wasm module is tearing down".to_string());
+        }
+        self.active_subs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(subscription)
+            .and_then(|list| {
+                list.iter()
+                    .find(|(_, tx)| !tx.is_closed())
+                    .map(|(_, tx)| tx.clone())
+            })
+            .ok_or_else(|| {
+                format!(
+                    "module `{}` is not subscribed to `{subscription}`",
+                    self.manifest.id
+                )
+            })
     }
 
     fn spawn_actor(&self, bus: &Bus) -> Result<SpawnActorOutcome, &'static str> {
@@ -128,13 +205,18 @@ impl WasmModule {
                         .abort_handle(),
                 );
                 let (mut store, instance) = match runtime
-                    .instantiate(&component, init_bus, &bundle_ctx, module_manifest)
+                    .instantiate(
+                        &component,
+                        init_bus,
+                        &bundle_ctx,
+                        module_manifest,
+                        Some(Arc::clone(&channels)),
+                    )
                     .await
                 {
                     Ok(value) => value,
                     Err(err) => {
                         fail_startup(&channels, err.clone());
-                        drain_errored_commands(&mut rx, &module_id, &err).await;
                         finish_actor(&active_subs, &finished, &finished_notify);
                         return;
                     }
@@ -181,19 +263,7 @@ impl WasmModule {
                             let _ = shutdown_tx.send(WasmCommand::Shutdown);
                             Ok(())
                         });
-                        while let Some(cmd) = rx.recv().await {
-                            match cmd {
-                                WasmCommand::Shutdown => break,
-                                WasmCommand::WithInstance { task, reply } => {
-                                    let inst = Arc::clone(&instance);
-                                    let _ = accessor.spawn(async move |acc| {
-                                        let out = task(acc, &inst).await;
-                                        let _ = reply.send(out);
-                                        Ok(())
-                                    });
-                                }
-                            }
-                        }
+                        let _ = rx.recv().await;
                     })
                     .await;
                 drop(_abort);
@@ -217,23 +287,8 @@ fn fail_startup(channels: &ActorChannels, err: String) {
     }
 }
 
-async fn drain_errored_commands(
-    rx: &mut mpsc::UnboundedReceiver<WasmCommand>,
-    module_name: &str,
-    err: &str,
-) {
-    while let Some(cmd) = rx.recv().await {
-        match cmd {
-            WasmCommand::Shutdown => break,
-            WasmCommand::WithInstance { reply, .. } => {
-                let _ = reply.send(Err(KernelError::trapped(module_name, err.to_string())));
-            }
-        }
-    }
-}
-
 fn finish_actor(
-    active_subs: &Arc<RwLock<HashMap<String, UnboundedSender<PendingDelivery>>>>,
+    active_subs: &Arc<RwLock<SubMap>>,
     finished: &Arc<AtomicBool>,
     finished_notify: &Arc<tokio::sync::Notify>,
 ) {
@@ -302,7 +357,7 @@ impl BusModule for WasmModule {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|(_, tx)| !tx.is_closed())
+            .filter(|(_, list)| list.iter().any(|(_, tx)| !tx.is_closed()))
             .map(|(ch, _)| ch.clone())
             .collect()
     }
@@ -312,7 +367,7 @@ impl BusModule for WasmModule {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(channel)
-            .is_some_and(|tx| !tx.is_closed())
+            .is_some_and(|list| list.iter().any(|(_, tx)| !tx.is_closed()))
     }
 
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
@@ -329,29 +384,15 @@ impl BusModule for WasmModule {
     }
 
     fn deliver(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        let draining = self.draining.load(Ordering::Acquire);
         let module_name = self.manifest.id.clone();
-        let sub_tx = self
-            .active_subs
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&delivery.subscription)
-            .cloned();
+        let target_tx = self.active_sub_sender(&delivery.subscription);
         Box::pin(async move {
-            if draining && self.teardown_flag.load(Ordering::Acquire) {
-                return Err("wasm module is tearing down".to_string());
-            }
-            let Some(tx) = sub_tx else {
-                return Err(format!(
-                    "module `{module_name}` is not subscribed to `{}`",
-                    delivery.subscription
-                ));
-            };
+            let tx = target_tx?;
             let (reply, rx) = tokio::sync::oneshot::channel();
             let msg = PendingDelivery {
                 meta: delivery.meta,
                 payload: delivery.payload,
-                reply,
+                responder: DeliveryResponder::Unary(reply),
             };
             tx.send(msg).map_err(|_| {
                 format!(
@@ -364,26 +405,61 @@ impl BusModule for WasmModule {
         })
     }
 
-    fn run_instance(
+    fn deliver_stream(
         &self,
-        bus: &Bus,
-        task: InstanceTask,
-    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, KernelError>> {
-        let bus = bus.clone();
+        _bus: &Bus,
+        delivery: Delivery,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Vec<u8>, String>>, String>> {
+        let module_name = self.manifest.id.clone();
+        let target_tx = self.active_sub_sender(&delivery.subscription);
         Box::pin(async move {
-            if self.draining.load(Ordering::Acquire) {
-                return Err(KernelError::Stopped("wasm module is draining".to_string()));
+            let tx = target_tx?;
+            let (chunk_tx, chunk_rx) = mpsc::unbounded_channel();
+            let msg = PendingDelivery {
+                meta: delivery.meta,
+                payload: delivery.payload,
+                responder: DeliveryResponder::Stream(chunk_tx),
+            };
+            tx.send(msg).map_err(|_| {
+                format!(
+                    "module `{module_name}` closed subscription `{}`",
+                    delivery.subscription
+                )
+            })?;
+            Ok(futures::stream::unfold(chunk_rx, |mut rx| async move {
+                rx.recv().await.map(|item| (item, rx))
+            })
+            .boxed())
+        })
+    }
+
+    fn deliver_publish(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<(), String>> {
+        let draining = self.draining.load(Ordering::Acquire);
+        let senders: Vec<UnboundedSender<PendingDelivery>> = self
+            .active_subs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&delivery.subscription)
+            .map(|list| {
+                list.iter()
+                    .filter(|(_, tx)| !tx.is_closed())
+                    .map(|(_, tx)| tx.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Box::pin(async move {
+            if draining && self.teardown_flag.load(Ordering::Acquire) {
+                return Err("wasm module is tearing down".to_string());
             }
-            let (sender, _) = self
-                .spawn_actor(&bus)
-                .map_err(|e| KernelError::Stopped(e.to_string()))?;
-            let (reply, rx) = tokio::sync::oneshot::channel();
-            sender
-                .send(WasmCommand::WithInstance { task, reply })
-                .map_err(|_| KernelError::Stopped("wasm module actor stopped".to_string()))?;
-            rx.await.map_err(|_| {
-                KernelError::Cancelled("wasm module instance call cancelled".to_string())
-            })?
+            for tx in senders {
+                let (reply, _) = tokio::sync::oneshot::channel();
+                let _ = tx.send(PendingDelivery {
+                    meta: delivery.meta.clone(),
+                    payload: delivery.payload.clone(),
+                    responder: DeliveryResponder::Unary(reply),
+                });
+            }
+            Ok(())
         })
     }
 

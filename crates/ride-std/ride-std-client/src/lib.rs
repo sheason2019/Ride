@@ -1,8 +1,5 @@
 //! The ride client wasm module: the daemon client a screen drives through the
-//! native `ride:std-client/{view,session,api}` contract. It owns the rows it
-//! reads of the conversation through the persistence module, the slash
-//! catalog, the display formatting and the session streams; it keeps no host
-//! paths and speaks no JSON slice channel.
+//! native `ride:std-client/{view,session,api}` contract.
 
 pub mod client;
 pub mod network;
@@ -22,55 +19,46 @@ wit_bindgen::generate!({
     ],
 });
 
-pub use crate::exports::ride::std_client::view::{
+pub use crate::ride::std_client::view::{
     AgentState, AgentView, ApiError as ClientApiError, BadgeTone, ChatPart, ChromeSlotItem,
-    ClientError, CommandAction, CommandScope, ContentPart, ExtHttpCall, ExtHttpReply,
-    ExternalError, FilePart, FoldedPart, I18nLabel, ImageAttachment, ImageDimension, MessageDraft,
-    ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView,
-    SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolSection,
-    ToolStatus, VideoPart,
+    ClientError, ClientSnapshot, CommandAction, CommandScope, ContentPart, ConversationMove,
+    ExternalError, FilePart, FoldedPart, I18nLabel, ImageAttachment, ImageDimension, LiveState,
+    MessageDraft, ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus,
+    PromptView, RowsMove, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle,
+    ToolPart, ToolSection, ToolStatus, VideoPart,
 };
 
 use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
+pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
+
 pub struct ClientComponent;
 
 impl exports::ride::kernel::module_guest::Guest for ClientComponent {
-    /// Dormant on center nodes; on peers, subscribes to daemon broadcast and
-    /// RPC bridge channels until teardown.
+    /// Dormant on center nodes; on peers, subscribes to link signals, RPC
+    /// bridge channels, and chat extension refresh events. Live data feeds
+    /// (`#agents/live`, `#models/live`, `#events/live/<id>`) subscribe
+    /// dynamically on demand.
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         if ctx.node_info().role != NodeRole::Peer {
             return Ok(());
         }
         let channels = [
-            client::domains::MODELS_CHANNEL,
-            client::domains::AGENTS_CHANNEL,
-            protocol::wire::RPC_CHANNEL,
-            protocol::wire::AGENT_RPC_CHANNEL,
-            network::LINK_GONE,
-            network::LINK_ERROR,
             network::LINK_UP_CH,
-            "host/kernel#module/rpc",
-            client::rpc_bridge::CLIENT_RPC_CHANNEL,
-            "host/kernel#ext/http",
+            RPC_CHANNEL,
             client::rpc_bridge::STREAM_CHANNEL,
-            sync::AGENT_EVENTS,
             view::slots::CHAT_EXT_CHANGED,
         ];
         for ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
-            let concurrent = matches!(
-                ch,
-                "host/kernel#module/rpc"
-                    | client::rpc_bridge::CLIENT_RPC_CHANNEL
-                    | "host/kernel#ext/http"
-                    | client::rpc_bridge::STREAM_CHANNEL
-            );
+            let concurrent = ch == RPC_CHANNEL;
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
-                    if concurrent {
+                    if ch == client::rpc_bridge::STREAM_CHANNEL {
+                        spawn_local(client::rpc_bridge::serve_stream(d));
+                    } else if concurrent {
                         spawn_local(async move {
                             finish_channel(dispatch_channel(ch, &d).await, &d);
                         });
@@ -82,7 +70,6 @@ impl exports::ride::kernel::module_guest::Guest for ClientComponent {
         }
         ctx.ready();
         ctx.wait_teardown().await;
-        client::rpc_bridge::cancel_all_subscriptions();
         sync::teardown().await;
         Ok(())
     }
@@ -97,19 +84,16 @@ fn finish_channel(res: Result<Vec<u8>, String>, d: &Delivery) {
 
 async fn dispatch_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        "host/kernel#module/rpc" | client::rpc_bridge::CLIENT_RPC_CHANNEL => {
-            client::rpc_bridge::handle_rpc(d).await
-        }
-        "host/kernel#ext/http" => client::rpc_bridge::handle_ext_http(d).await,
-        client::rpc_bridge::STREAM_CHANNEL => client::rpc_bridge::handle_stream(d).await,
+        RPC_CHANNEL => client::rpc_bridge::handle_rpc(d).await,
         view::slots::CHAT_EXT_CHANGED => {
             view::slots::notify_ext_changed();
             Ok(Vec::new())
         }
-        _ => {
-            network::handle(channel, d).await;
+        network::LINK_UP_CH => {
+            network::notify_link_up();
             Ok(Vec::new())
         }
+        other => Err(format!("ride-std-client does not listen on `{other}`")),
     }
 }
 

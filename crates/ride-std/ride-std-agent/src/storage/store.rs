@@ -87,13 +87,14 @@ impl DocTable {
             .cloned()
     }
 
-    pub(crate) fn get_or_insert(&self, id: &str, doc: Arc<HeldDoc>) -> Arc<HeldDoc> {
-        self.docs
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.to_string())
-            .or_insert(doc)
-            .clone()
+    pub(crate) fn get_or_insert(&self, id: &str, doc: Arc<HeldDoc>) -> (Arc<HeldDoc>, bool) {
+        let mut guard = self.docs.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(id) {
+            (Arc::clone(existing), false)
+        } else {
+            guard.insert(id.to_string(), Arc::clone(&doc));
+            (doc, true)
+        }
     }
 
     pub(crate) fn remove(&self, id: &str) {
@@ -117,6 +118,19 @@ impl DocTable {
             .collect();
         for held in all {
             held.flush().await;
+        }
+    }
+
+    pub(crate) fn close_all(&self) {
+        let all: Vec<Arc<HeldDoc>> = self
+            .docs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .map(|(_, held)| held)
+            .collect();
+        for held in all {
+            held.close();
         }
     }
 }

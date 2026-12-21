@@ -1,131 +1,62 @@
-//! The kernel table's half of dispatch: the six tools as the catalog offers
-//! them, each call routed to the machine its `machine` URL names, and the
-//! calls out to a machine — by `call_id`, until their responses come back —
-//! which this machine's own end completes and serves.
+//! Center dispatch handlers: tool catalog, direct streaming RPC dispatch to
+//! peer machines via `bus::request_stream`, and compaction facts.
 
-use crate::ride::kernel::bus::Delivery;
+use crate::answered;
+use crate::ride::kernel::bus::{self, Delivery, RequestNode, RequestOptions};
 use crate::ride::std_agent::ext::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
     ToolExecuteRequest, ToolExecuteResponse,
 };
 use crate::ride::std_provider::types::ContentBlock;
-use crate::wire::DispatchMessage;
-use crate::{answered, wire};
-use futures::channel::oneshot::{self, Sender};
-use futures::future::Either;
+use crate::wire::{self, RemoteExecuteChunk, RemoteExecuteRequest};
 use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
 
-/// How long a dispatched call may take before the caller stops waiting.
-const TIMEOUT: Duration = Duration::from_secs(300);
+const DISPATCH_TIMEOUT_MS: u64 = 300_000;
+const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
 
-type Answer = Result<ToolExecuteResponse, String>;
-
-struct Owed {
-    peer: String,
-    caller: Sender<Answer>,
-}
-
-/// Every call out to a machine, by `call_id`, until its response comes back.
-static OWED: LazyLock<Mutex<HashMap<String, Owed>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn lock() -> std::sync::MutexGuard<'static, HashMap<String, Owed>> {
-    OWED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Offer `request` to the machine its uid names and wait for the response it
-/// ends as — the machine's answer, or the reason none came.
+/// Dispatches `request` to `peer` using a single Zenoh multi-reply streaming
+/// query (`bus::request_stream`). Live `ToolOutputEvent` chunks arrive in-band
+/// and the stream closes on `Done { response }`, error, or peer disconnect.
 pub(crate) async fn dispatch(
     peer: &str,
     request: ToolExecuteRequest,
     cwd: Option<String>,
 ) -> ToolExecuteResponse {
-    let call_id = request.call_id.clone();
-    let (caller, answer) = oneshot::channel();
-    lock().insert(
-        call_id.clone(),
-        Owed {
-            peer: peer.to_string(),
-            caller,
-        },
-    );
-    if !wire::send(peer, &DispatchMessage::Request { request, cwd }).await {
-        lock().remove(&call_id);
-        return answered(Err(format!("machine `{peer}` is not online")));
-    }
-    let waited = {
-        let answer = std::pin::pin!(answer);
-        let timer = std::pin::pin!(crate::wasi::clocks::monotonic_clock::wait_for(
-            u64::try_from(TIMEOUT.as_nanos()).unwrap_or(u64::MAX)
-        ));
-        match futures::future::select(answer, timer).await {
-            Either::Left((answer, _)) => answer.ok(),
-            Either::Right(_) => {
-                lock().remove(&call_id);
-                return answered(Err(format!(
-                    "dispatch timed out after {}s",
-                    TIMEOUT.as_secs()
-                )));
-            }
-        }
+    let payload = match serde_json::to_vec(&RemoteExecuteRequest { request, cwd }) {
+        Ok(bytes) => bytes,
+        Err(err) => return answered(Err(err.to_string())),
     };
-    lock().remove(&call_id);
-    match waited {
-        Some(Ok(answer)) => answer,
-        Some(Err(reason)) => answered(Err(reason)),
-        None => answered(Err("the connection closed".to_string())),
-    }
-}
-
-/// The `dispatch` channel, as this machine hears it: a response to a call owed
-/// here completes it; a request is a call for this machine's tools, run here
-/// and sent back to `peer`.
-pub(crate) async fn serve(peer: &str, d: &Delivery) -> Result<(), String> {
-    let raw = d.payload();
-    let message: DispatchMessage = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    match message {
-        DispatchMessage::Output { event } => {
-            wire::emit_tool_output("ghcr.io/sheason2019/ride-api/agent#ext/tool-output", &event)
-                .await;
-        }
-        DispatchMessage::Response { call_id, response } => {
-            if let Some(owed) = lock().remove(&call_id) {
-                let _ = owed.caller.send(Ok(response));
+    let mut stream = match bus::request_stream(
+        wire::EXECUTE_CHANNEL.to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Peer(peer.to_string()),
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(DISPATCH_TIMEOUT_MS),
+        },
+    )
+    .await
+    {
+        Ok(stream) => stream,
+        Err(err) => return answered(Err(err)),
+    };
+    while let Some(item) = stream.next().await {
+        let bytes = match item {
+            Ok(bytes) => bytes,
+            Err(err) => return answered(Err(err)),
+        };
+        match serde_json::from_slice::<RemoteExecuteChunk>(&bytes) {
+            Ok(RemoteExecuteChunk::Output { event }) => {
+                wire::emit_tool_output(TOOL_OUTPUT_CHANNEL, &event).await;
+            }
+            Ok(RemoteExecuteChunk::Done { response }) => return response,
+            Err(err) => {
+                return answered(Err(format!("invalid remote execute chunk: {err}")));
             }
         }
-        DispatchMessage::Request { request, cwd } => {
-            let peer = peer.to_string();
-            drop(wit_bindgen::rt::async_support::spawn_local(async move {
-                wire::answer_call(&peer, request, cwd).await;
-            }));
-        }
     }
-    Ok(())
-}
-
-/// A machine leaving: every caller still waiting on `peer` hears why, and
-/// nothing is owed to it any more.
-pub(crate) fn fail_owed(peer: &str, reason: &str) {
-    let mut owed = lock();
-    let lost: Vec<String> = owed
-        .iter()
-        .filter(|(_, owed)| owed.peer == peer)
-        .map(|(id, _)| id.clone())
-        .collect();
-    for id in lost {
-        if let Some(owed) = owed.remove(&id) {
-            let _ = owed.caller.send(Err(reason.to_string()));
-        }
-    }
-}
-
-/// `teardown`: a retiring instance answers nobody.
-pub(crate) fn retire_every_caller() {
-    for (_, owed) in lock().drain() {
-        let _ = owed.caller.send(Err("the instance retired".to_string()));
-    }
+    answered(Err("the machine closed the execution stream".to_string()))
 }
 
 fn encode(value: impl serde::Serialize) -> Result<Vec<u8>, String> {
@@ -137,8 +68,6 @@ pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let mut specs = Vec::new();
     for mut spec in crate::specs() {
-        // The tool table carries schemas only; presentation is owned here
-        // so no shell has to guess a verb from a tool name.
         spec.display = Some(crate::display_for(&spec.name));
         specs.push(spec);
     }
@@ -166,7 +95,6 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
             request.tool_name
         ))));
     }
-    // The place a call runs is written in the call, as its one machine URL.
     let mut input: Value = serde_json::from_str(&request.arguments_json).unwrap_or(Value::Null);
     let target = input
         .as_object_mut()
@@ -176,7 +104,7 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
             Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code, &cwd) {
                 Ok(crate::machines::Route::Local) => {
                     request.arguments_json = input.to_string();
-                    crate::run_local(request, Some(cwd), None).await
+                    crate::run_local(request, Some(cwd)).await
                 }
                 Ok(crate::machines::Route::Remote(peer)) => {
                     request.arguments_json = input.to_string();
@@ -275,58 +203,6 @@ pub(crate) async fn facts(d: &Delivery) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The owed calls are one table for the whole test binary, and `teardown`
-    /// drains all of it: a test holds this for as long as it owes anything.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
-    fn owe(call_id: &str, peer: &str) -> oneshot::Receiver<Answer> {
-        let (caller, answer) = oneshot::channel();
-        lock().insert(
-            call_id.to_string(),
-            Owed {
-                peer: peer.to_string(),
-                caller,
-            },
-        );
-        answer
-    }
-
-    #[test]
-    fn a_machine_leaving_fails_the_calls_owed_to_it_and_only_those() {
-        let _serial = SERIAL
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut kept = owe("test-kept", "test-stays@conn");
-        let mut lost = owe("test-lost", "test-goes@conn");
-        fail_owed("test-goes@conn", "the machine left");
-        assert_eq!(
-            lost.try_recv(),
-            Ok(Some(Err("the machine left".to_string()))),
-            "the caller waiting on the machine that left hears why"
-        );
-        assert!(
-            matches!(kept.try_recv(), Ok(None)),
-            "a call to a machine still linked waits on"
-        );
-        assert!(lock().contains_key("test-kept"));
-        assert!(!lock().contains_key("test-lost"));
-    }
-
-    #[test]
-    fn teardown_answers_every_caller_still_waiting() {
-        let _serial = SERIAL
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let one = owe("test-teardown-1", "a@conn");
-        let two = owe("test-teardown-2", "b@conn");
-        retire_every_caller();
-        for mut answer in [one, two] {
-            let reason = answer.try_recv().unwrap().unwrap().unwrap_err();
-            assert_eq!(reason, "the instance retired");
-        }
-        assert!(lock().is_empty());
-    }
 
     #[test]
     fn machine_and_write_facts_are_extracted_and_deduplicated() {

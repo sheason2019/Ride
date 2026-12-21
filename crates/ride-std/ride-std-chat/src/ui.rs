@@ -1,13 +1,25 @@
 //! Thin local helpers over generated `ride:ratatui@0.1.2` WIT bindings for `ride-std-chat`.
 
-use serde::{Serialize, de::DeserializeOwned};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
 
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use wit_bindgen::StreamReader;
+use wit_bindgen::rt::async_support::spawn_local;
+
+use crate::model::{CLIENT_STREAM, CLIENT_TARGET, TOPIC_ACTIVE_AGENT};
+use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
     Align, BorderStyle, BoxBorder, Dimension, FlexDirection, Justify, Overflow, Spacing, Style,
     SurfaceTone, TextAlign, TextSpan, TextWrap, Tone,
 };
+
+pub const STATE_CHANNEL: &str = "host/kernel#state";
+pub const STATE_CHANGED_CHANNEL: &str = "host/kernel#state/changed";
 
 pub fn style(direction: FlexDirection) -> Style {
     Style {
@@ -88,13 +100,6 @@ pub fn span_bold(text: &str, fg: Tone) -> TextSpan {
     span(text, fg, true)
 }
 
-pub fn parse_opt_string(payload_json: &str) -> Option<String> {
-    serde_json::from_str::<Option<String>>(payload_json)
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty())
-}
-
 pub fn modal_list_frame(
     surface: &Surface,
     title_text: &str,
@@ -134,20 +139,185 @@ pub fn modal_list_frame(
     (root, title_left, title_right, list)
 }
 
-pub fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
+pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
     target: &str,
     req: &Req,
 ) -> Result<Resp, String> {
-    let raw = serde_json::to_string(req).map_err(|e| e.to_string())?;
-    let out = host::rpc_call(target, "host/kernel#module/rpc", &raw)?;
-    serde_json::from_str(&out).map_err(|e| e.to_string())
+    let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    let out = bus::request(
+        "ghcr.io/sheason2019/ride-api/client#rpc".to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: Some(target.to_string()),
+            timeout_ms: None,
+        },
+    )
+    .await?;
+    serde_json::from_slice(&out).map_err(|e| e.to_string())
 }
 
-pub fn topic_set_json<T: Serialize>(
-    surface: &Surface,
-    topic: &str,
-    payload: &T,
-) -> Result<(), String> {
-    let raw = serde_json::to_string(payload).map_err(|e| e.to_string())?;
-    surface.topic_set(topic, &raw)
+pub async fn open_client_stream() -> Result<StreamReader<Result<Vec<u8>, String>>, String> {
+    bus::request_stream(
+        CLIENT_STREAM.to_string(),
+        Vec::new(),
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: Some(CLIENT_TARGET.to_string()),
+            timeout_ms: None,
+        },
+    )
+    .await
+}
+
+pub async fn subscribe_state_changed()
+-> Result<StreamReader<crate::ride::kernel::bus::Delivery>, String> {
+    bus::subscribe(STATE_CHANGED_CHANNEL.to_string()).await
+}
+
+pub async fn state_get_active_agent() -> Option<String> {
+    let payload = serde_json::to_vec(&json!({ "op": "get", "key": TOPIC_ACTIVE_AGENT })).ok()?;
+    let bytes = bus::request(
+        STATE_CHANNEL.to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .ok()?;
+    serde_json::from_slice::<Option<String>>(&bytes)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+pub async fn state_set_active_agent(id: Option<&str>) {
+    let val = match id {
+        Some(id) => Value::String(id.to_string()),
+        None => Value::Null,
+    };
+    let Ok(payload) = serde_json::to_vec(&json!({
+        "op": "patch",
+        "entries": { (TOPIC_ACTIVE_AGENT): val },
+    })) else {
+        return;
+    };
+    let _ = bus::request(
+        STATE_CHANNEL.to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await;
+}
+
+pub fn parse_state_changed_active_agent(payload: &[u8]) -> Option<Option<String>> {
+    let val: Value = serde_json::from_slice(payload).ok()?;
+    let touched = val
+        .get("changed_keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| keys.iter().any(|k| k.as_str() == Some(TOPIC_ACTIVE_AGENT)));
+    if !touched {
+        return None;
+    }
+    let raw = val.get("state")?.get(TOPIC_ACTIVE_AGENT)?;
+    Some(raw.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+}
+
+pub enum SurfaceWake {
+    Event(crate::ride::ratatui::types::UiEvent),
+    ClientStream(String),
+    StateChanged(Vec<u8>),
+    PendingModel,
+    Closed,
+}
+
+#[derive(Default)]
+struct MuxState {
+    queue: VecDeque<SurfaceWake>,
+    waker: Option<Waker>,
+}
+
+impl MuxState {
+    fn push(&mut self, item: SurfaceWake) {
+        self.queue.push_back(item);
+        if let Some(w) = self.waker.take() {
+            w.wake();
+        }
+    }
+}
+
+/// Cancel-safe fan-in receiver for a TUI surface's DOM events and kernel bus streams.
+pub struct SurfaceMux {
+    state: Rc<RefCell<MuxState>>,
+}
+
+impl SurfaceMux {
+    pub async fn open(surface: &Surface, client_stream: bool, state_changed: bool) -> Self {
+        let state = Rc::new(RefCell::new(MuxState::default()));
+        {
+            let mut events = surface.events().await;
+            let weak = Rc::downgrade(&state);
+            spawn_local(async move {
+                while let Some(ev) = events.next().await {
+                    let Some(rc) = weak.upgrade() else { return };
+                    rc.borrow_mut().push(SurfaceWake::Event(ev));
+                }
+                if let Some(rc) = weak.upgrade() {
+                    rc.borrow_mut().push(SurfaceWake::Closed);
+                }
+            });
+        }
+        if client_stream && let Ok(mut rx) = open_client_stream().await {
+            let weak = Rc::downgrade(&state);
+            spawn_local(async move {
+                while let Some(chunk) = rx.next().await {
+                    let Some(rc) = weak.upgrade() else { break };
+                    if let Ok(bytes) = chunk
+                        && let Ok(text) = String::from_utf8(bytes)
+                    {
+                        rc.borrow_mut().push(SurfaceWake::ClientStream(text));
+                    }
+                }
+            });
+        }
+        if state_changed && let Ok(mut rx) = subscribe_state_changed().await {
+            let weak = Rc::downgrade(&state);
+            spawn_local(async move {
+                while let Some(delivery) = rx.next().await {
+                    let Some(rc) = weak.upgrade() else { break };
+                    rc.borrow_mut()
+                        .push(SurfaceWake::StateChanged(delivery.payload()));
+                }
+            });
+        }
+        Self { state }
+    }
+
+    pub async fn next(&self, pending_ver: Option<u64>) -> SurfaceWake {
+        std::future::poll_fn(|cx| {
+            let mut st = self.state.borrow_mut();
+            if let Some(item) = st.queue.pop_front() {
+                return Poll::Ready(item);
+            }
+            if let Some(ver) = pending_ver
+                && crate::pending_model::poll_changed(ver, cx.waker())
+            {
+                return Poll::Ready(SurfaceWake::PendingModel);
+            }
+            st.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
 }

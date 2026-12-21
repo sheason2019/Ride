@@ -10,7 +10,7 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
+use bindings::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
@@ -19,6 +19,7 @@ struct Component;
 
 fn req_opts() -> RequestOptions {
     RequestOptions {
+        node: RequestNode::Auto,
         allow_draining: false,
         target: None,
         timeout_ms: None,
@@ -56,8 +57,8 @@ impl Guest for Component {
             "local/hello-bundle#ext/proof",
             "local/hello-bundle#hello",
             "host/kernel#flush",
-            "host/kernel#ext/http",
-            "host/kernel#module/rpc",
+            "#rpc",
+            "ghcr.io/ride/ifaces/greeter#rpc",
             "#updates",
         ] {
             if let Ok(mut stream) = ctx.subscribe(ch.to_string()).await {
@@ -84,6 +85,15 @@ impl Guest for Component {
             let Some((channel, delivery)) = next_item else {
                 break;
             };
+            if channel == "#updates" {
+                let id = identity();
+                spawn_local(async move {
+                    let payload = format!(r#"{{"identity":"{}","kind":"initial"}}"#, esc(&id));
+                    let _ = delivery.reply_chunk(payload.as_bytes());
+                    delivery.wait_cancelled().await;
+                });
+                continue;
+            }
             match handle(&channel, &delivery).await {
                 Ok(bytes) => delivery.reply(&bytes),
                 Err(err) => delivery.fail(&err),
@@ -106,23 +116,7 @@ async fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
             let _ = std::fs::write("/bundle/flushed", id.as_bytes());
             Ok(id.into_bytes())
         }
-        "host/kernel#ext/http" => {
-            let meta = d.meta();
-            let req = String::from_utf8(d.payload()).unwrap_or_default();
-            let body = format!(
-                r#"{{"identity":"{}","caller":"{}","request":{}}}"#,
-                esc(&id),
-                esc(&meta.caller),
-                if req.is_empty() { "null" } else { &req }
-            );
-            let body_bytes: Vec<String> = body.as_bytes().iter().map(|b| b.to_string()).collect();
-            let reply = format!(
-                r#"{{"status":200,"content_type":"application/json","headers":[],"body":[{}]}}"#,
-                body_bytes.join(",")
-            );
-            Ok(reply.into_bytes())
-        }
-        "host/kernel#module/rpc" => {
+        "#rpc" | "ghcr.io/ride/ifaces/greeter#rpc" => {
             let meta = d.meta();
             let req = String::from_utf8(d.payload()).unwrap_or_default();
             let resp = format!(
@@ -132,24 +126,6 @@ async fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
                 if req.is_empty() { "null" } else { &req }
             );
             Ok(resp.into_bytes())
-        }
-        "#updates" => {
-            let meta = d.meta();
-            let req = String::from_utf8(d.payload()).unwrap_or_default();
-            if req.contains("\"subscribe\"") {
-                let event_json = format!(
-                    r#"{{"channel":"{}","payload":{{"identity":"{}","kind":"initial"}}}}"#,
-                    esc(&meta.channel),
-                    esc(&id)
-                );
-                let _ = bus::request(
-                    "host/kernel#module/stream".to_string(),
-                    event_json.into_bytes(),
-                    req_opts(),
-                )
-                .await;
-            }
-            Ok(br#"{"subscribed":true}"#.to_vec())
         }
         other => Err(format!("unknown channel {other}")),
     }

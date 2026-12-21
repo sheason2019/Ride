@@ -15,7 +15,6 @@ use tokio::sync::watch;
 
 use crate::error::Failure;
 use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
-use crate::protocol::media_proxy::{MediaProxyInfo, MediaProxyServer};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootStatus {
@@ -41,7 +40,6 @@ pub struct HostState {
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     module_streams: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
-    media_proxy: Mutex<Option<MediaProxyServer>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
 }
 
@@ -72,7 +70,6 @@ impl HostState {
             stream_stop: Mutex::new(None),
             stream_handles: Mutex::new(Vec::new()),
             module_streams: Arc::new(Mutex::new(HashMap::new())),
-            media_proxy: Mutex::new(None),
             last_window_state: Mutex::new(None),
         }
     }
@@ -281,18 +278,6 @@ impl HostState {
                     .await;
             });
         }
-    }
-
-    pub fn set_media_proxy(&self, server: MediaProxyServer) {
-        *self.media_proxy.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
-    }
-
-    pub fn media_proxy_info(&self) -> Option<MediaProxyInfo> {
-        self.media_proxy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|server| server.info.clone())
     }
 
     pub fn record_window_state(&self, fullscreen: bool, maximized: bool) -> bool {

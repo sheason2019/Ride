@@ -414,10 +414,7 @@ impl DaemonScreen {
         let Some(view) = self.selected_bundle() else {
             return DaemonAction::None;
         };
-        if matches!(
-            view.source,
-            BundleSource::Oci { .. } | BundleSource::Live { .. }
-        ) {
+        if matches!(view.source, BundleSource::Oci { .. }) {
             let id = view.id.clone();
             self.begin_busy(format!("正在升级 {id}…"));
             DaemonAction::Upgrade(id)

@@ -1,9 +1,18 @@
-//! Serde DTOs for `ride-std-client` RPC & stream payloads consumed by `ride-std-chat`.
+//! Shared `ride:std-client/view@0.1.0` DTO re-exports and TUI-specific view
+//! helpers for `ride-std-chat`.
 //!
 //! Zero knowledge of any extension module: renders generic badges, folded cards,
 //! tool sections, chrome slot strings, and bottom panel rows.
 
 use serde::Deserialize;
+
+pub use crate::ride::std_client::view::{
+    AgentState, AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction,
+    CommandScope, ContentPart, ConversationMove, FoldedPart, I18nLabel, LiveState, MessageDraft,
+    ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView,
+    SlashAnswer, SlashCommand, SlotBadge, ThinkingPart, ToolDisplayStyle, ToolPart, ToolSection,
+    ToolStatus,
+};
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
 pub const CLIENT_STREAM: &str = "ghcr.io/sheason2019/ride-api/client#stream";
@@ -14,76 +23,14 @@ pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 pub const ROUTE_AGENTS: &str = "/agents";
 pub const ROUTE_MODELS: &str = "/models";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-pub enum BadgeTone {
-    #[default]
-    Muted,
-    Accent,
-    Success,
-    Warning,
-    Error,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct I18nLabel {
-    pub lang: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct SlotBadge {
-    pub text: Option<String>,
-    pub live_since_ms: Option<i64>,
-    pub tone: BadgeTone,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ToolSection {
-    pub label: String,
-    pub text: String,
-    pub tone: BadgeTone,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct FoldedPart {
-    pub header: String,
-    pub header_i18n: Vec<I18nLabel>,
-    pub summary: Option<String>,
-    pub text: String,
-    pub badges: Vec<SlotBadge>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ChromeSlotItem {
-    pub slot: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct PanelKeyBinding {
-    pub key: String,
-    pub action: String,
-    pub label: Option<String>,
-    pub blur: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct PanelSlotRow {
-    pub id: String,
-    pub label: String,
-    pub active: bool,
-    pub status_text: String,
-    pub tone: BadgeTone,
-    pub spinner: bool,
-    pub badges: Vec<SlotBadge>,
-    pub bindings: Vec<PanelKeyBinding>,
+pub fn empty_live_state() -> LiveState {
+    LiveState {
+        inbox: Vec::new(),
+        busy: false,
+        state_label: None,
+        started: false,
+        row_count: 0,
+    }
 }
 
 pub fn chrome_slot_text(slots: &[ChromeSlotItem], name: &str) -> Option<String> {
@@ -107,128 +54,15 @@ pub fn resolve_i18n_label(default: &str, labels: &[I18nLabel], lang: &str) -> St
     default.to_string()
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct AgentInfo {
-    pub id: String,
-    pub name: String,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub description: Option<String>,
-    pub busy: bool,
-    pub interrupted: bool,
-    pub failed: Option<String>,
-    pub state_label: String,
-    pub badges: Vec<SlotBadge>,
-    pub status_label: Option<String>,
-    pub context_label: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-pub enum CommandScope {
-    #[default]
-    Local,
-    Agent,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-pub enum CommandAction {
-    Help,
-    Reload,
-    Exit,
-    Bundles,
-    NewAgent,
-    Models,
-    #[default]
-    Agent,
-    Extension,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct SlashCommandItem {
-    pub name: String,
-    pub usage: String,
-    pub description: String,
-    pub scope: CommandScope,
-    pub action: CommandAction,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct SlashAnswer {
-    pub name: String,
-    pub args: String,
-    pub line: String,
-    pub scope: Option<CommandScope>,
-    pub action: CommandAction,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct InboxItem {
-    pub text: String,
-    pub media: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct LiveState {
-    pub inbox: Vec<InboxItem>,
-    pub busy: bool,
-    pub state_label: Option<String>,
-    pub started: bool,
-    pub row_count: usize,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct ModelRecord {
-    pub name: String,
-    pub provider: String,
-    pub default: bool,
-    pub id: Option<String>,
-    pub context_length: Option<u32>,
-    pub max_output_tokens: u32,
-    pub effort: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ClientSnapshot {
-    pub agents: Vec<AgentInfo>,
-    pub models: Vec<ModelRecord>,
-    pub commands: Vec<SlashCommandItem>,
-    pub chrome_slots: Vec<ChromeSlotItem>,
-    pub panel_rows: Vec<PanelSlotRow>,
-    pub selected: Option<String>,
-    pub live_state: LiveState,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum StepMove {
-    Whole,
-    Moved { data: MovedData },
-    Live,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct MovedData {
-    pub listing: Option<usize>,
-    pub changed: Vec<usize>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientStreamEvent {
     Agents {
-        data: Vec<AgentInfo>,
+        data: Vec<AgentView>,
     },
     Models,
     Commands {
-        data: Vec<SlashCommandItem>,
+        data: Vec<SlashCommand>,
     },
     Chrome {
         data: Vec<ChromeSlotItem>,
@@ -238,7 +72,7 @@ pub enum ClientStreamEvent {
     },
     ConversationStep {
         selected: Option<String>,
-        step: StepMove,
+        step: ConversationMove,
         live: LiveState,
     },
     Error {
@@ -251,127 +85,6 @@ pub enum ClientStreamEvent {
 pub struct StreamErrorDetail {
     pub code: Option<String>,
     pub message: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum PromptRole {
-    User,
-    Assistant,
-    Compaction,
-    Notice,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum PromptStatus {
-    Streaming,
-    Complete,
-    Interrupted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ContentPart {
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ThinkingPart {
-    pub text: String,
-    pub ended: bool,
-    #[serde(default)]
-    pub badges: Vec<SlotBadge>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum ToolStatus {
-    Running,
-    Succeeded,
-    Failed,
-    TimedOut,
-    Unfinished,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-pub enum ToolDisplayStyle {
-    #[default]
-    Code,
-    Path,
-    Prose,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ToolPart {
-    #[serde(default)]
-    pub call_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub icon: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub label_i18n: Vec<I18nLabel>,
-    #[serde(default)]
-    pub running_label: Option<String>,
-    #[serde(default)]
-    pub running_label_i18n: Vec<I18nLabel>,
-    pub summary: Option<String>,
-    pub location: Option<String>,
-    #[serde(default)]
-    pub display_style: ToolDisplayStyle,
-    #[serde(default)]
-    pub tail_preview: bool,
-    pub arguments: Option<String>,
-    #[serde(default)]
-    pub media: Vec<String>,
-    #[serde(default)]
-    pub preview: Option<String>,
-    #[serde(default)]
-    pub sections: Vec<ToolSection>,
-    #[serde(default)]
-    pub badges: Vec<SlotBadge>,
-    pub status: ToolStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct VideoPart {
-    pub url: String,
-    pub alt: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct FilePart {
-    pub url: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub enum NoticePart {
-    Interrupted,
-    Failed(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub enum ChatPart {
-    Content(ContentPart),
-    Thinking(ThinkingPart),
-    Tool(ToolPart),
-    Folded(FoldedPart),
-    Video(VideoPart),
-    File(FilePart),
-    Notice(NoticePart),
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct PromptView {
-    pub id: String,
-    pub role: PromptRole,
-    pub status: PromptStatus,
-    #[serde(default)]
-    pub badges: Vec<SlotBadge>,
-    #[serde(default)]
-    pub images: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub parts: Vec<ChatPart>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -500,6 +213,36 @@ pub fn route_slash_answer(
 }
 
 #[cfg(test)]
+pub fn sample_agent(id: &str, name: &str, state_label: &str) -> AgentView {
+    use crate::ride::std_client::view::TokenMeter;
+    AgentView {
+        id: id.into(),
+        name: name.into(),
+        model: None,
+        effort: None,
+        description: None,
+        avatar: None,
+        state: AgentState::Idle,
+        busy: false,
+        interrupted: false,
+        failed: None,
+        usage: TokenMeter {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            context_tokens: 0,
+            context_window: None,
+        },
+        state_label: state_label.into(),
+        badges: Vec::new(),
+        usage_parts: Vec::new(),
+        context_label: None,
+        status_label: String::new(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -508,9 +251,10 @@ mod tests {
         assert_eq!(route_slash_answer(None, true), SlashRouteDecision::Unknown);
         let help = SlashAnswer {
             name: "help".into(),
+            args: String::new(),
+            line: String::new(),
             scope: Some(CommandScope::Local),
             action: CommandAction::Help,
-            ..Default::default()
         };
         assert_eq!(
             route_slash_answer(Some(&help), false),
@@ -518,10 +262,10 @@ mod tests {
         );
         let ext = SlashAnswer {
             name: "ping".into(),
+            args: String::new(),
             line: "/ping".into(),
             scope: Some(CommandScope::Local),
             action: CommandAction::Extension,
-            ..Default::default()
         };
         assert_eq!(
             route_slash_answer(Some(&ext), false),

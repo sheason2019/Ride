@@ -62,7 +62,6 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
     pickBundleArchive: vi.fn().mockResolvedValue(null),
-    moduleExtHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } }),
     moduleRpc: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   };

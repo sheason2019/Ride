@@ -1,9 +1,7 @@
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
 import {
   customSchemeUrlBase,
   detectPlatform,
-  type ExtHttpReply,
-  type MediaProxyInfo,
   type ModuleStreamEvent,
   type PlatformName,
   type SharedStateMap,
@@ -67,7 +65,7 @@ export function isAllowedRemoteUiUrl(
     if (
       host === 'tauri.localhost' ||
       host === 'ride-mod.localhost' ||
-      host === 'ride-media.localhost' ||
+      host === 'asset.localhost' ||
       host === 'ipc.localhost' ||
       host.endsWith('.tauri.localhost')
     ) {
@@ -182,22 +180,6 @@ export const hostApi = {
     await invoke<void>('subscribe_host_events', { onEvent: channel });
   },
 
-  moduleExtHttp: <Res = unknown>(
-    caller: string,
-    target: string,
-    method: string,
-    path: string,
-    query: Record<string, string> = {},
-    body?: unknown,
-  ) =>
-    invoke<ExtHttpReply<Res>>('module_ext_http', {
-      caller,
-      target,
-      method,
-      path,
-      query,
-      body,
-    }),
   moduleRpc: <Res = unknown>(
     caller: string,
     target: string,
@@ -232,5 +214,8 @@ export const hostApi = {
   moduleStreamUnsubscribe: (streamId: string) =>
     invoke<boolean>('module_stream_unsubscribe', { streamId }),
 
-  mediaStreamInfo: () => invoke<MediaProxyInfo | null>('media_stream_info'),
+  mediaResolveUrl: async (scope: string, path: string): Promise<string> => {
+    const filePath = await invoke<string>('media_resolve_path', { scope, path });
+    return convertFileSrc(filePath);
+  },
 };

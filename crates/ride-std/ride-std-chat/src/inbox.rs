@@ -1,6 +1,6 @@
 //! Queued inbox items rendered above the composer in muted `◆` style via WIT `ride:ratatui@0.1.2`.
 
-use crate::model::InboxItem;
+use crate::model::MessageDraft;
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{Justify, SurfaceTone, Tone};
 use crate::ui;
@@ -14,7 +14,7 @@ pub enum InboxLine {
     Item { body: String, show_hint: bool },
 }
 
-pub fn format_inbox_lines(items: &[InboxItem]) -> Vec<InboxLine> {
+pub fn format_inbox_lines(items: &[MessageDraft]) -> Vec<InboxLine> {
     if items.is_empty() {
         return Vec::new();
     }
@@ -41,7 +41,7 @@ pub fn format_inbox_lines(items: &[InboxItem]) -> Vec<InboxLine> {
     lines
 }
 
-pub fn sync_slot(surface: &Surface, slot: &Node, items: &[InboxItem]) {
+pub fn sync_slot(surface: &Surface, slot: &Node, items: &[MessageDraft]) {
     slot.clear_children();
     let lines = format_inbox_lines(items);
     if lines.is_empty() {
@@ -92,21 +92,29 @@ mod tests {
     #[test]
     fn renders_diamond_hint_and_earlier_summary() {
         let items = vec![
-            InboxItem {
+            MessageDraft {
+                id: None,
                 text: "one".into(),
                 media: vec![],
+                display_text: "one".into(),
             },
-            InboxItem {
+            MessageDraft {
+                id: None,
                 text: "two".into(),
                 media: vec![],
+                display_text: "two".into(),
             },
-            InboxItem {
+            MessageDraft {
+                id: None,
                 text: "three".into(),
                 media: vec![],
+                display_text: "three".into(),
             },
-            InboxItem {
+            MessageDraft {
+                id: None,
                 text: "latest".into(),
                 media: vec![],
+                display_text: "latest".into(),
             },
         ];
         let lines = format_inbox_lines(&items);

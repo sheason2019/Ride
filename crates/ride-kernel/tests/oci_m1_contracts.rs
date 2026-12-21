@@ -9,12 +9,12 @@ use std::sync::Arc;
 use ride_kernel::bundle::{
     ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
 };
-use ride_kernel::module_channel::{MODULE_RPC_CHANNEL, ModuleAddress, ScopedHttpRequest};
+use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{
     BundleContext, BundlePermissions, ModuleManifest, PROTOCOL_VERSION, WasmModule, WasmRuntime,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn hello_fixture_wasm() -> Vec<u8> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
@@ -190,10 +190,9 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
             "protocol": PROTOCOL_VERSION,
             "wasm": "caller.wasm",
             "capabilities": [
-                "ext_http:interface:ghcr.io/ride/ifaces/greeter",
-                "module_rpc:interface:ghcr.io/ride/ifaces/greeter",
-                "module_stream:interface:ghcr.io/ride/ifaces/greeter",
-                "module_rpc:interface:ghcr.io/ride/ifaces/missing"
+                "rpc:interface:ghcr.io/ride/ifaces/greeter",
+                "stream:interface:ghcr.io/ride/ifaces/greeter",
+                "rpc:interface:ghcr.io/ride/ifaces/missing"
             ]
         })
         .to_string(),
@@ -210,7 +209,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     )
     .await
     .expect("daemon starts");
-    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).unwrap();
+    daemon_paths.copy_local_auth_to(&client_paths).unwrap();
 
     let sandbox1 = daemon_paths.module_sandbox("local/greeter-one");
     server
@@ -225,7 +224,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         .expect("mount greeter-one");
 
     let peer = KernelRuntime::start(
-        KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+        KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
             .with_paths(client_paths),
     )
     .await
@@ -235,29 +234,12 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     let caller = ModuleAddress::new("local/caller");
     let iface_target = ModuleAddress::new("interface:ghcr.io/ride/ifaces/greeter");
 
-    // 1. Unique interface provider resolves for ext_http, module_rpc, and subscribe_module_stream.
-    let http_reply = peer
-        .ext_http(
-            &caller,
-            &iface_target,
-            ScopedHttpRequest {
-                method: "GET".into(),
-                path: "/hi".into(),
-                query: Vec::new(),
-                headers: Vec::new(),
-                body: Vec::new(),
-            },
-        )
-        .await
-        .expect("ext_http over interface:<url>");
-    let body: Value = serde_json::from_slice(&http_reply.body).unwrap();
-    assert_eq!(body["identity"], "greeter-1");
-
+    // 1. Unique interface provider resolves for module_rpc and subscribe_module_stream.
     let rpc_reply = peer
         .module_rpc(
             &caller,
             &iface_target,
-            MODULE_RPC_CHANNEL,
+            "ghcr.io/ride/ifaces/greeter#rpc",
             json!({ "n": 7 }),
         )
         .await
@@ -275,14 +257,14 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         .unwrap();
     assert_eq!(ev.id, "local/greeter-one");
     assert_eq!(ev.payload["identity"], "greeter-1");
-    sub.unsubscribe().await;
+    drop(sub);
 
     // 2. Unprovided interface returns 404.
     let missing_err = peer
         .module_rpc(
             &caller,
             &ModuleAddress::new("interface:ghcr.io/ride/ifaces/missing"),
-            MODULE_RPC_CHANNEL,
+            "ghcr.io/ride/ifaces/missing#rpc",
             json!({}),
         )
         .await
@@ -302,7 +284,12 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         .await
         .expect("mount greeter-two");
     let ambig_err = peer
-        .module_rpc(&caller, &iface_target, MODULE_RPC_CHANNEL, json!({}))
+        .module_rpc(
+            &caller,
+            &iface_target,
+            "ghcr.io/ride/ifaces/greeter#rpc",
+            json!({}),
+        )
         .await
         .unwrap_err();
     assert_eq!(ambig_err.status(), Some(400), "{ambig_err:?}");

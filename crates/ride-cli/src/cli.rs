@@ -85,13 +85,13 @@ impl Cli {
         typed: &str,
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
         let url = ride_kernel::daemon_url(typed)?;
-        match ride_kernel::http_client::probe(&url, None).await {
+        match ride_kernel::probe(&url, None).await {
             Err(e) if e.is_unauthorized() => {}
             _ => return Ok((Some(url), None)),
         }
         let home = ride_kernel::RidePaths::default().root().to_path_buf();
         if let Some(token) = ride_kernel::auth::stored_token(&home, &url) {
-            match ride_kernel::http_client::probe(&url, Some(&token)).await {
+            match ride_kernel::probe(&url, Some(&token)).await {
                 Err(e) if e.is_unauthorized() => {}
                 _ => return Ok((Some(url), Some(token))),
             }
@@ -100,7 +100,7 @@ impl Cli {
             Ok(secret) if !secret.is_empty() => secret,
             _ => rpassword::prompt_password(format!("Secret for {url}: "))?,
         };
-        let token = ride_kernel::http_client::login(&url, &secret)
+        let token = ride_kernel::login(&url, &secret)
             .await
             .map_err(|e| e.reason())?;
         let _ = ride_kernel::auth::remember_token(&home, &url, &token);
@@ -109,46 +109,21 @@ impl Cli {
 
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
         let paths = ride_kernel::host::RidePaths::default();
-        let client = ride_kernel::http_client::for_home(None, &paths)?;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let id = format!("cli-{}-{stamp}", std::process::id());
-        let text = serde_json::json!({ "id": id, "op": "ReloadConfig" }).to_string();
-        let outcome = client
-            .ws_call("rpc", &text, |frame| {
-                let resp = serde_json::from_str::<serde_json::Value>(frame).ok()?;
-                if resp.get("id").and_then(serde_json::Value::as_str) != Some(id.as_str()) {
-                    return None;
-                }
-                if let Some(json_str) = resp
-                    .get("outcome")
-                    .and_then(|o| o.get("Ok"))
-                    .and_then(|ok| ok.get("Json"))
-                    .and_then(serde_json::Value::as_str)
-                {
-                    return Some(
-                        serde_json::from_str(json_str)
-                            .map_err(|err| ride_kernel::KernelError::internal(err.to_string())),
-                    );
-                }
-                if let Some(err) = resp.get("outcome").and_then(|o| o.get("Err")) {
-                    let status = err
-                        .get("status")
-                        .and_then(serde_json::Value::as_u64)
-                        .and_then(|s| u16::try_from(s).ok())
-                        .unwrap_or(500);
-                    let message = err
-                        .get("message")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("config reload failed")
-                        .to_string();
-                    return Some(Err(ride_kernel::KernelError::Http { status, message }));
-                }
-                None
-            })
+        let client = ride_kernel::ZenohRpcClient::for_home(None, &paths)?;
+        let payload = serde_json::to_vec(&serde_json::json!({ "op": "reload_config" }))?;
+        let raw = client
+            .request_targeted(
+                "ghcr.io/sheason2019/ride-api/provider#rpc",
+                Some("ghcr.io/sheason2019/ride-std-provider"),
+                payload,
+                std::time::Duration::from_secs(30),
+            )
             .await?;
+        let outcome: serde_json::Value = if raw.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&raw)?
+        };
         println!("reloaded config.json: {outcome}");
         Ok(())
     }
@@ -176,9 +151,8 @@ impl Cli {
             .with_exclusive_lock(true);
         let daemon = ride_kernel::KernelRuntime::start(config).await?;
         println!(
-            "listening on http://{}:{}, workspace {}",
-            args.bind,
-            daemon.port().unwrap_or(args.port),
+            "listening on {}, workspace {}",
+            daemon.url(),
             home.display()
         );
         wait_for_shutdown().await?;

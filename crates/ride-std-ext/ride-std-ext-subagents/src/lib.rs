@@ -31,6 +31,7 @@ const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/chat#ext/panel
 const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/chat#ext/chrome";
 const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/chat#ext/changed";
 const CLIENT_RPC: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
+const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
 
 static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -46,55 +47,65 @@ wit_bindgen::generate!({
 
 pub struct SubagentsComponent;
 
+async fn emit_chat_changed() {
+    let _ = bus::publish(
+        CHAT_EXT_CHANGED.to_string(),
+        Vec::new(),
+        bus::PublishOptions {
+            target: bus::PublishTarget::Local,
+            ordering_key: None,
+            congestion: bus::CongestionControl::Drop,
+            priority: bus::Priority::Data,
+            express: false,
+        },
+    )
+    .await;
+}
+
+async fn handle_peer_ext(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
+    match channel {
+        CHAT_EXT_DECORATE_ROW => handle_decorate_row(d),
+        CHAT_EXT_PANELS => handle_panels(d),
+        CHAT_EXT_PANEL_ACTION => handle_panel_action(d).await,
+        CHAT_EXT_CHROME => handle_chrome(d),
+        other => Err(format!("unknown peer ext channel `{other}`")),
+    }
+}
+
 impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         if ctx.node_info().role == NodeRole::Peer {
-            let mut row_sub = ctx.subscribe(CHAT_EXT_DECORATE_ROW.to_string()).await?;
-            let mut panels_sub = ctx.subscribe(CHAT_EXT_PANELS.to_string()).await?;
-            let mut action_sub = ctx.subscribe(CHAT_EXT_PANEL_ACTION.to_string()).await?;
-            let mut chrome_sub = ctx.subscribe(CHAT_EXT_CHROME.to_string()).await?;
-            let row_task = spawn_local(async move {
-                while let Some(d) = row_sub.next().await {
-                    match handle_decorate_row(&d) {
-                        Ok(bytes) => d.reply(&bytes),
-                        Err(err) => d.fail(&err),
-                    }
-                }
-            });
-            let panels_task = spawn_local(async move {
-                while let Some(d) = panels_sub.next().await {
-                    match handle_panels(&d) {
-                        Ok(bytes) => d.reply(&bytes),
-                        Err(err) => d.fail(&err),
-                    }
-                }
-            });
-            let action_task = spawn_local(async move {
-                while let Some(d) = action_sub.next().await {
-                    spawn_local(async move {
-                        match handle_panel_action(&d).await {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
+            let mut tasks = Vec::with_capacity(4);
+            for ch in [
+                CHAT_EXT_DECORATE_ROW,
+                CHAT_EXT_PANELS,
+                CHAT_EXT_PANEL_ACTION,
+                CHAT_EXT_CHROME,
+            ] {
+                let mut sub = ctx.subscribe(ch.to_string()).await?;
+                tasks.push(spawn_local(async move {
+                    while let Some(d) = sub.next().await {
+                        if ch == CHAT_EXT_PANEL_ACTION {
+                            spawn_local(async move {
+                                match handle_peer_ext(ch, &d).await {
+                                    Ok(bytes) => d.reply(&bytes),
+                                    Err(err) => d.fail(&err),
+                                }
+                            });
+                        } else {
+                            match handle_peer_ext(ch, &d).await {
+                                Ok(bytes) => d.reply(&bytes),
+                                Err(err) => d.fail(&err),
+                            }
                         }
-                    });
-                }
-            });
-            let chrome_task = spawn_local(async move {
-                while let Some(d) = chrome_sub.next().await {
-                    match handle_chrome(&d) {
-                        Ok(bytes) => d.reply(&bytes),
-                        Err(err) => d.fail(&err),
                     }
-                }
-            });
+                }));
+            }
             ctx.ready();
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+            emit_chat_changed().await;
             ctx.wait_teardown().await;
-            drop(row_task);
-            drop(panels_task);
-            drop(action_task);
-            drop(chrome_task);
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+            drop(tasks);
+            emit_chat_changed().await;
             return Ok(());
         }
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = StateStore::open(STATE_PATH);
@@ -387,8 +398,9 @@ async fn handle_panel_action(d: &Delivery) -> Result<Vec<u8>, String> {
         CLIENT_RPC.to_string(),
         payload,
         RequestOptions {
+            node: bus::RequestNode::Local,
             allow_draining: false,
-            target: None,
+            target: Some(CLIENT_TARGET.to_string()),
             timeout_ms: None,
         },
     )

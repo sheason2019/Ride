@@ -6,7 +6,6 @@ world provider-guest {
     import ride:tauri/host@0.1.2;
     import types;
     import provider;
-    import rpc;
     import wasi:http/types@0.3.0;
     import wasi:http/client@0.3.0;
     import wasi:clocks/monotonic-clock@0.3.0;

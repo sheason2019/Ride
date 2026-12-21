@@ -4,11 +4,6 @@ export type GlassTier = 'native-vibrancy' | 'web-blur' | 'mobile-alpha';
 
 export type LocalePreference = 'system' | 'en' | 'zh';
 
-export interface MediaProxyInfo {
-  base_url: string;
-  token: string;
-}
-
 export interface SystemInsets {
   top: number;
   right: number;
@@ -22,12 +17,6 @@ export interface ModuleStreamEvent<T = unknown> {
   id: string;
   channel: string;
   payload: T;
-}
-
-export interface ExtHttpReply<Res = unknown> {
-  status: number;
-  headers: Record<string, string>;
-  body: Res;
 }
 
 export interface RideThemeSnapshot {
@@ -99,15 +88,6 @@ export interface RideSharedStateSdk {
 export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 
 export interface RideModuleSdk {
-  ext: {
-    http<Res = unknown>(opts: {
-      target?: string;
-      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-      path: string;
-      query?: Record<string, string>;
-      body?: unknown;
-    }): Promise<ExtHttpReply<Res>>;
-  };
   rpc: {
     call<Res = unknown>(opts: {
       target?: string;
@@ -126,7 +106,7 @@ export interface RideModuleSdk {
     ): () => void;
   };
   media?: {
-    streamInfo(): Promise<MediaProxyInfo | null>;
+    resolveUrl(scope: string, path: string): Promise<string>;
   };
   context: {
     get(): Promise<RideModuleContext>;

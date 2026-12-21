@@ -9,20 +9,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures::StreamExt;
 use tokio::sync::{mpsc, watch};
 
 use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::conversation::{self, Snapshot};
-use crate::client::domains::{Agents, Media};
+use crate::client::domains::{AGENTS_LIVE_CHANNEL, Agents, MODELS_LIVE_CHANNEL, Media};
 use crate::client::media::MediaCache;
 use crate::client::session::Session;
-use crate::exports::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::network::sleep;
 use crate::protocol::wire::Failure;
+use crate::ride::kernel::bus;
+use crate::ride::std_client::view::{ConversationMove, RowsMove};
 use crate::sync::{self, MovedEvent, PersistEvent, SyncFailedEvent};
-use crate::view::{AgentChange, AgentInfo, ModelEntry};
+use crate::view::{AgentChange, AgentInfo, CatalogResponse, PublicModel};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
 
 /// How long a row's bytes wait before the disk sees them: a burst of listing
@@ -101,7 +101,7 @@ impl DaemonClient {
         self.running.state.agent_list.subscribe()
     }
 
-    pub fn models(&self) -> watch::Receiver<Option<Vec<ModelEntry>>> {
+    pub fn models(&self) -> watch::Receiver<Option<Vec<PublicModel>>> {
         self.running.state.models.subscribe()
     }
 
@@ -193,7 +193,7 @@ type Slot = fn(&mut StreamErrors) -> &mut Option<Failure>;
 
 struct State {
     agent_list: watch::Sender<Option<Vec<AgentInfo>>>,
-    models: watch::Sender<Option<Vec<ModelEntry>>>,
+    models: watch::Sender<Option<Vec<PublicModel>>>,
     conversation: watch::Sender<Option<Snapshot>>,
     errors: watch::Sender<StreamErrors>,
     selected: Mutex<Option<String>>,
@@ -472,35 +472,74 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn apply_models(state: &Arc<State>, models: Result<Vec<PublicModel>, ApiError>) {
+    state.heard(
+        |e| &mut e.models,
+        models,
+        |models| {
+            state.agent_list.send_modify(|list| {
+                if let Some(list) = list.as_mut() {
+                    for info in list.iter_mut() {
+                        if let Some(model) = info.meta.model.as_deref()
+                            && let Some(entry) = models.iter().find(|m| m.name == model)
+                        {
+                            info.window = entry.context_length;
+                        }
+                    }
+                }
+            });
+            state.models.send_replace(Some(models));
+        },
+    );
+}
+
+async fn refresh_snapshots(state: &Arc<State>, agents: &Agents) {
+    match agents.list().await {
+        Ok(list) => {
+            state.apply_change(&AgentChange::Snapshot(list));
+            state.clear_daemon_errors();
+        }
+        Err(err) => state.set_error(|e| &mut e.agents, Some(err.failure())),
+    }
+    apply_models(state, agents.models().await);
+}
+
 async fn follow(
     state: Arc<State>,
     agents: Agents,
     mut events: mpsc::UnboundedReceiver<PersistEvent>,
 ) {
-    let mut changes = agents.changes();
-    let mut model_lists = agents.watch_models();
+    let mut agent_sub = bus::subscribe(AGENTS_LIVE_CHANNEL.to_string()).await.ok();
+    let mut model_sub = bus::subscribe(MODELS_LIVE_CHANNEL.to_string()).await.ok();
+    let link = crate::network::link_up();
+    refresh_snapshots(&state, &agents).await;
     loop {
-        tokio::select! {
-            Some(change) = changes.next() => match change {
-                Ok(change) => state.apply_change(&change),
-                Err(err) => state.set_error(|e| &mut e.agents, Some(err.failure())),
-            },
-            Some(models) = model_lists.next() => {
-                state.heard(|e| &mut e.models, models, |models| {
-                    state.agent_list.send_modify(|list| {
-                        if let Some(list) = list.as_mut() {
-                            for info in list.iter_mut() {
-                                if let Some(model) = info.meta.model.as_deref()
-                                    && let Some(entry) = models.iter().find(|m| m.name == model)
-                                {
-                                    info.window = entry.model.context_length;
-                                }
-                            }
-                        }
-                    });
-                    state.models.send_replace(Some(models));
-                });
+        let agent_next = async {
+            match agent_sub.as_mut() {
+                Some(sub) => sub.next().await,
+                None => std::future::pending().await,
             }
+        };
+        let model_next = async {
+            match model_sub.as_mut() {
+                Some(sub) => sub.next().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            Some(delivery) = agent_next => {
+                if let Ok(change) = serde_json::from_slice::<AgentChange>(&delivery.payload()) {
+                    state.apply_change(&change);
+                }
+            },
+            Some(delivery) = model_next => {
+                if let Ok(catalog) = serde_json::from_slice::<CatalogResponse>(&delivery.payload()) {
+                    apply_models(&state, Ok(catalog.models));
+                }
+            },
+            _ = link.notified() => {
+                refresh_snapshots(&state, &agents).await;
+            },
             Some(event) = events.recv() => state.heard_event(event).await,
         }
     }

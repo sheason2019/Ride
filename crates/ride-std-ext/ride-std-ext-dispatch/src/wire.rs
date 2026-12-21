@@ -1,60 +1,26 @@
-//! The dispatch wire, both ends of it: a call leaves as a `DispatchMessage` on
-//! the `dispatch` channel, addressed to the uid of the machine it names; that
-//! machine runs it with the tools a local call gets and answers with the
-//! response it ended as. `call_id` is the task id, and it names which call a
-//! response completes. Who owes what — the server's table of calls out to a
-//! machine — is the server's; what travels is here.
+//! Streaming remote execution wire contract (`#execute`) and local tool
+//! output emission.
 
-use crate::ride::kernel::bus::{self, RequestOptions};
+use crate::ride::kernel::bus::{
+    self, CongestionControl, Delivery, Priority, PublishOptions, PublishTarget,
+};
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
+use serde::{Deserialize, Serialize};
 
-/// The channel a dispatch travels on, in both directions.
-pub const CHANNEL: &str = "#wire";
+/// Streaming RPC channel carrying `Center -> Peer` tool executions.
+pub const EXECUTE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#execute";
 
-/// What travels on `dispatch`, tagged by which end of a call it is: the
-/// request a caller sends — with the directory it runs in, which is this
-/// module's own business and not part of the tool contract — or the response
-/// the machine that ran it sends back.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DispatchMessage {
-    Request {
-        #[serde(flatten)]
-        request: ToolExecuteRequest,
-        cwd: Option<String>,
-    },
-    Output {
-        event: ToolOutputEvent,
-    },
-    Response {
-        call_id: String,
-        response: ToolExecuteResponse,
-    },
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteExecuteRequest {
+    pub request: ToolExecuteRequest,
+    pub cwd: Option<String>,
 }
 
-/// Send `message` to `to` on the dispatch channel; whether a wire took it.
-pub async fn send(to: &str, message: &DispatchMessage) -> bool {
-    let Ok(body) = serde_json::to_string(message) else {
-        return false;
-    };
-    let Ok(payload) = serde_json::to_vec(&serde_json::json!({
-        "channel": CHANNEL,
-        "to": to,
-        "body": body,
-    })) else {
-        return false;
-    };
-    bus::request(
-        "host/kernel#egress".to_string(),
-        payload,
-        RequestOptions {
-            allow_draining: false,
-            target: None,
-            timeout_ms: None,
-        },
-    )
-    .await
-    .is_ok()
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemoteExecuteChunk {
+    Output { event: ToolOutputEvent },
+    Done { response: ToolExecuteResponse },
 }
 
 /// Emits one streamed `ToolOutputEvent` onto a local `tool-output` sink.
@@ -62,23 +28,55 @@ pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
     let Ok(bytes) = serde_json::to_vec(event) else {
         return;
     };
-    let _ = bus::publish(sink.to_string(), bytes, Some(event.agent_id.clone())).await;
+    let _ = bus::publish(
+        sink.to_string(),
+        bytes,
+        PublishOptions {
+            target: PublishTarget::Local,
+            ordering_key: Some(event.agent_id.clone()),
+            congestion: CongestionControl::Block,
+            priority: Priority::InteractiveHigh,
+            express: true,
+        },
+    )
+    .await;
 }
 
-/// A call that reached this machine: run it here, with the tools a local call
-/// gets, and send `peer` the response it ended as.
-pub async fn answer_call(peer: &str, request: ToolExecuteRequest, cwd: Option<String>) {
-    let call_id = request.call_id.clone();
-    let response = crate::run_local(request, cwd, Some(peer)).await;
-    send(peer, &DispatchMessage::Response { call_id, response }).await;
+/// Peer-side handler for `EXECUTE_CHANNEL`: runs the tool locally, streams
+/// live `ToolOutputEvent` chunks via `d.reply_chunk`, terminates early if the
+/// caller drops the stream (`d.wait_cancelled()`), and finishes with `Done`.
+pub async fn serve_execute(d: Delivery) {
+    let req: RemoteExecuteRequest = match serde_json::from_slice(&d.payload()) {
+        Ok(req) => req,
+        Err(err) => {
+            d.fail(&format!("invalid remote execute request: {err}"));
+            return;
+        }
+    };
+    let chunk_tx = |event: ToolOutputEvent| -> bool {
+        let Ok(bytes) = serde_json::to_vec(&RemoteExecuteChunk::Output { event }) else {
+            return false;
+        };
+        d.reply_chunk(&bytes).is_ok()
+    };
+    let response = crate::tools::execute(
+        req.request,
+        req.cwd.map(std::path::PathBuf::from),
+        Some(&chunk_tx),
+        Some(&d),
+    )
+    .await;
+    match serde_json::to_vec(&RemoteExecuteChunk::Done { response }) {
+        Ok(bytes) => d.reply(&bytes),
+        Err(err) => d.fail(&err.to_string()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DispatchMessage;
-    use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
+    use super::*;
 
-    fn request() -> ToolExecuteRequest {
+    fn sample_request() -> ToolExecuteRequest {
         ToolExecuteRequest {
             agent_id: "agent".into(),
             call_id: "call".into(),
@@ -90,56 +88,26 @@ mod tests {
         }
     }
 
-    /// The directory a call runs in is this module's own: it rides beside the
-    /// flattened request, and the request keeps the shape the other modules
-    /// speak.
     #[test]
-    fn a_request_carries_its_cwd_beside_the_flattened_tool_request() {
-        let message = DispatchMessage::Request {
-            request: request(),
+    fn remote_execute_request_and_chunks_roundtrip() {
+        let req = RemoteExecuteRequest {
+            request: sample_request(),
             cwd: Some("/work".into()),
         };
-        let encoded = serde_json::to_value(&message).expect("a message is serializable");
-        assert_eq!(
-            encoded,
-            serde_json::json!({
-                "kind": "request",
-                "agent_id": "agent",
-                "call_id": "call",
-                "tool_name": "bash",
-                "arguments_json": "{}",
-                "vision": false,
-                "group": null,
-                "output_sink": null,
-                "cwd": "/work",
-            })
-        );
-        let decoded: DispatchMessage =
-            serde_json::from_value(encoded).expect("what was written is read back");
-        let DispatchMessage::Request { request, cwd } = decoded else {
-            panic!("a request decodes as a request");
-        };
-        assert_eq!(request.agent_id, "agent");
-        assert_eq!(cwd.as_deref(), Some("/work"));
-    }
+        let encoded = serde_json::to_value(&req).unwrap();
+        let decoded: RemoteExecuteRequest = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.request.call_id, "call");
+        assert_eq!(decoded.cwd.as_deref(), Some("/work"));
 
-    #[test]
-    fn a_response_carries_the_call_id_and_the_outcome() {
-        let message = DispatchMessage::Response {
-            call_id: "call".into(),
+        let done = RemoteExecuteChunk::Done {
             response: ToolExecuteResponse {
                 content_json: "[]".into(),
                 is_error: false,
             },
         };
-        let encoded = serde_json::to_value(&message).expect("a message is serializable");
-        assert_eq!(
-            encoded,
-            serde_json::json!({
-                "kind": "response",
-                "call_id": "call",
-                "response": { "content_json": "[]", "is_error": false },
-            })
-        );
+        let done_json = serde_json::to_value(&done).unwrap();
+        assert_eq!(done_json["kind"], "done");
+        let parsed: RemoteExecuteChunk = serde_json::from_value(done_json).unwrap();
+        assert!(matches!(parsed, RemoteExecuteChunk::Done { .. }));
     }
 }

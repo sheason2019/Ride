@@ -140,7 +140,7 @@ where
     };
     let stdin_abort = stdin_task.map(|task| task.abort_handle());
 
-    let (tx, mut rx) = mpsc::unbounded_channel::<ProcessEvent>();
+    let (tx, rx) = mpsc::unbounded_channel::<ProcessEvent>();
     let mut out_task = pump_pipe(child.stdout.take(), false, tx.clone());
     let mut err_task = pump_pipe(child.stderr.take(), true, tx.clone());
     let out_abort = out_task.abort_handle();
@@ -195,11 +195,8 @@ where
         err: err_abort,
         stdin: stdin_abort,
     };
-    let stream = async_stream::stream! {
-        let _guard = guard;
-        while let Some(event) = rx.recv().await {
-            yield Ok(event);
-        }
-    };
+    let stream = futures::stream::unfold((rx, guard), |(mut rx, guard)| async move {
+        rx.recv().await.map(|event| (Ok(event), (rx, guard)))
+    });
     Ok(stream.boxed())
 }

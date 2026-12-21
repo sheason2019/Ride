@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde_json::json;
 
@@ -52,6 +53,55 @@ fn tar_bytes(entries: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
             .map_err(|err| format!("oci tar finish error: {err}"))?;
     }
     Ok(buf)
+}
+
+/// Captures `(size, mtime_ns)` for every watched file in `root`, ignoring build
+/// caches (`.git`, `node_modules`, `target`, `.worktrees`, `.determinism-check`).
+pub fn snapshot_watch_tree(root: &Path) -> BTreeMap<PathBuf, (u64, u128)> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (u64, u128)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let name = entry.file_name();
+            if matches!(
+                name.to_str(),
+                Some(".git" | "node_modules" | "target" | ".worktrees" | ".determinism-check")
+            ) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(root, &path, out);
+            } else if meta.is_file() {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                out.insert(rel, (meta.len(), mtime));
+            }
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    if root.is_file() {
+        if let Ok(meta) = std::fs::metadata(root) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            out.insert(PathBuf::from("."), (meta.len(), mtime));
+        }
+        return out;
+    }
+    walk(root, root, &mut out);
+    out
 }
 
 pub fn pack_module_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {

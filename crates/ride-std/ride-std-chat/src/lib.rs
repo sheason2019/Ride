@@ -14,12 +14,19 @@ mod row_render;
 mod status_bar;
 mod ui;
 mod view;
+mod view_actions;
 mod virtual_list;
 
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-chat/chat-guest@0.1.0",
     generate_all,
+    generate_unused_types: true,
+    additional_derives: [
+        PartialEq,
+        serde::Serialize,
+        serde::Deserialize,
+    ],
 });
 
 use exports::ride::kernel::module_guest::Guest;
@@ -77,7 +84,6 @@ impl Guest for ChatComponent {
 }
 
 async fn mount_tui() -> Result<(), String> {
-    ratatui_host::register_topics(&["ride-std.active-agent".to_string()])?;
     ratatui_host::register_command(&CommandSpec {
         id: "chat.open".into(),
         label: "对话：打开会话".into(),

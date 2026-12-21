@@ -159,7 +159,7 @@ export function attachSandboxChannel(opts: {
     }
 
     const sanitizedReq =
-      req.kind === 'ext:http' || req.kind === 'module:rpc'
+      req.kind === 'module:rpc'
         ? { ...req, payload: sanitizeTargetPayload(req.payload, caller) }
         : req;
 

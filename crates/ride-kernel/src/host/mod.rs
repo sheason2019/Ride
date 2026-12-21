@@ -1,9 +1,8 @@
-//! The host side of the kernel: native OS paths, process spawning, exclusive
-//! lock, and the Axum HTTP/WebSocket gateway.
+//! The host side of the kernel: native OS paths, process spawning, and
+//! exclusive daemon lock.
 
 use std::path::{Path, PathBuf};
 
-pub(crate) mod http;
 pub(crate) mod lock;
 mod process;
 mod stdio;
@@ -88,57 +87,18 @@ pub fn host_working_dir() -> String {
 pub const DEFAULT_PORT: u16 = 17433;
 
 pub fn local_url(port: u16) -> String {
-    format!("http://127.0.0.1:{port}")
+    crate::zenoh_net::local_locator(port)
 }
 
 pub fn is_loopback(typed: &str) -> bool {
-    let Ok(url) = url::Url::parse(typed) else {
-        return false;
-    };
-    matches!(
-        url.host_str(),
-        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    crate::zenoh_net::normalize_locator(typed).map_or_else(
+        |_| crate::zenoh_net::locator_is_loopback(typed),
+        |loc| crate::zenoh_net::locator_is_loopback(&loc),
     )
 }
 
 pub fn daemon_url(typed: &str) -> Result<String, String> {
-    let typed = typed.trim().trim_end_matches('/');
-    if typed.is_empty() {
-        return Err("The URL is empty.".into());
-    }
-    let url = if typed.contains("://") {
-        typed.to_string()
-    } else {
-        let host = typed
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .split(':')
-            .next()
-            .unwrap_or_default();
-        let scheme = if is_local_host(host) { "http" } else { "https" };
-        format!("{scheme}://{typed}")
-    };
-    let parsed = url::Url::parse(&url).map_err(|e| format!("Not a URL: {e}"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("The URL must start with http:// or https://".into());
-    }
-    if parsed.host_str().is_none_or(str::is_empty) {
-        return Err("The URL has no host.".into());
-    }
-    Ok(url)
-}
-
-fn is_local_host(host: &str) -> bool {
-    if matches!(host, "localhost" | "::1" | "[::1]") || host.starts_with("127.") {
-        return true;
-    }
-    let octets: Option<Vec<u8>> = host.split('.').map(|part| part.parse().ok()).collect();
-    match octets.as_deref() {
-        Some([10, ..] | [192, 168, ..]) => true,
-        Some([172, second, ..]) if (16..=31).contains(second) => true,
-        _ => false,
-    }
+    crate::zenoh_net::normalize_locator(typed)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,8 +192,33 @@ impl RidePaths {
         self.root.join("daemons.json")
     }
 
-    pub fn jwt_key(&self) -> PathBuf {
-        self.root.join("jwt-key")
+    pub fn auth_secret(&self) -> PathBuf {
+        self.root.join("secret")
+    }
+
+    pub fn tls_dir(&self) -> PathBuf {
+        self.root.join("tls")
+    }
+
+    pub fn tls_ca_cert(&self) -> PathBuf {
+        self.tls_dir().join("ca.pem")
+    }
+
+    pub fn tls_usrpwd_dict(&self) -> PathBuf {
+        self.tls_dir().join("usrpwd.dict")
+    }
+
+    pub fn copy_local_auth_to(&self, dst: &RidePaths) -> std::io::Result<()> {
+        if let Some(parent) = dst.auth_secret().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(self.auth_secret(), dst.auth_secret())?;
+        let src_ca = self.tls_ca_cert();
+        if src_ca.is_file() {
+            std::fs::create_dir_all(dst.tls_dir())?;
+            std::fs::copy(src_ca, dst.tls_ca_cert())?;
+        }
+        Ok(())
     }
 
     pub fn client_blob_cache(&self) -> PathBuf {

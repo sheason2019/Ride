@@ -50,11 +50,18 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
                     }
                 }
             });
+            let local_pub = || bus::PublishOptions {
+                target: bus::PublishTarget::Local,
+                ordering_key: None,
+                congestion: bus::CongestionControl::Drop,
+                priority: bus::Priority::Data,
+                express: false,
+            };
             ctx.ready();
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_pub()).await;
             ctx.wait_teardown().await;
             drop(row_task);
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_pub()).await;
             return Ok(());
         }
         let channels = [
@@ -116,29 +123,33 @@ impl exports::ride::kernel::module_guest::Guest for SourcesComponent {
 
 export!(SourcesComponent);
 
-fn decorate_row(d: &Delivery) -> Result<Vec<u8>, String> {
+fn prompt_extra_json(raw: &[u8]) -> Result<Option<Value>, String> {
     #[derive(Deserialize)]
     struct RowDecorateReq {
         record: crate::ride::std_agent::events::RecordEntry,
     }
-    let raw = d.payload();
     if raw.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let req: RowDecorateReq = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    let Some(extra_raw) = req.record.prompt.extra_json.as_deref() else {
-        return Ok(Vec::new());
-    };
-    let Ok(extra) = serde_json::from_str::<Value>(extra_raw) else {
+    let req: RowDecorateReq = serde_json::from_slice(raw).map_err(|err| err.to_string())?;
+    Ok(req
+        .record
+        .prompt
+        .extra_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok()))
+}
+
+fn decorate_row(d: &Delivery) -> Result<Vec<u8>, String> {
+    let Some(extra) = prompt_extra_json(&d.payload())? else {
         return Ok(Vec::new());
     };
     if extra.get("via").and_then(Value::as_str) != Some("sources") {
         return Ok(Vec::new());
     }
-    let Some(source) = extra.get("source").and_then(Value::as_str) else {
+    let Some(source) = extra.get("source").and_then(Value::as_str).map(str::trim) else {
         return Ok(Vec::new());
     };
-    let source = source.trim();
     if source.is_empty() {
         return Ok(Vec::new());
     }
@@ -154,6 +165,7 @@ async fn call_agent(req: &ApiRequest) -> Result<ApiReply, String> {
         AGENT_API.to_string(),
         frame,
         RequestOptions {
+            node: bus::RequestNode::Local,
             allow_draining: false,
             target: None,
             timeout_ms: None,

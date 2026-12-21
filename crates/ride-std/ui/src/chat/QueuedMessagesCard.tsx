@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronDown, Pencil, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/ui';
-import { mediaAssetUrl } from '@ride/sdk';
+import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import type { InboxDraft } from '../shared/types';
 
 export interface QueuedMessagesCardProps {
@@ -126,12 +126,7 @@ export function QueuedMessagesCard({
           {items.map((item, idx) => {
             const key = item.id ?? `${idx}-${item.text.slice(0, 16)}`;
             const bodyText = (item.text || item.display_text || '').trim();
-            const thumbHandle = item.media[0];
-            const thumbSrc = thumbHandle
-              ? agentId
-                ? mediaAssetUrl(agentId, thumbHandle)
-                : thumbHandle
-              : null;
+            const thumbHandle = item.media[0] ?? null;
             const busyRow = pendingKey !== null;
 
             return (
@@ -140,12 +135,15 @@ export function QueuedMessagesCard({
                 data-testid={`inbox-item-${idx}`}
                 className="flex items-center gap-2.5 rounded-lg py-0.5"
               >
-                {thumbSrc && (
+                {thumbHandle && (
                   <div className="relative shrink-0">
-                    <img
-                      src={thumbSrc}
+                    <ResolvedMediaImg
+                      scope={agentId}
+                      handle={thumbHandle}
                       alt=""
-                      onClick={() => onPreviewImage?.(thumbSrc, '')}
+                      onClickResolved={
+                        onPreviewImage ? (src) => onPreviewImage(src, '') : undefined
+                      }
                       className={cn(
                         'h-7 w-9 rounded-md border border-glass-lead-line-subtle object-cover',
                         onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',

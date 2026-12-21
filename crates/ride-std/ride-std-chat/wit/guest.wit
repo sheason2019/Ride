@@ -4,4 +4,5 @@ world chat-guest {
     include ride:kernel/ride-module@0.1.2;
     include ride:ratatui/ratatui-host@0.1.2;
     import ride:tauri/host@0.1.2;
+    import ride:std-client/view@0.1.0;
 }

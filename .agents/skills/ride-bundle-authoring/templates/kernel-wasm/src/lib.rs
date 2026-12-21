@@ -1,6 +1,5 @@
-//! Minimal kernel/client WASM guest: lifecycle hooks plus the two host
-//! service channels (`host/kernel#module/rpc`, `host/kernel#ext/http`) echoing
-//! the caller's stamped identity back as JSON.
+//! Minimal kernel/client WASM guest: lifecycle hooks plus a relative `#rpc`
+//! semantic channel echoing the caller's stamped identity back as JSON.
 //!
 //! The guest's private sandbox is `/bundle` (`identity` is written there by
 //! the host). No dangerous permission is needed for sandbox + bus access.
@@ -41,32 +40,22 @@ fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
         if req.is_empty() { "null" } else { &req },
     );
     match channel {
-        "host/kernel#module/rpc" => Ok(body.into_bytes()),
-        "host/kernel#ext/http" => {
-            let bytes: Vec<String> = body.as_bytes().iter().map(|b| b.to_string()).collect();
-            Ok(format!(
-                r#"{{"status":200,"content_type":"application/json","headers":[],"body":[{}]}}"#,
-                bytes.join(",")
-            )
-            .into_bytes())
-        }
+        "#rpc" => Ok(body.into_bytes()),
         other => Err(format!("unknown channel {other}")),
     }
 }
 
 impl Guest for Module {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        for ch in ["host/kernel#module/rpc", "host/kernel#ext/http"] {
-            let mut sub = ctx.subscribe(ch.to_string()).await?;
-            spawn_local(async move {
-                while let Some(d) = sub.next().await {
-                    match handle(ch, &d) {
-                        Ok(bytes) => d.reply(&bytes),
-                        Err(err) => d.fail(&err),
-                    }
+        let mut sub = ctx.subscribe("#rpc".to_string()).await?;
+        spawn_local(async move {
+            while let Some(d) = sub.next().await {
+                match handle("#rpc", &d) {
+                    Ok(bytes) => d.reply(&bytes),
+                    Err(err) => d.fail(&err),
                 }
-            });
-        }
+            }
+        });
         ctx.ready();
         ctx.wait_teardown().await;
         Ok(())

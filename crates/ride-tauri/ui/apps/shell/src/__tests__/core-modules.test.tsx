@@ -40,7 +40,6 @@ const dummyContext: RideModuleContext = {
 
 function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
   return {
-    ext: { http: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }) },
     rpc: { call: vi.fn().mockResolvedValue({}) },
     stream: { subscribe: () => () => {} },
     context: {
@@ -56,7 +55,7 @@ function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
       goBack: vi.fn().mockResolvedValue(undefined),
     },
     media: {
-      streamInfo: vi.fn().mockResolvedValue(null),
+      resolveUrl: vi.fn(async (scope: string, p: string) => `asset://${encodeURIComponent(scope)}/${p}`),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -322,7 +321,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(screen.getByAltText('paste.png')).toHaveAttribute(
         'src',
-        'ride-media://agent-1/images/pasted.png',
+        'asset://agent-1/images/pasted.png',
       );
     });
 
@@ -352,7 +351,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           type: 'conversation_step',
           selected: 'agent-1',
           live: { ...snapshot.live_state, busy: true },
-          step: { kind: 'live' },
+          step: 'Live',
         },
       });
     });
@@ -393,7 +392,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
               { id: 'q3', text: 'third with media', media: ['asset:images/q.png'] },
             ],
           },
-          step: { kind: 'live' },
+          step: 'Live',
         },
       });
     });
@@ -425,7 +424,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.click(screen.getByTestId('inbox-edit-2'));
     await waitFor(() => {
       expect(textarea.value).toBe('third with media');
-      expect(screen.getByAltText('q.png')).toHaveAttribute('src', 'ride-media://agent-1/images/q.png');
+      expect(screen.getByAltText('q.png')).toHaveAttribute('src', 'asset://agent-1/images/q.png');
     });
 
     // Scrolling away from bottom renders scroll-bottom-btn as an out-of-flow floating FAB above composer dock
@@ -634,7 +633,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           payload: {
             type: 'conversation_step',
             selected: 'agent-1',
-            step: { kind: 'moved', data: { listing: 25, changed: [24] } },
+            step: { Rows: { listing: 25, changed: [24] } },
             live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
           },
         });
@@ -661,7 +660,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 25, changed: [24] } },
+          step: { Rows: { listing: 25, changed: [24] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
         },
       });
@@ -776,7 +775,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             type: 'conversation_step',
             selected: 'agent-1',
             live: { ...snapshot.live_state },
-            step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+            step: { Rows: { listing: 2, changed: [1] } },
           },
         });
       });
@@ -795,7 +794,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             type: 'conversation_step',
             selected: 'agent-1',
             live: { ...snapshot.live_state },
-            step: { kind: 'live' },
+            step: 'Live',
           },
         });
       });
@@ -945,7 +944,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             type: 'conversation_step',
             selected: 'agent-1',
             live: { ...snapshot.live_state },
-            step: { kind: 'live' },
+            step: 'Live',
           },
         });
       });
@@ -1026,7 +1025,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('validates L2 ModelsApp config over sdk.ext.http', async () => {
+  it('validates L2 ModelsApp config over sdk.rpc.call', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
@@ -1044,32 +1043,30 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       model: 'gpt-5',
     };
 
-    const modelsHttp = vi.fn().mockImplementation(async ({ method, path: reqPath }) => {
-      if (method === 'GET' && reqPath === '/meta') {
-        return {
-          status: 200,
-          headers: {},
-          body: {
+    const modelsRpc = vi
+      .fn()
+      .mockImplementation(async ({ request }: { request: { op?: string } }) => {
+        if (request?.op === 'meta') {
+          return {
             efforts: ['low', 'medium', 'high'],
             api_types: ['openai-responses', 'anthropic'],
             default_api_type: 'openai-responses',
-          },
-        };
-      }
-      if (method === 'GET' && reqPath === '/config') {
-        return { status: 200, headers: {}, body: doc };
-      }
-      if (reqPath === '/config/issues') {
-        return { status: 200, headers: {}, body: { issues: [] } };
-      }
-      if (method === 'PUT' && reqPath === '/config') {
-        return { status: 200, headers: {}, body: { issues: [] } };
-      }
-      return { status: 404, headers: {}, body: {} };
-    });
+          };
+        }
+        if (request?.op === 'get_config') {
+          return doc;
+        }
+        if (request?.op === 'config_issues') {
+          return { issues: [] };
+        }
+        if (request?.op === 'put_config') {
+          return { models: [] };
+        }
+        return {};
+      });
 
     const modelsSdk = makeSdk({
-      ext: { http: modelsHttp },
+      rpc: { call: modelsRpc },
       context: {
         get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
         subscribe: () => () => {},
@@ -1094,11 +1091,10 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
     await user.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
-      expect(modelsHttp).toHaveBeenCalledWith(
+      expect(modelsRpc).toHaveBeenCalledWith(
         expect.objectContaining({
           target: 'self',
-          method: 'PUT',
-          path: '/config',
+          request: expect.objectContaining({ op: 'put_config' }),
         }),
       );
     });
@@ -1429,7 +1425,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: null,
-          step: { kind: 'whole' },
+          step: 'Whole',
           live: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
         },
       });
@@ -1461,7 +1457,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          step: { Rows: { listing: 2, changed: [1] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1575,7 +1571,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          step: { Rows: { listing: 2, changed: [1] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1611,7 +1607,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          step: { Rows: { listing: 2, changed: [1] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1648,7 +1644,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          step: { Rows: { listing: 2, changed: [1] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1670,7 +1666,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'live' },
+          step: 'Live',
           live: { busy: true, state_label: 'compacting', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1688,7 +1684,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'live' },
+          step: 'Live',
           live: { busy: false, state_label: 'idle', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1800,7 +1796,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          step: { Rows: { listing: 2, changed: [1] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1831,7 +1827,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'moved', data: { listing: 2, changed: [1] } },
+          step: { Rows: { listing: 2, changed: [1] } },
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });
@@ -1849,7 +1845,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         payload: {
           type: 'conversation_step',
           selected: 'agent-1',
-          step: { kind: 'live' },
+          step: 'Live',
           live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
         },
       });

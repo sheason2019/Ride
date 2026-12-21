@@ -3,12 +3,7 @@
 
 pub use crate::ride::std_agent::events::Failure;
 use base64::Engine;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#rpc";
-pub const AGENT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#rpc";
-pub const LINK_GONE_FAILURE: &str = "link_gone";
 
 impl Eq for Failure {}
 
@@ -40,16 +35,6 @@ impl Failure {
         self.detail = Some(detail.into());
         self
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum StreamError {
-    Error { failure: Failure },
-}
-
-pub fn encode_bytes(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 pub fn decode_bytes(text: &str) -> Result<Vec<u8>, Failure> {

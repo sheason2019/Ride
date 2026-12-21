@@ -7,7 +7,6 @@ import {
   applyRemainingInsets,
   createSandboxClientSdk,
   installNativeContextMenuGuard,
-  setMediaStreamProxy,
   type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
@@ -91,11 +90,6 @@ export async function mountRideModule(
       void i18n.changeLanguage(next);
     }
   });
-
-  if (platform === 'linux' && sdk.media?.streamInfo) {
-    const proxy = await sdk.media.streamInfo().catch(() => null);
-    setMediaStreamProxy(proxy);
-  }
 
   const rootEl = document.getElementById('root');
   if (!rootEl) return;

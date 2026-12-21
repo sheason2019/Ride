@@ -1,5 +1,5 @@
 //! Secret-free model catalog cache inside `ride-std-agent`, populated from
-//! `ride-std::provider::catalog` and kept fresh by `ride-std::provider::models-changed`.
+//! `ride-std::provider::catalog` and kept fresh by `ride-std::provider::models/live`.
 
 use crate::entities::error::AgentError;
 use crate::entities::store::AgentRecord;
@@ -9,8 +9,7 @@ use crate::ride::std_provider::types::Effort;
 use std::sync::{LazyLock, RwLock};
 
 const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
-pub(crate) const MODELS_CHANGED_CHANNEL: &str =
-    "ghcr.io/sheason2019/ride-api/provider#models-changed";
+pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models/live";
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 
 #[derive(Clone, Debug)]
@@ -43,6 +42,7 @@ pub(crate) fn apply_changed(bytes: &[u8]) {
 
 pub(crate) async fn refresh() {
     let opts = RequestOptions {
+        node: crate::ride::kernel::bus::RequestNode::Local,
         allow_draining: false,
         target: None,
         timeout_ms: None,

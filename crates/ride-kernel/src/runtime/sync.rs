@@ -13,7 +13,7 @@ use super::cache::{
     has_cached_assets, peer_blob_cas, resolve_cached_assets_dir, write_cached_assets,
 };
 use super::{AbortGuard, ConnectionState, KernelRuntime, KernelRuntimeInner};
-use crate::bundle::{ModuleLoader, PeerBundleModuleEntry, storage_key};
+use crate::bundle::{BundleRpcExt, ModuleLoader, PeerBundleModuleEntry, storage_key};
 use crate::wasm::{KernelError, wasm_executor};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +77,13 @@ pub enum BundleSyncState {
     },
 }
 
+fn format_peer_error(err: &KernelError) -> String {
+    match err.status() {
+        Some(code) => format!("HTTP {code}: {}", err.reason()),
+        None => err.to_string(),
+    }
+}
+
 pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
     let abort = wasm_executor()
         .spawn(async move {
@@ -85,21 +92,22 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
             let Ok(channel) = runtime.bundle_channel() else {
                 return;
             };
-            let mut linked = channel.linked_watch();
-            let mut link_error = channel.link_error_watch();
+            let Some(zpeer) = runtime.bus().zenoh_peer() else {
+                return;
+            };
+            let mut linked = zpeer.linked_watch();
+            let mut link_error = zpeer.error_watch();
             let mut changes = channel.changes();
             if *linked.borrow() {
+                let ch = channel.clone();
+                wasm_executor().spawn(async move {
+                    let _ = ch.list().await;
+                });
                 let _ = runtime
                     .sync_bundles_with_reason(SyncReason::InitialConnect, Vec::new(), None)
                     .await;
-            } else if let Some(message) = link_error.borrow().clone().or_else(|| {
-                runtime
-                    .orchestrator()
-                    .connections()
-                    .and_then(|hub| hub.last_error())
-                    .map(|err| err.to_string())
-            }) {
-                runtime.set_error_state(message);
+            } else if let Some(err) = link_error.borrow().clone() {
+                runtime.set_error_state(format_peer_error(&err));
             }
             drop(runtime);
             loop {
@@ -111,6 +119,10 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                         let Some(inner) = weak.upgrade() else { break };
                         let runtime = KernelRuntime { inner };
                         if *linked.borrow_and_update() {
+                            let ch = channel.clone();
+                            wasm_executor().spawn(async move {
+                                let _ = ch.list().await;
+                            });
                             let reason = if runtime.connection_ready() {
                                 SyncReason::Reconnect
                             } else {
@@ -123,7 +135,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                             if let Ok(peer) = runtime.peer_state() {
                                 peer.applied_generation.store(0, Ordering::Release);
                             }
-                            let err_msg = link_error.borrow().clone();
+                            let err_msg = link_error.borrow().as_ref().map(format_peer_error);
                             runtime.set_disconnected_or_error(err_msg);
                         }
                     }
@@ -134,9 +146,9 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                         let Some(inner) = weak.upgrade() else { break };
                         let runtime = KernelRuntime { inner };
                         if !*linked.borrow()
-                            && let Some(message) = link_error.borrow_and_update().clone()
+                            && let Some(err) = link_error.borrow_and_update().clone()
                         {
-                            runtime.set_error_state(message);
+                            runtime.set_error_state(format_peer_error(&err));
                         }
                     }
                     notice = changes.recv() => {
@@ -276,7 +288,7 @@ impl KernelRuntime {
             return Ok(peer.sync_state.borrow().clone());
         }
         let channel = self.bundle_channel()?;
-        if !*channel.linked_watch().borrow() {
+        if !self.bus().zenoh_peer().is_some_and(|p| p.is_linked()) {
             self.reconnect();
         }
         let _ = peer
@@ -404,7 +416,10 @@ impl KernelRuntime {
         if total == 0 {
             return Ok(());
         }
-        let credential = self.peer_credential()?;
+        let zpeer = self
+            .bus()
+            .zenoh_peer()
+            .ok_or_else(|| KernelError::Unavailable("peer Zenoh link not connected".into()))?;
         let bytes_total: u64 = missing.iter().map(|(_, _, _, size)| *size).sum();
         let mut bytes_done = 0u64;
         for (idx, (kind, sha256, label, size)) in missing.into_iter().enumerate() {
@@ -415,9 +430,7 @@ impl KernelRuntime {
                 bytes_done,
                 bytes_total,
             });
-            let bytes =
-                crate::http_client::fetch_bundle_blob(&self.inner.url, &credential, &sha256)
-                    .await?;
+            let bytes = zpeer.fetch_blob(&sha256).await?;
             match kind {
                 BlobKind::Wasm => {
                     peer_cas
@@ -469,14 +482,14 @@ impl KernelRuntime {
         let bytes = match peer_cas.read_verified(&entry.wasm_sha256)? {
             Some(bytes) => bytes,
             None => {
-                let credential = self.peer_credential().map_err(|err| error_message(&err))?;
-                let fetched = crate::http_client::fetch_bundle_blob(
-                    &self.inner.url,
-                    &credential,
-                    &entry.wasm_sha256,
-                )
-                .await
-                .map_err(|err| error_message(&err))?;
+                let zpeer = self
+                    .bus()
+                    .zenoh_peer()
+                    .ok_or_else(|| "peer Zenoh link not connected".to_string())?;
+                let fetched = zpeer
+                    .fetch_blob(&entry.wasm_sha256)
+                    .await
+                    .map_err(|err| error_message(&err))?;
                 peer_cas.write_verified(&entry.wasm_sha256, &fetched)?;
                 fetched
             }

@@ -2,6 +2,7 @@
 //! records, Wasmtime 51 Component Model sandbox ([`WasmRuntime`]), and an
 //! in-memory NATS-Core-style message bus (`request` / `gather` / `publish`).
 
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
@@ -13,21 +14,14 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
+pub(crate) use host::ZenohGuard;
 pub use host::pipe_stream;
+pub(crate) use host::run_zenoh_sync;
 pub use host::wasm_executor;
 pub use host::{WasmModule, WasmRuntime, bindings};
 
 mod error;
 pub use error::KernelError;
-
-/// One strongly-typed call executed inside a module's concurrent store.
-pub type InstanceTask = Box<
-    dyn for<'a> FnOnce(
-            &'a wasmtime::component::Accessor<HostState>,
-            &'a wasmtime::component::Instance,
-        ) -> BoxFuture<'a, Result<Box<dyn std::any::Any + Send>, KernelError>>
-        + Send,
->;
 
 /// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
 /// (e.g. `ride:tauri@0.1.2` or `ride:ratatui@0.1.2`).
@@ -60,12 +54,7 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Grace window waiting for `start(ctx)` to return after teardown signal.
 pub const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub const EGRESS_CHANNEL: &str = "host/kernel#egress";
-pub const LINK_GONE_CHANNEL: &str = "host/kernel#link/gone";
-pub const LINK_ERROR_CHANNEL: &str = "host/kernel#link/error";
 pub const LINK_UP_CHANNEL: &str = "host/kernel#link/up";
-pub const MACHINE_JOIN_CHANNEL: &str = "host/kernel#machine/join";
-pub const MACHINE_LEAVE_CHANNEL: &str = "host/kernel#machine/leave";
 
 /// Unforgeable global module identifier (`CanonicalId` or `host/<name>`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -116,13 +105,79 @@ pub struct ContributionData {
     pub outcome: Result<Vec<u8>, String>,
 }
 
+/// Node routing target for `Bus::request_from` / `Bus::request_stream_from`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RequestNode {
+    #[default]
+    Auto,
+    Local,
+    Center,
+    Peer(String),
+}
+
 /// Host options for `Bus::request_from` matching `ride:kernel/bus.request-options`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestOptions {
+    pub node: RequestNode,
     pub allow_draining: bool,
     pub target: Option<ModuleKey>,
     pub timeout_ms: Option<u64>,
 }
+
+/// Destination scope for `Bus::publish_from` matching `ride:kernel/bus.publish-target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PublishTarget {
+    #[default]
+    Broadcast,
+    Local,
+    Center,
+    Peer(String),
+}
+
+/// Zenoh congestion-control policy matching `ride:kernel/bus.congestion-control`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusCongestion {
+    #[default]
+    Drop,
+    Block,
+}
+
+/// Zenoh priority class matching `ride:kernel/bus.priority`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusPriority {
+    RealTime,
+    InteractiveHigh,
+    InteractiveLow,
+    DataHigh,
+    #[default]
+    Data,
+    DataLow,
+    Background,
+}
+
+/// Options governing `Bus::publish_from`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublishOptions {
+    pub target: PublishTarget,
+    pub ordering_key: Option<String>,
+    pub congestion: BusCongestion,
+    pub priority: BusPriority,
+    pub express: bool,
+}
+
+/// Presence event yielded by guest liveliness subscriptions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivelinessEventData {
+    pub channel: String,
+    pub caller: ModuleKey,
+    pub peer: Option<String>,
+    pub alive: bool,
+}
+
+/// Stream of reply chunks yielded by `request-stream` / `deliver_stream`.
+pub type DeliveryStream = BoxStream<'static, Result<Vec<u8>, String>>;
 
 /// Unified declarative module interface for WASM components and native stubs.
 pub trait BusModule: Send + Sync + 'static {
@@ -166,13 +221,35 @@ pub trait BusModule: Send + Sync + 'static {
         })
     }
 
-    fn run_instance(
+    fn deliver_kernel(
         &self,
         bus: &Bus,
-        task: InstanceTask,
-    ) -> BoxFuture<'_, Result<Box<dyn std::any::Any + Send>, KernelError>> {
-        let _ = (bus, task);
-        Box::pin(async { Err(KernelError::not_found("instance")) })
+        delivery: Delivery,
+    ) -> BoxFuture<'_, Result<Vec<u8>, KernelError>> {
+        let fut = self.deliver(bus, delivery);
+        Box::pin(async move { fut.await.map_err(KernelError::Refused) })
+    }
+
+    fn deliver_stream(
+        &self,
+        bus: &Bus,
+        delivery: Delivery,
+    ) -> BoxFuture<'_, Result<DeliveryStream, String>> {
+        let fut = self.deliver(bus, delivery);
+        Box::pin(async move {
+            let bytes = fut.await?;
+            let stream = if bytes.is_empty() {
+                futures::stream::empty().boxed()
+            } else {
+                futures::stream::once(async move { Ok(bytes) }).boxed()
+            };
+            Ok(stream)
+        })
+    }
+
+    fn deliver_publish(&self, bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<(), String>> {
+        let fut = self.deliver(bus, delivery);
+        Box::pin(async move { fut.await.map(drop) })
     }
 
     fn drain(&self) -> BoxFuture<'_, ()> {
@@ -190,8 +267,8 @@ mod host;
 pub(crate) mod lifecycle;
 pub mod manifest;
 
+pub(crate) use bus::Lifecycle;
 pub use bus::{Bus, Orchestrator};
-pub(crate) use bus::{Lifecycle, place};
 pub use manifest::{
     BundleContext, BundlePermissions, DangerousPermission, ModuleManifest, NodeRole,
     wit_interface_matches,

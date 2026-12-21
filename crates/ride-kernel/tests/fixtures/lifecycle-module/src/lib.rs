@@ -11,7 +11,7 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, ModuleContext, RequestOptions};
+use bindings::ride::kernel::bus::{self, ModuleContext, RequestNode, RequestOptions};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
@@ -27,6 +27,7 @@ async fn prove(key: &str, value: &str) {
         "local/test#proof".to_string(),
         format!("{key}={value}").into_bytes(),
         RequestOptions {
+            node: RequestNode::Auto,
             allow_draining: false,
             target: None,
             timeout_ms: None,

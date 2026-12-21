@@ -134,9 +134,9 @@ export interface SlashAnswer {
 }
 
 export type ConversationMove =
-  | { kind: 'whole' }
-  | { kind: 'moved'; data: { listing: number; changed: number[] } }
-  | { kind: 'live' };
+  | 'Whole'
+  | 'Live'
+  | { Rows: { listing: number | null; changed: number[] } };
 
 export interface InboxDraft {
   id?: string | null;

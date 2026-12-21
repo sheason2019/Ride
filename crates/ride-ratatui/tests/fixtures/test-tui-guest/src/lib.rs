@@ -1,6 +1,12 @@
 //! Headless integration test WASM guest talking directly to WIT `ride:ratatui@0.1.2`.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+
 use serde::Deserialize;
+use serde_json::{Value, json};
 use wit_bindgen::rt::async_support::spawn_local;
 
 mod kernel_bindings {
@@ -12,7 +18,7 @@ mod kernel_bindings {
 }
 
 use kernel_bindings::exports::ride::kernel::module_guest::Guest;
-use kernel_bindings::ride::kernel::bus::ModuleContext;
+use kernel_bindings::ride::kernel::bus::{self, ModuleContext, RequestNode, RequestOptions};
 use kernel_bindings::ride::kernel::sys::NodeRole;
 use kernel_bindings::ride::ratatui::dom::{Node, Surface};
 use kernel_bindings::ride::ratatui::host;
@@ -95,8 +101,6 @@ struct TestConfig {
     routes: Vec<JsonRouteSpec>,
     #[serde(default)]
     commands: Vec<JsonCommandSpec>,
-    #[serde(default)]
-    topics: Vec<String>,
 }
 
 impl Default for TestConfig {
@@ -132,7 +136,6 @@ impl Default for TestConfig {
                 },
             ],
             commands: Vec::new(),
-            topics: Vec::new(),
         }
     }
 }
@@ -152,9 +155,6 @@ impl Guest for Component {
         } else {
             TestConfig::default()
         };
-        if !cfg.topics.is_empty() {
-            host::register_topics(&cfg.topics)?;
-        }
         for cmd in cfg.commands {
             host::register_command(&cmd.into())?;
         }
@@ -264,33 +264,142 @@ impl Default for TestGuestView {
     }
 }
 
+#[derive(Default)]
+struct StateQueue {
+    items: VecDeque<Vec<u8>>,
+    waker: Option<Waker>,
+}
+
+fn format_state_val(v: &Value) -> String {
+    if v.is_null() {
+        String::new()
+    } else {
+        serde_json::to_string(v).unwrap_or_default()
+    }
+}
+
+async fn state_get_status() -> Option<String> {
+    let payload = serde_json::to_vec(&json!({ "op": "get", "key": "shared.status" })).ok()?;
+    let bytes = bus::request(
+        "host/kernel#state".into(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .ok()?;
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    (!val.is_null()).then(|| format_state_val(&val))
+}
+
+async fn state_set_status(val: &str) -> Result<(), String> {
+    let payload = serde_json::to_vec(&json!({
+        "op": "patch",
+        "entries": { "shared.status": val },
+    }))
+    .map_err(|e| e.to_string())?;
+    bus::request(
+        "host/kernel#state".into(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: None,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
 async fn run_surface(surface: Surface) {
     let mut view = TestGuestView::default();
+    let state_q = Rc::new(RefCell::new(StateQueue::default()));
+    if let Ok(mut rx) = bus::subscribe("host/kernel#state/changed".into()).await {
+        let weak = Rc::downgrade(&state_q);
+        spawn_local(async move {
+            while let Some(delivery) = rx.next().await {
+                let Some(rc) = weak.upgrade() else { break };
+                let mut q = rc.borrow_mut();
+                q.items.push_back(delivery.payload());
+                if let Some(w) = q.waker.take() {
+                    w.wake();
+                }
+            }
+        });
+    }
     let mut events = surface.events().await;
-    while let Some(ev) = events.next().await {
-        let handled = view.on_event(&surface, ev);
-        surface.commit();
-        surface.ack(handled);
+    enum Wake {
+        Ev(Option<UiEvent>),
+        State(Vec<u8>),
+    }
+    'outer: loop {
+        let mut ev_fut = std::pin::pin!(events.next());
+        loop {
+            let wake = std::future::poll_fn(|cx| {
+                if let Poll::Ready(ev) = ev_fut.as_mut().poll(cx) {
+                    return Poll::Ready(Wake::Ev(ev));
+                }
+                let mut q = state_q.borrow_mut();
+                if let Some(bytes) = q.items.pop_front() {
+                    return Poll::Ready(Wake::State(bytes));
+                }
+                q.waker = Some(cx.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            match wake {
+                Wake::Ev(None) => break 'outer,
+                Wake::Ev(Some(ev)) => {
+                    let handled = view.on_event(&surface, ev).await;
+                    surface.commit();
+                    surface.ack(handled);
+                    break;
+                }
+                Wake::State(bytes) => {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                        && val
+                            .get("changed_keys")
+                            .and_then(Value::as_array)
+                            .is_some_and(|ks| ks.iter().any(|k| k.as_str() == Some("shared.status")))
+                        && let Some(v) = val.get("state").and_then(|s| s.get("shared.status"))
+                    {
+                        view.topic_val = format_state_val(v);
+                        view.sync_dom(&surface);
+                        surface.commit();
+                    }
+                }
+            }
+        }
     }
 }
 
 impl TestGuestView {
-    fn run_forbid_probe(&mut self, surface: &Surface) {
-        let r_rpc = host::rpc_call("local/other-svc", "secret", "{}")
-            .err()
-            .unwrap_or_default();
-        let r_sto = host::storage_set("k", "v").err().unwrap_or_default();
+    async fn run_forbid_probe(&mut self) {
+        let r_rpc = bus::request(
+            "local/other-svc#rpc".into(),
+            b"{}".to_vec(),
+            RequestOptions {
+                node: RequestNode::Local,
+                allow_draining: false,
+                target: Some("local/other-svc".into()),
+                timeout_ms: None,
+            },
+        )
+        .await
+        .err()
+        .unwrap_or_default();
         let r_clip = host::clipboard_write("x").err().unwrap_or_default();
-        let r_top = surface
-            .topic_set("forbidden.topic", "{}")
-            .err()
-            .unwrap_or_default();
+        let r_state = state_set_status("x").await.err().unwrap_or_default();
         self.forbid_report = format!(
-            "rpc={}|sto={}|clip={}|top={}",
+            "rpc={}|clip={}|state={}",
             short_403(&r_rpc),
-            short_403(&r_sto),
             short_403(&r_clip),
-            short_403(&r_top)
+            short_403(&r_state)
         );
     }
 
@@ -447,7 +556,7 @@ impl TestGuestView {
         }
     }
 
-    fn on_event(&mut self, surface: &Surface, event: UiEvent) -> bool {
+    async fn on_event(&mut self, surface: &Surface, event: UiEvent) -> bool {
         let handled = match event {
             UiEvent::Mount(m) => {
                 self.route_path = m.route_path.clone();
@@ -469,7 +578,7 @@ impl TestGuestView {
                             self.oom_sink.push(vec![0xA5u8; 1024 * 1024]);
                         }
                     }
-                    "/forbid" => self.run_forbid_probe(surface),
+                    "/forbid" => self.run_forbid_probe().await,
                     "/cjk" => {
                         self.text = "你好".to_string();
                         self.editing = true;
@@ -479,7 +588,7 @@ impl TestGuestView {
                     }
                     _ => {}
                 }
-                if let Ok(Some(val)) = host::topic_get("shared.status") {
+                if let Some(val) = state_get_status().await {
                     self.topic_val = val;
                 }
                 self.mount_dom(surface);
@@ -488,12 +597,6 @@ impl TestGuestView {
             UiEvent::Activate(params) => {
                 if let Some(p) = params {
                     self.params = p;
-                }
-                true
-            }
-            UiEvent::TopicChanged((topic, payload_json)) => {
-                if topic == "shared.status" {
-                    self.topic_val = payload_json;
                 }
                 true
             }
@@ -512,12 +615,11 @@ impl TestGuestView {
                 self.sync_editor_value();
                 true
             }
-            UiEvent::Key(KeyEvent { code, .. }) => self.on_key(surface, &code),
+            UiEvent::Key(KeyEvent { code, .. }) => self.on_key(surface, &code).await,
             UiEvent::Resize(_)
             | UiEvent::Select(_)
             | UiEvent::ActivateItem(_)
-            | UiEvent::Toggle(_)
-            | UiEvent::StreamData(_) => true,
+            | UiEvent::Toggle(_) => true,
             UiEvent::Deactivate => false,
         };
         if handled {
@@ -526,7 +628,7 @@ impl TestGuestView {
         handled
     }
 
-    fn on_key(&mut self, surface: &Surface, code: &str) -> bool {
+    async fn on_key(&mut self, surface: &Surface, code: &str) -> bool {
         if self.editing {
             if code == "Esc" {
                 self.editing = false;
@@ -561,7 +663,10 @@ impl TestGuestView {
             "t" => {
                 let next = self.count + 1;
                 self.count = next;
-                let _ = surface.topic_set("shared.status", &format!("\"v{next}\""));
+                let v = format!("v{next}");
+                if state_set_status(&v).await.is_ok() {
+                    self.topic_val = format!("\"{v}\"");
+                }
                 surface.toast(LogLevel::Info, "topic updated");
             }
             "P" => panic!("triggered panic key"),
@@ -611,5 +716,9 @@ fn sync_optional_editor(
 }
 
 fn short_403(err: &str) -> &str {
-    if err.contains("403") { "403" } else { err }
+    if err.contains("403") || err.starts_with("unauthorized:") || err.starts_with("forbidden:") {
+        "403"
+    } else {
+        err
+    }
 }

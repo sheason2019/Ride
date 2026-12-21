@@ -71,7 +71,7 @@ pub struct ModuleManifest {
     /// Dangerous permissions declared by this module (least privilege).
     #[serde(default)]
     pub permissions: BundlePermissions,
-    /// Non-kernel shell/RPC capabilities declared by this module (e.g. `media:serve`, `ext_http:self`).
+    /// Non-kernel shell/RPC capabilities declared by this module (e.g. `rpc:self`, `stream:self`, `storage:self`).
     #[serde(default)]
     pub capabilities: Vec<String>,
 }
@@ -228,17 +228,14 @@ impl ModuleManifest {
 }
 
 /// Whether a guest WASM module may subscribe to `channel`.
-/// Blocks kernel control-plane channels (`egress`, `bundles`,
-/// `modules`, `module/stream`, `module/retired`, and any `host/kernel#*` wildcard).
+/// Blocks kernel control-plane channels (`bundles`, `modules`, `module/stream`,
+/// `module/retired`, `config`, `state`, and any `host/kernel#*` wildcard).
 pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
     let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
         return !channel.is_empty();
     };
-    matches!(
-        path,
-        "ext/http" | "module/rpc" | "flush" | "config/changed" | "state/changed"
-    ) || (!is_wildcard_channel(channel)
-        && (path.starts_with("link/") || path.starts_with("machine/")))
+    matches!(path, "flush" | "config/changed" | "state/changed")
+        || (!is_wildcard_channel(channel) && path.starts_with("link/"))
 }
 
 fn is_safe_manifest_rel(raw: &str) -> bool {
@@ -257,45 +254,25 @@ pub fn wit_interface_matches(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let Some((base_a, version_a)) = a.split_once('@') else {
-        return false;
-    };
-    let Some((base_b, version_b)) = b.split_once('@') else {
+    let (Some((base_a, version_a)), Some((base_b, version_b))) =
+        (a.split_once('@'), b.split_once('@'))
+    else {
         return false;
     };
     if base_a != base_b {
         return false;
     }
-    let Some((major_a, minor_a, _)) = parse_wit_version(version_a) else {
+    let (Ok(va), Ok(vb)) = (
+        semver::Version::parse(version_a),
+        semver::Version::parse(version_b),
+    ) else {
         return false;
     };
-    let Some((major_b, minor_b, _)) = parse_wit_version(version_b) else {
-        return false;
-    };
-    if major_a == 0 || major_b == 0 {
-        major_a == 0 && major_b == 0 && minor_a == minor_b
+    if va.major == 0 || vb.major == 0 {
+        va.major == 0 && vb.major == 0 && va.minor == vb.minor
     } else {
-        major_a == major_b
+        va.major == vb.major
     }
-}
-
-fn parse_wit_version(version: &str) -> Option<(u64, u64, u64)> {
-    let version = version
-        .split_once('-')
-        .map(|(version, _)| version)
-        .unwrap_or(version);
-    let version = version
-        .split_once('+')
-        .map(|(version, _)| version)
-        .unwrap_or(version);
-    let mut parts = version.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
 }
 
 /// Where a module runs and what host directories/credentials it receives.
@@ -418,11 +395,8 @@ mod tests {
         for allowed in [
             "ghcr.io/alice/custom#ready",
             "ghcr.io/alice/custom#sub/*",
-            "host/kernel#ext/http",
-            "host/kernel#module/rpc",
             "host/kernel#flush",
             "host/kernel#link/up",
-            "host/kernel#machine/join",
         ] {
             assert!(
                 is_allowed_guest_subscribe(allowed),
@@ -431,7 +405,8 @@ mod tests {
         }
         for denied in [
             "",
-            "host/kernel#egress",
+            "host/kernel#module/rpc",
+            "host/kernel#ext/http",
             "host/kernel#bundles",
             "host/kernel#modules",
             "host/kernel#module/stream",

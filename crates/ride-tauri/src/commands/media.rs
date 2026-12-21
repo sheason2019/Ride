@@ -1,29 +1,29 @@
 use std::path::PathBuf;
 
-use ride_kernel::{KernelRuntime, MODULE_RPC_CHANNEL, ModuleAddress};
+use ride_kernel::{KernelRuntime, ModuleAddress};
 use serde_json::{Value, json};
-use tauri::State;
 use tauri::http::StatusCode;
+use tauri::{Manager, State};
 
 use crate::error::Failure;
-use crate::protocol::media_proxy::MediaProxyInfo;
 use crate::protocol::resolve_confined_file;
 
 use super::HostState;
 
-const MEDIA_SERVE_CAPABILITY: &str = "media:serve";
+const CLIENT_INTERFACE: &str = "ghcr.io/sheason2019/ride-api/client";
+const CLIENT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
 
 pub(crate) fn find_media_provider(client: &KernelRuntime) -> Result<ModuleAddress, Failure> {
-    if let Some(found) = client
-        .current_modules()
-        .into_iter()
-        .find(|m| m.capabilities.iter().any(|c| c == MEDIA_SERVE_CAPABILITY))
-    {
+    if let Some(found) = client.current_modules().into_iter().find(|m| {
+        m.provides
+            .iter()
+            .any(|p| p == CLIENT_INTERFACE || p.split('@').next() == Some(CLIENT_INTERFACE))
+    }) {
         return Ok(ModuleAddress::new(found.id));
     }
     Err(Failure {
         code: "not_found".into(),
-        message: "no active module provides media:serve capability".into(),
+        message: format!("no active module provides `{CLIENT_INTERFACE}`"),
         status: Some(404),
         detail: None,
     })
@@ -48,7 +48,7 @@ async fn resolve_media_file_for_provider(
         .module_rpc(
             &ModuleAddress::host(),
             provider,
-            MODULE_RPC_CHANNEL,
+            CLIENT_RPC_CHANNEL,
             json!({
                 "op": "media_path",
                 "scope": scope,
@@ -75,6 +75,20 @@ async fn resolve_media_file_for_provider(
 }
 
 #[tauri::command]
-pub fn media_stream_info(state: State<'_, HostState>) -> Option<MediaProxyInfo> {
-    state.media_proxy_info()
+pub async fn media_resolve_path(
+    app: tauri::AppHandle,
+    state: State<'_, HostState>,
+    scope: String,
+    path: String,
+) -> Result<String, Failure> {
+    let clean_rel = path
+        .strip_prefix("asset:")
+        .unwrap_or(&path)
+        .trim_start_matches('/');
+    let client = state.client()?;
+    let resolved = resolve_media_file(&client, &scope, clean_rel).await?;
+    app.asset_protocol_scope()
+        .allow_file(&resolved)
+        .map_err(|err| Failure::internal(err.to_string()))?;
+    Ok(resolved.to_string_lossy().into_owned())
 }

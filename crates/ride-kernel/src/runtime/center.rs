@@ -1,4 +1,4 @@
-//! Center (daemon) runtime startup, lock claim, HTTP/WebSocket serving,
+//! Center (daemon) runtime startup, lock claim, Zenoh router serving,
 //! embedded daemon management, and boot-time bundle isolation.
 
 use std::collections::HashSet;
@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AbortGuard, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner, RuntimeMode,
+    BootSession, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner, RuntimeMode,
     boot_orchestrator,
 };
 use crate::auth::AuthGate;
-use crate::host::http::serve_orchestrator_http;
 use crate::host::lock::{acquire_exclusive_lock, is_file_locked};
-use crate::host::{DEFAULT_PORT, RidePaths, local_url};
+use crate::host::{DEFAULT_PORT, RidePaths};
 use crate::wasm::{ModuleKey, NodeRole, Orchestrator, WasmRuntime};
+use crate::zenoh_net::ZenohCenter;
 
 #[derive(Serialize, Deserialize)]
 struct Holder {
@@ -28,9 +28,9 @@ static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 
 pub(crate) struct CenterState {
     pub(crate) port: u16,
-    /// Server handle is declared BEFORE `_claim` so dropping `CenterState`
-    /// aborts the HTTP/Wasm server before releasing the `daemon.lock` file lock.
-    pub(crate) server: AbortGuard,
+    /// Router handle is declared BEFORE `_claim` so dropping `CenterState`
+    /// shuts down the Zenoh router before releasing the `daemon.lock` file lock.
+    pub(crate) center: Arc<ZenohCenter>,
     pub(crate) _claim: Option<File>,
 }
 
@@ -131,25 +131,40 @@ pub(crate) async fn start_center(
         AuthGate::open(&config.paths).map_err(|err| KernelBootError::Wasm(err.to_string()))?;
     auth.admit(remote_secret)
         .map_err(|err| KernelBootError::Wasm(err.to_string()))?;
+    let opened = ZenohCenter::open_router(config.bind, &auth)
+        .await
+        .map_err(|message| KernelBootError::Bind {
+            addr: config.bind,
+            message,
+        })?;
+    let port = opened.bound_addr.port();
+    let url = opened.locator.clone();
+    let connect_id = config
+        .connect_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(crate::zenoh_net::fresh_connect_id);
     let orchestrator = boot_orchestrator(
         &config.paths,
         NodeRole::Center,
         None,
-        config.connect_id,
+        BootSession {
+            session: opened.session.clone(),
+            node_seg: crate::zenoh_net::protocol::CENTER_NODE_SEG.to_string(),
+            connect_id,
+            network_attached: true,
+        },
         config.extensions,
         config.shared_state.clone(),
     )
     .await
     .map_err(KernelBootError::Wasm)?;
 
-    let (bound, server) = serve_orchestrator_http(orchestrator.clone(), config.bind, auth)
+    let center = ZenohCenter::attach(orchestrator.clone(), opened)
         .await
-        .map_err(|e| KernelBootError::Bind {
+        .map_err(|message| KernelBootError::Bind {
             addr: config.bind,
-            message: format!("bind {}: {e}", config.bind),
+            message,
         })?;
-    let port = bound.port();
-    let url = local_url(port);
     if config.exclusive_lock {
         record_holder(&config.paths.daemon_holder(), Some(&url));
     }
@@ -164,7 +179,7 @@ pub(crate) async fn start_center(
             shared_state: config.shared_state,
             mode: RuntimeMode::Center(CenterState {
                 port,
-                server: AbortGuard(server),
+                center,
                 _claim: claim,
             }),
         }),
@@ -221,9 +236,9 @@ pub(crate) async fn ensure_embedded_in(paths: &RidePaths) -> Result<String, Kern
             }
         }
     }
-    let started = match KernelRuntime::start(config.clone()).await {
+    let started = match start_center(config.clone()).await {
         Err(KernelBootError::Bind { .. }) if config.bind.port() != DEFAULT_PORT => {
-            KernelRuntime::start(config.with_port(DEFAULT_PORT)).await
+            start_center(config.with_port(DEFAULT_PORT)).await
         }
         other => other,
     };
@@ -275,10 +290,11 @@ fn read_holder(path: &Path) -> Option<Holder> {
 mod tests {
     use super::*;
     use crate::auth::ClientCredential;
+    use crate::bundle::BundleRpcExt;
     use crate::wasm::BusModule;
     use std::net::SocketAddr;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn empty_daemon_accepts_bundle_channel_link() {
         let home = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(home.path());
@@ -288,11 +304,11 @@ mod tests {
         .await
         .expect("empty daemon starts");
         assert!(
-            server.orchestrator().connections().is_some(),
-            "daemon connection hub must be open even with zero bundles installed"
+            server.orchestrator().bus().zenoh_center().is_some(),
+            "daemon Zenoh router must be open even with zero bundles installed"
         );
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(paths.clone()),
         )
         .await
@@ -342,7 +358,7 @@ mod tests {
         )
         .await
         .expect("daemon starts");
-        let base_url = format!("http://127.0.0.1:{}", server.port().unwrap());
+        let base_url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
         let cred = ClientCredential::key(&paths).expect("key");
         let peer = KernelRuntime::start(
             KernelConfig::peer(base_url.clone())
@@ -360,7 +376,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn daemon_serves_peer_manifest_and_authenticated_blobs() {
         let wasm_bytes = crate::bundle::test_network_listener_wasm();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
@@ -389,40 +405,37 @@ mod tests {
         assert_eq!(entry.wasm_sha256, expected_sha);
         assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
 
-        let fetched = crate::http_client::fetch_bundle_blob(&h.base_url, &h.cred, &expected_sha)
+        let fetched = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
+            .fetch_blob(&expected_sha)
             .await
             .expect("authenticated blob fetch");
         assert_eq!(fetched, wasm_bytes);
 
-        let http = crate::socket::http_client_for(&h.base_url);
-        let unauth = http
-            .get(format!("{}/api/bundles/blobs/{expected_sha}", h.base_url))
-            .send()
-            .await
-            .expect("unauth request");
-        assert_eq!(unauth.status(), 401);
+        let unauth = crate::zenoh_net::ZenohRpcClient::new(
+            h.base_url.clone(),
+            crate::auth::ClientCredential::Token("invalid-token".into()),
+        )
+        .fetch_blob(&expected_sha)
+        .await
+        .expect_err("unauth blob fetch rejected");
+        assert!(unauth.is_unauthorized(), "expected 401, got {unauth:?}");
 
-        let token = h.cred.token().expect("token");
         let unknown_sha = "0".repeat(64);
-        let missing = http
-            .get(format!("{}/api/bundles/blobs/{unknown_sha}", h.base_url))
-            .header("cookie", format!("{}={token}", crate::auth::SESSION_COOKIE))
-            .send()
+        let missing = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
+            .fetch_blob(&unknown_sha)
             .await
-            .expect("missing request");
-        assert_eq!(missing.status(), 404);
+            .expect_err("missing blob returns 404");
+        assert_eq!(missing.status(), Some(404));
 
-        let bad_sha = http
-            .get(format!("{}/api/bundles/blobs/not-a-sha", h.base_url))
-            .header("cookie", format!("{}={token}", crate::auth::SESSION_COOKIE))
-            .send()
+        let bad_sha = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
+            .fetch_blob("not-a-sha")
             .await
-            .expect("bad sha request");
-        assert_eq!(bad_sha.status(), 400);
+            .expect_err("bad sha returns 400");
+        assert_eq!(bad_sha.status(), Some(400));
     }
 
-    #[tokio::test]
-    async fn daemon_serves_assets_and_wasm_blobs_over_http_endpoint() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_serves_assets_and_wasm_blobs_over_zenoh() {
         let wasm_bytes = crate::bundle::test_network_listener_wasm();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
@@ -456,9 +469,10 @@ mod tests {
         assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
         assert!(entry.assets_sha256.is_some());
 
-        let fetched = crate::http_client::fetch_bundle_blob(&h.base_url, &h.cred, &expected_sha)
+        let fetched = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
+            .fetch_blob(&expected_sha)
             .await
-            .expect("wasm blob fetch over /api/bundles/blobs/{sha256}");
+            .expect("wasm blob fetch over zenoh");
         assert_eq!(fetched, wasm_bytes);
     }
 
@@ -481,7 +495,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn daemon_boots_and_accepts_client_link_when_installed_bundle_is_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(dir.path());
@@ -497,7 +511,7 @@ mod tests {
         .await
         .expect("daemon still starts when an installed bundle is corrupt");
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(paths),
         )
         .await
@@ -545,12 +559,12 @@ mod tests {
         let orchestrator = Orchestrator::new().with_loader(loader);
         let bus = orchestrator.bus();
 
-        bus.stage_boot_local(Arc::new(MockInitModule {
+        bus.mount_local(Arc::new(MockInitModule {
             id: "local/healthy-bundle",
             fail: None,
         }))
         .expect("mount healthy");
-        bus.stage_boot_local(Arc::new(MockInitModule {
+        bus.mount_local(Arc::new(MockInitModule {
             id: "local/broken-bundle",
             fail: Some("acl denied"),
         }))

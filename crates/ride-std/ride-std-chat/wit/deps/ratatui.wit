@@ -161,8 +161,6 @@ interface types {
         select(tuple<string, u32>),
         activate-item(tuple<string, u32>),
         toggle(tuple<string, bool>),
-        stream-data(tuple<u64, string>),
-        topic-changed(tuple<string, string>),
     }
 
     record route-spec {
@@ -232,9 +230,6 @@ interface dom {
         ack: func(handled: bool);
         events: async func() -> stream<ui-event>;
 
-        stream-open: func(target: string, channel: string, filter-json: option<string>) -> result<u64, string>;
-        stream-close: func(sub-id: u64);
-        topic-set: func(topic: string, payload-json: string) -> result<_, string>;
         navigate: func(route-path: string, params-json: option<string>) -> result<_, string>;
         open-modal: func(route-path: string, params-json: option<string>) -> result<_, string>;
         close-modal: func() -> result<_, string>;
@@ -250,16 +245,8 @@ interface host {
 
     register-route: async func(spec: route-spec) -> result<stream<surface>, string>;
     register-command: func(spec: command-spec) -> result<_, string>;
-    register-topics: func(topics: list<string>) -> result<_, string>;
 
     log: func(level: log-level, msg: string);
-    rpc-call: func(target: string, channel: string, payload-json: string) -> result<string, string>;
-    ext-http: func(target: string, method: string, path: string, query: list<tuple<string, string>>, body: list<u8>) -> result<tuple<u16, list<u8>>, string>;
-
-    storage-get: func(key: string) -> result<option<string>, string>;
-    storage-set: func(key: string, value: string) -> result<_, string>;
-    storage-remove: func(key: string) -> result<_, string>;
-    topic-get: func(topic: string) -> result<option<string>, string>;
 
     clipboard-write: func(text: string) -> result<_, string>;
     clipboard-read-text: func() -> result<option<string>, string>;

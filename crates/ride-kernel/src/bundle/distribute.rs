@@ -196,22 +196,18 @@ fn build_peer_module_entry(
             (Some(blob_ref.sha256.clone()), Some(blob_ref.size))
         } else {
             let assets_dir = src.code_dir.join(&assets_rel);
-            if src.state.source.is_live() && !assets_dir.is_dir() {
-                (None, None)
-            } else {
-                let blob = match state.assets_cache.get(&assets_dir) {
-                    Some(cached) => cached.clone(),
-                    None => {
-                        let packed = pack_assets_tar_gz(&src.code_dir, &assets_dir)?;
-                        state.assets_cache.insert(assets_dir, packed.clone());
-                        packed
-                    }
-                };
-                let digest = sha256_hex(&blob);
-                let len = blob.len() as u64;
-                state.assets_blobs.entry(digest.clone()).or_insert(blob);
-                (Some(digest), Some(len))
-            }
+            let blob = match state.assets_cache.get(&assets_dir) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let packed = pack_assets_tar_gz(&src.code_dir, &assets_dir)?;
+                    state.assets_cache.insert(assets_dir, packed.clone());
+                    packed
+                }
+            };
+            let digest = sha256_hex(&blob);
+            let len = blob.len() as u64;
+            state.assets_blobs.entry(digest.clone()).or_insert(blob);
+            (Some(digest), Some(len))
         }
     } else {
         (None, None)
@@ -254,7 +250,7 @@ pub(super) fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u
     std::fs::read(&canon_target).map_err(|err| format!("{}: {err}", target.display()))
 }
 
-pub(super) fn pack_assets_tar_gz(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn pack_assets_tar_gz(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
     let canon_root = code_dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", code_dir.display()))?;
@@ -389,7 +385,7 @@ mod tests {
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "wasm": "demo.wasm",
             "assets": "assets",
-            "capabilities": ["ext_http:self"]
+            "capabilities": []
         });
         let loader = loader_for_test_bundle(paths, &dirs, "local/demo-mod", manifest);
 

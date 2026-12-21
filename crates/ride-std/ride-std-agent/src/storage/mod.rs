@@ -5,7 +5,6 @@ pub mod db;
 pub mod persist;
 pub mod project;
 pub mod recovery;
-pub mod sessions;
 pub mod stream;
 pub mod types;
 pub mod wire;
@@ -19,9 +18,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use store::{DocTable, HeldDoc};
 use types::{AgentEvent, ContextMessage, Failure, Record, event_agent_id, is_streaming_event};
-use wire::SyncFrame;
 
 pub(crate) mod store;
+
+pub(crate) const EVENTS_CATCHUP_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#events/catchup";
+pub(crate) const EVENTS_PAGE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#events/page";
 
 static DOCS: LazyLock<DocTable> = LazyLock::new(DocTable::new);
 
@@ -31,10 +32,7 @@ pub(crate) async fn flush_all() {
 
 pub(crate) async fn teardown() {
     flush_all().await;
-    for (_, peer) in sessions::every() {
-        stream::goodbye(&peer).await;
-    }
-    sessions::drop_all();
+    DOCS.close_all();
 }
 
 async fn ensure_open(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
@@ -43,7 +41,11 @@ async fn ensure_open(agent_id: &str) -> Result<Arc<HeldDoc>, Failure> {
     }
     let home = agent_home(agent_id)?;
     let opened = Arc::new(HeldDoc::open(home, PersistPolicy::server())?);
-    Ok(DOCS.get_or_insert(agent_id, opened))
+    let (held, inserted) = DOCS.get_or_insert(agent_id, opened);
+    if inserted {
+        stream::spawn_doc_publisher(agent_id.to_string(), Arc::clone(&held));
+    }
+    Ok(held)
 }
 
 fn plain(name: &str) -> bool {
@@ -80,7 +82,6 @@ pub(crate) async fn project(event: &AgentEvent) -> Result<(), String> {
     }
     if let AgentEvent::AgentDeleted(agent_id) = event {
         DOCS.remove(agent_id);
-        sessions::drop_agent(agent_id);
         return Ok(());
     }
     if matches!(event, AgentEvent::ToolOutput(_)) {
@@ -185,41 +186,6 @@ pub(crate) fn scope_ext_namespace(caller: &str, namespace: &str) -> Result<Strin
         ));
     }
     Ok(format!("{caller}::{trimmed}"))
-}
-
-pub(crate) async fn handle_agent_events(peer: String, frame: String) {
-    #[derive(serde::Deserialize)]
-    struct Peek<'a> {
-        #[serde(default, borrow)]
-        r#type: Option<&'a str>,
-        #[serde(default, borrow)]
-        id: Option<&'a str>,
-        #[serde(default, borrow)]
-        query: Option<&'a str>,
-    }
-    let Ok(parsed) = serde_json::from_str::<Peek<'_>>(&frame) else {
-        return;
-    };
-    if parsed.r#type.is_some() {
-        sessions::write(&peer, frame);
-        return;
-    }
-    let Some(agent_id) = parsed.id else {
-        return;
-    };
-    let query = parsed.query.unwrap_or_default().to_string();
-    match ensure_open(agent_id).await {
-        Ok(held) => sessions::open(agent_id, &peer, held, query),
-        Err(failure) => {
-            if let Ok(text) = serde_json::to_string(&SyncFrame::Error { failure }) {
-                let _ = crate::network::emit(crate::network::AGENT_EVENTS, Some(&peer), text).await;
-            }
-        }
-    }
-}
-
-pub(crate) fn drop_peer(peer: &str) {
-    sessions::drop_peer(peer);
 }
 
 #[cfg(test)]

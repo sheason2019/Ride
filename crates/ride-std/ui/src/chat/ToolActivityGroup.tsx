@@ -34,7 +34,7 @@ import {
   ProgressRing,
   cn,
 } from '@ride/ui';
-import { mediaAssetUrl } from '@ride/sdk';
+import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import { resolveI18nLabel, type BadgeTone, type ToolChatPart } from '../shared/types';
 import { SlotBadges } from './SlotBadges';
 
@@ -221,21 +221,21 @@ export function ToolActivityGroup({
                 )}
                 {tool.media.length > 0 && (
                   <div className="flex flex-wrap gap-2">
-                    {tool.media.map((handle, mIdx) => {
-                      const src = agentId ? mediaAssetUrl(agentId, handle) : handle;
-                      return (
-                        <img
-                          key={`${handle}-${mIdx}`}
-                          src={src}
-                          alt={handle}
-                          onClick={() => onPreviewImage?.(src, handle)}
-                          className={cn(
-                            'size-18 rounded-lg object-cover',
-                            onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
-                          )}
-                        />
-                      );
-                    })}
+                    {tool.media.map((handle, mIdx) => (
+                      <ResolvedMediaImg
+                        key={`${handle}-${mIdx}`}
+                        scope={agentId}
+                        handle={handle}
+                        alt={handle}
+                        onClickResolved={
+                          onPreviewImage ? (src) => onPreviewImage(src, handle) : undefined
+                        }
+                        className={cn(
+                          'size-18 rounded-lg object-cover',
+                          onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                        )}
+                      />
+                    ))}
                   </div>
                 )}
                 {(tool.sections ?? []).map((sec, sIdx) => (

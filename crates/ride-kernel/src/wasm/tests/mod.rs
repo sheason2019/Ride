@@ -101,7 +101,7 @@ impl BusModule for TestListenerModule {
                 }
                 TestBehavior::ReversePayload => {
                     if delivery.payload.is_empty() {
-                        return Err("slice_call delivered no payload".into());
+                        return Err("request delivered no payload".into());
                     }
                     Ok(delivery.payload.into_iter().rev().collect())
                 }
@@ -147,8 +147,44 @@ pub(super) fn test_bus(modules: Vec<TestListenerModule>) -> Bus {
     orchestrator.bus()
 }
 
+pub(super) async fn deliver_host(
+    bus: &Bus,
+    channel: &str,
+    peer: &str,
+    value: impl Into<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    bus.request_from(
+        ModuleKey::host("host"),
+        Some(peer.to_string()),
+        channel,
+        value.into(),
+        RequestOptions::default(),
+    )
+    .await
+}
+
+pub(super) async fn deliver_host_to(
+    bus: &Bus,
+    id: &str,
+    channel: &str,
+    peer: &str,
+    value: impl Into<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    bus.request_from(
+        ModuleKey::host("host"),
+        Some(peer.to_string()),
+        channel,
+        value.into(),
+        RequestOptions {
+            target: Some(ModuleKey::new(id)),
+            ..RequestOptions::default()
+        },
+    )
+    .await
+}
+
 #[tokio::test]
-async fn slice_call_returns_the_listeners_response() {
+async fn request_from_returns_the_listeners_json_response() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/echo-slice",
@@ -156,10 +192,15 @@ async fn slice_call_returns_the_listeners_response() {
         TestBehavior::ReversePayload,
         visits,
     )]);
-    let reply = bus
-        .slice_call::<_, String>("local/test#echo-slice", &"abc".to_string())
-        .await
-        .expect("the native listener wrote a response");
+    let raw = deliver_host(
+        &bus,
+        "local/test#echo-slice",
+        "peer",
+        serde_json::to_vec(&"abc").unwrap(),
+    )
+    .await
+    .expect("the native listener wrote a response");
+    let reply: String = serde_json::from_slice(&raw).unwrap();
     assert_eq!(reply, "cba");
 }
 
@@ -172,8 +213,7 @@ async fn a_delivered_frame_reaches_its_listener_with_the_peer() {
         TestBehavior::EchoWithPeer,
         visits.clone(),
     )]);
-    let reply = bus
-        .deliver("local/test#chat", "peer-7", "hello".to_string())
+    let reply = deliver_host(&bus, "local/test#chat", "peer-7", "hello")
         .await
         .expect("listener handles delivery");
     assert_eq!(reply, b"peer-7:hello");
@@ -224,8 +264,7 @@ async fn a_failing_listener_returns_its_error() {
         TestBehavior::Fail("broken disk"),
         visits,
     )]);
-    let err = bus
-        .deliver("local/test#fail", "peer", "body".into())
+    let err = deliver_host(&bus, "local/test#fail", "peer", "body")
         .await
         .expect_err("failure returns Err");
     assert_eq!(err, "broken disk");
@@ -234,8 +273,7 @@ async fn a_failing_listener_returns_its_error() {
 #[tokio::test]
 async fn a_channel_nobody_subscribes_is_refused() {
     let bus = test_bus(Vec::new());
-    let err = bus
-        .deliver("local/test#ghost", "peer", "hello".into())
+    let err = deliver_host(&bus, "local/test#ghost", "peer", "hello")
         .await
         .expect_err("no subscriber exists");
     assert!(err.contains("no listener subscribes to channel"), "{err}");
@@ -258,8 +296,7 @@ async fn a_listener_can_request_another_channel_from_inside_deliver() {
             visits.clone(),
         ),
     ]);
-    let reply = bus
-        .deliver("local/test#outer", "peer-2", "ping".into())
+    let reply = deliver_host(&bus, "local/test#outer", "peer-2", "ping")
         .await
         .expect("nested request succeeds");
     assert_eq!(reply, b"outer:peer-2:ping");
@@ -297,8 +334,7 @@ async fn delivery_drop_resolves_with_empty_ok() {
         TestBehavior::ReplyDropped,
         visits,
     )]);
-    let reply = bus
-        .deliver("local/test#silent", "peer", String::new())
+    let reply = deliver_host(&bus, "local/test#silent", "peer", Vec::new())
         .await
         .expect("empty Ok reply succeeds");
     assert!(reply.is_empty());

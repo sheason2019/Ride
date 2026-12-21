@@ -32,8 +32,6 @@
   "bundleInstallSpecLabel": "模块地址",
   "bundleInstallTrigger": "安装模块",
   "bundleInstalledNotice": "{{name}} 已安装",
-  "bundleLiveEndpoint": "Live 服务",
-  "bundleLiveTag": "LIVE",
   "bundleNoDependencies": "无依赖项。",
   "bundleNoPermissions": "无危险权限",
   "bundlePermissionHostEnv": "读取宿主机环境变量",

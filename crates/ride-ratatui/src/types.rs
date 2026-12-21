@@ -90,8 +90,6 @@ pub enum UiEvent {
     Select { id: String, index: u32 },
     ActivateItem { id: String, index: u32 },
     Toggle { id: String, collapsed: bool },
-    StreamData { sub_id: u64, payload_json: String },
-    TopicChanged { topic: String, payload_json: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

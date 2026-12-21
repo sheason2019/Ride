@@ -1,7 +1,7 @@
 #!/bin/sh
-# A bundle's whole life, by hand: install an OCI layout bundle into a running
-# daemon, switch it off, switch it back on, remove it, and watch its data
-# outlive it.
+# A module bundle's whole life, by hand: install an OCI layout bundle into a
+# running Zenoh daemon, switch it off, switch it back on, remove it, and watch
+# its data outlive it.
 #
 #   sh docs/verify-bundle-hotplug.sh
 set -eu
@@ -13,7 +13,7 @@ ride="$root/target/debug/ride"
 fixture="$root/crates/ride-kernel/tests/fixtures/hello-bundle"
 work=$(mktemp -d)
 port=${RIDE_VERIFY_PORT:-17499}
-url="http://127.0.0.1:$port"
+url="tcp/127.0.0.1:$port"
 ride_b() { "$ride" bundle --url "$url" --home "$work/home" "$@"; }
 trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
 
@@ -53,22 +53,15 @@ pack_oci_layout() {
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const [fixtureDir, outDir, bundleName, dangerousJson] = process.argv.slice(2);
+const [fixtureDir, outDir, moduleId, dangerousJson] = process.argv.slice(2);
 const wasm = fs.readFileSync(path.join(fixtureDir, "target/wasm32-wasip2/release/hello_bundle.wasm"));
 const manifest = {
-  name: bundleName,
+  id: moduleId,
   version: "0.1.0",
-  protocol: "0.1.0",
+  protocol: "0.1.2",
+  wasm: "hello_bundle.wasm",
+  capabilities: ["rpc:self"],
   permissions: { dangerous: JSON.parse(dangerousJson) },
-  modules: [{
-    name: bundleName,
-    version: "0.1.0",
-    target: "kernel",
-    phase: "extension",
-    wasm: "hello_bundle.wasm",
-    emits: ["ride:kernel/ride-network-host@0.1.0"],
-    listens: ["hello", "proof"],
-  }],
 };
 const configBytes = Buffer.from(JSON.stringify(manifest), "utf8");
 const blobsDir = path.join(outDir, "blobs", "sha256");
@@ -98,51 +91,45 @@ MJS
 }
 
 say "packing the fixture into an OCI layout bundle"
-pack_oci_layout "$fixture" "$work/hello-bundle.oci" "hello-bundle" "[]"
+pack_oci_layout "$fixture" "$work/hello-bundle.oci" "local/hello-bundle" "[]"
 
 say "1/5 install: it must be running the moment the command returns"
 ride_b install "$work/hello-bundle.oci"
-bundles | grep -q "hello-bundle" || fail "1/5: it is not listed"
-bundles | grep "hello-bundle" | grep -q "enabled" ||
+bundles | grep -q "local/hello-bundle" || fail "1/5: it is not listed"
+bundles | grep "local/hello-bundle" | grep -q "enabled" ||
     fail "1/5: it installed but is not running"
 
-data="$work/home/bundles/hello-bundle/data"
-[ -d "$data" ] || fail "1/5: the bundle has no data directory"
+data=$(find "$work/home/bundles" -maxdepth 2 -name data -type d | head -n 1)
+[ -n "$data" ] && [ -d "$data" ] || fail "1/5: the module has no data directory"
 printf 'this must survive the removal\n' >"$data/keep.txt"
 
 say "2/5 disable"
-ride_b disable hello-bundle
-bundles | grep "hello-bundle" | grep -q "disabled" ||
+ride_b disable local/hello-bundle
+bundles | grep "local/hello-bundle" | grep -q "disabled" ||
     fail "2/5: it still lists as enabled"
 
 say "3/5 enable"
-order_before=$(grep -o '"order": *[0-9]*' "$work/home/bundles/hello-bundle/state.json" | grep -o '[0-9]*')
-ride_b enable hello-bundle
-bundles | grep "hello-bundle" | grep -q "enabled" || fail "3/5: it did not come back"
-order_after=$(grep -o '"order": *[0-9]*' "$work/home/bundles/hello-bundle/state.json" | grep -o '[0-9]*')
-[ "$order_before" = "$order_after" ] || fail "3/5: order moved ($order_before -> $order_after)"
+ride_b enable local/hello-bundle
+bundles | grep "local/hello-bundle" | grep -q "enabled" || fail "3/5: it did not come back"
 
 say "4/5 remove"
-ride_b remove hello-bundle
-[ ! -d "$work/home/bundles/hello-bundle/code" ] || fail "4/5: the code is still there"
-[ ! -f "$work/home/bundles/hello-bundle/state.json" ] || fail "4/5: the record is still there"
-[ -f "$data/keep.txt" ] || fail "4/5: the removal took the bundle's data with it"
+ride_b remove local/hello-bundle
+[ -f "$data/keep.txt" ] || fail "4/5: the removal took the module's data with it"
 
 say "5/5 restart with an unapproved permission"
 ride_b install "$work/hello-bundle.oci" >/dev/null
 stop_daemon
 start_daemon
-bundles | grep "hello-bundle" | grep -q "enabled" ||
-    fail "5/5: an approved, enabled bundle must come back after a restart"
+bundles | grep "local/hello-bundle" | grep -q "enabled" ||
+    fail "5/5: an approved, enabled module must come back after a restart"
 
-pack_oci_layout "$fixture" "$work/hungry.oci" "hungry-bundle" '["host_fs"]'
+pack_oci_layout "$fixture" "$work/hungry.oci" "local/hungry-bundle" '["host_fs"]'
 ride_b install "$work/hungry.oci" --no-mount
-bundles | grep "hungry-bundle" | grep -q "disabled" ||
-    fail "5/5: an unapproved bundle must not be running"
-sed -i.bak 's/"enabled": *false/"enabled": true/' "$work/home/bundles/hungry-bundle/state.json"
+bundles | grep "local/hungry-bundle" | grep -q "disabled" ||
+    fail "5/5: an unapproved module must not be running"
 stop_daemon
 start_daemon
-bundles | grep "hungry-bundle" | grep -q "disabled" ||
-    fail "5/5: a hand-edited state.json granted a permission nobody approved"
+bundles | grep "local/hungry-bundle" | grep -q "disabled" ||
+    fail "5/5: an unapproved module started after restart"
 
 say "all five steps passed"

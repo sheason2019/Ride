@@ -53,9 +53,7 @@ async fn connect_client_locked(
     let (base, clean_token) = resolve_target(url, token).await?;
     state.shutdown_client();
     let connect_id = if ride_kernel::is_loopback(&base)
-        && let Some(cid) = KernelRuntime::embedded_orchestrator()
-            .and_then(|o| o.connections())
-            .map(|c| c.connect_id().to_string())
+        && let Some(cid) = KernelRuntime::embedded_orchestrator().map(|o| o.connect_id())
     {
         cid
     } else {

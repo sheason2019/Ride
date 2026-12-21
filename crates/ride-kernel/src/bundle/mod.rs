@@ -15,43 +15,37 @@ use serde::{Deserialize, Serialize};
 use crate::host::RidePaths;
 use crate::wasm::{BundlePermissions, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime};
 
-mod archive;
+pub(crate) mod archive;
 pub mod cas;
 pub mod catalog;
 pub mod channel;
-pub(crate) mod channel_peer;
 mod deps;
-mod distribute;
+pub(crate) mod distribute;
 pub mod identity;
 mod install;
 mod install_helpers;
 mod layout;
 mod lifecycle;
-mod live;
-mod live_server;
 pub mod oci;
 pub mod oci_auth;
-mod oci_contract;
+pub(crate) mod oci_contract;
 pub mod oci_verify;
 mod pack;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
 pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
-pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice};
+pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, BundleRpcExt};
 pub use identity::{
     CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
     canonicalize_channel, channel_origin, channel_pattern_matches, is_ext_channel,
     is_wildcard_channel, parse_channel, parse_channel_pattern, parse_interface_target,
-    resolve_channel, resolve_listen_channel, same_publisher, storage_key, valid_host_module_id,
+    pattern_specificity_key, resolve_channel, resolve_listen_channel, same_publisher, storage_key,
+    valid_host_module_id,
 };
 pub use install::{BundleReport, ModuleLoader};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
 pub use lifecycle::GcReport;
-pub use live::{LiveModuleDescriptor, LiveSignalFrame, is_live_url, normalize_live_url};
-pub use live_server::{
-    LiveServerHandle, LiveServerOptions, serve_live_module, snapshot_watch_tree,
-};
 pub use oci::{RemoteBundlePreview, is_oci_spec};
 pub use oci_contract::{
     MAX_ASSETS_ARCHIVE_ENTRIES, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
@@ -61,13 +55,13 @@ pub use oci_contract::{
 };
 pub use pack::{
     LocalBundlePayload, pack_module_dir_to_oci_tar, pack_module_dir_to_oci_tar_with_digest,
-    pack_oci_layout_dir_to_tar, prepare_local_install,
+    pack_oci_layout_dir_to_tar, prepare_local_install, snapshot_watch_tree,
 };
-pub use state::{BundleSource, BundleState, ModuleKind, STATE_FORMAT};
+pub use state::{BundleSource, BundleState, STATE_FORMAT};
 
-/// Returns `true` when `raw` looks like a remote OCI reference, GitHub spec, or live server URL.
+/// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.
 pub fn is_remote_spec(raw: &str) -> bool {
-    oci::is_oci_spec(raw) || live::is_live_url(raw)
+    oci::is_oci_spec(raw)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,8 +133,6 @@ pub struct BundleView {
     pub has_assets: bool,
     pub essential: bool,
     pub order: usize,
-    #[serde(default)]
-    pub module_kind: ModuleKind,
     pub source: BundleSource,
     pub installed_at: String,
     pub last_error: Option<String>,
@@ -243,7 +235,7 @@ pub fn seed_bundle_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     state.save(&dirs.state())
 }
 
-fn confined_source_file(
+pub(crate) fn confined_source_file(
     canon_root: &std::path::Path,
     source_root: &std::path::Path,
     rel: &std::path::Path,

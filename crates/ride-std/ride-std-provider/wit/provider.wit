@@ -163,64 +163,19 @@ interface types {
         status: option<u16>,
         detail: option<string>,
     }
-
-    record ext-http-request {
-        id: string,
-        method: string,
-        path: string,
-        query: list<tuple<string, string>>,
-        body: list<u8>,
-    }
-
-    record ext-http-response {
-        status: u16,
-        content-type: string,
-        body: list<u8>,
-    }
 }
 
 /// Frames between callers and the provider microservice.
 interface provider {
-    use types.{effort, prompt, prompt-delta, tool-spec};
-
-    variant provider-error {
-        upstream(string),
-        refused(string),
-        internal(string),
-    }
+    use types.{effort, prompt, tool-spec};
 
     record provider-stream-request {
-        stream-id: string,
         session-id: string,
         model: string,
         effort: option<effort>,
         prompts: list<prompt>,
         tools: list<tool-spec>,
         disable-tools: bool,
-        sink-channel: string,
-    }
-
-    record provider-delta-packet {
-        stream-id: string,
-        session-id: string,
-        seq: u64,
-        delta: prompt-delta,
-        done: bool,
-    }
-
-    record provider-cancel-request {
-        stream-id: string,
-    }
-
-    record provider-stream-failure {
-        stream-id: string,
-        error: provider-error,
-    }
-
-    variant provider-stream-event {
-        delta(provider-delta-packet),
-        batch(list<provider-delta-packet>),
-        failed(provider-stream-failure),
     }
 
     record public-model {
@@ -238,34 +193,5 @@ interface provider {
     record catalog-response {
         default-model: option<string>,
         models: list<public-model>,
-    }
-}
-
-/// Strongly-typed RPC envelope exchanged on the `rpc` channel between
-/// `ride-std-provider` and `ride-std-client`.
-interface rpc {
-    use types.{failure};
-
-    variant rpc-op {
-        reload-config,
-    }
-
-    record rpc-request {
-        id: string,
-        op: rpc-op,
-    }
-
-    variant rpc-reply {
-        json(string),
-    }
-
-    variant rpc-outcome {
-        ok(rpc-reply),
-        err(failure),
-    }
-
-    record rpc-response {
-        id: string,
-        outcome: rpc-outcome,
     }
 }

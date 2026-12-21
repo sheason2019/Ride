@@ -25,7 +25,9 @@ mod server;
 mod tools;
 mod wire;
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
+use crate::ride::kernel::bus::{
+    self, CongestionControl, Delivery, ModuleContext, Priority, PublishOptions, PublishTarget,
+};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{
@@ -54,14 +56,28 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
         let channels: &[&str] = match role {
             NodeRole::Center => {
                 machines::init();
+                let mut live =
+                    bus::subscribe_liveliness(machines::LIVELINESS_PATTERN.to_string(), true)
+                        .await?;
+                spawn_local(async move {
+                    while let Some(ev) = live.next().await {
+                        let Some(peer) = ev.peer.as_deref().filter(|p| !p.is_empty()) else {
+                            continue;
+                        };
+                        if ev.alive {
+                            if let Some(frame) = machines::decode_liveliness_channel(&ev.channel) {
+                                machines::joined(peer, &frame);
+                            }
+                        } else {
+                            machines::left(peer);
+                        }
+                    }
+                });
                 &[
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
                     "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
                     "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
-                    machines::JOIN,
-                    machines::LEAVE,
-                    wire::CHANNEL,
                 ]
             }
             NodeRole::Peer => &[
@@ -69,67 +85,72 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 CHAT_EXT_CHROME,
                 CHAT_EXT_PASTE,
                 CHAT_EXT_DECORATE_ROW,
-                wire::CHANNEL,
+                wire::EXECUTE_CHANNEL,
             ],
         };
         let mut tasks = Vec::with_capacity(channels.len());
         for &ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
-            let concurrent = !matches!(ch, machines::JOIN | machines::LEAVE);
             tasks.push(spawn_local(async move {
                 while let Some(d) = sub.next().await {
-                    if concurrent {
-                        spawn_local(async move {
-                            match handle_channel(ch, &d).await {
-                                Ok(bytes) => d.reply(&bytes),
-                                Err(err) => d.fail(&err),
-                            }
-                        });
-                    } else {
+                    if ch == wire::EXECUTE_CHANNEL {
+                        spawn_local(wire::serve_execute(d));
+                        continue;
+                    }
+                    spawn_local(async move {
                         match handle_channel(ch, &d).await {
                             Ok(bytes) => d.reply(&bytes),
                             Err(err) => d.fail(&err),
                         }
-                    }
+                    });
                 }
             }));
         }
         ctx.ready();
         if role == NodeRole::Peer {
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+            let _ = bus::publish(
+                CHAT_EXT_CHANGED.to_string(),
+                Vec::new(),
+                PublishOptions {
+                    target: PublishTarget::Local,
+                    ordering_key: None,
+                    congestion: CongestionControl::Drop,
+                    priority: Priority::Data,
+                    express: false,
+                },
+            )
+            .await;
         }
         ctx.wait_teardown().await;
         drop(tasks);
         if role == NodeRole::Peer {
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+            let _ = bus::publish(
+                CHAT_EXT_CHANGED.to_string(),
+                Vec::new(),
+                PublishOptions {
+                    target: PublishTarget::Local,
+                    ordering_key: None,
+                    congestion: CongestionControl::Drop,
+                    priority: Priority::Data,
+                    express: false,
+                },
+            )
+            .await;
         }
-        server::retire_every_caller();
         Ok(())
     }
 }
 
 async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
-    let payload = || d.payload();
-    let peer = || d.meta().peer.unwrap_or_default();
     match channel {
         "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(d).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => server::execute(d).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(d).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(),
-        machines::JOIN => {
-            machines::joined(&peer(), &payload());
-            Ok(Vec::new())
-        }
-        machines::LEAVE => {
-            machines::left(&peer());
-            server::fail_owed(&peer(), "the machine left");
-            Ok(Vec::new())
-        }
         "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => client::prompt_ingest(d).await,
         CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),
-        wire::CHANNEL => server::serve(&peer(), d).await.map(|()| Vec::new()),
         other => Err(format!(
             "ride-std-ext-dispatch does not listen on `{other}`"
         )),
@@ -281,14 +302,9 @@ pub fn answered(answer: Result<Vec<ContentBlock>, String>) -> ToolExecuteRespons
     }
 }
 
-/// Run one of the six tools here, streaming what it prints to the caller's
-/// sink when it named one; the response comes back as it ended.
-pub async fn run_local(
-    request: ToolExecuteRequest,
-    cwd: Option<String>,
-    remote_peer: Option<&str>,
-) -> ToolExecuteResponse {
-    tools::execute(request, cwd.map(std::path::PathBuf::from), remote_peer).await
+/// Run one of the tools locally; the response comes back as it ended.
+pub async fn run_local(request: ToolExecuteRequest, cwd: Option<String>) -> ToolExecuteResponse {
+    tools::execute(request, cwd.map(std::path::PathBuf::from), None, None).await
 }
 
 #[cfg(test)]

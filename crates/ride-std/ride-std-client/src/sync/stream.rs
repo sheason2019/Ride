@@ -1,50 +1,55 @@
-//! Peer-side `agent-events` WS subscription loop with chunk reassembly & ACK pacing.
+//! Peer-side conversation sync loop backed by Zenoh pub/sub
+//! (`#events/live/<agent_id>`), unary `#events/catchup`, and `#events/page`.
 
-use super::replica;
-use super::{FETCH_PAGE_SIZE, STREAM_GONE, SyncFrame};
-const FIRST_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-use crate::protocol::wire::{Failure, decode_bytes};
 use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use std::time::Duration;
+
 use tokio::sync::watch;
 
-struct Pending {
-    id: u64,
-    total: usize,
-    bytes: Vec<u8>,
-}
+use super::replica;
+use super::{
+    AGENT_EVENTS_CATCHUP, AGENT_EVENTS_PAGE, CatchupDelta, CatchupReply, CatchupRequest,
+    LiveAgentFrame, PageFetchReply, PageFetchRequest,
+};
+use crate::protocol::wire::Failure;
+use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 
-type FetchChannel = (String, UnboundedSender<(u64, u32)>);
+const SYNC_TIMEOUT_MS: u64 = 60_000;
 
 static STOP: LazyLock<Mutex<Option<watch::Sender<()>>>> = LazyLock::new(|| Mutex::new(None));
-static FETCH_TX: LazyLock<Mutex<Option<FetchChannel>>> = LazyLock::new(|| Mutex::new(None));
-static IN_FLIGHT: LazyLock<Mutex<BTreeSet<u64>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
-static READER: LazyLock<Mutex<Option<UnboundedSender<String>>>> =
-    LazyLock::new(|| Mutex::new(None));
+static IN_FLIGHT: LazyLock<Mutex<BTreeSet<(String, u64)>>> =
+    LazyLock::new(|| Mutex::new(BTreeSet::new()));
+
+fn live_channel(agent_id: &str) -> String {
+    format!("ghcr.io/sheason2019/ride-api/agent#events/live/{agent_id}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StepAction {
-    Continue,
+enum LiveDecision {
+    Apply,
+    Skip,
     Resync,
-    Stop,
 }
 
-fn open_reader() -> UnboundedReceiver<String> {
-    let (tx, rx) = unbounded_channel();
-    *READER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-    rx
-}
-
-pub(crate) fn deliver_frame(text: String) {
-    let mut reader = READER.lock().unwrap_or_else(|e| e.into_inner());
-    if reader.as_ref().is_some_and(|tx| tx.send(text).is_err()) {
-        *reader = None;
+fn decide_live(
+    cur_epoch: &str,
+    cur_seq: u64,
+    frame_epoch: &str,
+    prev_seq: u64,
+    seq: u64,
+) -> LiveDecision {
+    if cur_epoch.is_empty() || frame_epoch != cur_epoch {
+        return LiveDecision::Resync;
     }
-}
-
-pub(crate) fn drop_reader() {
-    *READER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if seq <= cur_seq {
+        return LiveDecision::Skip;
+    }
+    if prev_seq == cur_seq {
+        LiveDecision::Apply
+    } else {
+        LiveDecision::Resync
+    }
 }
 
 pub(crate) fn open(agent_id: &str) {
@@ -53,230 +58,204 @@ pub(crate) fn open(agent_id: &str) {
     *STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop_tx);
     let agent_id = agent_id.to_string();
     drop(wit_bindgen::rt::async_support::spawn_local(async move {
-        read(agent_id, stop_rx).await;
+        run_sync(agent_id, stop_rx).await;
     }));
 }
 
 pub(crate) fn close() {
     *STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    *FETCH_TX.lock().unwrap_or_else(|e| e.into_inner()) = None;
     IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 pub(crate) fn request_page(agent_id: &str, start: u64, limit: u32) {
-    {
-        let mut inflight = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if !inflight.insert(start) {
-            return;
-        }
-    }
-    let tx = FETCH_TX
+    let key = (agent_id.to_string(), start);
+    if !IN_FLIGHT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .filter(|(id, _)| id == agent_id)
-        .map(|(_, tx)| tx.clone());
-    if let Some(tx) = tx
-        && tx.send((start, limit)).is_ok()
+        .insert(key.clone())
     {
         return;
     }
-    IN_FLIGHT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&start);
+    let agent_owned = agent_id.to_string();
+    drop(wit_bindgen::rt::async_support::spawn_local(async move {
+        let req = PageFetchRequest {
+            agent_id: agent_owned.clone(),
+            start,
+            limit,
+        };
+        let res =
+            request_center::<_, Result<PageFetchReply, Failure>>(AGENT_EVENTS_PAGE, &req).await;
+        IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        match res {
+            Ok(Ok(reply)) => {
+                if let Err(err) = replica::apply_page(&agent_owned, &reply.epoch, reply.records) {
+                    replica::failed(&agent_owned, err);
+                }
+            }
+            Ok(Err(failure)) => replica::failed(&agent_owned, failure),
+            Err(err) => replica::failed(&agent_owned, Failure::new("transport", err)),
+        }
+    }));
 }
 
-pub(crate) fn query_of(version: Option<&(String, u64)>) -> String {
-    match version {
-        Some((epoch, seq)) => format!("epoch={epoch}&seq={seq}&chunks=1&ack=1"),
-        None => "chunks=1&ack=1".to_string(),
-    }
-}
-
-fn backoff(attempt: u32) -> std::time::Duration {
+fn backoff(attempt: u32) -> Duration {
     if attempt <= 1 {
-        return std::time::Duration::ZERO;
+        return Duration::ZERO;
     }
     let shift = attempt.saturating_sub(2).min(3);
-    std::time::Duration::from_millis((250 << shift).min(2_000))
+    Duration::from_millis((250 << shift).min(2_000))
 }
 
-async fn read(agent_id: String, mut stop: watch::Receiver<()>) {
+fn is_terminal(failure: &Failure) -> bool {
+    failure
+        .status
+        .is_some_and(|s| (400..500).contains(&s) && !matches!(s, 408 | 425 | 429))
+}
+
+async fn request_center<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+    channel: &str,
+    req: &Req,
+) -> Result<Resp, String> {
+    let payload = serde_json::to_vec(req).map_err(|err| err.to_string())?;
+    let bytes = bus::request(
+        channel.to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Center,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(SYNC_TIMEOUT_MS),
+        },
+    )
+    .await?;
+    serde_json::from_slice(&bytes).map_err(|err| err.to_string())
+}
+
+fn apply_catchup(agent_id: &str, reply: CatchupReply) -> Result<(String, u64), Failure> {
+    let applied = match reply.delta {
+        CatchupDelta::Snapshot { data } => {
+            IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            replica::apply_snapshot(agent_id, data)
+        }
+        CatchupDelta::Patch { patch } => replica::apply_patch(agent_id, patch),
+        CatchupDelta::UpToDate => Ok(()),
+    };
+    applied?;
+    replica::note_ready(agent_id, reply.epoch.clone(), reply.seq);
+    Ok((reply.epoch, reply.seq))
+}
+
+async fn wait_retry(
+    attempt: &mut u32,
+    link: &std::sync::Arc<tokio::sync::Notify>,
+    stop: &mut watch::Receiver<()>,
+) -> bool {
+    *attempt = attempt.saturating_add(1);
+    tokio::select! {
+        _ = crate::network::sleep(backoff(*attempt)) => true,
+        _ = link.notified() => {
+            *attempt = 0;
+            true
+        }
+        _ = stop.changed() => false,
+    }
+}
+
+async fn catchup_until_ready(
+    agent_id: &str,
+    link: &std::sync::Arc<tokio::sync::Notify>,
+    stop: &mut watch::Receiver<()>,
+) -> Option<(String, u64)> {
     let mut attempt = 0u32;
     loop {
-        let action = open_once(&agent_id, &mut stop).await;
-        if action == StepAction::Stop {
-            return;
+        let held = replica::version_of(agent_id);
+        let req = CatchupRequest {
+            agent_id: agent_id.to_string(),
+            epoch: held.as_ref().map(|(e, _)| e.clone()),
+            since_seq: held.as_ref().map_or(0, |(_, s)| *s),
+        };
+        match request_center::<_, Result<CatchupReply, Failure>>(AGENT_EVENTS_CATCHUP, &req).await {
+            Ok(Ok(reply)) => match apply_catchup(agent_id, reply) {
+                Ok(version) => return Some(version),
+                Err(err) => {
+                    replica::failed(agent_id, err);
+                }
+            },
+            Ok(Err(failure)) => {
+                let terminal = is_terminal(&failure);
+                replica::failed(agent_id, failure);
+                if terminal {
+                    return None;
+                }
+            }
+            Err(err) => {
+                let failure = crate::client::api_error::ApiError::from_bus_error(err).failure();
+                let terminal = is_terminal(&failure);
+                replica::failed(agent_id, failure);
+                if terminal {
+                    return None;
+                }
+            }
         }
-        attempt = attempt.saturating_add(1);
-        let wait = backoff(attempt);
-        let link = crate::network::link_up();
-        tokio::select! {
-            _ = crate::network::sleep(wait) => {}
-            _ = link.notified() => attempt = 0,
-            _ = stop.changed() => return,
+        if !wait_retry(&mut attempt, link, stop).await {
+            return None;
         }
     }
 }
 
-async fn open_once(agent_id: &str, stop: &mut watch::Receiver<()>) -> StepAction {
-    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let mut inbound = open_reader();
-    let (fetch_tx, mut fetch_rx) = unbounded_channel();
-    *FETCH_TX.lock().unwrap_or_else(|e| e.into_inner()) = Some((agent_id.to_string(), fetch_tx));
-    let mut pending: Option<Pending> = None;
-    let held = replica::version_of(agent_id);
-    let query = query_of(held.as_ref());
-    let subscribe = serde_json::json!({ "id": agent_id, "query": query }).to_string();
-    if !crate::network::emit(super::AGENT_EVENTS, None, subscribe).await {
-        return StepAction::Resync;
-    }
-    let mut heard_first = false;
-    let mut first_deadline = std::pin::pin!(crate::network::sleep(FIRST_FRAME_TIMEOUT));
+async fn run_sync(agent_id: String, mut stop: watch::Receiver<()>) {
+    let link = crate::network::link_up();
+    // Subscribe BEFORE initial catchup so no live delta slips through the gap;
+    // any overlapping frame is ignored by `decide_live` (`seq <= cur_seq => Skip`).
+    let mut sub = bus::subscribe(live_channel(&agent_id)).await.ok();
+    let Some((mut cur_epoch, mut cur_seq)) = catchup_until_ready(&agent_id, &link, &mut stop).await
+    else {
+        return;
+    };
     loop {
+        let live_next = async {
+            match sub.as_mut() {
+                Some(s) => s.next().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            incoming = inbound.recv() => {
-                let Some(text) = incoming else { return StepAction::Resync };
-                heard_first = true;
-                match step(agent_id, &text, &mut pending).await {
-                    StepAction::Continue => {}
-                    ended => return ended,
-                }
-            }
-            Some((start, limit)) = fetch_rx.recv() => {
-                if let Ok(text) = serde_json::to_string(&SyncFrame::Fetch { start, limit }) {
-                    let _ = crate::network::emit(super::AGENT_EVENTS, None, text).await;
-                }
-            }
-            () = &mut first_deadline, if !heard_first => return StepAction::Resync,
-            _ = stop.changed() => return StepAction::Stop,
-        }
-    }
-}
-
-fn apply_frame(agent_id: &str, frame: SyncFrame, pending: &mut Option<Pending>) -> StepAction {
-    match frame {
-        SyncFrame::Snapshot { data } => {
-            IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            if let Err(err) = replica::apply_snapshot(agent_id, data) {
-                *pending = None;
-                replica::failed(agent_id, err);
-                return StepAction::Resync;
-            }
-            StepAction::Continue
-        }
-        SyncFrame::Patch { patch } => {
-            if let Err(err) = replica::apply_patch(agent_id, patch) {
-                *pending = None;
-                replica::failed(agent_id, err);
-                return StepAction::Resync;
-            }
-            StepAction::Continue
-        }
-        SyncFrame::Page { epoch, records } => {
-            {
-                let mut inflight = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-                if records.is_empty() {
-                    inflight.clear();
-                } else {
-                    let page = u64::from(FETCH_PAGE_SIZE);
-                    for (idx, _) in &records {
-                        inflight.remove(&((*idx as u64 / page) * page));
+            Some(delivery) = live_next => {
+                let Ok(live) = serde_json::from_slice::<LiveAgentFrame>(&delivery.payload()) else {
+                    continue;
+                };
+                match decide_live(&cur_epoch, cur_seq, &live.epoch, live.prev_seq, live.seq) {
+                    LiveDecision::Skip => continue,
+                    LiveDecision::Resync => {
+                        let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
+                            return;
+                        };
+                        (cur_epoch, cur_seq) = next;
+                    }
+                    LiveDecision::Apply => {
+                        if let Err(err) = replica::apply_event(&agent_id, live.seq, &live.event) {
+                            replica::failed(&agent_id, err);
+                            let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
+                                return;
+                            };
+                            (cur_epoch, cur_seq) = next;
+                            continue;
+                        }
+                        cur_seq = live.seq;
                     }
                 }
             }
-            if let Err(err) = replica::apply_page(agent_id, &epoch, records) {
-                *pending = None;
-                replica::failed(agent_id, err);
-                return StepAction::Resync;
+            _ = link.notified() => {
+                let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
+                    return;
+                };
+                (cur_epoch, cur_seq) = next;
             }
-            StepAction::Continue
+            _ = stop.changed() => return,
         }
-        SyncFrame::Event { seq, event } => {
-            if let Err(err) = replica::apply_event(agent_id, seq, &event) {
-                *pending = None;
-                replica::failed(agent_id, err);
-                return StepAction::Resync;
-            }
-            StepAction::Continue
-        }
-        SyncFrame::Ready { epoch, seq } => {
-            *pending = None;
-            replica::note_ready(agent_id, epoch, seq);
-            StepAction::Continue
-        }
-        SyncFrame::Error { failure } => {
-            *pending = None;
-            let code = failure.code.clone();
-            let mended_by_asking = failure.status.is_none_or(|status| {
-                !(400..500).contains(&status) || matches!(status, 408 | 425 | 429)
-            });
-            replica::failed(agent_id, failure);
-            if code == STREAM_GONE || mended_by_asking {
-                StepAction::Resync
-            } else {
-                StepAction::Stop
-            }
-        }
-        SyncFrame::Fetch { .. } | SyncFrame::Chunk { .. } | SyncFrame::Ack { .. } => {
-            StepAction::Continue
-        }
-    }
-}
-
-async fn step(agent_id: &str, text: &str, pending: &mut Option<Pending>) -> StepAction {
-    match serde_json::from_str::<SyncFrame>(text) {
-        Ok(SyncFrame::Chunk {
-            id,
-            offset,
-            total,
-            data,
-        }) => {
-            let Ok(bytes) = decode_bytes(&data) else {
-                *pending = None;
-                replica::failed(
-                    agent_id,
-                    Failure::new("conversation", "conversation: a chunk did not decode"),
-                );
-                return StepAction::Resync;
-            };
-            if offset == 0 {
-                let mut buf = Vec::new();
-                let _ = buf.try_reserve_exact(total);
-                *pending = Some(Pending {
-                    id,
-                    total,
-                    bytes: buf,
-                });
-            }
-            let Some(held) = pending
-                .as_mut()
-                .filter(|held| held.id == id && held.total == total)
-            else {
-                *pending = None;
-                return StepAction::Resync;
-            };
-            if held.bytes.len() != offset {
-                *pending = None;
-                return StepAction::Resync;
-            }
-            held.bytes.extend_from_slice(&bytes);
-            let acked = held.bytes.len();
-            if let Ok(ack) = serde_json::to_string(&SyncFrame::Ack { id, offset: acked }) {
-                let _ = crate::network::emit(super::AGENT_EVENTS, None, ack).await;
-            }
-            if acked < total {
-                return StepAction::Continue;
-            }
-            let assembled = pending.take().map(|h| h.bytes).unwrap_or_default();
-            match serde_json::from_slice::<SyncFrame>(&assembled) {
-                Ok(frame) => apply_frame(agent_id, frame, pending),
-                Err(_) => StepAction::Resync,
-            }
-        }
-        Ok(frame) => apply_frame(agent_id, frame, pending),
-        Err(_) => StepAction::Continue,
     }
 }
 
@@ -285,11 +264,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn query_encodes_version_or_fresh_catchup() {
-        assert_eq!(query_of(None), "chunks=1&ack=1");
-        assert_eq!(
-            query_of(Some(&("ep-1".to_string(), 7))),
-            "epoch=ep-1&seq=7&chunks=1&ack=1"
-        );
+    fn live_decision_applies_contiguous_skips_stale_and_resyncs_gaps_or_epochs() {
+        assert_eq!(decide_live("e1", 10, "e1", 10, 11), LiveDecision::Apply);
+        assert_eq!(decide_live("e1", 10, "e1", 10, 14), LiveDecision::Apply);
+        assert_eq!(decide_live("e1", 10, "e1", 9, 10), LiveDecision::Skip);
+        assert_eq!(decide_live("e1", 10, "e1", 7, 8), LiveDecision::Skip);
+        assert_eq!(decide_live("e1", 10, "e1", 11, 12), LiveDecision::Resync);
+        assert_eq!(decide_live("e1", 10, "e2", 10, 11), LiveDecision::Resync);
+        assert_eq!(decide_live("", 0, "e1", 0, 1), LiveDecision::Resync);
     }
 }

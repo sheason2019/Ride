@@ -3,18 +3,18 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    AgentInfo, CLIENT_STREAM, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent,
-    TOPIC_ACTIVE_AGENT, chrome_slot_text, format_badges, now_utc_ms, translate_agent_status,
+    AgentView, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent, chrome_slot_text,
+    format_badges, now_utc_ms, translate_agent_status,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
     Dimension, InputProps, Justify, KeyEvent, ListItem, LogLevel, SurfaceTone, TextAlign, TextWrap,
     Tone, UiEvent,
 };
 use crate::ui::{
-    col, modal_list_frame, pad, parse_opt_string, row, rpc_json, text, topic_set_json,
+    SurfaceMux, SurfaceWake, col, modal_list_frame, pad, parse_state_changed_active_agent, row,
+    rpc_json, state_get_active_agent, state_set_active_agent, text,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -31,8 +31,7 @@ enum PanelMode {
 
 #[derive(Default)]
 pub struct AgentsModalState {
-    stream_sub: Option<u64>,
-    agents: Vec<AgentInfo>,
+    agents: Vec<AgentView>,
     chrome_slots: Vec<ChromeSlotItem>,
     active_agent_id: Option<String>,
     pending_model: Option<String>,
@@ -245,97 +244,97 @@ impl MountedDom {
 pub async fn run_surface(surface: Surface) {
     let mut state = AgentsModalState::default();
     let mut dom: Option<MountedDom> = None;
-    let mut events = surface.events().await;
-    while let Some(ev) = events.next().await {
-        let mut focus_list = false;
-        let mut focus_input = false;
-        let handled = match ev {
-            UiEvent::Mount(_) => {
-                if state.stream_sub.is_none()
-                    && let Ok(id) = surface.stream_open(CLIENT_TARGET, CLIENT_STREAM, None)
-                {
-                    state.stream_sub = Some(id);
-                }
-                state.refresh();
-                focus_list = true;
-                true
-            }
-            UiEvent::Activate(_) => {
-                state.refresh();
-                focus_list = true;
-                true
-            }
-            UiEvent::TopicChanged((topic, payload_json)) => {
-                if topic == TOPIC_ACTIVE_AGENT {
-                    state.active_agent_id = parse_opt_string(&payload_json);
-                    true
+    let mux = SurfaceMux::open(&surface, true, true).await;
+    loop {
+        let wake = mux.next(None).await;
+        let (handled, focus_list, focus_input, is_ev) = match wake {
+            SurfaceWake::Closed => break,
+            SurfaceWake::PendingModel => continue,
+            SurfaceWake::ClientStream(json) => (state.apply_stream(&json), false, false, false),
+            SurfaceWake::StateChanged(bytes) => {
+                if let Some(next) = parse_state_changed_active_agent(&bytes) {
+                    state.active_agent_id = next;
+                    (true, false, false, false)
                 } else {
-                    false
+                    (false, false, false, false)
                 }
             }
-            UiEvent::StreamData((sub_id, payload_json)) => {
-                Some(sub_id) == state.stream_sub && state.apply_stream(&payload_json)
-            }
-            UiEvent::Select((id, index)) => {
-                if id == "sessions-list" && (index as usize) < state.row_count() {
-                    state.selected = index as usize;
-                    true
-                } else {
-                    false
-                }
-            }
-            UiEvent::ActivateItem((id, index)) => {
-                if id == "sessions-list" && (index as usize) < state.row_count() {
-                    state.selected = index as usize;
-                    state.activate_selected(&surface);
-                    true
-                } else {
-                    false
-                }
-            }
-            UiEvent::Change((id, value)) => {
-                if id == "create-name" && state.panel == PanelMode::Creating {
-                    state.create_name = value;
-                    surface.commit();
-                    surface.ack(true);
-                    continue;
-                }
-                false
-            }
-            UiEvent::Submit((id, value)) => {
-                if id == "create-name" && state.panel == PanelMode::Creating {
-                    state.panel = PanelMode::Browse;
-                    state.create_name.clear();
-                    focus_list = true;
-                    state.create_and_open_agent(value.trim(), &surface);
-                    true
-                } else {
-                    false
-                }
-            }
-            UiEvent::Key(key) => {
-                let (h, eff) = state.on_key(&key);
-                match eff {
-                    KeyEffect::Unhandled | KeyEffect::Redraw => {}
-                    KeyEffect::FocusList => focus_list = true,
-                    KeyEffect::OpenCreate => focus_input = true,
-                    KeyEffect::CloseModal => {
-                        let _ = surface.close_modal();
+            SurfaceWake::Event(ev) => {
+                let mut fl = false;
+                let mut fi = false;
+                let h = match ev {
+                    UiEvent::Mount(_) | UiEvent::Activate(_) => {
+                        state.refresh().await;
+                        fl = true;
+                        true
                     }
-                    KeyEffect::ActivateSelected => state.activate_selected(&surface),
-                    KeyEffect::Refresh => {
-                        state.refresh();
-                        surface.toast(LogLevel::Info, "会话列表已刷新");
+                    UiEvent::Select((id, index)) => {
+                        if id == "sessions-list" && (index as usize) < state.row_count() {
+                            state.selected = index as usize;
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    KeyEffect::Delete { id, name } => state.execute_delete(&id, &name, &surface),
-                }
-                if matches!(state.panel, PanelMode::DeleteConfirm { .. }) && h {
-                    surface.blur();
-                }
-                h
+                    UiEvent::ActivateItem((id, index)) => {
+                        if id == "sessions-list" && (index as usize) < state.row_count() {
+                            state.selected = index as usize;
+                            state.activate_selected(&surface).await;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    UiEvent::Change((id, value)) => {
+                        if id == "create-name" && state.panel == PanelMode::Creating {
+                            state.create_name = value;
+                            surface.commit();
+                            surface.ack(true);
+                            continue;
+                        }
+                        false
+                    }
+                    UiEvent::Submit((id, value)) => {
+                        if id == "create-name" && state.panel == PanelMode::Creating {
+                            state.panel = PanelMode::Browse;
+                            state.create_name.clear();
+                            fl = true;
+                            state.create_and_open_agent(value.trim(), &surface).await;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    UiEvent::Key(key) => {
+                        let (h, eff) = state.on_key(&key);
+                        match eff {
+                            KeyEffect::Unhandled | KeyEffect::Redraw => {}
+                            KeyEffect::FocusList => fl = true,
+                            KeyEffect::OpenCreate => fi = true,
+                            KeyEffect::CloseModal => {
+                                let _ = surface.close_modal();
+                            }
+                            KeyEffect::ActivateSelected => {
+                                state.activate_selected(&surface).await;
+                            }
+                            KeyEffect::Refresh => {
+                                state.refresh().await;
+                                surface.toast(LogLevel::Info, "会话列表已刷新");
+                            }
+                            KeyEffect::Delete { id, name } => {
+                                state.execute_delete(&id, &name, &surface).await;
+                            }
+                        }
+                        if matches!(state.panel, PanelMode::DeleteConfirm { .. }) && h {
+                            surface.blur();
+                        }
+                        h
+                    }
+                    UiEvent::Resize(_) => true,
+                    _ => false,
+                };
+                (h, fl, fi, true)
             }
-            UiEvent::Resize(_) => true,
-            _ => false,
         };
         if handled {
             let mounted = dom.get_or_insert_with(|| MountedDom::mount(&surface));
@@ -346,8 +345,12 @@ pub async fn run_surface(surface: Surface) {
                 surface.focus(&mounted.list);
             }
         }
-        surface.commit();
-        surface.ack(handled);
+        if handled || is_ev {
+            surface.commit();
+        }
+        if is_ev {
+            surface.ack(handled);
+        }
     }
 }
 
@@ -424,15 +427,16 @@ impl AgentsModalState {
         items
     }
 
-    fn refresh(&mut self) {
-        if let Ok(snap) = rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
+    async fn refresh(&mut self) {
+        if let Ok(snap) =
+            rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" })).await
         {
             self.agents = snap.agents;
             self.chrome_slots = snap.chrome_slots;
             self.active_agent_id = snap.selected;
         }
-        if let Ok(Some(raw)) = host::topic_get(TOPIC_ACTIVE_AGENT) {
-            self.active_agent_id = parse_opt_string(&raw);
+        if let Some(id) = state_get_active_agent().await {
+            self.active_agent_id = Some(id);
         }
         self.pending_model = pending_model::get();
         self.clamp_selection();
@@ -567,12 +571,14 @@ impl AgentsModalState {
         }
     }
 
-    fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
+    async fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
         let model = self.pending_model.clone();
-        match rpc_json::<_, AgentInfo>(
+        match rpc_json::<_, AgentView>(
             CLIENT_TARGET,
             &json!({ "op": "create_agent", "name": name, "model": model, "effort": null }),
-        ) {
+        )
+        .await
+        {
             Ok(agent) => {
                 if self.pending_model.take().is_some() {
                     pending_model::set(None);
@@ -583,15 +589,17 @@ impl AgentsModalState {
                 } else {
                     agent.name
                 };
-                self.publish_and_finish(Some(id), &format!("已创建会话：{label}"), surface);
+                self.publish_and_finish(Some(id), &format!("已创建会话：{label}"), surface)
+                    .await;
             }
             Err(err) => surface.toast(LogLevel::Error, &err),
         }
     }
 
-    fn activate_selected(&mut self, surface: &Surface) {
+    async fn activate_selected(&mut self, surface: &Surface) {
         if self.selected >= self.agents.len() {
-            self.publish_and_finish(None, "已准备好开始新对话", surface);
+            self.publish_and_finish(None, "已准备好开始新对话", surface)
+                .await;
             return;
         }
         let agent = self.agents[self.selected].clone();
@@ -600,47 +608,48 @@ impl AgentsModalState {
         } else {
             agent.name
         };
-        self.publish_and_finish(Some(agent.id), &format!("当前会话：{label}"), surface);
+        self.publish_and_finish(Some(agent.id), &format!("当前会话：{label}"), surface)
+            .await;
     }
 
-    fn publish_and_finish(&mut self, agent_id: Option<String>, message: &str, surface: &Surface) {
-        match &agent_id {
-            Some(id) => {
-                let _ =
-                    rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "select", "agent_id": id }));
-                let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, id);
-            }
-            None => {
-                let _ = rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "unselect" }));
-                let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
-            }
-        }
+    async fn publish_and_finish(
+        &mut self,
+        agent_id: Option<String>,
+        message: &str,
+        surface: &Surface,
+    ) {
+        let req = match &agent_id {
+            Some(id) => json!({ "op": "select", "agent_id": id }),
+            None => json!({ "op": "unselect" }),
+        };
+        let _ = rpc_json::<_, Value>(CLIENT_TARGET, &req).await;
+        state_set_active_agent(agent_id.as_deref()).await;
         self.active_agent_id = agent_id;
         surface.toast(LogLevel::Info, message);
         let _ = surface.close_modal();
     }
 
-    fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
-        let removed = match rpc_json::<_, String>(
-            CLIENT_TARGET,
-            &json!({ "op": "delete_agent", "id": id }),
-        ) {
-            Ok(removed) => removed,
-            Err(err) => {
-                surface.toast(LogLevel::Error, &err);
-                return;
-            }
-        };
+    async fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
+        let removed =
+            match rpc_json::<_, String>(CLIENT_TARGET, &json!({ "op": "delete_agent", "id": id }))
+                .await
+            {
+                Ok(removed) => removed,
+                Err(err) => {
+                    surface.toast(LogLevel::Error, &err);
+                    return;
+                }
+            };
         if self
             .active_agent_id
             .as_deref()
             .is_some_and(|active| active == id || active == removed)
         {
             self.active_agent_id = None;
-            let _ = topic_set_json(surface, TOPIC_ACTIVE_AGENT, &Value::Null);
+            state_set_active_agent(None).await;
         }
         surface.toast(LogLevel::Info, &format!("已删除 {name}"));
-        self.refresh();
+        self.refresh().await;
     }
 }
 
@@ -652,25 +661,18 @@ mod tests {
     fn sample_state() -> AgentsModalState {
         AgentsModalState {
             agents: vec![
-                AgentInfo {
-                    id: "root-1".into(),
-                    name: "主会话".into(),
-                    description: Some("代码审计与重构".into()),
-                    model: Some("gpt-5".into()),
-                    state_label: "idle".into(),
-                    badges: vec![SlotBadge {
+                {
+                    let mut a = crate::model::sample_agent("root-1", "主会话", "idle");
+                    a.description = Some("代码审计与重构".into());
+                    a.model = Some("gpt-5".into());
+                    a.badges = vec![SlotBadge {
                         text: Some("2m".into()),
                         live_since_ms: None,
                         tone: BadgeTone::Muted,
-                    }],
-                    ..Default::default()
+                    }];
+                    a
                 },
-                AgentInfo {
-                    id: "nested-1".into(),
-                    name: "嵌套节点".into(),
-                    state_label: "answering".into(),
-                    ..Default::default()
-                },
+                crate::model::sample_agent("nested-1", "嵌套节点", "answering"),
             ],
             chrome_slots: vec![
                 ChromeSlotItem {
@@ -690,13 +692,9 @@ mod tests {
     #[test]
     fn lists_sessions_with_depth_indentation_badges_and_trailing_new() {
         let mut s = sample_state();
-        s.agents.push(AgentInfo {
-            id: "root-2".into(),
-            name: "次会话".into(),
-            description: Some("次级描述".into()),
-            state_label: "idle".into(),
-            ..Default::default()
-        });
+        let mut third = crate::model::sample_agent("root-2", "次会话", "idle");
+        third.description = Some("次级描述".into());
+        s.agents.push(third);
         let items = s.build_list_items();
         assert_eq!(items.len(), 4);
         assert!(items[0].label.contains("主会话 ●"), "{:?}", items[0]);

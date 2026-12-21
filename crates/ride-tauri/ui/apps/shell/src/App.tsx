@@ -431,11 +431,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const hostAdapter: L2HostAdapter = useMemo(
     () => ({
-      moduleExtHttp: shell.bridge.moduleExtHttp,
       moduleRpc: shell.bridge.moduleRpc,
       moduleStreamSubscribe: shell.bridge.moduleStreamSubscribe,
       moduleStreamUnsubscribe: shell.bridge.moduleStreamUnsubscribe,
-      mediaStreamInfo: shell.bridge.mediaStreamInfo,
+      mediaResolveUrl: shell.bridge.mediaResolveUrl,
       onPushSubPath: (moduleId, nextSubPath, pushOpts) => {
         navigate(makeModuleAppPath(moduleId, nextSubPath), {
           replace: Boolean(pushOpts?.replace),

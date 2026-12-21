@@ -9,7 +9,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use super::identity::{PackageDependency, ProvidedInterface, SemVer, storage_key};
+use super::identity::{PackageDependency, ProvidedInterface, storage_key};
 use super::install::{CommitOptions, ExplicitMode, ModuleLoader};
 use super::state::BundleSource;
 use super::{BundleDirs, layout, oci};
@@ -297,14 +297,7 @@ pub(super) fn provides_satisfies(
     if trimmed.is_empty() || trimmed == "*" {
         return true;
     }
-    let stripped = trimmed
-        .strip_prefix('^')
-        .or_else(|| trimmed.strip_prefix('~'))
-        .unwrap_or(trimmed);
-    match SemVer::parse(stripped) {
-        Ok(req) => provided.version.is_compatible_with(req),
-        Err(_) => false,
-    }
+    semver::VersionReq::parse(trimmed).is_ok_and(|req| req.matches(&provided.version))
 }
 
 fn find_satisfying_module(
@@ -432,6 +425,35 @@ mod tests {
             NodeRole::Center,
         )));
         (orch, loader)
+    }
+
+    #[test]
+    fn provides_satisfies_uses_semver_version_req_ranges() {
+        assert!(provides_satisfies(
+            "ghcr.io/acme/api/b@0.1.5",
+            "ghcr.io/acme/api/b",
+            "^0.1"
+        ));
+        assert!(provides_satisfies(
+            "ghcr.io/acme/api/b@0.1.5",
+            "ghcr.io/acme/api/b",
+            "~0.1.2"
+        ));
+        assert!(provides_satisfies(
+            "ghcr.io/acme/api/b@0.1.5",
+            "ghcr.io/acme/api/b",
+            ">=0.1.0, <0.2.0"
+        ));
+        assert!(!provides_satisfies(
+            "ghcr.io/acme/api/b@0.2.0",
+            "ghcr.io/acme/api/b",
+            ">=0.1.0, <0.2.0"
+        ));
+        assert!(!provides_satisfies(
+            "ghcr.io/acme/api/b@0.1.5",
+            "ghcr.io/acme/api/b",
+            "not-a-req"
+        ));
     }
 
     #[tokio::test]

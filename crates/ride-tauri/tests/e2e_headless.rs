@@ -1,27 +1,14 @@
 use std::sync::Arc;
 
 use ride_kernel::{
-    BundleSyncState, KernelConfig, KernelRuntime, MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL,
-    ModuleAddress, RidePaths, ScopedHttpRequest, SyncedModule,
+    BundleSyncState, KernelConfig, KernelRuntime, ModuleAddress, RidePaths, SyncedModule,
 };
 use ride_tauri_lib::commands::HostState;
-use ride_tauri_lib::commands::ext::{dispatch_module_ext_http, dispatch_module_rpc};
+use ride_tauri_lib::commands::ext::dispatch_module_rpc;
 use ride_tauri_lib::ext_host::{TauriHostExtension, TauriRouteRegistry};
-use ride_tauri_lib::protocol::media_proxy::{MediaResolver, start_media_proxy};
 use ride_tauri_lib::protocol::mod_scheme::handle_mod_request_with_modules;
+use ride_tauri_lib::protocol::resolve_confined_file;
 use tauri::http::{Request, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-
-async fn raw_http(port: u16, req: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("connect loopback proxy");
-    stream.write_all(req.as_bytes()).await.unwrap();
-    let mut out = Vec::new();
-    stream.read_to_end(&mut out).await.unwrap();
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 #[test]
 fn host_state_tracks_window_dedup_and_suspend_flush() {
@@ -51,14 +38,14 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     std::fs::write(ui_cache.join("entry.js"), b"export function mount() {}").unwrap();
 
     let client =
-        KernelRuntime::start(KernelConfig::peer("http://127.0.0.1:1").with_paths(paths.clone()))
+        KernelRuntime::start(KernelConfig::peer("tcp/127.0.0.1:1").with_paths(paths.clone()))
             .await
             .unwrap();
     let state = HostState::default();
     state.replace_client(client, Arc::new(TauriRouteRegistry::new()));
     let snap = state.boot_status_snapshot();
     assert!(snap.ready);
-    assert_eq!(snap.url, "http://127.0.0.1:1");
+    assert_eq!(snap.url, "tls/127.0.0.1:1");
 
     // Serve cached assets via ride-mod:// and reject traversal outside module cache.
     let persona_id = "ghcr.io/sheason2019/ride-std-persona";
@@ -71,7 +58,7 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
         wasm_sha256: "b".repeat(64),
         assets_sha256: Some("a".repeat(64)),
         assets_dir: Some(ui_cache.clone()),
-        capabilities: vec!["context.read".into(), "ext_http:self".into()],
+        capabilities: vec!["context.read".into(), "rpc:self".into()],
         sandbox_dir: tmp.join("sandbox"),
     }];
 
@@ -93,77 +80,28 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn media_proxy_e2e_enforces_token_readonly_and_byte_ranges() {
-    let tmp = std::env::temp_dir().join(format!("ride-proxy-e2e-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(tmp.join("agent-1/media")).unwrap();
-    let payload = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    std::fs::write(tmp.join("agent-1/media/clip.mp4"), payload).unwrap();
+#[test]
+fn resolve_confined_file_enforces_sandbox_and_rejects_traversal() {
+    let tmp = std::env::temp_dir().join(format!("ride-confined-{}", uuid::Uuid::new_v4()));
+    let media_dir = tmp.join("agent-1/media");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::write(media_dir.join("clip.mp4"), b"video-bytes").unwrap();
+    std::fs::write(tmp.join("secret.txt"), b"secret").unwrap();
 
-    let root = tmp.clone();
-    let resolver: MediaResolver = Arc::new(move |scope, rel| {
-        let root = root.clone();
-        Box::pin(async move {
-            let p = root.join(scope).join(rel);
-            p.is_file().then_some(p)
-        })
-    });
-    let server = start_media_proxy(resolver).expect("start loopback proxy");
-    let port: u16 = server
-        .info
-        .base_url
-        .rsplit(':')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let token = server.info.token.clone();
-
-    let state = HostState::default();
-    state.set_media_proxy(server);
+    let ok = resolve_confined_file(&tmp, "agent-1/media/clip.mp4").expect("valid file resolves");
+    assert_eq!(std::fs::read(&ok).unwrap(), b"video-bytes");
     assert_eq!(
-        state.media_proxy_info().map(|i| i.token),
-        Some(token.clone())
+        resolve_confined_file(&tmp, "agent-1/../../secret.txt"),
+        Err(StatusCode::FORBIDDEN)
     );
-
-    // 1. Missing token -> 401
-    let unauth = raw_http(
-        port,
-        &format!("GET /agent-1/media/clip.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
-    )
-    .await;
-    assert!(unauth.starts_with("HTTP/1.1 401"));
-
-    // 2. Non-readonly method -> 405
-    let post = raw_http(
-        port,
-        &format!("POST /agent-1/media/clip.mp4?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
-    )
-    .await;
-    assert!(post.starts_with("HTTP/1.1 405"));
-
-    // 3. Valid Range -> 206 Partial Content
-    let partial = raw_http(
-        port,
-        &format!(
-            "GET /agent-1/media/clip.mp4?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=10-15\r\nConnection: close\r\n\r\n"
-        ),
-    )
-    .await;
-    assert!(partial.starts_with("HTTP/1.1 206 Partial Content"));
-    assert!(partial.contains("Content-Range: bytes 10-15/36"));
-    assert!(partial.ends_with("abcdef"));
-
-    // 4. Out-of-bounds Range -> 416 Range Not Satisfiable
-    let oob = raw_http(
-        port,
-        &format!(
-            "GET /agent-1/media/clip.mp4?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nRange: bytes=999-1000\r\nConnection: close\r\n\r\n"
-        ),
-    )
-    .await;
-    assert!(oob.starts_with("HTTP/1.1 416 Range Not Satisfiable"));
-    assert!(oob.contains("Content-Range: bytes */36"));
+    assert_eq!(
+        resolve_confined_file(&tmp, "/etc/passwd"),
+        Err(StatusCode::FORBIDDEN)
+    );
+    assert_eq!(
+        resolve_confined_file(&tmp, "agent-1/media/missing.mp4"),
+        Err(StatusCode::NOT_FOUND)
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -206,10 +144,9 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "wasm": "notes.wasm",
         "assets": "ui",
-        "capabilities": ["ext_http:self", "rpc:self"],
+        "capabilities": ["rpc:self"],
         "listens": [
-            MODULE_HTTP_CHANNEL,
-            MODULE_RPC_CHANNEL
+            "local/custom-notes#rpc"
         ]
     });
     std::fs::write(seed_src.join("module.json"), manifest.to_string()).unwrap();
@@ -227,11 +164,13 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     )
     .await
     .expect("daemon starts");
-    std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+    daemon_paths
+        .copy_local_auth_to(&client_paths)
+        .expect("copy local auth");
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let client = KernelRuntime::start(
-        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
+        KernelConfig::peer(format!("tcp/127.0.0.1:{}", hosted.port().unwrap()))
             .with_paths(client_paths)
             .with_extensions(vec![ext]),
     )
@@ -260,24 +199,7 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     let self_addr = ModuleAddress::new("local/custom-notes");
     let other_addr = ModuleAddress::new("local/other-mod");
 
-    // Authorized self-scoped HTTP + RPC dispatch end-to-end without ride-std.
-    let http_reply = dispatch_module_ext_http(
-        &client,
-        &modules,
-        &self_addr,
-        &self_addr,
-        ScopedHttpRequest {
-            method: "GET".into(),
-            path: "/ping".into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        },
-    )
-    .await
-    .expect("authorized self ext_http succeeds");
-    assert_eq!(http_reply.status, 200);
-
+    // Authorized self-scoped RPC dispatch end-to-end without ride-std.
     let rpc_reply = dispatch_module_rpc(
         &client,
         &modules,
@@ -292,23 +214,6 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     assert_eq!(rpc_reply["request"]["op"], "hello");
 
     // Unauthorized cross-module targets must return 403.
-    let denied_http = dispatch_module_ext_http(
-        &client,
-        &modules,
-        &self_addr,
-        &other_addr,
-        ScopedHttpRequest {
-            method: "GET".into(),
-            path: "/secret".into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        },
-    )
-    .await
-    .expect_err("unauthorized cross-module ext_http must fail");
-    assert_eq!(denied_http.status, Some(403));
-
     let denied_rpc = dispatch_module_rpc(
         &client,
         &modules,

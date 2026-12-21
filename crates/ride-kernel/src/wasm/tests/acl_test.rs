@@ -28,8 +28,6 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
     for allowed in [
         "ghcr.io/alice/mod#internal",
         "ghcr.io/bob/api#ext/hook",
-        "host/kernel#ext/http",
-        "host/kernel#machine/join",
         "host/kernel#config/changed",
         "host/kernel#state/changed",
     ] {
@@ -41,9 +39,10 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
     for denied in [
         "host/kernel#bundles",
         "host/kernel#modules",
+        "host/kernel#module/rpc",
         "host/kernel#module/retired",
         "host/kernel#module/stream",
-        "host/kernel#egress",
+        "host/kernel#ext/http",
         "host/kernel#config",
         "host/kernel#state",
         "host/kernel#*",
@@ -100,7 +99,7 @@ async fn guest_cannot_forge_caller_identity_across_bus_requests() {
 }
 
 #[tokio::test]
-async fn deliver_to_module_routes_only_to_addressed_module() {
+async fn targeted_request_routes_only_to_addressed_module() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![
         listener(
@@ -117,8 +116,7 @@ async fn deliver_to_module_routes_only_to_addressed_module() {
         ),
     ]);
 
-    let reply = bus
-        .deliver_to_module("local/mod-b", "local/test#ping", "peer-1", "hi".into())
+    let reply = super::deliver_host_to(&bus, "local/mod-b", "local/test#ping", "peer-1", "hi")
         .await
         .expect("directed delivery succeeds");
     assert_eq!(reply, b"from-b");
@@ -127,8 +125,7 @@ async fn deliver_to_module_routes_only_to_addressed_module() {
         &["local/mod-b:local/test#ping"]
     );
 
-    let err = bus
-        .deliver_to_module("local/missing", "local/test#ping", "peer-1", "hi".into())
+    let err = super::deliver_host_to(&bus, "local/missing", "local/test#ping", "peer-1", "hi")
         .await
         .expect_err("unknown target module must be rejected");
     assert!(err.contains("local/missing"), "{err}");

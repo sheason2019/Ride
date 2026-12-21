@@ -1,7 +1,11 @@
 import { Fragment } from 'react';
 import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { mediaAssetUrl } from '@ride/sdk';
+import {
+  ResolvedMediaImg,
+  ResolvedMediaLink,
+  ResolvedMediaVideo,
+} from '../shared/useMediaUrl';
 import {
   Collapsible,
   CollapsibleContent,
@@ -103,21 +107,19 @@ export function ChatRow({
         {headerBadges.length > 0 && <SlotBadges badges={headerBadges} />}
         {row.images.length > 0 && (
           <div className="flex flex-wrap justify-end gap-2">
-            {row.images.map((img, idx) => {
-              const src = agentId ? mediaAssetUrl(agentId, img.url) : img.url;
-              return (
-                <img
-                  key={`${img.url}-${idx}`}
-                  src={src}
-                  alt=""
-                  onClick={() => onPreviewImage?.(src, '')}
-                  className={cn(
-                    'max-h-44 max-w-60 rounded-xl object-cover',
-                    onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
-                  )}
-                />
-              );
-            })}
+            {row.images.map((img, idx) => (
+              <ResolvedMediaImg
+                key={`${img.url}-${idx}`}
+                scope={agentId}
+                handle={img.url}
+                alt=""
+                onClickResolved={onPreviewImage ? (src) => onPreviewImage(src, '') : undefined}
+                className={cn(
+                  'max-h-44 max-w-60 rounded-xl object-cover',
+                  onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                )}
+              />
+            ))}
           </div>
         )}
         {hasUserText && (
@@ -257,11 +259,11 @@ export function ChatRow({
         }
 
         if ('Video' in part) {
-          const src = agentId ? mediaAssetUrl(agentId, part.Video.url) : part.Video.url;
           return (
-            <video
+            <ResolvedMediaVideo
               key={`${row.id}-part-${seg.index}`}
-              src={src}
+              scope={agentId}
+              handle={part.Video.url}
               controls
               aria-label={part.Video.alt}
               className="max-w-full rounded-xl bg-glass-inset"
@@ -270,18 +272,18 @@ export function ChatRow({
         }
 
         if ('File' in part) {
-          const href = agentId ? mediaAssetUrl(agentId, part.File.url) : part.File.url;
           return (
-            <a
+            <ResolvedMediaLink
               key={`${row.id}-part-${seg.index}`}
-              href={href}
+              scope={agentId}
+              handle={part.File.url}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex w-fit items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm text-primary no-underline transition-colors hover:bg-accent/45 hover:underline underline-offset-4"
             >
               <FileText size={15} className="shrink-0" />
               <span>{part.File.name}</span>
-            </a>
+            </ResolvedMediaLink>
           );
         }
 

@@ -1,6 +1,6 @@
 //! Two-row subtle status bar below the composer via WIT `ride:ratatui@0.1.2`.
 
-use crate::model::{AgentInfo, translate_agent_status};
+use crate::model::{AgentView, translate_agent_status};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{Dimension, Justify, SurfaceTone, TextAlign, TextWrap, Tone};
 use crate::ui;
@@ -8,7 +8,7 @@ use crate::ui;
 pub struct StatusBarInput<'a> {
     pub primary_meta: Option<&'a str>,
     pub secondary_meta: Option<&'a str>,
-    pub active_agent: Option<&'a AgentInfo>,
+    pub active_agent: Option<&'a AgentView>,
     pub pending_model: Option<&'a str>,
     pub last_error: Option<&'a str>,
     pub following_tail: bool,
@@ -64,10 +64,11 @@ impl StatusBarNodes {
         let (agent_label, agent_status) = match input.active_agent {
             Some(a) => {
                 let model = a.model.as_deref().unwrap_or("未设置");
-                let status = a
-                    .status_label
-                    .as_deref()
-                    .unwrap_or_else(|| translate_agent_status(&a.state_label));
+                let status = if !a.status_label.is_empty() {
+                    a.status_label.as_str()
+                } else {
+                    translate_agent_status(&a.state_label)
+                };
                 (format!("({}) {model}", a.name), status.to_string())
             }
             None => (

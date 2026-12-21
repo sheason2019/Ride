@@ -113,7 +113,7 @@ impl TuiAppHost {
             match shortcut {
                 L1HostShortcut::ReloadFaulted => {
                     self.router
-                        .reload_focused(&self.registry, &self.services, rects)
+                        .reload_focused(&self.client, &self.registry, &self.services, rects)
                         .await;
                 }
                 L1HostShortcut::ToggleSplitFocus => self.router.toggle_split_focus(),

@@ -1,5 +1,9 @@
 import { open } from '@tauri-apps/plugin-dialog';
-import type { ExtHttpReply, MediaProxyInfo, ModuleStreamEvent, SharedStateMap } from '@ride/sdk';
+import {
+  fallbackMediaAssetUrl,
+  type ModuleStreamEvent,
+  type SharedStateMap,
+} from '@ride/sdk';
 import {
   hostApi,
   isTauriEnvironment,
@@ -41,14 +45,6 @@ export interface HostBridge {
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
   pickBundleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
 
-  moduleExtHttp?<Res = unknown>(
-    caller: string,
-    target: string,
-    method: string,
-    path: string,
-    query?: Record<string, string>,
-    body?: unknown,
-  ): Promise<ExtHttpReply<Res>>;
   moduleRpc?<Res = unknown>(
     caller: string,
     target: string,
@@ -64,7 +60,7 @@ export interface HostBridge {
   ): Promise<string>;
   moduleStreamUnsubscribe?(streamId: string): Promise<boolean>;
 
-  mediaStreamInfo?(): Promise<MediaProxyInfo | null>;
+  mediaResolveUrl?(scope: string, path: string): Promise<string>;
 }
 
 const DEFAULT_DAEMONS: DaemonPrefsSnapshot = {
@@ -143,22 +139,6 @@ export function createTauriBridge(): HostBridge {
       if (!selected || Array.isArray(selected)) return null;
       return { path: selected };
     },
-    moduleExtHttp: (
-      caller,
-      target,
-      method,
-      path,
-      query = {},
-      body,
-    ) =>
-      hostApi.moduleExtHttp(
-        caller,
-        target,
-        method,
-        path,
-        query,
-        body,
-      ),
     moduleRpc: (caller, target, request, channel) =>
       hostApi.moduleRpc(caller, target, request, channel),
     moduleStreamSubscribe: (
@@ -176,7 +156,10 @@ export function createTauriBridge(): HostBridge {
         filter,
       ),
     moduleStreamUnsubscribe: (streamId) => hostApi.moduleStreamUnsubscribe(streamId),
-    mediaStreamInfo: () => hostApi.mediaStreamInfo(),
+    mediaResolveUrl: (scope, path) =>
+      isTauriEnvironment()
+        ? hostApi.mediaResolveUrl(scope, path)
+        : Promise.resolve(fallbackMediaAssetUrl(scope, path)),
   };
 }
 

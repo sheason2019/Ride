@@ -3,50 +3,9 @@
 
 pub use crate::ride::std_agent::api::{AgentChange, AgentView as AgentInfo};
 pub use crate::ride::std_agent::events::{Spent, Status};
-use crate::ride::std_provider::types::Effort;
+pub use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
 use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-
-mod effort_names {
-    use super::Effort;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(efforts: &[Effort], s: S) -> Result<S::Ok, S::Error> {
-        s.collect_seq(efforts.iter().map(|effort| effort.name()))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Effort>, D::Error> {
-        Vec::<String>::deserialize(d)?
-            .iter()
-            .map(|name| {
-                Effort::from_name(name)
-                    .ok_or_else(|| serde::de::Error::custom(format!("unknown effort `{name}`")))
-            })
-            .collect()
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Model {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_length: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "effort_names")]
-    pub effort: Vec<Effort>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub input: Vec<Modality>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Modality {
-    Text,
-    Image,
-}
 
 impl Eq for Spent {}
 
@@ -121,25 +80,13 @@ impl AgentChange {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelEntry {
-    pub name: String,
-    pub provider: String,
-    #[serde(default)]
-    pub default: bool,
-    #[serde(flatten)]
-    pub model: Model,
-}
-
-impl ModelEntry {
-    pub fn summary(models: &[Self]) -> String {
-        let mut names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
-        names.sort_unstable();
-        match names.len() {
-            0 => "no models".to_string(),
-            1 => format!("1 model: {}", names[0]),
-            n => format!("{n} models: {}", names.join(", ")),
-        }
+pub fn models_summary(models: &[PublicModel]) -> String {
+    let mut names: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+    names.sort_unstable();
+    match names.len() {
+        0 => "no models".to_string(),
+        1 => format!("1 model: {}", names[0]),
+        n => format!("{n} models: {}", names.join(", ")),
     }
 }
 
@@ -181,6 +128,16 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
         Some(ctx) => format!("{spent_line} · {ctx}"),
         None => spent_line,
     };
+    let state = agent_state(&info.status);
+    let busy = matches!(
+        state,
+        crate::AgentState::Answering | crate::AgentState::Compacting
+    );
+    let interrupted = matches!(state, crate::AgentState::Interrupted);
+    let failed = match &state {
+        crate::AgentState::Failed(msg) => Some(msg.clone()),
+        _ => None,
+    };
     crate::AgentView {
         id: info.meta.id.clone(),
         name: info.meta.name.clone(),
@@ -188,7 +145,10 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
         effort: info.meta.effort.clone(),
         description: info.description().map(str::to_string),
         avatar: info.meta.avatar.clone(),
-        state: agent_state(&info.status),
+        state,
+        busy,
+        interrupted,
+        failed,
         usage,
         state_label,
         badges: Vec::new(),
@@ -198,28 +158,26 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
     }
 }
 
-pub fn model_view(entry: &ModelEntry) -> crate::ModelView {
+pub fn model_view(entry: &PublicModel) -> crate::ModelView {
     let context_label = entry
-        .model
         .context_length
         .filter(|&n| n > 0)
         .map(|n| format_token_count(n.into()));
+    let input = if entry.vision {
+        vec!["text".into(), "image".into()]
+    } else {
+        vec!["text".into()]
+    };
     crate::ModelView {
         name: entry.name.clone(),
         provider: entry.provider.clone(),
-        id: entry.model.id.clone(),
-        default_model: entry.default,
-        context_length: entry.model.context_length,
-        max_output_tokens: entry.model.max_output_tokens.unwrap_or(0),
-        input_modalities: entry
-            .model
-            .input
-            .iter()
-            .map(|modality| format!("{modality:?}").to_ascii_lowercase())
-            .collect(),
-        efforts: entry
-            .model
-            .effort
+        id: (!entry.id.is_empty()).then(|| entry.id.clone()),
+        default: entry.is_default,
+        context_length: entry.context_length,
+        max_output_tokens: entry.max_output_tokens,
+        input,
+        effort: entry
+            .efforts
             .iter()
             .map(|effort| effort.name().to_string())
             .collect(),
@@ -268,4 +226,59 @@ fn format_context_label(usage: &crate::TokenMeter) -> Option<String> {
         ),
         None => format_token_count(usage.context_tokens),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ride::std_provider::types::Effort;
+
+    #[test]
+    fn model_view_and_summary_project_public_model() {
+        let vision = PublicModel {
+            name: "zeta".into(),
+            provider: "p1".into(),
+            id: "model-z".into(),
+            is_default: true,
+            context_length: Some(128_000),
+            max_output_tokens: 8192,
+            efforts: vec![Effort::Low, Effort::High],
+            compact_effort: Some(Effort::Low),
+            vision: true,
+        };
+        let text_only = PublicModel {
+            name: "alpha".into(),
+            provider: "p2".into(),
+            id: String::new(),
+            is_default: false,
+            context_length: None,
+            max_output_tokens: 4096,
+            efforts: Vec::new(),
+            compact_effort: None,
+            vision: false,
+        };
+
+        let view_v = model_view(&vision);
+        assert_eq!(view_v.id.as_deref(), Some("model-z"));
+        assert!(view_v.default);
+        assert_eq!(view_v.input, vec!["text", "image"]);
+        assert_eq!(view_v.effort, vec!["low", "high"]);
+        assert_eq!(view_v.context_label.as_deref(), Some("128k"));
+
+        let view_t = model_view(&text_only);
+        assert_eq!(view_t.id, None);
+        assert!(!view_t.default);
+        assert_eq!(view_t.input, vec!["text"]);
+        assert!(view_t.context_label.is_none());
+
+        assert_eq!(models_summary(&[]), "no models");
+        assert_eq!(
+            models_summary(std::slice::from_ref(&vision)),
+            "1 model: zeta"
+        );
+        assert_eq!(
+            models_summary(&[vision, text_only]),
+            "2 models: alpha, zeta"
+        );
+    }
 }

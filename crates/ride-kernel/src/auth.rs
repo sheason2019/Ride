@@ -1,313 +1,192 @@
-//! Socket-boundary authentication owned by the native host.
+//! Native Zenoh TLS 1.3 + `auth_usrpwd` credentials owned by the host.
 //!
-//! The host alone holds `<ride_home>/jwt-key`, the in-memory challenge state
-//! for a configured `remote_secret`, and the `daemons.json` sign-in history.
-//! Guest bundles never see a key or a token: the Axum gateway verifies the
-//! session cookie before a request reaches the bus, and the client dialer
-//! injects one on the way out.
+//! Each home keeps a private 32-byte random token in `<ride_home>/secret`.
+//! Remote access derives a deterministic token (`rc1_...`) from `remote_secret`
+//! so both daemon and remote client agree on the root CA certificate and
+//! `auth_usrpwd` password without copying PEM files out-of-band.
 
-use crate::host::RidePaths;
-use argon2::{Algorithm, Argon2, Params, Version};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
 use base64::engine::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use hmac::{Hmac, KeyInit, Mac};
+use ed25519_dalek::SigningKey;
+use ed25519_dalek::pkcs8::EncodePrivateKey;
 use rand::Rng;
-use serde::{Deserialize, Serialize};
-use sha2::Sha256;
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType, IsCa, KeyPair,
+    PKCS_ED25519, SerialNumber, date_time_ymd,
+};
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use sha2::{Digest, Sha256};
 
-pub const SESSION_COOKIE: &str = "ride_session";
-pub const ACCESS_TTL: Duration = Duration::from_secs(15 * 60);
-pub const ISSUED_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+use crate::host::RidePaths;
+use crate::wasm::KernelError;
 
-const NONCE_TTL: Duration = Duration::from_secs(60);
-const NONCES_HELD: usize = 32;
-const FAILURES_ALLOWED: usize = 10;
-const FAILURE_WINDOW: Duration = Duration::from_secs(60);
-const RENEW_BEFORE: Duration = Duration::from_secs(60);
+pub const TOKEN_PREFIX: &str = "rc1_";
+const CRED_CONTEXT: &[u8] = b"ride-cred-v1|";
+const USRPWD_CONTEXT: &[u8] = b"ride-usrpwd-v1|";
+const CA_CONTEXT: &[u8] = b"ride-tls-ca-v1|";
 
-/// What every proof is the HMAC of, before the nonce.
-const PROOF_CONTEXT: &str = "ride-auth-v1|";
-
-const JWT_HEADER_B64: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9";
-
-/// Why a credential operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
-    #[error("jwt key file corrupt")]
-    KeyFile(#[from] base64::DecodeError),
+    #[error("secret file corrupt: {0}")]
+    SecretFile(String),
 
     #[error("signing key: {0}")]
     Key(#[from] ed25519_dalek::pkcs8::Error),
 
+    #[error("tls certificate: {0}")]
+    Cert(#[from] rcgen::Error),
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
-
-    #[error("access token: {0}")]
-    Token(String),
 
     #[error("secret: {0}")]
     Secret(String),
 }
 
-/// A host reply that the Axum gateway turns into a response.
-pub struct AuthReply {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+#[derive(Clone)]
+pub struct RouterTlsAuth {
+    pub listen_cert_b64: String,
+    pub listen_key_b64: String,
+    pub root_ca_b64: String,
+    pub dict_path: PathBuf,
 }
 
-impl AuthReply {
-    fn json<T: Serialize>(status: u16, value: &T) -> Self {
-        Self {
-            status,
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: serde_json::to_vec(value).unwrap_or_default(),
-        }
-    }
+#[derive(Clone)]
+pub struct ClientTlsAuth {
+    pub root_ca_b64: String,
+    pub user: String,
+    pub password: String,
+}
 
-    fn text(status: u16, text: impl Into<String>) -> Self {
-        Self {
-            status,
-            headers: vec![("content-type".into(), "text/plain; charset=utf-8".into())],
-            body: text.into().into_bytes(),
-        }
-    }
-
-    fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.headers.push((name.into(), value.into()));
-        self
+impl std::fmt::Debug for ClientTlsAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientTlsAuth")
+            .field("user", &self.user)
+            .field("password", &"<redacted>")
+            .finish()
     }
 }
 
-/// How a secret is stretched into the key: the salt, and Argon2id's costs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Stretch {
-    pub salt: String,
-    pub memory_kib: u32,
-    pub iterations: u32,
-    pub lanes: u32,
+fn format_token(bytes: &[u8; 32]) -> String {
+    format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
-impl Stretch {
-    fn fresh() -> Self {
-        let mut salt = [0u8; 16];
-        rand::rng().fill_bytes(&mut salt);
-        Self {
-            salt: STANDARD.encode(salt),
-            memory_kib: Params::DEFAULT_M_COST,
-            iterations: Params::DEFAULT_T_COST,
-            lanes: Params::DEFAULT_P_COST,
-        }
+fn parse_token_bytes(token: &str) -> Result<[u8; 32], CredentialError> {
+    let encoded = token
+        .trim()
+        .strip_prefix(TOKEN_PREFIX)
+        .ok_or_else(|| CredentialError::Secret("invalid session token format".into()))?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|err| CredentialError::Secret(format!("invalid session token: {err}")))?;
+    bytes
+        .try_into()
+        .map_err(|_| CredentialError::Secret("invalid session token length".into()))
+}
+
+fn sha256_tagged(context: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(context);
+    hasher.update(data);
+    hasher.finalize().into()
+}
+
+pub fn derive_remote_token(secret: &str) -> Result<String, CredentialError> {
+    if secret.is_empty() {
+        return Err(CredentialError::Secret("secret is empty".into()));
     }
+    let digest = sha256_tagged(CRED_CONTEXT, secret.as_bytes());
+    Ok(format_token(&digest))
+}
 
-    /// `secret` stretched into the key. Slow on purpose.
-    pub fn key(&self, secret: &str) -> Result<[u8; 32], CredentialError> {
-        let salt = STANDARD.decode(&self.salt)?;
-        let params = Params::new(self.memory_kib, self.iterations, self.lanes, Some(32))
-            .map_err(|e| CredentialError::Secret(e.to_string()))?;
-        let mut key = [0u8; 32];
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(secret.as_bytes(), &salt, &mut key)
-            .map_err(|e| CredentialError::Secret(e.to_string()))?;
-        Ok(key)
+pub fn usrpwd_password_for_token(token: &str) -> Result<String, CredentialError> {
+    let raw = parse_token_bytes(token)?;
+    Ok(URL_SAFE_NO_PAD.encode(sha256_tagged(USRPWD_CONTEXT, &raw)))
+}
+
+pub fn deterministic_ca_issuer(
+    token: &str,
+) -> Result<CertifiedIssuer<'static, KeyPair>, CredentialError> {
+    let raw = parse_token_bytes(token)?;
+    let ca_seed = sha256_tagged(CA_CONTEXT, &raw);
+    let der = SigningKey::from_bytes(&ca_seed).to_pkcs8_der()?;
+    let ca_kp = KeyPair::from_pkcs8_der_and_sign_algo(
+        &PrivatePkcs8KeyDer::from(der.as_bytes()),
+        &PKCS_ED25519,
+    )?;
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "Ride Zenoh Root CA");
+    params.distinguished_name = dn;
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.not_before = date_time_ymd(2024, 1, 1);
+    params.not_after = date_time_ymd(2124, 1, 1);
+    params.serial_number = Some(SerialNumber::from_slice(&ca_seed[..16]));
+    Ok(CertifiedIssuer::self_signed(params, ca_kp)?)
+}
+
+fn generate_server_cert(
+    ca: &CertifiedIssuer<'static, KeyPair>,
+) -> Result<(String, String), CredentialError> {
+    let sans = vec![
+        "localhost".to_string(),
+        "127.0.0.1".to_string(),
+        "::1".to_string(),
+        "ride.internal".to_string(),
+    ];
+    let mut params = CertificateParams::new(sans)?;
+    params.not_before = date_time_ymd(2024, 1, 1);
+    params.not_after = date_time_ymd(2124, 1, 1);
+    let leaf_kp = KeyPair::generate_for(&PKCS_ED25519)?;
+    let cert = params.signed_by(&leaf_kp, ca)?;
+    Ok((cert.pem(), leaf_kp.serialize_pem()))
+}
+
+fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-}
-
-/// The answer to `nonce` from whoever holds `key`.
-pub fn proof(key: &[u8; 32], nonce: &str) -> String {
-    STANDARD.encode(mac(key, nonce).finalize().into_bytes())
-}
-
-fn proves(key: &[u8; 32], nonce: &str, proof: &str) -> bool {
-    STANDARD
-        .decode(proof)
-        .is_ok_and(|given| mac(key, nonce).verify_slice(&given).is_ok())
-}
-
-fn mac(key: &[u8; 32], nonce: &str) -> Hmac<Sha256> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
-    mac.update(PROOF_CONTEXT.as_bytes());
-    mac.update(nonce.as_bytes());
-    mac
-}
-
-/// What the daemon holds of the secret while it serves.
-struct Kept {
-    stretch: Stretch,
-    key: [u8; 32],
-}
-
-impl Kept {
-    fn of(secret: &str) -> Result<Self, CredentialError> {
-        let stretch = Stretch::fresh();
-        let key = stretch.key(secret)?;
-        Ok(Self { stretch, key })
+    std::fs::write(path, contents)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    Ok(())
 }
 
-#[derive(Default)]
-struct Challenges {
-    nonces: Mutex<HashMap<String, Instant>>,
-    failures: Mutex<VecDeque<Instant>>,
-}
-
-impl Challenges {
-    fn ask(&self) -> String {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        let nonce = URL_SAFE_NO_PAD.encode(bytes);
-        let mut nonces = self.nonces.lock().unwrap_or_else(|e| e.into_inner());
-        nonces.retain(|_, asked| asked.elapsed() < NONCE_TTL);
-        if nonces.len() >= NONCES_HELD
-            && let Some(oldest) = nonces.iter().min_by_key(|(_, asked)| **asked)
-        {
-            let oldest = oldest.0.clone();
-            nonces.remove(&oldest);
-        }
-        nonces.insert(nonce.clone(), Instant::now());
-        nonce
-    }
-
-    fn take(&self, nonce: &str) -> bool {
-        let mut nonces = self.nonces.lock().unwrap_or_else(|e| e.into_inner());
-        nonces
-            .remove(nonce)
-            .is_some_and(|asked| asked.elapsed() < NONCE_TTL)
-    }
-
-    fn shut(&self) -> bool {
-        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        while failures
-            .front()
-            .is_some_and(|at| at.elapsed() >= FAILURE_WINDOW)
-        {
-            failures.pop_front();
-        }
-        failures.len() >= FAILURES_ALLOWED
-    }
-
-    fn fail(&self) {
-        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        failures.push_back(Instant::now());
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct JwtHeader {
-    alg: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct AccessClaims {
-    iat: u64,
-    exp: u64,
-    jti: String,
-}
-
-/// Signs and verifies this home's access tokens.
-pub struct TokenIssuer {
-    signing: SigningKey,
-    verifying: VerifyingKey,
-}
-
-impl TokenIssuer {
-    /// The key at `path`, made fresh and kept private when none exists yet.
-    pub fn new(path: &Path) -> Result<Self, CredentialError> {
-        let der = match std::fs::read_to_string(path) {
-            Ok(raw) if !raw.trim().is_empty() => STANDARD.decode(raw.trim())?,
-            _ => {
-                let sk = SigningKey::generate(&mut rand::rng());
-                let der = sk.to_pkcs8_der()?.as_bytes().to_vec();
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(path, STANDARD.encode(&der))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-                }
-                der
+fn read_or_create_home_token(path: &Path) -> Result<String, CredentialError> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                parse_token_bytes(trimmed)
+                    .map_err(|err| CredentialError::SecretFile(err.to_string()))?;
+                return Ok(trimmed.to_string());
             }
-        };
-        Self::from_der(&der)
-    }
-
-    pub fn load(path: &Path) -> Result<Self, CredentialError> {
-        let raw = std::fs::read_to_string(path)?;
-        let der = STANDARD.decode(raw.trim())?;
-        Self::from_der(&der)
-    }
-
-    fn from_der(der: &[u8]) -> Result<Self, CredentialError> {
-        let signing = SigningKey::from_pkcs8_der(der)?;
-        let verifying = signing.verifying_key();
-        Ok(Self { signing, verifying })
-    }
-
-    pub fn issue_access(&self, ttl: Duration) -> Result<String, CredentialError> {
-        let now = now_secs();
-        let claims = AccessClaims {
-            iat: now,
-            exp: now.saturating_add(ttl.as_secs()),
-            jti: uuid::Uuid::new_v4().to_string(),
-        };
-        let payload_json =
-            serde_json::to_vec(&claims).map_err(|e| CredentialError::Token(e.to_string()))?;
-        let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json);
-        let signing_input = format!("{JWT_HEADER_B64}.{payload_b64}");
-        let sig = self.signing.sign(signing_input.as_bytes());
-        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
-        Ok(format!("{signing_input}.{sig_b64}"))
-    }
-
-    pub fn verify_access(&self, token: &str) -> Result<(), CredentialError> {
-        let mut parts = token.split('.');
-        let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(CredentialError::Token("malformed JWT".into()));
-        };
-        let header_bytes = URL_SAFE_NO_PAD
-            .decode(header_b64)
-            .map_err(|e| CredentialError::Token(e.to_string()))?;
-        let header: JwtHeader = serde_json::from_slice(&header_bytes)
-            .map_err(|e| CredentialError::Token(e.to_string()))?;
-        if header.alg != "EdDSA" {
-            return Err(CredentialError::Token("unexpected JWT algorithm".into()));
         }
-        let sig_bytes = URL_SAFE_NO_PAD
-            .decode(sig_b64)
-            .map_err(|e| CredentialError::Token(e.to_string()))?;
-        let sig =
-            Signature::from_slice(&sig_bytes).map_err(|e| CredentialError::Token(e.to_string()))?;
-        let signing_input = format!("{header_b64}.{payload_b64}");
-        self.verifying
-            .verify(signing_input.as_bytes(), &sig)
-            .map_err(|e| CredentialError::Token(e.to_string()))?;
-        let claims_bytes = URL_SAFE_NO_PAD
-            .decode(payload_b64)
-            .map_err(|e| CredentialError::Token(e.to_string()))?;
-        let claims: AccessClaims = serde_json::from_slice(&claims_bytes)
-            .map_err(|e| CredentialError::Token(e.to_string()))?;
-        if now_secs() > claims.exp.saturating_add(5) {
-            return Err(CredentialError::Token("token expired".into()));
-        }
-        Ok(())
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let token = format_token(&bytes);
+    write_private_file(path, token.as_bytes())?;
+    Ok(token)
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+fn read_config_remote_secret(paths: &RidePaths) -> Option<String> {
+    let raw = std::fs::read_to_string(paths.config()).ok()?;
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let val: serde_json::Value = serde_json::from_str(stripped).ok()?;
+    val.as_object()?
+        .get("remote_secret")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 impl std::fmt::Debug for AuthGate {
@@ -316,140 +195,84 @@ impl std::fmt::Debug for AuthGate {
     }
 }
 
-/// The host's side of access: the key, the remote secret, and the nonces.
+/// The daemon's transport-boundary TLS + `auth_usrpwd` authority.
 #[derive(Clone)]
 pub struct AuthGate {
-    issuer: Arc<TokenIssuer>,
-    remote: Arc<RwLock<Option<Arc<Kept>>>>,
-    challenges: Arc<Challenges>,
-    signed: Arc<Mutex<Option<(String, Instant)>>>,
+    paths: RidePaths,
+    home_token: Arc<str>,
+    remote_token: Arc<RwLock<Option<Arc<str>>>>,
 }
 
 impl AuthGate {
     pub fn open(paths: &RidePaths) -> Result<Self, CredentialError> {
+        let home_token = read_or_create_home_token(&paths.auth_secret())?;
         Ok(Self {
-            issuer: Arc::new(TokenIssuer::new(&paths.jwt_key())?),
-            remote: Arc::default(),
-            challenges: Arc::default(),
-            signed: Arc::default(),
+            paths: paths.clone(),
+            home_token: Arc::from(home_token),
+            remote_token: Arc::default(),
         })
     }
 
+    pub fn home_token(&self) -> &str {
+        &self.home_token
+    }
+
     pub fn admit(&self, secret: Option<String>) -> Result<(), CredentialError> {
-        let kept = match secret {
-            Some(secret) => Some(Arc::new(Kept::of(&secret)?)),
+        let next = match secret {
+            Some(s) if !s.is_empty() => Some(Arc::<str>::from(derive_remote_token(&s)?)),
+            Some(_) => return Err(CredentialError::Secret("remote_secret is empty".into())),
             None => None,
         };
-        *self.remote.write().unwrap_or_else(|e| e.into_inner()) = kept;
+        *self.remote_token.write().unwrap_or_else(|e| e.into_inner()) = next;
+        let _ = self.router_tls_auth()?;
         Ok(())
     }
 
-    fn kept(&self) -> Option<Arc<Kept>> {
-        self.remote
+    pub fn router_tls_auth(&self) -> Result<RouterTlsAuth, CredentialError> {
+        let remote = self
+            .remote_token
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
+            .clone();
+        let ca_token = remote.as_deref().unwrap_or(&self.home_token);
+        let ca = deterministic_ca_issuer(ca_token)?;
+        let ca_pem = ca.pem();
+        let (server_pem, server_key_pem) = generate_server_cert(&ca)?;
 
-    /// A JWT this home's key signed, renewed shortly before it expires.
-    pub fn session_token(&self) -> Result<String, CredentialError> {
-        let held = self
-            .signed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .filter(|(_, renew_at)| Instant::now() < *renew_at)
-            .map(|(token, _)| token);
-        if let Some(token) = held {
-            return Ok(token);
+        let local_pwd = usrpwd_password_for_token(&self.home_token)?;
+        let mut dict = format!("local:{local_pwd}\n");
+        if let Some(rt) = remote.as_deref() {
+            let remote_pwd = usrpwd_password_for_token(rt)?;
+            dict.push_str(&format!("remote:{remote_pwd}\n"));
         }
-        let token = self.issuer.issue_access(ACCESS_TTL)?;
-        *self.signed.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((token.clone(), Instant::now() + ACCESS_TTL - RENEW_BEFORE));
-        Ok(token)
-    }
 
-    pub fn authorize(
-        &self,
-        method: &str,
-        headers: &[(String, String)],
-    ) -> Result<(), (u16, &'static str)> {
-        let token = session_token_from_headers(headers);
-        match token.map(|token| self.issuer.verify_access(token)) {
-            Some(Ok(())) => {}
-            _ => {
-                return Err((
-                    401,
-                    "unauthorized: present the session cookie; prove the daemon's secret to be issued one",
-                ));
-            }
-        }
-        if !safe(method) && !same_origin(headers) {
-            return Err((
-                403,
-                "forbidden: a mutating request must come from this daemon's origin",
-            ));
-        }
-        Ok(())
-    }
+        let ca_path = self.paths.tls_ca_cert();
+        let dict_path = self.paths.tls_usrpwd_dict();
+        write_private_file(&ca_path, ca_pem.as_bytes())?;
+        write_private_file(&dict_path, dict.as_bytes())?;
 
-    pub fn handle_challenge(&self) -> AuthReply {
-        if self.challenges.shut() {
-            return too_many();
-        }
-        match self.kept() {
-            Some(kept) => AuthReply::json(
-                200,
-                &Challenge {
-                    nonce: self.challenges.ask(),
-                    stretch: kept.stretch.clone(),
-                },
-            ),
-            None => no_secret(),
-        }
-    }
-
-    pub fn handle_token(&self, body: &[u8]) -> AuthReply {
-        let Ok(answer) = serde_json::from_slice::<Answer>(body) else {
-            return AuthReply::text(400, "invalid JSON body");
-        };
-        if self.challenges.shut() {
-            return too_many();
-        }
-        let Some(kept) = self.kept() else {
-            return no_secret();
-        };
-        if !self.challenges.take(&answer.nonce) || !proves(&kept.key, &answer.nonce, &answer.proof)
-        {
-            self.challenges.fail();
-            return AuthReply::text(401, "wrong secret, or the nonce expired");
-        }
-        match self.issuer.issue_access(ISSUED_TTL) {
-            Ok(token) => AuthReply::json(
-                200,
-                &Issued {
-                    token: token.clone(),
-                },
-            )
-            .with_header("set-cookie", session_cookie(&token, ISSUED_TTL)),
-            Err(e) => AuthReply::text(500, e.to_string()),
-        }
+        Ok(RouterTlsAuth {
+            listen_cert_b64: STANDARD.encode(server_pem.as_bytes()),
+            listen_key_b64: STANDARD.encode(server_key_pem.as_bytes()),
+            root_ca_b64: STANDARD.encode(ca_pem.as_bytes()),
+            dict_path,
+        })
     }
 }
 
-/// The credential a client dialer presents on every outbound request.
+/// The credential a client dialer presents during Zenoh TLS + `auth_usrpwd` handshake.
 #[derive(Clone)]
 pub enum ClientCredential {
-    /// This home's key signs a fresh JWT as needed.
-    Key(AuthGate),
-    /// A token another daemon issued.
+    /// Local home secret (`<ride_home>/secret` + `<ride_home>/tls/ca.pem`).
+    Home(RidePaths),
+    /// A derived remote token (`rc1_...`) issued by `login(url, remote_secret)`.
     Token(Arc<str>),
 }
 
 impl std::fmt::Debug for ClientCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Key(_) => f.write_str("ClientCredential::Key(<redacted>)"),
+            Self::Home(_) => f.write_str("ClientCredential::Home(<redacted>)"),
             Self::Token(_) => f.write_str("ClientCredential::Token(<redacted>)"),
         }
     }
@@ -457,108 +280,48 @@ impl std::fmt::Debug for ClientCredential {
 
 impl ClientCredential {
     pub fn key(paths: &RidePaths) -> Result<Self, CredentialError> {
-        Ok(Self::Key(AuthGate::open(paths)?))
+        let _ = read_or_create_home_token(&paths.auth_secret())?;
+        Ok(Self::Home(paths.clone()))
     }
 
-    pub fn token(&self) -> Result<String, CredentialError> {
+    pub fn client_tls_auth(&self) -> Result<ClientTlsAuth, KernelError> {
         match self {
-            ClientCredential::Key(gate) => gate.session_token(),
-            ClientCredential::Token(token) => Ok(token.to_string()),
+            Self::Home(paths) => {
+                let home_token = read_or_create_home_token(&paths.auth_secret())
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                let password = usrpwd_password_for_token(&home_token)
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                let ca_pem = match std::fs::read_to_string(paths.tls_ca_cert()) {
+                    Ok(raw) if !raw.trim().is_empty() => raw,
+                    _ => {
+                        let ca_token = read_config_remote_secret(paths)
+                            .and_then(|s| derive_remote_token(&s).ok())
+                            .unwrap_or(home_token);
+                        deterministic_ca_issuer(&ca_token)
+                            .map_err(|err| KernelError::Unauthorized(err.to_string()))?
+                            .pem()
+                    }
+                };
+                Ok(ClientTlsAuth {
+                    root_ca_b64: STANDARD.encode(ca_pem.as_bytes()),
+                    user: "local".to_string(),
+                    password,
+                })
+            }
+            Self::Token(raw) => {
+                let password = usrpwd_password_for_token(raw)
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                let ca_pem = deterministic_ca_issuer(raw)
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?
+                    .pem();
+                Ok(ClientTlsAuth {
+                    root_ca_b64: STANDARD.encode(ca_pem.as_bytes()),
+                    user: "remote".to_string(),
+                    password,
+                })
+            }
         }
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Challenge {
-    nonce: String,
-    stretch: Stretch,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Answer {
-    nonce: String,
-    proof: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Issued {
-    token: String,
-}
-
-fn no_secret() -> AuthReply {
-    AuthReply::text(
-        403,
-        "this daemon issues no token for a secret: set remote_secret in its config.json",
-    )
-}
-
-fn too_many() -> AuthReply {
-    AuthReply::text(429, "too many wrong answers: try again in a minute")
-}
-
-pub fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.as_str())
-}
-
-/// The header pairs a request carries, as [`AuthGate::authorize`] reads them.
-///
-/// The names and values are stringified once, here, because the gate asks
-/// about two headers only (`cookie`, `origin`) and every caller would
-/// otherwise spell the same lossy conversion out again — the two the kernel
-/// has (the bus gateway and the bundle surface) had already drifted into
-/// two copies of it.
-///
-/// A value that is not visible ASCII is dropped rather than mangled: no
-/// credential this daemon issues is, so a header it cannot read is one it
-/// could not have honoured.
-pub(crate) fn headers_from_map(map: &axum::http::HeaderMap) -> Vec<(String, String)> {
-    map.iter()
-        .filter_map(|(name, value)| {
-            Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
-        })
-        .collect()
-}
-
-fn session_token_from_headers(headers: &[(String, String)]) -> Option<&str> {
-    header_value(headers, "cookie").and_then(|cookies| {
-        cookies.split(';').find_map(|cookie| {
-            let (name, value) = cookie.trim().split_once('=')?;
-            (name == SESSION_COOKIE).then_some(value)
-        })
-    })
-}
-
-pub fn session_cookie(token: &str, max_age: Duration) -> String {
-    format!(
-        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
-        max_age.as_secs()
-    )
-}
-
-fn safe(method: &str) -> bool {
-    matches!(
-        method.to_ascii_uppercase().as_str(),
-        "GET" | "HEAD" | "OPTIONS"
-    )
-}
-
-fn same_origin(headers: &[(String, String)]) -> bool {
-    let Some(origin) = header_value(headers, "origin") else {
-        return true;
-    };
-    let Some(host) = header_value(headers, "host") else {
-        return false;
-    };
-    let Some(authority) = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    authority.trim_end_matches('/') == host
 }
 
 pub use super::auth_store::{
@@ -571,71 +334,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_nonce_answers_once() {
-        let challenges = Challenges::default();
-        let nonce = challenges.ask();
-        assert!(challenges.take(&nonce));
-        assert!(!challenges.take(&nonce));
-        assert!(!challenges.take("never asked"));
-    }
+    fn remote_token_and_ca_are_deterministic_and_reject_invalid_inputs() {
+        assert!(derive_remote_token("").is_err());
+        let t1 = derive_remote_token("s3cr3t").unwrap();
+        let t2 = derive_remote_token("s3cr3t").unwrap();
+        let other = derive_remote_token("different").unwrap();
+        assert_eq!(t1, t2);
+        assert_ne!(t1, other);
+        assert!(t1.starts_with(TOKEN_PREFIX));
 
-    #[test]
-    fn a_run_of_wrong_answers_shuts_the_door() {
-        let challenges = Challenges::default();
-        for _ in 0..FAILURES_ALLOWED - 1 {
-            challenges.fail();
-        }
-        assert!(!challenges.shut());
-        challenges.fail();
-        assert!(challenges.shut());
-    }
+        let ca1 = deterministic_ca_issuer(&t1).unwrap().pem();
+        let ca2 = deterministic_ca_issuer(&t2).unwrap().pem();
+        let ca_other = deterministic_ca_issuer(&other).unwrap().pem();
+        assert_eq!(ca1, ca2);
+        assert_ne!(ca1, ca_other);
 
-    #[test]
-    fn the_nonces_held_are_bounded() {
-        let challenges = Challenges::default();
-        for _ in 0..NONCES_HELD + 5 {
-            challenges.ask();
-        }
-        assert_eq!(challenges.nonces.lock().unwrap().len(), NONCES_HELD);
-    }
-
-    #[test]
-    fn a_proof_holds_for_its_nonce_and_key_alone() {
-        let stretch = Stretch::fresh();
-        let key = stretch.key("correct horse battery").unwrap();
-        let answer = proof(&key, "n1");
-        assert!(proves(&key, "n1", &answer));
-        assert!(!proves(&key, "n2", &answer));
-        let other = stretch.key("wrong horse battery").unwrap();
-        assert!(!proves(&other, "n1", &answer));
-        assert!(!proves(&key, "n1", "not base64!"));
-    }
-
-    #[test]
-    fn the_session_cookie_is_found_among_others() {
-        let headers = vec![(
-            "cookie".to_string(),
-            "theme=dark; ride_session=a.b.c; other=1".to_string(),
-        )];
-        assert_eq!(session_token_from_headers(&headers), Some("a.b.c"));
-        assert_eq!(
-            session_token_from_headers(&[("cookie".into(), "theme=dark".into())]),
-            None
+        assert!(usrpwd_password_for_token("").is_err());
+        assert!(usrpwd_password_for_token("bad-token").is_err());
+        assert!(
+            ClientCredential::Token("bad-token".into())
+                .client_tls_auth()
+                .unwrap_err()
+                .is_unauthorized()
         );
     }
 
     #[test]
-    fn a_mutating_request_must_come_from_this_origin() {
-        let own = vec![
-            ("host".into(), "127.0.0.1:17433".into()),
-            ("origin".into(), "http://127.0.0.1:17433".into()),
-        ];
-        assert!(same_origin(&own));
-        let sibling = vec![
-            ("host".into(), "127.0.0.1:17433".into()),
-            ("origin".into(), "http://127.0.0.1:3000".into()),
-        ];
-        assert!(!same_origin(&sibling));
-        assert!(same_origin(&[("host".into(), "127.0.0.1:17433".into())]));
+    fn auth_gate_writes_private_secret_ca_and_usrpwd_dict() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
+        let gate = AuthGate::open(&paths).unwrap();
+        gate.admit(None).unwrap();
+        let dict_local = std::fs::read_to_string(paths.tls_usrpwd_dict()).unwrap();
+        assert!(dict_local.contains("local:"));
+        assert!(!dict_local.contains("remote:"));
+
+        gate.admit(Some("secret-pass".into())).unwrap();
+        let dict_remote = std::fs::read_to_string(paths.tls_usrpwd_dict()).unwrap();
+        assert!(dict_remote.contains("local:"));
+        assert!(dict_remote.contains("remote:"));
+        let ca_on_disk = std::fs::read_to_string(paths.tls_ca_cert()).unwrap();
+        let rt = derive_remote_token("secret-pass").unwrap();
+        assert_eq!(ca_on_disk, deterministic_ca_issuer(&rt).unwrap().pem());
     }
 }

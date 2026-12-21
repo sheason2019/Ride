@@ -77,7 +77,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       iframe: fakeIframe,
       id: 'local/notes',
       storageKey: 'local_notes',
-      capabilities: ['context.read', 'ext_http:local/notes'],
+      capabilities: ['context.read', 'rpc:local/notes'],
       themeSnapshot: makeTheme('light', true),
       context: makeContext({ nativeVibrancy: true }),
       platform: 'macos',
@@ -89,17 +89,16 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBeNull();
     expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
 
-    const allowedReply = await clientSdk.ext.http({
+    const allowedReply = await clientSdk.rpc.call({
       target: 'local/notes',
-      method: 'GET',
-      path: '/list',
+      request: { op: 'list' },
     });
     expect(allowedReply).toEqual({ status: 200, body: { ok: true } });
     expect(onRequest).toHaveBeenCalledTimes(1);
 
     await expect(
-      clientSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/machines' }),
-    ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
+      clientSdk.rpc.call({ target: 'local/machines', request: { op: 'list' } }),
+    ).rejects.toThrow(/capability denied \(rpc:local\/machines\)/);
     expect(onRequest).toHaveBeenCalledTimes(1);
 
     const themeSpy = vi.fn();
@@ -181,29 +180,26 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
   });
 
-  it('mounts iframe modules inside L2 sandbox and executes ext:http over MessageChannel', async () => {
+  it('mounts iframe modules inside L2 sandbox and executes module:rpc over MessageChannel', async () => {
     const user = userEvent.setup();
     let stored = { text: 'Initial note' };
 
-    const moduleExtHttp = vi
+    const moduleRpc = vi
       .fn()
       .mockImplementation(
         async (
           _caller: string,
           _target: string,
-          method: string,
-          path: string,
-          _query?: Record<string, string>,
-          body?: Record<string, unknown>,
+          request: { op?: string; text?: string },
         ) => {
-          if (method === 'GET' && path === '/notes/1') {
-            return { status: 200, headers: {}, body: stored };
+          if (request?.op === 'get') {
+            return stored;
           }
-          if (method === 'PUT' && path === '/notes/1') {
-            stored = { text: String(body?.text ?? '') };
-            return { status: 200, headers: {}, body: stored };
+          if (request?.op === 'put') {
+            stored = { text: String(request.text ?? '') };
+            return stored;
           }
-          return { status: 404, headers: {}, body: { error: 'not found' } };
+          return { error: 'not found' };
         },
       );
 
@@ -214,7 +210,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       ui: {
         assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: ['context.read', 'ext_http:self'],
+        capabilities: ['context.read', 'rpc:self'],
         routes: [{ path: '/notes', title: 'Notes', placement: 'sidebar', order: 30 }],
       },
       ui_sha256: 'abc',
@@ -229,22 +225,20 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       btn.dataset.testid = 'esm-note-save-btn';
       btn.textContent = 'Save';
       btn.addEventListener('click', () => {
-        void sdk.ext
-          .http<{ text: string }>({
+        void sdk.rpc
+          .call<{ text: string }>({
             target: 'self',
-            method: 'PUT',
-            path: '/notes/1',
-            body: { text: 'Updated note' },
+            request: { op: 'put', text: 'Updated note' },
           })
           .then((res) => {
-            textEl.textContent = res.body.text;
+            textEl.textContent = res.text;
           });
       });
       container.append(textEl, btn);
-      void sdk.ext
-        .http<{ text: string }>({ target: 'self', method: 'GET', path: '/notes/1' })
+      void sdk.rpc
+        .call<{ text: string }>({ target: 'self', request: { op: 'get' } })
         .then((res) => {
-          textEl.textContent = res.body.text;
+          textEl.textContent = res.text;
         });
       return () => {
         container.innerHTML = '';
@@ -254,7 +248,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     render(
       <L2SandboxHost
         mod={notesMod}
-        host={{ moduleExtHttp }}
+        host={{ moduleRpc }}
         context={makeContext({
           moduleIdentity: {
             id: 'local/esm-notes',
@@ -302,36 +296,36 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     await waitFor(() => {
       expect(screen.getByTestId('esm-note-text')).toHaveTextContent('Updated note');
     });
-    expect(moduleExtHttp).toHaveBeenCalledWith(
+    expect(moduleRpc).toHaveBeenCalledWith(
       'local/esm-notes',
       'local/esm-notes',
-      'PUT',
-      '/notes/1',
-      {},
-      { text: 'Updated note' },
+      { op: 'put', text: 'Updated note' },
+      null,
     );
 
     cleanup();
     guestRoot.remove();
   });
 
-  it('prevents ext_http:self privilege escalation across modules in sandbox channel', async () => {
-    const selfOnly = new Set(['ext_http:self']);
+  it('prevents rpc:self privilege escalation across modules in sandbox channel', async () => {
+    const selfOnly = new Set(['rpc:self']);
     const caller = { id: 'local/notes' };
 
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'self' }, caller)).toBe(true);
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', {}, caller)).toBe(true);
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'local/notes' }, caller)).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'module:rpc', { target: 'self' }, caller)).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'module:rpc', {}, caller)).toBe(true);
+    expect(isCapabilityAllowed(selfOnly, 'module:rpc', { target: 'local/notes' }, caller)).toBe(
+      true,
+    );
 
     // context is already pushed to the guest in the init payload, so
     // context:get needs no context.read declaration.
     expect(isCapabilityAllowed(selfOnly, 'context:get', {}, caller)).toBe(true);
     expect(isCapabilityAllowed(new Set(), 'context:get', {}, caller)).toBe(true);
 
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'local/machines' }, caller)).toBe(
+    expect(isCapabilityAllowed(selfOnly, 'module:rpc', { target: 'local/machines' }, caller)).toBe(
       false,
     );
-    expect(isCapabilityAllowed(selfOnly, 'ext:http', { target: 'other/notes' }, caller)).toBe(
+    expect(isCapabilityAllowed(selfOnly, 'module:rpc', { target: 'other/notes' }, caller)).toBe(
       false,
     );
 
@@ -350,13 +344,13 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       },
     } as unknown as HTMLIFrameElement;
 
-    const onRequest = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
+    const onRequest = vi.fn().mockResolvedValue({ ok: true });
     const sdkPromise = createSandboxClientSdk();
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
       id: 'local/notes',
       storageKey: 'local_notes',
-      capabilities: ['ext_http:self'],
+      capabilities: ['rpc:self'],
       themeSnapshot: makeTheme('light'),
       context: makeContext(),
       platform: 'macos',
@@ -364,17 +358,17 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     });
     const clientSdk = await sdkPromise;
 
-    await clientSdk.ext.http({ method: 'GET', path: '/items' });
+    await clientSdk.rpc.call({ request: { op: 'items' } });
     expect(onRequest).toHaveBeenCalledWith(
       expect.objectContaining({
-        kind: 'ext:http',
-        payload: expect.objectContaining({ target: 'local/notes', path: '/items' }),
+        kind: 'module:rpc',
+        payload: expect.objectContaining({ target: 'local/notes', request: { op: 'items' } }),
       }),
     );
 
     await expect(
-      clientSdk.ext.http({ target: 'local/machines', method: 'GET', path: '/secret' }),
-    ).rejects.toThrow(/capability denied \(ext_http:local\/machines\)/);
+      clientSdk.rpc.call({ target: 'local/machines', request: { op: 'secret' } }),
+    ).rejects.toThrow(/capability denied \(rpc:local\/machines\)/);
     expect(onRequest).toHaveBeenCalledTimes(1);
     channel.dispose();
   });

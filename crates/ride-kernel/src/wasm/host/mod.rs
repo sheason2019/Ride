@@ -6,7 +6,7 @@ use super::*;
 use std::any::{Any, TypeId};
 use std::pin::Pin;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use tokio::sync::mpsc;
 use wasmtime::component::{
@@ -17,6 +17,7 @@ use wasmtime::{Config, Engine, Store, StoreContextMut};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 mod actor;
+mod bus_host;
 mod runtime;
 mod sqlite;
 mod stream;
@@ -24,11 +25,15 @@ mod sys_env;
 
 pub use actor::WasmModule;
 pub use actor::wasm_executor;
+pub(crate) use actor::{ZenohGuard, drop_zenoh_safe, run_zenoh_sync};
 use bindings::ride::kernel::{process, sys};
 pub use runtime::WasmRuntime;
 pub(crate) use stream::TypedProducer;
 pub use stream::pipe_stream;
-use stream::{DeliveryStreamProducer, PendingDelivery};
+use stream::{DeliveryResponder, DeliveryStreamProducer, PendingDelivery, SubCleanupGuard};
+
+pub(super) type SubMap = HashMap<String, Vec<(u64, mpsc::UnboundedSender<PendingDelivery>)>>;
+static NEXT_SUB_ID: AtomicU64 = AtomicU64::new(1);
 
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -42,6 +47,7 @@ pub mod bindings {
         ],
         with: {
             "ride:kernel/bus.delivery": crate::wasm::host::HostDelivery,
+            "ride:kernel/bus.liveliness-token": crate::wasm::host::HostLivelinessToken,
             "ride:kernel/bus.module-context": crate::wasm::host::HostModuleContext,
             "ride:kernel/sqlite.connection": crate::wasm::host::sqlite::HostSqliteConn,
         },
@@ -83,24 +89,50 @@ impl Drop for ActiveDeliveryGuard {
 pub struct HostDelivery {
     meta: DeliveryMeta,
     payload: Vec<u8>,
-    reply: Option<tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>>,
+    responder: Option<DeliveryResponder>,
     _active: Option<ActiveDeliveryGuard>,
 }
 
 impl HostDelivery {
     fn resolve(&mut self, res: Result<Vec<u8>, String>) {
-        if let Some(tx) = self.reply.take() {
-            let _ = tx.send(res);
+        if let Some(responder) = self.responder.take() {
+            match responder {
+                DeliveryResponder::Unary(tx) => {
+                    let _ = tx.send(res);
+                }
+                DeliveryResponder::Stream(tx) => match res {
+                    Ok(bytes) => {
+                        if !bytes.is_empty() {
+                            let _ = tx.send(Ok(bytes));
+                        }
+                    }
+                    Err(reason) => {
+                        let _ = tx.send(Err(reason));
+                    }
+                },
+            }
         }
         self._active = None;
     }
 }
 
+/// Backing host resource for `ride:kernel/bus.liveliness-token`.
+pub struct HostLivelinessToken {
+    token: Option<zenoh::liveliness::LivelinessToken>,
+}
+
+impl Drop for HostLivelinessToken {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            drop_zenoh_safe(token);
+        }
+    }
+}
+
 /// Shared lifecycle state wired between `WasmModule` and the store's `module-context`.
 pub struct ActorChannels {
-    pub(super) staged_subs:
-        std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<PendingDelivery>>>,
-    pub(super) active_subs: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<PendingDelivery>>>>,
+    pub(super) staged_subs: std::sync::Mutex<SubMap>,
+    pub(super) active_subs: Arc<RwLock<SubMap>>,
     pub(super) ready_done: Arc<AtomicBool>,
     pub(super) startup_tx:
         std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<(), String>>>>,
@@ -123,8 +155,8 @@ pub struct HostState {
     http_hooks: RideHttpHooks,
     bundle_ctx: BundleContext,
     module_manifest: ModuleManifest,
-    connections: crate::hub::ConnectionHub,
     extension_names: Vec<String>,
+    channels: Option<Arc<ActorChannels>>,
     ext_state: HashMap<TypeId, Box<dyn Any + Send>>,
     limits: wasmtime::StoreLimits,
     table: ResourceTable,
@@ -195,14 +227,12 @@ impl wasmtime_wasi_http::WasiHttpView for HostState {
     }
 }
 
-struct RideHttpHooks {
-    client_auth: Option<crate::auth::ClientCredential>,
-}
+struct RideHttpHooks;
 
 impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
     fn send_request(
         &mut self,
-        mut request: http::Request<wasmtime_wasi_http::WasiBody>,
+        request: http::Request<wasmtime_wasi_http::WasiBody>,
         options: Option<wasmtime_wasi_http::RequestOptions>,
         fut: Box<dyn std::future::Future<Output = Result<(), wasmtime_wasi_http::Error>> + Send>,
     ) -> Box<
@@ -220,31 +250,6 @@ impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
             > + Send,
     > {
         let _ = fut;
-        if let Some(auth) = &self.client_auth
-            && !request.headers().contains_key(http::header::COOKIE)
-        {
-            let token = match auth.token() {
-                Ok(token) => token,
-                Err(err) => {
-                    let message = err.to_string();
-                    return Box::new(async move {
-                        Err(wasmtime_wasi_http::Error::InternalError(Some(message)))
-                    });
-                }
-            };
-            let cookie = format!("{}={token}", crate::auth::SESSION_COOKIE);
-            match http::HeaderValue::from_str(&cookie) {
-                Ok(value) => {
-                    request.headers_mut().insert(http::header::COOKIE, value);
-                }
-                Err(err) => {
-                    let message = err.to_string();
-                    return Box::new(async move {
-                        Err(wasmtime_wasi_http::Error::InternalError(Some(message)))
-                    });
-                }
-            }
-        }
         Box::new(async move {
             use http_body_util::BodyExt;
             let sent = options.unwrap_or_default();
@@ -284,21 +289,9 @@ impl HostState {
         bundle_ctx: BundleContext,
         module_manifest: ModuleManifest,
         extension_names: Vec<String>,
+        channels: Option<Arc<ActorChannels>>,
     ) -> Self {
-        let http_hooks = RideHttpHooks {
-            client_auth: bundle_ctx.client_auth.clone(),
-        };
-        let takeover_paths = bundle_ctx
-            .allow_embedded_takeover
-            .then(|| bundle_ctx.paths.clone());
-        let connections = bus
-            .connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(|| {
-                crate::hub::ConnectionHub::new(bundle_ctx.client_auth.clone(), takeover_paths)
-            })
-            .clone();
+        let http_hooks = RideHttpHooks;
         let limits = match bundle_ctx.role {
             NodeRole::Peer => wasmtime::StoreLimitsBuilder::new()
                 .memory_size(48 * 1024 * 1024)
@@ -314,8 +307,8 @@ impl HostState {
             http_hooks,
             bundle_ctx,
             module_manifest,
-            connections,
             extension_names,
+            channels,
             ext_state: HashMap::new(),
             limits,
             table: ResourceTable::new(),
@@ -436,6 +429,13 @@ fn to_wit_contributions(
 impl bindings::ride::kernel::process::Host for HostState {}
 impl bindings::ride::kernel::bus::Host for HostState {}
 
+impl bindings::ride::kernel::bus::HostLivelinessToken for HostState {
+    fn drop(&mut self, rep: Resource<HostLivelinessToken>) -> wasmtime::Result<()> {
+        let _ = self.table.delete(rep);
+        Ok(())
+    }
+}
+
 impl bindings::ride::kernel::bus::HostDelivery for HostState {
     fn meta(&mut self, self_: Resource<HostDelivery>) -> bindings::ride::kernel::bus::DeliveryMeta {
         let default_caller = self.caller_key();
@@ -460,6 +460,22 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
             .unwrap_or_default()
     }
 
+    fn reply_chunk(&mut self, self_: Resource<HostDelivery>, data: Vec<u8>) -> Result<(), String> {
+        let entry = self
+            .table
+            .get_mut(&self_)
+            .map_err(|_| "delivery is no longer valid".to_string())?;
+        match &entry.responder {
+            Some(DeliveryResponder::Stream(tx)) => tx
+                .send(Ok(data))
+                .map_err(|_| "stream caller disconnected".to_string()),
+            Some(DeliveryResponder::Unary(_)) => {
+                Err("cannot call reply-chunk on a unary request".to_string())
+            }
+            None => Err("delivery already completed".to_string()),
+        }
+    }
+
     fn reply(&mut self, self_: Resource<HostDelivery>, data: Vec<u8>) {
         if let Ok(entry) = self.table.get_mut(&self_) {
             entry.resolve(Ok(data));
@@ -473,10 +489,34 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
     }
 
     fn drop(&mut self, rep: Resource<HostDelivery>) -> wasmtime::Result<()> {
-        if let Ok(mut entry) = self.table.delete(rep) {
-            entry.resolve(Ok(Vec::new()));
+        if let Ok(mut entry) = self.table.delete(rep)
+            && let Some(responder) = entry.responder.take()
+        {
+            if let DeliveryResponder::Unary(tx) = responder {
+                let _ = tx.send(Ok(Vec::new()));
+            }
+            entry._active = None;
         }
         Ok(())
+    }
+}
+
+impl bindings::ride::kernel::bus::HostDeliveryWithStore<HostState> for HasSelf<HostState> {
+    async fn wait_cancelled(
+        accessor: &Accessor<HostState, Self>,
+        self_: Resource<HostDelivery>,
+    ) -> () {
+        let tx = accessor.with(|mut access| {
+            let entry = access.get().table.get(&self_).ok()?;
+            match &entry.responder {
+                Some(DeliveryResponder::Stream(tx)) => Some(tx.clone()),
+                _ => None,
+            }
+        });
+        match tx {
+            Some(tx) => tx.closed().await,
+            None => std::future::pending::<()>().await,
+        }
     }
 }
 
@@ -517,20 +557,22 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
         let Ok(ctx) = self.table.get(&self_) else {
             return;
         };
-        let mut staged = ctx
-            .channels
-            .staged_subs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut active = ctx
-            .channels
-            .active_subs
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        for (ch, tx) in staged.drain() {
-            active.insert(ch, tx);
+        {
+            let mut staged = ctx
+                .channels
+                .staged_subs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut active = ctx
+                .channels
+                .active_subs
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for (ch, entries) in staged.drain() {
+                active.entry(ch).or_default().extend(entries);
+            }
+            ctx.channels.ready_done.store(true, Ordering::Release);
         }
-        ctx.channels.ready_done.store(true, Ordering::Release);
         if let Some(tx) = ctx
             .channels
             .startup_tx
@@ -548,87 +590,85 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
     }
 }
 
+async fn subscribe_channel(
+    accessor: &Accessor<HostState, HasSelf<HostState>>,
+    ctx_res: Option<Resource<HostModuleContext>>,
+    channel: String,
+) -> Result<StreamReader<Resource<HostDelivery>>, String> {
+    let (bus, caller, channels, resolved) = accessor.with(|mut access| {
+        let state = access.get();
+        let caller = state.caller_key();
+        let bus = state.bus.clone();
+        let resolved = crate::bundle::resolve_listen_channel(&channel, &caller.0);
+        let allowed = resolved
+            .as_ref()
+            .is_ok_and(|ch| super::manifest::is_allowed_guest_subscribe(ch));
+        let channels = match ctx_res {
+            Some(ref res) => state
+                .table
+                .get(res)
+                .map(|ctx| Arc::clone(&ctx.channels))
+                .map_err(|_| "module-context is no longer valid".to_string()),
+            None => state
+                .channels
+                .clone()
+                .ok_or_else(|| "module-context is no longer valid".to_string()),
+        };
+        (bus, caller, channels, resolved.map(|ch| (ch, allowed)))
+    });
+    let channels = channels?;
+    let (pattern, allowed) = resolved?;
+    if !allowed {
+        return Err(format!(
+            "module is not allowed to subscribe to reserved channel `{pattern}`"
+        ));
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    let sub_id = NEXT_SUB_ID.fetch_add(1, Ordering::Relaxed);
+    if channels.ready_done.load(Ordering::Acquire) {
+        channels
+            .active_subs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(pattern.clone())
+            .or_default()
+            .push((sub_id, tx));
+        bus.sync_module_subscriptions(&caller);
+    } else {
+        channels
+            .staged_subs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(pattern.clone())
+            .or_default()
+            .push((sub_id, tx));
+    }
+    let producer = DeliveryStreamProducer {
+        rx,
+        peeked: None,
+        active: Arc::clone(&channels.active_deliveries),
+        retired: Arc::clone(&channels.retired),
+        draining: Arc::clone(&channels.draining),
+        _cleanup: SubCleanupGuard {
+            sub_id,
+            pattern,
+            channels,
+            bus,
+            caller,
+        },
+    };
+    accessor
+        .with(|mut access| StreamReader::new(&mut access, producer))
+        .map_err(|err| err.to_string())
+}
+
 impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasSelf<HostState> {
     async fn subscribe(
         accessor: &Accessor<HostState, Self>,
         self_: Resource<HostModuleContext>,
         channel: String,
     ) -> Result<StreamReader<Resource<HostDelivery>>, String> {
-        let (channels, resolved, initial_machines) = accessor.with(|mut access| {
-            let state = access.get();
-            let caller = state.caller_key();
-            let resolved = crate::bundle::resolve_listen_channel(&channel, &caller.0);
-            let allowed = resolved
-                .as_ref()
-                .is_ok_and(|ch| super::manifest::is_allowed_guest_subscribe(ch));
-            let initial_machines = if state.bus.role() == NodeRole::Center
-                && resolved.as_deref() == Ok(crate::wasm::MACHINE_JOIN_CHANNEL)
-            {
-                state.connections.connected_machines()
-            } else {
-                Vec::new()
-            };
-            let channels = state
-                .table
-                .get(&self_)
-                .map(|ctx| Arc::clone(&ctx.channels))
-                .map_err(|_| "module-context is no longer valid".to_string());
-            (channels, resolved.map(|ch| (ch, allowed)), initial_machines)
-        });
-        let channels = channels?;
-        let (channel, allowed) = resolved?;
-        if !allowed {
-            return Err(format!(
-                "module is not allowed to subscribe to reserved channel `{channel}`"
-            ));
-        }
-        let (tx, rx) = mpsc::unbounded_channel();
-        for (peer_uid, identity) in initial_machines {
-            if let Ok(payload) = serde_json::to_vec(&identity) {
-                let (reply, _) = tokio::sync::oneshot::channel();
-                let _ = tx.send(PendingDelivery {
-                    meta: DeliveryMeta {
-                        channel: crate::wasm::MACHINE_JOIN_CHANNEL.to_string(),
-                        caller: ModuleKey::host("kernel"),
-                        peer: Some(peer_uid),
-                    },
-                    payload,
-                    reply,
-                });
-            }
-        }
-        if channels.ready_done.load(Ordering::Acquire) {
-            let mut active = channels
-                .active_subs
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            if active
-                .get(&channel)
-                .is_some_and(|existing| !existing.is_closed())
-            {
-                return Err(format!("channel `{channel}` is already subscribed"));
-            }
-            active.insert(channel, tx);
-        } else {
-            let mut staged = channels
-                .staged_subs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if staged.contains_key(&channel) {
-                return Err(format!("channel `{channel}` is already subscribed"));
-            }
-            staged.insert(channel, tx);
-        }
-        let producer = DeliveryStreamProducer {
-            rx,
-            peeked: None,
-            active: Arc::clone(&channels.active_deliveries),
-            retired: Arc::clone(&channels.retired),
-            draining: Arc::clone(&channels.draining),
-        };
-        accessor
-            .with(|mut access| StreamReader::new(&mut access, producer))
-            .map_err(|err| err.to_string())
+        subscribe_channel(accessor, Some(self_), channel).await
     }
 
     async fn wait_teardown(
@@ -698,65 +738,5 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
                 )
             })
             .map_err(|err| process::SpawnError::Failed(err.to_string()))
-    }
-}
-
-fn prepare_bus_call(
-    accessor: &Accessor<HostState, HasSelf<HostState>>,
-    channel: &str,
-) -> Result<(Bus, ModuleKey, String), String> {
-    let (bus, caller, resolved) = accessor.with(|mut access| {
-        let state = access.get();
-        let caller = state.caller_key();
-        let resolved = crate::bundle::resolve_channel(channel, &caller.0);
-        (state.bus.clone(), caller, resolved)
-    });
-    Ok((bus, caller, resolved?))
-}
-
-impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState> {
-    async fn request(
-        accessor: &Accessor<HostState, Self>,
-        channel: String,
-        payload: Vec<u8>,
-        opts: bindings::ride::kernel::bus::RequestOptions,
-    ) -> Result<Vec<u8>, String> {
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
-        bus.request_from(
-            caller,
-            None,
-            &channel,
-            payload,
-            RequestOptions {
-                allow_draining: opts.allow_draining,
-                target: opts.target.map(ModuleKey::new),
-                timeout_ms: opts.timeout_ms,
-            },
-        )
-        .await
-    }
-
-    async fn gather(
-        accessor: &Accessor<HostState, Self>,
-        channel: String,
-        payload: Vec<u8>,
-        timeout_ms: Option<u64>,
-    ) -> Result<Vec<bindings::ride::kernel::bus::Contribution>, String> {
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
-        let items = bus
-            .gather_from(caller, None, &channel, payload, timeout_ms)
-            .await?;
-        Ok(to_wit_contributions(items))
-    }
-
-    async fn publish(
-        accessor: &Accessor<HostState, Self>,
-        channel: String,
-        payload: Vec<u8>,
-        ordering_key: Option<String>,
-    ) -> Result<(), String> {
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
-        bus.publish_from(caller, None, &channel, payload, ordering_key)
-            .await
     }
 }

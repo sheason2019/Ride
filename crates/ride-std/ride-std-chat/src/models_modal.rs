@@ -3,23 +3,25 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{AgentInfo, CLIENT_TARGET, ClientSnapshot, ModelRecord, TOPIC_ACTIVE_AGENT};
+use crate::model::{AgentView, CLIENT_TARGET, ClientSnapshot, ModelView};
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::{
     Dimension, KeyEvent, ListItem, LogLevel, SurfaceTone, TextAlign, TextWrap, Tone, UiEvent,
 };
-use crate::ui::{col, modal_list_frame, pad, parse_opt_string, rpc_json, span, text};
+use crate::ui::{
+    SurfaceMux, SurfaceWake, col, modal_list_frame, pad, parse_state_changed_active_agent,
+    rpc_json, span, state_get_active_agent, text,
+};
 
 const DEFAULT_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Default)]
 pub struct ModelsModalState {
-    models: Vec<ModelRecord>,
+    models: Vec<ModelView>,
     active_agent_id: Option<String>,
     pending_model: Option<String>,
-    agent_info: Option<AgentInfo>,
+    agent_info: Option<AgentView>,
     selected: usize,
 }
 
@@ -112,66 +114,74 @@ impl MountedDom {
 pub async fn run_surface(surface: Surface) {
     let mut state = ModelsModalState::default();
     let mut dom: Option<MountedDom> = None;
-    let mut events = surface.events().await;
-    while let Some(ev) = events.next().await {
-        let mut focus_list = false;
-        let handled = match ev {
-            UiEvent::Mount(_) => {
-                state.load_all();
-                let mounted = dom.get_or_insert_with(|| MountedDom::mount(&surface));
-                mounted.sync(&surface, &state);
-                surface.focus(&mounted.list);
-                true
-            }
-            UiEvent::Activate(_) => {
-                state.load_all();
-                focus_list = true;
-                true
-            }
-            UiEvent::TopicChanged((topic, payload_json)) => {
-                if topic == TOPIC_ACTIVE_AGENT {
-                    state.active_agent_id = parse_opt_string(&payload_json);
-                    state.load_agent_info();
-                    true
+    let mux = SurfaceMux::open(&surface, false, true).await;
+    loop {
+        let wake = mux.next(None).await;
+        let (handled, focus_list, is_ev) = match wake {
+            SurfaceWake::Closed => break,
+            SurfaceWake::PendingModel | SurfaceWake::ClientStream(_) => continue,
+            SurfaceWake::StateChanged(bytes) => {
+                if let Some(next) = parse_state_changed_active_agent(&bytes) {
+                    state.active_agent_id = next;
+                    state.load_agent_info().await;
+                    (true, false, false)
                 } else {
-                    false
+                    (false, false, false)
                 }
             }
-            UiEvent::Select((id, index)) => {
-                if id == "models-list" && (index as usize) < state.models.len() {
-                    state.selected = index as usize;
-                    true
-                } else {
-                    false
-                }
+            SurfaceWake::Event(ev) => {
+                let mut fl = false;
+                let h = match ev {
+                    UiEvent::Mount(_) => {
+                        state.load_all().await;
+                        let mounted = dom.get_or_insert_with(|| MountedDom::mount(&surface));
+                        mounted.sync(&surface, &state);
+                        surface.focus(&mounted.list);
+                        true
+                    }
+                    UiEvent::Activate(_) => {
+                        state.load_all().await;
+                        fl = true;
+                        true
+                    }
+                    UiEvent::Select((id, index)) => {
+                        if id == "models-list" && (index as usize) < state.models.len() {
+                            state.selected = index as usize;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    UiEvent::ActivateItem((id, index)) => {
+                        if id == "models-list" && (index as usize) < state.models.len() {
+                            state.selected = index as usize;
+                            state.select_current_model(&surface).await;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    UiEvent::Key(key) => match state.on_key(&key) {
+                        KeyAction::Unhandled => false,
+                        KeyAction::RedrawOnly => true,
+                        KeyAction::SelectModel => {
+                            state.select_current_model(&surface).await;
+                            true
+                        }
+                        KeyAction::CycleEffort => {
+                            state.cycle_effort(&surface).await;
+                            true
+                        }
+                        KeyAction::ReloadConfig => {
+                            state.reload_config(&surface).await;
+                            true
+                        }
+                    },
+                    UiEvent::Resize(_) => true,
+                    _ => false,
+                };
+                (h, fl, true)
             }
-            UiEvent::ActivateItem((id, index)) => {
-                if id == "models-list" && (index as usize) < state.models.len() {
-                    state.selected = index as usize;
-                    state.select_current_model(&surface);
-                    true
-                } else {
-                    false
-                }
-            }
-            UiEvent::Key(key) => match state.on_key(&key) {
-                KeyAction::Unhandled => false,
-                KeyAction::RedrawOnly => true,
-                KeyAction::SelectModel => {
-                    state.select_current_model(&surface);
-                    true
-                }
-                KeyAction::CycleEffort => {
-                    state.cycle_effort(&surface);
-                    true
-                }
-                KeyAction::ReloadConfig => {
-                    state.reload_config(&surface);
-                    true
-                }
-            },
-            UiEvent::Resize(_) => true,
-            _ => false,
         };
         if handled && let Some(mounted) = dom.as_ref() {
             mounted.sync(&surface, &state);
@@ -179,8 +189,12 @@ pub async fn run_surface(surface: Surface) {
                 surface.focus(&mounted.list);
             }
         }
-        surface.commit();
-        surface.ack(handled);
+        if handled || is_ev {
+            surface.commit();
+        }
+        if is_ev {
+            surface.ack(handled);
+        }
     }
 }
 
@@ -271,35 +285,36 @@ impl ModelsModalState {
         }
     }
 
-    fn load_all(&mut self) {
-        if let Ok(snap) = rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" }))
+    async fn load_all(&mut self) {
+        if let Ok(snap) =
+            rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" })).await
         {
             self.models = snap.models;
             self.active_agent_id = snap.selected;
         }
-        if let Ok(Some(raw)) = host::topic_get(TOPIC_ACTIVE_AGENT) {
-            self.active_agent_id = parse_opt_string(&raw);
+        if let Some(id) = state_get_active_agent().await {
+            self.active_agent_id = Some(id);
         }
         self.pending_model = pending_model::get();
-        self.load_agent_info();
+        self.load_agent_info().await;
         if self.selected >= self.models.len() {
             self.selected = self.models.len().saturating_sub(1);
         }
     }
 
-    fn load_agent_info(&mut self) {
+    async fn load_agent_info(&mut self) {
         self.agent_info = None;
         let Some(id) = self.active_agent_id.as_deref() else {
             return;
         };
         if let Ok(info) =
-            rpc_json::<_, AgentInfo>(CLIENT_TARGET, &json!({ "op": "get_agent", "id": id }))
+            rpc_json::<_, AgentView>(CLIENT_TARGET, &json!({ "op": "get_agent", "id": id })).await
         {
             self.agent_info = Some(info);
         }
     }
 
-    fn select_current_model(&mut self, surface: &Surface) {
+    async fn select_current_model(&mut self, surface: &Surface) {
         let Some(model) = self.models.get(self.selected).cloned() else {
             return;
         };
@@ -307,9 +322,11 @@ impl ModelsModalState {
             match rpc_json::<_, Value>(
                 CLIENT_TARGET,
                 &json!({ "op": "set_model", "agent_id": id, "model": model.name }),
-            ) {
+            )
+            .await
+            {
                 Ok(_) => {
-                    self.load_agent_info();
+                    self.load_agent_info().await;
                     surface.toast(LogLevel::Info, &format!("已切换模型为 {}", model.name));
                     let _ = surface.close_modal();
                 }
@@ -323,7 +340,7 @@ impl ModelsModalState {
         }
     }
 
-    fn cycle_effort(&mut self, surface: &Surface) {
+    async fn cycle_effort(&mut self, surface: &Surface) {
         let Some(id) = self.active_agent_id.clone() else {
             surface.toast(LogLevel::Warn, "当前没有激活的会话，无法设置推理强度");
             return;
@@ -348,22 +365,24 @@ impl ModelsModalState {
         match rpc_json::<_, Value>(
             CLIENT_TARGET,
             &json!({ "op": "set_effort", "agent_id": id, "effort": next }),
-        ) {
+        )
+        .await
+        {
             Ok(_) => {
-                self.load_agent_info();
+                self.load_agent_info().await;
                 surface.toast(LogLevel::Info, &format!("推理强度已设为 {next}"));
             }
             Err(err) => surface.toast(LogLevel::Error, &err),
         }
     }
 
-    fn reload_config(&mut self, surface: &Surface) {
-        match rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "reload_config" })) {
+    async fn reload_config(&mut self, surface: &Surface) {
+        match rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "reload_config" })).await {
             Ok(val) => {
-                self.load_all();
+                self.load_all().await;
                 if let Some(models) = val
                     .get("models")
-                    .and_then(|v| serde_json::from_value::<Vec<ModelRecord>>(v.clone()).ok())
+                    .and_then(|v| serde_json::from_value::<Vec<ModelView>>(v.clone()).ok())
                 {
                     self.models = models;
                     if self.selected >= self.models.len() {
@@ -386,20 +405,27 @@ mod tests {
     fn renders_models_state_with_pending_model_and_esc_passes_through() {
         let s = ModelsModalState {
             models: vec![
-                ModelRecord {
+                ModelView {
                     name: "gpt-5".into(),
                     provider: "openai".into(),
+                    id: None,
                     default: true,
                     context_length: Some(128_000),
+                    max_output_tokens: 0,
+                    input: vec![],
                     effort: vec!["low".into(), "high".into()],
-                    ..Default::default()
+                    context_label: None,
                 },
-                ModelRecord {
+                ModelView {
                     name: "claude".into(),
                     provider: "anthropic".into(),
+                    id: None,
+                    default: false,
                     context_length: Some(200_000),
                     max_output_tokens: 8192,
-                    ..Default::default()
+                    input: vec![],
+                    effort: vec![],
+                    context_label: None,
                 },
             ],
             pending_model: Some("claude".into()),

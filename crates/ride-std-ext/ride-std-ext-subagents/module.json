@@ -20,5 +20,8 @@
   ],
   "permissions": {
     "dangerous": []
-  }
+  },
+  "capabilities": [
+    "rpc:interface:ghcr.io/sheason2019/ride-api/client"
+  ]
 }

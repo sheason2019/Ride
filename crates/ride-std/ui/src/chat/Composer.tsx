@@ -10,7 +10,7 @@ import {
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { IconButton, Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/ui';
-import { mediaAssetUrl } from '@ride/sdk';
+import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import type { ModelView, SlashCommand, TokenMeter } from '../shared/types';
 import { ContextIndicator } from './ContextIndicator';
 import { ModelSelector } from './ModelSelector';
@@ -275,24 +275,25 @@ export function Composer({
       >
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {attachments.map((att) => {
-              const src = agentId ? mediaAssetUrl(agentId, att.handle) : att.previewUrl;
-              return (
-                <div
-                  key={att.id}
-                  data-testid={`attachment-chip-${att.id}`}
-                  className="glass-mosaic-cobalt inline-flex items-center gap-1.5 rounded-xl py-1 pr-2 pl-1"
-                >
-                  <img
-                    src={src}
-                    alt={att.label}
-                    onClick={() => onPreviewImage?.(src, att.label)}
-                    className={cn(
-                      'size-7 rounded-lg object-cover',
-                      onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
-                    )}
-                  />
-                  <span className="max-w-36 truncate text-xs text-foreground">{att.label}</span>
+            {attachments.map((att) => (
+              <div
+                key={att.id}
+                data-testid={`attachment-chip-${att.id}`}
+                className="glass-mosaic-cobalt inline-flex items-center gap-1.5 rounded-xl py-1 pr-2 pl-1"
+              >
+                <ResolvedMediaImg
+                  scope={agentId}
+                  handle={agentId ? att.handle : att.previewUrl}
+                  alt={att.label}
+                  onClickResolved={
+                    onPreviewImage ? (src) => onPreviewImage(src, att.label) : undefined
+                  }
+                  className={cn(
+                    'size-7 rounded-lg object-cover',
+                    onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                  )}
+                />
+                <span className="max-w-36 truncate text-xs text-foreground">{att.label}</span>
                   <IconButton
                     label={t('delete')}
                     onClick={() => onRemoveAttachment(att.id)}
@@ -301,8 +302,7 @@ export function Composer({
                     <X size={13} />
                   </IconButton>
                 </div>
-              );
-            })}
+              ))}
           </div>
         )}
 

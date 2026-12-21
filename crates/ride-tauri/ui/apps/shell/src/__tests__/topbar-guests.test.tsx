@@ -77,7 +77,6 @@ function makeNavState(): NavigationStateSnapshot {
 
 function makeGuestSdk(opts: {
   rpcCall?: RideModuleSdk['rpc']['call'];
-  http?: RideModuleSdk['ext']['http'];
   navigateApp?: ReturnType<typeof vi.fn>;
   navigateModule?: ReturnType<typeof vi.fn>;
   goBack?: ReturnType<typeof vi.fn>;
@@ -89,11 +88,6 @@ function makeGuestSdk(opts: {
   const navState = opts.navState ?? makeNavState();
   const state: SharedStateMap = { theme: 'light', locale: 'en' };
   return {
-    ext: {
-      http:
-        opts.http ??
-        vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { machines: [] } }),
-    },
     rpc: { call: opts.rpcCall ?? vi.fn().mockResolvedValue({}) },
     stream: { subscribe: () => () => {} },
     context: {
@@ -136,7 +130,7 @@ function makeGuestSdk(opts: {
       },
     },
     media: {
-      streamInfo: vi.fn().mockResolvedValue(null),
+      resolveUrl: vi.fn(async (scope: string, p: string) => `asset://${encodeURIComponent(scope)}/${p}`),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -374,33 +368,35 @@ describe('autonomous L2 top bars and navigation', () => {
     },
   };
 
-  function makeModelsHttp() {
-    return vi.fn().mockImplementation(async ({ method, path: reqPath }: { method: string; path: string }) => {
-      if (method === 'GET' && reqPath === '/meta') {
-        return {
-          status: 200,
-          headers: {},
-          body: { efforts: ['low', 'medium'], api_types: ['openai-responses'], default_api_type: 'openai-responses' },
-        };
-      }
-      if (method === 'GET' && reqPath === '/config') {
-        return { status: 200, headers: {}, body: modelsDoc };
-      }
-      if (reqPath === '/config/issues') {
-        return { status: 200, headers: {}, body: { issues: [] } };
-      }
-      if (method === 'PUT' && reqPath === '/config') {
-        return { status: 200, headers: {}, body: { issues: [], models: [{ name: 'gpt-5' }] } };
-      }
-      return { status: 404, headers: {}, body: {} };
-    });
+  function makeModelsRpc() {
+    return vi
+      .fn()
+      .mockImplementation(async ({ request }: { request: { op?: string } }) => {
+        if (request?.op === 'meta') {
+          return {
+            efforts: ['low', 'medium'],
+            api_types: ['openai-responses'],
+            default_api_type: 'openai-responses',
+          };
+        }
+        if (request?.op === 'get_config') {
+          return modelsDoc;
+        }
+        if (request?.op === 'config_issues') {
+          return { issues: [] };
+        }
+        if (request?.op === 'put_config') {
+          return { issues: [], models: [{ name: 'gpt-5' }] };
+        }
+        return {};
+      });
   }
 
   it('Models in main scope renders Back + Title + Add/Save TopFabs and handles clicks locally', async () => {
     await i18n.changeLanguage('en');
     const goBack = vi.fn().mockResolvedValue(undefined);
-    const http = makeModelsHttp();
-    const sdk = makeGuestSdk({ http, goBack });
+    const rpcCall = makeModelsRpc();
+    const sdk = makeGuestSdk({ rpcCall, goBack });
 
     const { unmount } = render(
       <RideMotionProvider>
@@ -450,7 +446,9 @@ describe('autonomous L2 top bars and navigation', () => {
 
     fireEvent.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
-      expect(http).toHaveBeenCalledWith(expect.objectContaining({ method: 'PUT', path: '/config' }));
+      expect(rpcCall).toHaveBeenCalledWith(
+        expect.objectContaining({ request: expect.objectContaining({ op: 'put_config' }) }),
+      );
     });
     await waitFor(() => {
       expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');

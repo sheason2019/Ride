@@ -203,6 +203,7 @@ impl WasmRuntime {
         bus: Bus,
         bundle_ctx: &BundleContext,
         module_manifest: ModuleManifest,
+        channels: Option<Arc<ActorChannels>>,
     ) -> Result<(Store<HostState>, Instance), String> {
         let mut linker = Linker::<HostState>::new(&self.engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
@@ -222,7 +223,13 @@ impl WasmRuntime {
             .iter()
             .map(|ext| ext.name().to_string())
             .collect();
-        let mut state = HostState::new(bus, bundle_ctx.clone(), module_manifest, ext_names);
+        let mut state = HostState::new(
+            bus,
+            bundle_ctx.clone(),
+            module_manifest,
+            ext_names,
+            channels,
+        );
         for ext in &self.extensions {
             ext.on_store_init(&mut state);
         }

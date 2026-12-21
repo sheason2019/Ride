@@ -107,12 +107,12 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     let log_a = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/observer",
-        &["host/kernel#machine/join", "host/kernel#machine/leave"],
+        &["local/test#fifo/a", "local/test#fifo/b"],
         move |_bus, d| {
             let log = Arc::clone(&log_a);
             Box::pin(async move {
                 let text = String::from_utf8(d.payload).unwrap();
-                if d.meta.channel.ends_with("join") {
+                if d.meta.channel.ends_with("/a") {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
                 log.lock()
@@ -125,17 +125,17 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
 
     let bus = orch.bus();
     bus.publish(
-        "host/kernel#machine/join",
+        "local/test#fifo/a",
         Some("peer-1"),
-        b"joined".to_vec(),
+        b"first".to_vec(),
         Some("peer-1"),
     )
     .await
     .unwrap();
     bus.publish(
-        "host/kernel#machine/leave",
+        "local/test#fifo/b",
         Some("peer-1"),
-        b"left".to_vec(),
+        b"second".to_vec(),
         Some("peer-1"),
     )
     .await
@@ -145,8 +145,8 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     assert_eq!(
         log.lock().unwrap().as_slice(),
         &[
-            "host/kernel#machine/join:joined".to_string(),
-            "host/kernel#machine/leave:left".to_string(),
+            "local/test#fifo/a:first".to_string(),
+            "local/test#fifo/b:second".to_string(),
         ],
         "same ordering_key across distinct channels must serialize FIFO"
     );
@@ -255,4 +255,150 @@ async fn request_timeout_triggers_clean_error() {
         .await
         .expect_err("request times out");
     assert!(err.contains("timed out"), "{err}");
+}
+
+struct StreamingFnModule {
+    id: &'static str,
+    subscriptions: Vec<String>,
+}
+
+impl BusModule for StreamingFnModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest::new(self.id)
+    }
+
+    fn subscriptions(&self) -> Vec<String> {
+        self.subscriptions.clone()
+    }
+
+    fn deliver_stream(
+        &self,
+        _bus: &Bus,
+        delivery: Delivery,
+    ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Vec<u8>, String>>, String>> {
+        Box::pin(async move {
+            if delivery.payload == b"fail-open" {
+                return Err("open refused".to_string());
+            }
+            let items = if delivery.payload == b"fail-mid" {
+                vec![Ok(b"c1".to_vec()), Err("mid failed".to_string())]
+            } else {
+                vec![Ok(b"c1".to_vec()), Ok(b"c2".to_vec()), Ok(b"c3".to_vec())]
+            };
+            Ok(futures::stream::iter(items).boxed())
+        })
+    }
+}
+
+#[tokio::test]
+async fn request_stream_delivers_chunks_and_propagates_errors() {
+    use futures::StreamExt;
+    let orch = Orchestrator::new();
+    orch.mount_module(Arc::new(StreamingFnModule {
+        id: "local/streamer",
+        subscriptions: vec!["local/streamer#**".into()],
+    }));
+    let bus = orch.bus();
+
+    let mut s = bus
+        .request_stream_from(
+            ModuleKey::host("host"),
+            None,
+            "local/streamer#a/b/c",
+            Vec::new(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect("stream opens");
+    let mut got = Vec::new();
+    while let Some(chunk) = s.next().await {
+        got.push(chunk.unwrap());
+    }
+    assert_eq!(got, vec![b"c1".to_vec(), b"c2".to_vec(), b"c3".to_vec()]);
+
+    let open_err = bus
+        .request_stream_from(
+            ModuleKey::host("host"),
+            None,
+            "local/streamer#open",
+            b"fail-open".to_vec(),
+            RequestOptions::default(),
+        )
+        .await;
+    assert!(open_err.is_err());
+
+    let mut mid = bus
+        .request_stream_from(
+            ModuleKey::host("host"),
+            None,
+            "local/streamer#mid",
+            b"fail-mid".to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect("mid-stream opens");
+    assert_eq!(mid.next().await.unwrap().unwrap(), b"c1");
+    assert_eq!(mid.next().await.unwrap().unwrap_err(), "mid failed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn liveliness_enforces_origin_acl_and_history_on_local_bus() {
+    let orch = Orchestrator::new();
+    let bus = orch.bus();
+    let owner_manifest = ModuleManifest::new("local/svc");
+    let other_manifest = ModuleManifest::new("local/intruder");
+
+    assert!(
+        Bus::validate_liveliness_channel(
+            &other_manifest,
+            &ModuleKey::new("local/intruder"),
+            "local/svc#ready",
+        )
+        .is_err()
+    );
+    assert!(
+        Bus::validate_liveliness_channel(
+            &owner_manifest,
+            &ModuleKey::new("local/svc"),
+            "host/kernel#link/up",
+        )
+        .is_err()
+    );
+    assert!(
+        Bus::validate_liveliness_channel(
+            &owner_manifest,
+            &ModuleKey::new("local/svc"),
+            "local/svc#*",
+        )
+        .is_err()
+    );
+
+    let token = bus
+        .declare_liveliness(
+            &owner_manifest,
+            &ModuleKey::new("local/svc"),
+            "local/svc#workers/w1",
+        )
+        .await
+        .expect("owner declares liveliness");
+
+    let mut rx = bus
+        .subscribe_liveliness("local/svc#workers/*", true)
+        .await
+        .expect("subscribe liveliness");
+    let first = tokio::time::timeout(std::time::Duration::from_secs(3), rx.next())
+        .await
+        .expect("history event within timeout")
+        .expect("history replays live token");
+    assert!(first.alive);
+    assert_eq!(first.channel, "local/svc#workers/w1");
+
+    drop(token);
+    let second = tokio::time::timeout(std::time::Duration::from_secs(3), rx.next())
+        .await
+        .expect("delete event within timeout")
+        .expect("undeclare emits alive=false");
+    assert!(!second.alive);
+    assert_eq!(second.channel, "local/svc#workers/w1");
+    drop(rx);
 }

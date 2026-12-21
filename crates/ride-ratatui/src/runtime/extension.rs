@@ -16,7 +16,7 @@ use crate::engine::SurfaceDom;
 
 use super::dom_host::HostSurface;
 use super::extension_conv::{SurfaceStreamProducer, from_wit_command_spec, from_wit_route_spec};
-use super::proxy::{HostServices, RouterCommand, check_topic_cap};
+use super::proxy::{HostServices, RouterCommand};
 
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -107,10 +107,8 @@ struct RegistryInner {
     instances: HashMap<u64, String>,
     routes: Vec<RegisteredRouteEntry>,
     commands: Vec<RegisteredCommandEntry>,
-    topics_by_instance: HashMap<u64, Vec<String>>,
     view_instances: HashMap<u64, u64>,
     pending_cmds: HashMap<u64, Vec<RouterCommand>>,
-    view_streams: HashMap<u64, Vec<u64>>,
 }
 
 pub struct TuiRouteRegistry {
@@ -186,7 +184,6 @@ impl TuiRouteRegistry {
             let before_c = guard.commands.len();
             guard.routes.retain(|r| r.instance_id != instance_id);
             guard.commands.retain(|c| c.instance_id != instance_id);
-            guard.topics_by_instance.remove(&instance_id);
             let dropped_views: Vec<u64> = guard
                 .view_instances
                 .iter()
@@ -253,15 +250,6 @@ impl TuiRouteRegistry {
         Ok(())
     }
 
-    fn register_topics(&self, instance_id: u64, topics: Vec<String>) -> Result<(), String> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.instances.contains_key(&instance_id) {
-            return Err("module instance is no longer active".to_string());
-        }
-        guard.topics_by_instance.insert(instance_id, topics);
-        Ok(())
-    }
-
     pub fn snapshot_routes(&self) -> Vec<RegisteredRouteEntry> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut latest: HashMap<(&str, &str), &RegisteredRouteEntry> = HashMap::new();
@@ -300,16 +288,6 @@ impl TuiRouteRegistry {
         let mut out: Vec<RegisteredCommandEntry> = latest.into_values().cloned().collect();
         out.sort_by(|a, b| a.spec.label.cmp(&b.spec.label));
         out
-    }
-
-    pub fn topics_for_instance(&self, instance_id: u64) -> Vec<String> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .topics_by_instance
-            .get(&instance_id)
-            .cloned()
-            .unwrap_or_default()
     }
 
     pub fn count_tui_modules_by_bundle(
@@ -370,19 +348,6 @@ impl TuiRouteRegistry {
             .pending_cmds
             .remove(&0)
             .unwrap_or_default()
-    }
-
-    pub(super) fn record_stream(&self, view_id: u64, sub_id: u64) {
-        if view_id == 0 {
-            return;
-        }
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .view_streams
-            .entry(view_id)
-            .or_default()
-            .push(sub_id);
     }
 }
 
@@ -448,22 +413,14 @@ impl Drop for RouteHandle {
     fn drop(&mut self) {
         let vid = self.session.view_id;
         self.session.close_from_host();
-        let streams = {
-            let mut guard = self
-                .session
-                .registry
-                .inner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            guard.view_instances.remove(&vid);
-            guard.pending_cmds.remove(&vid);
-            guard.view_streams.remove(&vid).unwrap_or_default()
-        };
-        if let Some(services) = self.session.registry.services() {
-            for sub_id in streams {
-                services.stream_close(sub_id);
-            }
-        }
+        let mut guard = self
+            .session
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.view_instances.remove(&vid);
+        guard.pending_cmds.remove(&vid);
     }
 }
 
@@ -555,80 +512,8 @@ impl bindings::ride::ratatui::host::Host for HostState {
         registry.register_command(instance_id, from_wit_command_spec(spec))
     }
 
-    fn register_topics(&mut self, topics: Vec<String>) -> Result<(), String> {
-        let (registry, instance_id) = scope_of(self)?;
-        registry.register_topics(instance_id, topics)
-    }
-
     fn log(&mut self, level: wit::LogLevel, msg: String) {
         let _ = (level, msg);
-    }
-
-    fn rpc_call(
-        &mut self,
-        target: String,
-        channel: String,
-        payload_json: String,
-    ) -> Result<String, String> {
-        let (registry, _) = scope_of(self)?;
-        let services = services_of(&registry)?;
-        services.rpc_call(self.module_manifest(), &target, &channel, &payload_json)
-    }
-
-    fn ext_http(
-        &mut self,
-        target: String,
-        method: String,
-        path: String,
-        query: Vec<(String, String)>,
-        body: Vec<u8>,
-    ) -> Result<(u16, Vec<u8>), String> {
-        let (registry, _) = scope_of(self)?;
-        let services = services_of(&registry)?;
-        let caller = ride_kernel::ModuleAddress::new(&self.module_manifest().id);
-        let target_addr = ride_kernel::ModuleAddress::new(target);
-        services.ext_http(
-            &caller,
-            &target_addr,
-            ride_kernel::ScopedHttpRequest {
-                method,
-                path,
-                query,
-                headers: Vec::new(),
-                body,
-            },
-        )
-    }
-
-    fn storage_get(&mut self, key: String) -> Result<Option<String>, String> {
-        let (registry, _) = scope_of(self)?;
-        let services = services_of(&registry)?;
-        services.storage_get(self.module_manifest(), &key)
-    }
-
-    fn storage_set(&mut self, key: String, value: String) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        let services = services_of(&registry)?;
-        services.storage_set(self.module_manifest(), &key, &value)
-    }
-
-    fn storage_remove(&mut self, key: String) -> Result<(), String> {
-        let (registry, _) = scope_of(self)?;
-        let services = services_of(&registry)?;
-        services.storage_remove(self.module_manifest(), &key)
-    }
-
-    fn topic_get(&mut self, topic: String) -> Result<Option<String>, String> {
-        let (registry, instance_id) = scope_of(self)?;
-        let topics = registry.topics_for_instance(instance_id);
-        check_topic_cap(&self.module_manifest().capabilities, &topics, &topic, false)?;
-        let services = services_of(&registry)?;
-        let val = services
-            .topics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&topic);
-        Ok(val)
     }
 
     fn clipboard_write(&mut self, text: String) -> Result<(), String> {

@@ -77,7 +77,8 @@ pub(crate) async fn execute(
     agent_id: &str,
     call_id: &str,
     output_sink: Option<&str>,
-    remote_peer: Option<&str>,
+    on_output: Option<&dyn Fn(ToolOutputEvent) -> bool>,
+    cancel_delivery: Option<&crate::ride::kernel::bus::Delivery>,
 ) -> Result<Vec<ContentBlock>, String> {
     let fs_cwd = cwd.as_deref().map(super::host_fs_path);
     if let Some(fs_cwd) = &fs_cwd
@@ -113,6 +114,12 @@ pub(crate) async fn execute(
     let mut out_kept = 0usize;
     let mut err_kept = 0usize;
     let mut exit_code: Option<i32> = None;
+    let mut cancelled = std::pin::pin!(async {
+        match cancel_delivery {
+            Some(d) => d.wait_cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    });
     loop {
         let remaining = budget.saturating_sub(started.elapsed());
         if remaining.is_zero() {
@@ -122,10 +129,16 @@ pub(crate) async fn execute(
         let timer = std::pin::pin!(crate::wasi::clocks::monotonic_clock::wait_for(
             u64::try_from(remaining.as_nanos()).unwrap_or(u64::MAX)
         ));
-        let item = match futures::future::select(next, timer).await {
-            futures::future::Either::Left((Some(item), _)) => item,
-            _ => break,
-        };
+        let item =
+            match futures::future::select(futures::future::select(next, timer), cancelled.as_mut())
+                .await
+            {
+                futures::future::Either::Left((
+                    futures::future::Either::Left((Some(item), _)),
+                    _,
+                )) => item,
+                _ => break,
+            };
         match item {
             process::ProcessEvent::Stdout(text) => {
                 if out_kept < MAX_STREAM_BYTES {
@@ -135,7 +148,7 @@ pub(crate) async fn execute(
                         agent_id,
                         call_id,
                         output_sink,
-                        remote_peer,
+                        on_output,
                         ToolOutputDelta::Stdout(text),
                     )
                     .await;
@@ -149,7 +162,7 @@ pub(crate) async fn execute(
                         agent_id,
                         call_id,
                         output_sink,
-                        remote_peer,
+                        on_output,
                         ToolOutputDelta::Stderr(text),
                     )
                     .await;
@@ -179,7 +192,7 @@ async fn emit_delta(
     agent_id: &str,
     call_id: &str,
     output_sink: Option<&str>,
-    remote_peer: Option<&str>,
+    on_output: Option<&dyn Fn(ToolOutputEvent) -> bool>,
     delta: ToolOutputDelta,
 ) {
     let Some(sink) = output_sink else {
@@ -190,8 +203,8 @@ async fn emit_delta(
         call_id: call_id.to_string(),
         delta,
     };
-    if let Some(peer) = remote_peer {
-        crate::wire::send(peer, &crate::wire::DispatchMessage::Output { event }).await;
+    if let Some(cb) = on_output {
+        let _ = cb(event);
     } else {
         crate::wire::emit_tool_output(sink, &event).await;
     }

@@ -20,10 +20,7 @@ async fn a_drain_hears_publishes_and_ignores_default_requests() {
         TestBehavior::Reply("retired"),
         visits.clone(),
     ));
-    bus.draining
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(retired);
+    bus.stage_draining(retired);
 
     bus.publish("local/test#turn", Some("peer"), b"event".to_vec(), None)
         .await
@@ -41,16 +38,12 @@ async fn a_drain_hears_publishes_and_ignores_default_requests() {
     );
 
     let call_bus = test_bus(Vec::new());
-    call_bus
-        .draining
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(Arc::new(listener(
-            "local/handler-old",
-            &["local/test#work"],
-            TestBehavior::Reply("old"),
-            visits.clone(),
-        )));
+    call_bus.stage_draining(Arc::new(listener(
+        "local/handler-old",
+        &["local/test#work"],
+        TestBehavior::Reply("old"),
+        visits.clone(),
+    )));
 
     visits.lock().unwrap().clear();
     let err = call_bus
@@ -77,10 +70,7 @@ async fn allow_draining_request_reaches_the_draining_instance_and_is_answered() 
         TestBehavior::Reply("\"kept\""),
         visits.clone(),
     ));
-    bus.draining
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(retired);
+    bus.stage_draining(retired);
 
     let err = bus
         .request_from(

@@ -61,13 +61,6 @@ pub struct ModuleLoader {
     generation: AtomicU64,
     pub(super) manifest_cache: Mutex<Option<super::distribute::PeerManifestCache>>,
     pub(super) mounted_fingerprints: Mutex<HashMap<String, String>>,
-    pub(super) live_watchers: Mutex<HashMap<String, super::live::LiveWatcherEntry>>,
-}
-
-impl Drop for ModuleLoader {
-    fn drop(&mut self) {
-        self.shutdown_live_watchers();
-    }
 }
 
 impl ModuleLoader {
@@ -78,7 +71,6 @@ impl ModuleLoader {
             generation: AtomicU64::new(1),
             manifest_cache: Mutex::new(None),
             mounted_fingerprints: Mutex::new(HashMap::new()),
-            live_watchers: Mutex::new(HashMap::new()),
         }
     }
 
@@ -202,12 +194,9 @@ impl ModuleLoader {
     pub async fn inspect_remote(&self, spec: &str) -> Result<super::RemoteBundlePreview, String> {
         let catalog = super::catalog::load_catalog(&self.context.paths, None);
         let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
-        if super::live::is_live_url(&resolved) {
-            return self.inspect_live(&resolved).await;
-        }
         if !super::oci::is_oci_spec(&resolved) {
             return Err(format!(
-                "`{spec}` is not an OCI reference or live URL (expected e.g. `ghcr.io/owner/repo` or `http://127.0.0.1:17440`)"
+                "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
         super::oci::inspect_remote(&self.context.paths, &resolved).await
@@ -221,12 +210,9 @@ impl ModuleLoader {
     ) -> Result<BundleReport, String> {
         let catalog = super::catalog::load_catalog(&self.context.paths, None);
         let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
-        if super::live::is_live_url(&resolved) {
-            return self.install_live(bus, &resolved, approve).await;
-        }
         if !super::oci::is_oci_spec(&resolved) {
             return Err(format!(
-                "`{spec}` is not an OCI reference or live URL (expected e.g. `ghcr.io/owner/repo` or `http://127.0.0.1:17440`)"
+                "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
         let tag_hint = super::oci::parse_oci_reference(&resolved)
@@ -280,17 +266,6 @@ impl ModuleLoader {
         let state = BundleState::load(&dirs.state())?
             .ok_or_else(|| format!("module package `{id}` is not installed"))?;
         match &state.source {
-            BundleSource::Live { url, .. } => {
-                let report = self
-                    .refresh_live_module(bus, id, url, approve, false)
-                    .await?;
-                if report.enabled {
-                    self.ensure_live_watcher(bus, id, url, None);
-                } else {
-                    self.stop_live_watcher(id);
-                }
-                Ok(report)
-            }
             BundleSource::Oci {
                 reference,
                 digest: current_digest,
@@ -556,10 +531,6 @@ impl ModuleLoader {
                 source,
             },
         )?;
-
-        if !state.source.is_live() {
-            self.stop_live_watcher(&manifest.id);
-        }
 
         if !active || manifest.wasm.is_none() {
             let _ = unmount_module_id(bus, &manifest.id).await;

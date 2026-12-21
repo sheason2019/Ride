@@ -22,7 +22,5 @@
   "permissions": {
     "dangerous": []
   },
-  "capabilities": [
-    "media:serve"
-  ]
+  "capabilities": []
 }

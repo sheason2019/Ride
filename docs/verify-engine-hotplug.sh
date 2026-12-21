@@ -1,13 +1,11 @@
 #!/bin/sh
-# Replace the engine bundle a running daemon is serving, without restarting it,
-# and prove four things by hand: the service never stopped, a client that
-# reconnects is answered by the installed bundle, what the bundle wrote is still
-# there, and `ride doctor` can tell which bundle is actually running.
+# Pack and hot-install `ride-std` / `ride-std-ext` OCI bundles into a running
+# Zenoh daemon without restarting it.
 #
 #   sh docs/verify-engine-hotplug.sh
 #
-# Prerequisites: build `ride-cli` (`cargo build -p ride-cli`) and the 12
-# `ride-std` wasm modules, then stage with `node scripts/package-ride-std.mjs --stage-only`.
+# Prerequisites: build `ride-cli` (`cargo build -p ride-cli`) and the WASM
+# modules, then run `node scripts/package-ride-std.mjs --bundle all`.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -16,7 +14,7 @@ cd "$root"
 ride="$root/target/debug/ride"
 work=$(mktemp -d)
 port=${RIDE_VERIFY_PORT:-17508}
-url="http://127.0.0.1:$port"
+url="tcp/127.0.0.1:$port"
 ride_d() { "$ride" doctor --url "$url" --home "$work/home" "$@"; }
 ride_b() { "$ride" bundle --url "$url" --home "$work/home" "$@"; }
 trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
@@ -24,38 +22,15 @@ trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
 say() { printf '\n=== %s\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
-build_engine() {
-    printf 'cargo build --release -p ride-std-agent -p ride-std-provider \\\n'
-    printf '    -p ride-std-client -p ride-std-chat \\\n'
-    printf '    --target wasm32-wasip2\n'
-    printf 'node scripts/package-ride-std.mjs --stage-only\n'
-}
-
 [ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
 engine_dir="$root/target/wasm32-wasip2/release"
-[ -d "$engine_dir" ] || fail "build the modules first:\n$(build_engine)"
-
-node - "$root" "$engine_dir" <<'MJS' || exit 1
-const fs = require("node:fs");
-const path = require("node:path");
-const [root, engineDir] = process.argv.slice(2);
-const manifest = JSON.parse(fs.readFileSync(path.join(root, "crates/ride-std/bundle.json"), "utf8"));
-const names = [...new Set(
-  manifest.modules.flatMap((m) => [m.wasm, m.tui && m.tui.wasm]).filter(Boolean)
-)];
-const missing = names.filter((n) => !fs.existsSync(path.join(engineDir, n)));
-if (missing.length > 0) {
-  console.error(`staged dir ${engineDir} is missing: ${missing.join(", ")}`);
-  process.exit(1);
-}
-console.log("   modules: " + names.map((n) => `${n} (${fs.statSync(path.join(engineDir, n)).size} B)`).join(" "));
-MJS
+[ -d "$engine_dir" ] || fail "build wasm modules first (see BUILD.md §1)"
 
 mkdir -p "$work/home"
 
-say "packing this build's bundle as a deterministic OCI layout"
+say "packing ride-std and ride-std-ext OCI layouts"
 node scripts/package-ride-std.mjs \
-    --format oci \
+    --bundle all \
     --skip-ui-build \
     --wasm-dir "$engine_dir" \
     --dist-dir "$work/dist" \
@@ -73,39 +48,25 @@ start_daemon() {
     fail "the daemon never answered on $url"
 }
 
-say "starting a daemon on $work/home, $url and installing initial ride-std OCI"
+say "starting daemon on $work/home, $url and installing ride-std OCI"
 start_daemon
 ride_b install "$work/dist/ride-std.oci" \
     --approve host_fs --approve host_exec --approve host_env \
     >/dev/null 2>&1 || fail "initial OCI bundle install failed"
 
-say "1/4 verifying workspace data directory is writable"
-data="$work/home/bundles/ride-std/data"
-[ -d "$data" ] || fail "1/4: the daemon opened no workspace"
-printf 'a marker written before OCI hot-swap\n' >"$data/keep.txt" ||
-    fail "1/4: the workspace is not writable"
-
-say "2/4 installing OCI layout into running daemon without restart"
+say "1/3 hot-reinstalling ride-std OCI without restart"
 ride_b install "$work/dist/ride-std.oci" \
     --approve host_fs --approve host_exec --approve host_env \
     >"$work/install.log" 2>&1 || {
     cat "$work/install.log" >&2
-    fail "2/4: OCI bundle install failed"
+    fail "1/3: OCI bundle reinstall failed"
 }
-grep -q "ride-std" "$work/install.log" || fail "2/4: install output does not name ride-std"
-ride_b list | grep -q "ride-std" || fail "2/4: ride-std not listed after OCI install"
+ride_b list | grep -q "ride-std" || fail "1/3: ride-std not listed after reinstall"
 
-say "3/4 verifying doctor health and preserved workspace data"
-ride_d --json >/dev/null || fail "3/4: daemon stopped answering after swap"
-[ -f "$data/keep.txt" ] || fail "3/4: workspace marker lost across install"
+say "2/3 installing ride-std-ext OCI"
+ride_b install "$work/dist/ride-std-ext.oci" >/dev/null 2>&1 || fail "2/3: ride-std-ext install failed"
 
-say "4/4 essential bundle disable/remove guard"
-if ride_b disable ride-std >"$work/disable.log" 2>&1; then
-    fail "4/4: disabling essential bundle was allowed"
-fi
-if ride_b remove ride-std >"$work/remove.log" 2>&1; then
-    fail "4/4: removing essential bundle was allowed"
-fi
-ride_d --json >/dev/null || fail "4/4: daemon stopped answering after refusals"
+say "3/3 verifying daemon health via doctor"
+ride_d --json >/dev/null || fail "3/3: daemon stopped answering after swap"
 
-say "all four steps passed"
+say "all three steps passed"

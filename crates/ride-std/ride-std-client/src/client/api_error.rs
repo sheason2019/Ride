@@ -23,6 +23,24 @@ impl From<Failure> for ApiError {
 }
 
 impl ApiError {
+    pub fn from_bus_error(err: String) -> Self {
+        if let Some(msg) = err.strip_prefix("unauthorized: ") {
+            return ApiError::from(Failure::new("unauthorized", msg).with_status(401));
+        }
+        if let Some(rest) = err.strip_prefix("http ")
+            && let Some((code_str, msg)) = rest.split_once(": ")
+            && let Ok(status) = code_str.parse::<u16>()
+        {
+            let code = if status == 401 || status == 403 {
+                "unauthorized"
+            } else {
+                "api"
+            };
+            return ApiError::from(Failure::new(code, msg).with_status(status));
+        }
+        ApiError::Other(err)
+    }
+
     pub fn failure(&self) -> Failure {
         match self {
             ApiError::Api { failure, .. } => failure.clone(),

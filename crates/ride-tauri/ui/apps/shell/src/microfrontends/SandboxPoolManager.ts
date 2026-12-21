@@ -1,7 +1,5 @@
 import { createContext, useContext } from 'react';
 import type {
-  ExtHttpReply,
-  MediaProxyInfo,
   ModuleStreamEvent,
   NavigationStateSnapshot,
   PlatformName,
@@ -43,14 +41,6 @@ export interface SandboxEnvironmentState {
 }
 
 export interface L2HostAdapter {
-  moduleExtHttp?: <Res = unknown>(
-    caller: string,
-    target: string,
-    method: string,
-    path: string,
-    query?: Record<string, string>,
-    body?: unknown,
-  ) => Promise<ExtHttpReply<Res>>;
   moduleRpc?: <Res = unknown>(
     caller: string,
     target: string,
@@ -65,7 +55,7 @@ export interface L2HostAdapter {
     filter?: unknown,
   ) => Promise<string>;
   moduleStreamUnsubscribe?: (streamId: string) => Promise<boolean>;
-  mediaStreamInfo?: () => Promise<MediaProxyInfo | null>;
+  mediaResolveUrl?: (scope: string, path: string) => Promise<string>;
   onPushSubPath?: (moduleId: string, subPath: string, opts?: { replace?: boolean }) => void;
   navigateApp?: (route: string) => Promise<void>;
   navigateModule?: (

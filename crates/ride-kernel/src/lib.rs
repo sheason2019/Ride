@@ -9,36 +9,37 @@ mod auth_store;
 pub mod build_info;
 pub mod bundle;
 pub mod host;
-pub mod http_client;
-pub mod hub;
 pub mod module_channel;
 pub mod runtime;
 pub mod shared_config;
 pub mod shared_state;
-pub mod socket;
 pub mod storage;
-pub mod transport;
 pub mod wasm;
+pub mod zenoh_net;
 
 pub use auth::{
-    ACCESS_TTL, AuthGate, ClientCredential, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
-    SESSION_COOKIE, Stretch, TokenIssuer, client_connect_id, forget_daemon, list_daemons,
-    load_daemon_prefs, proof, remember_daemon, remember_token, session_cookie, set_current_daemon,
-    stored_token,
+    AuthGate, ClientCredential, ClientTlsAuth, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
+    RouterTlsAuth, client_connect_id, derive_remote_token, forget_daemon, list_daemons,
+    load_daemon_prefs, remember_daemon, remember_token, set_current_daemon, stored_token,
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
 pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
 
 pub use bundle::{
-    BundleReport, BundleView, CanonicalId, InterfaceId, PackageDependency, ProvidedInterface,
-    RemoteBundlePreview, SemVer, parse_interface_target, storage_key, valid_host_module_id,
+    BundleReport, BundleRpcExt, BundleView, CanonicalId, InterfaceId, PackageDependency,
+    ProvidedInterface, RemoteBundlePreview, SemVer, parse_interface_target, storage_key,
+    valid_host_module_id,
 };
 
 pub use module_channel::{
-    MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL, MODULE_STREAM_CHANNEL, ModuleAddress,
-    ModuleDispatchChannel, ModuleStreamSubscription, ScopedHttpReply, ScopedHttpRequest,
-    ScopedStreamEvent, authorize_module_call, capability_matches,
+    ModuleAddress, ModuleStreamSubscription, ScopedStreamEvent, authorize_module_call,
+    capability_matches,
+};
+
+pub use zenoh_net::{
+    MachineIdentity, ProbeReply, ZenohRpcClient, local_locator, locator_is_loopback, login,
+    normalize_locator, probe,
 };
 
 pub use runtime::{
@@ -62,11 +63,9 @@ pub use wasm::{
     wit_interface_matches,
 };
 
-/// Install the `ring` provider as the process-wide rustls default. reqwest
-/// (built with `rustls-no-provider`) and tungstenite read it via
-/// `CryptoProvider::get_default()` when building clients; without a default
-/// installed before the first build they panic. Idempotent: later calls
-/// return the already-installed provider as an error, which is ignored.
+/// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
+/// transports and OCI clients read it via `CryptoProvider::get_default()`;
+/// idempotent across calls.
 pub fn ensure_rustls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

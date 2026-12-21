@@ -71,8 +71,7 @@ fn build_alpha_tar(
                     presentation: Presentation::Modal,
                 },
             ],
-            topics: vec!["shared.*"],
-            capabilities: vec!["topic:read:shared.*", "topic:write:shared.*"],
+            capabilities: vec!["state:shared.status"],
         },
     )
 }
@@ -86,8 +85,7 @@ fn build_beta_tar(version: &str, wasm_bytes: &[u8]) -> Vec<u8> {
             name: "beta",
             routes: vec![page_route("/listener", "Beta Listener", 4, false)],
             commands: vec![],
-            topics: vec!["shared.*"],
-            capabilities: vec!["topic:read:shared.*"],
+            capabilities: vec![],
         },
     )
 }

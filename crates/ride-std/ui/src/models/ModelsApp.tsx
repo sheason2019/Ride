@@ -182,23 +182,9 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     }));
   };
 
-  const httpSelf = useCallback(
-    async <Res = unknown,>(
-      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
-      path: string,
-      body?: unknown,
-    ): Promise<Res> => {
-      const reply = await sdk.ext.http<Res & { error?: string }>({
-        target: PROVIDER_TARGET,
-        method,
-        path,
-        body,
-      });
-      if (reply.status >= 400) {
-        throw new Error(reply.body?.error || `HTTP ${reply.status}`);
-      }
-      return reply.body;
-    },
+  const rpcSelf = useCallback(
+    <Res = unknown,>(request: Record<string, unknown>): Promise<Res> =>
+      sdk.rpc.call<Res>({ target: PROVIDER_TARGET, request }),
     [sdk],
   );
 
@@ -207,8 +193,8 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     setError(null);
     try {
       const [meta, cfg] = await Promise.all([
-        httpSelf<MetaReply>('GET', '/meta'),
-        httpSelf<ConfigDocument>('GET', '/config'),
+        rpcSelf<MetaReply>({ op: 'meta' }),
+        rpcSelf<ConfigDocument>({ op: 'get_config' }),
       ]);
       if (Array.isArray(meta?.api_types)) setApiTypes(meta.api_types);
       const fallbackDefault = meta?.default_api_type || 'openai_chat_complete';
@@ -219,16 +205,17 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
       setRawDoc(doc);
       setProviders(drafts);
       setSavedSnapshot(providersSnapshot(drafts));
-      const issueRes = await httpSelf<{ issues?: string[] }>('POST', '/config/issues', doc).catch(
-        () => ({ issues: [] }),
-      );
+      const issueRes = await rpcSelf<{ issues?: string[] }>({
+        op: 'config_issues',
+        config: doc,
+      }).catch(() => ({ issues: [] }));
       setIssues(issueRes.issues ?? []);
     } catch (err) {
       setError(t('loadFailed', { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setLoading(false);
     }
-  }, [httpSelf, t]);
+  }, [rpcSelf, t]);
 
   useEffect(() => {
     void load();
@@ -300,18 +287,20 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
     setError(null);
     try {
       const nextDoc = buildConfigPayload();
-      const issueRes = await httpSelf<{ issues?: string[] }>(
-        'POST',
-        '/config/issues',
-        nextDoc,
-      ).catch(() => ({ issues: [] }));
+      const issueRes = await rpcSelf<{ issues?: string[] }>({
+        op: 'config_issues',
+        config: nextDoc,
+      }).catch(() => ({ issues: [] }));
       const foundIssues = issueRes.issues ?? [];
       setIssues(foundIssues);
       if (foundIssues.length > 0) {
         setError(foundIssues.join('; '));
         return;
       }
-      const saved = await httpSelf<{ models?: ModelView[] }>('PUT', '/config', nextDoc);
+      const saved = await rpcSelf<{ models?: ModelView[] }>({
+        op: 'put_config',
+        config: nextDoc,
+      });
       const savedModels = saved.models ?? [];
       showToast(
         t('savedConfig', {
@@ -332,7 +321,7 @@ export function ModelsApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const handleReload = async () => {
     try {
-      const reply = await httpSelf<{ summary: string }>('POST', '/config/reload');
+      const reply = await rpcSelf<{ summary: string }>({ op: 'reload_config' });
       showToast(t('reloadedConfig', { summary: reply.summary }), 'success');
       await load();
     } catch (err) {

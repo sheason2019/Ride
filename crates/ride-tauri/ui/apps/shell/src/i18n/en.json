@@ -32,8 +32,6 @@
   "bundleInstallSpecLabel": "Module link",
   "bundleInstallTrigger": "Install module",
   "bundleInstalledNotice": "{{name}} is installed",
-  "bundleLiveEndpoint": "Live server",
-  "bundleLiveTag": "LIVE",
   "bundleNoDependencies": "No dependencies.",
   "bundleNoPermissions": "No dangerous permissions",
   "bundlePermissionHostEnv": "Read host environment variables",

@@ -63,13 +63,8 @@ impl From<tauri::Error> for Failure {
 
 impl From<KernelError> for Failure {
     fn from(err: KernelError) -> Self {
-        let code = match &err {
-            KernelError::Http { status: 403, .. } => "forbidden".to_string(),
-            KernelError::Http { .. } => "api".to_string(),
-            other => other.code().to_string(),
-        };
         Self {
-            code,
+            code: err.code().to_string(),
             message: err.reason(),
             status: err.status(),
             detail: err.detail().map(str::to_string),
@@ -133,21 +128,13 @@ mod tests {
         assert_eq!(mapped.code, "unauthorized");
         assert_eq!(mapped.status, Some(401));
 
-        let mapped: Failure = KernelError::Http {
-            status: 403,
-            message: "denied".into(),
-        }
-        .into();
+        let mapped: Failure = KernelError::Forbidden("denied".into()).into();
         assert_eq!(mapped.code, "forbidden");
         assert_eq!(mapped.status, Some(403));
 
-        let mapped: Failure = KernelError::Http {
-            status: 502,
-            message: "bad gateway".into(),
-        }
-        .into();
-        assert_eq!(mapped.code, "api");
-        assert_eq!(mapped.status, Some(502));
+        let mapped: Failure = KernelError::NotFound("missing".into()).into();
+        assert_eq!(mapped.code, "not_found");
+        assert_eq!(mapped.status, Some(404));
     }
 
     #[test]

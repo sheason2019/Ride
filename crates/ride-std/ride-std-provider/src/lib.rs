@@ -1,11 +1,10 @@
 //! The provider module: shared config (`config.json["providers"]`),
-//! catalog & live `models` stream, wire protocols (`openai_chat_complete`,
-//! `openai_responses`, `anthropic_messages`), and the WASI HTTP SSE client.
+//! catalog & live `models/live` broadcast, wire protocols (`openai_chat_complete`,
+//! `openai_responses`, `anthropic_messages`), and streaming WASI HTTP SSE client.
 
 mod config;
 mod control;
 mod http;
-mod network;
 mod protocol;
 mod streams;
 mod types_ext;
@@ -73,16 +72,11 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
     control::open_provider().await?;
 
     let channels = [
-        control::MODELS_STREAM,
-        control::RPC_CHANNEL,
+        control::RELOAD_CHANNEL,
         control::CONFIG_CHANGED_CHANNEL,
-        network::LINK_GONE,
-        network::LINK_ERROR,
-        control::EXT_HTTP_CHANNEL,
-        control::MODULE_RPC_CHANNEL,
+        control::RPC_CHANNEL,
         control::CATALOG_CHANNEL,
         streams::STREAM_CHANNEL,
-        streams::CANCEL_CHANNEL,
     ];
     let mut subs = Vec::with_capacity(channels.len());
     for ch in channels {
@@ -92,6 +86,10 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
         spawn_local(async move {
             while let Some(d) = sub.next().await {
                 spawn_local(async move {
+                    if ch == streams::STREAM_CHANNEL {
+                        streams::handle_stream(d).await;
+                        return;
+                    }
                     match dispatch(ch, &d).await {
                         Ok(bytes) => d.reply(&bytes),
                         Err(err) => d.fail(&err),
@@ -103,48 +101,22 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
     ctx.ready();
     control::publish_models_changed().await;
     ctx.wait_teardown().await;
-    control::retire().await;
     streams::cancel_all();
+    control::retire();
     Ok(())
 }
 
 async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
+        control::RELOAD_CHANNEL => control::handle_reload().await,
         control::CATALOG_CHANNEL => control::handle_catalog(),
         control::CONFIG_CHANGED_CHANNEL => {
             control::handle_config_changed(&d.payload()).await?;
             Ok(Vec::new())
         }
-        control::EXT_HTTP_CHANNEL => control::handle_ext_http(d).await,
-        control::MODULE_RPC_CHANNEL => control::handle_module_rpc(d).await,
-        control::MODELS_STREAM => {
-            let peer = peer_of(d)?;
-            control::open_models_stream(peer);
-            Ok(Vec::new())
-        }
-        control::RPC_CHANNEL => {
-            let peer = peer_of(d)?;
-            let text = String::from_utf8(d.payload()).map_err(|err| err.to_string())?;
-            spawn_local(async move {
-                control::handle_rpc(peer, text).await;
-            });
-            Ok(Vec::new())
-        }
-        network::LINK_GONE | network::LINK_ERROR => {
-            let peer = peer_of(d)?;
-            let text = String::from_utf8(d.payload()).unwrap_or_default();
-            control::handle_link_event(channel, &peer, text).await;
-            Ok(Vec::new())
-        }
-        other => streams::handle(other, d).await,
+        control::RPC_CHANNEL => control::handle_module_rpc(d).await,
+        other => Err(format!("ride-std-provider does not listen on `{other}`")),
     }
-}
-
-fn peer_of(d: &Delivery) -> Result<String, String> {
-    d.meta()
-        .peer
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| "missing `peer` in delivery meta".to_string())
 }
 
 export!(ProviderComponent);

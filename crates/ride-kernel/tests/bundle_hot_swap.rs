@@ -10,6 +10,7 @@ use std::time::Duration;
 use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
+use ride_kernel::BundleRpcExt;
 use ride_kernel::bundle::channel::BundleChangeNotice;
 use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{Bus, BusModule, Delivery, KernelError, ModuleManifest};
@@ -77,8 +78,13 @@ impl BusModule for StreamProducer {
         vec![format!("{}#stream", self.id)]
     }
 
-    fn deliver(&self, _bus: &Bus, _delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
-        Box::pin(async move { Ok(serde_json::to_vec(&json!({ "subscribed": true })).unwrap()) })
+    fn deliver_stream(
+        &self,
+        _bus: &Bus,
+        _delivery: Delivery,
+    ) -> BoxFuture<'_, Result<ride_kernel::wasm::DeliveryStream, String>> {
+        use futures::StreamExt;
+        Box::pin(async move { Ok(futures::stream::pending().boxed()) })
     }
 }
 
@@ -92,15 +98,15 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     )
     .await
     .expect("daemon boots");
-    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
+    let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
     let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
         .await
         .expect("peer runtime");
     let channel = peer.bundle_channel().expect("bundle channel");
-    let mut linked = channel.linked_watch();
-    while !*linked.borrow() {
-        linked.changed().await.unwrap();
+    let mut conn = peer.connection_state();
+    while !conn.borrow().is_ready() {
+        conn.changed().await.unwrap();
     }
     let mut changes = channel.changes();
 
@@ -213,22 +219,20 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .await
         .expect("mount producer");
 
-    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
+    let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
     let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
         .await
         .expect("peer runtime");
-    let bundles = peer.bundle_channel().unwrap();
-    let mut linked = bundles.linked_watch();
-    while !*linked.borrow() {
-        linked.changed().await.unwrap();
+    let mut conn = peer.connection_state();
+    while !conn.borrow().is_ready() {
+        conn.changed().await.unwrap();
     }
-    let dispatch = peer.module_dispatch_channel().unwrap();
     let caller = ModuleAddress::host();
     let target = ModuleAddress::new("local/hot-stream-producer");
 
     // 1. Subscribe and verify swap closes the remote stream cleanly.
-    let mut sub = dispatch
+    let mut sub = peer
         .subscribe_module_stream(&caller, &target, "local/hot-stream-producer#stream", None)
         .await
         .expect("subscribe succeeds");
@@ -248,7 +252,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
     assert!(closed.is_none(), "expected StreamClosed EOF after swap");
 
     // 2. Resubscribe on the swapped instance, then unmount -> stream closes cleanly too.
-    let mut sub2 = dispatch
+    let mut sub2 = peer
         .subscribe_module_stream(&caller, &target, "local/hot-stream-producer#stream", None)
         .await
         .expect("resubscribe succeeds");
@@ -261,7 +265,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .await
         .expect("stream closes promptly after unmount");
     assert!(closed2.is_none(), "expected StreamClosed EOF after unmount");
-    let err = dispatch
+    let err = peer
         .module_rpc(
             &caller,
             &target,

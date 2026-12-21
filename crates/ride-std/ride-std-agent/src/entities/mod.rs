@@ -33,8 +33,7 @@ pub(crate) async fn recover_on_boot() {
     let _ = std::fs::write(BOOT_ID_FILE, &connect_id);
 }
 
-pub(crate) async fn teardown() {
-    api::retire().await;
+pub(crate) fn teardown() {
     agents::clear();
 }
 

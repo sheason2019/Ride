@@ -21,8 +21,8 @@ pub enum KernelError {
     Transport(String),
     #[error("timeout: {0}")]
     Timeout(String),
-    #[error("http {status}: {message}")]
-    Http { status: u16, message: String },
+    #[error("forbidden: {0}")]
+    Forbidden(String),
     #[error("refused: {0}")]
     Refused(String),
     #[error("module `{module}` trapped: {message}")]
@@ -68,7 +68,7 @@ impl KernelError {
             Self::Unavailable(_) => "unavailable",
             Self::Transport(_) => "transport",
             Self::Timeout(_) => "timeout",
-            Self::Http { .. } => "http",
+            Self::Forbidden(_) => "forbidden",
             Self::Refused(_) => "refused",
             Self::Trapped { .. } => "module_trapped",
             Self::Stopped(_) => "module_stopped",
@@ -82,16 +82,16 @@ impl KernelError {
         match self {
             Self::Invalid(_) => Some(400),
             Self::Unauthorized(_) => Some(401),
+            Self::Forbidden(_) => Some(403),
             Self::NotFound(_) => Some(404),
             Self::Trapped { .. } => Some(500),
-            Self::Http { status, .. } => Some(*status),
             _ => None,
         }
     }
 
     /// Whether this refusal means the caller must stop asking for a secret.
     pub fn is_unauthorized(&self) -> bool {
-        matches!(self, Self::Unauthorized(_)) || matches!(self.status(), Some(401 | 403))
+        matches!(self, Self::Unauthorized(_) | Self::Forbidden(_))
     }
 
     /// The module a trapped failure came from, when it names one.
@@ -118,8 +118,17 @@ impl KernelError {
             | Self::Stopped(message)
             | Self::Cancelled(message)
             | Self::Internal(message)
-            | Self::Http { message, .. }
+            | Self::Forbidden(message)
             | Self::Trapped { message, .. } => message.clone(),
+        }
+    }
+
+    /// Formats errors for WASM guest bus calls while preserving auth status prefixes.
+    pub fn guest_error(&self) -> String {
+        match self {
+            Self::Unauthorized(msg) => format!("unauthorized: {msg}"),
+            Self::Forbidden(msg) => format!("forbidden: {msg}"),
+            _ => self.reason(),
         }
     }
 }
@@ -141,19 +150,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auth_and_http_statuses_are_visible_to_callers() {
+    fn auth_and_forbidden_statuses_are_visible_to_callers() {
         let auth = KernelError::Unauthorized("no token".into());
         assert_eq!(auth.code(), "unauthorized");
         assert_eq!(auth.status(), Some(401));
         assert!(auth.is_unauthorized());
+        assert_eq!(auth.guest_error(), "unauthorized: no token");
 
-        let http = KernelError::Http {
-            status: 403,
-            message: "forbidden".into(),
-        };
-        assert_eq!(http.code(), "http");
-        assert_eq!(http.status(), Some(403));
-        assert!(http.is_unauthorized());
+        let denied = KernelError::Forbidden("denied".into());
+        assert_eq!(denied.code(), "forbidden");
+        assert_eq!(denied.status(), Some(403));
+        assert!(denied.is_unauthorized());
+        assert_eq!(denied.guest_error(), "forbidden: denied");
     }
 
     #[test]
@@ -169,13 +177,7 @@ mod tests {
     fn reason_is_the_raw_message_without_a_display_prefix() {
         let cases = [
             (KernelError::Unauthorized("no token".into()), "no token"),
-            (
-                KernelError::Http {
-                    status: 401,
-                    message: "no token".into(),
-                },
-                "no token",
-            ),
+            (KernelError::Forbidden("denied".into()), "denied"),
             (
                 KernelError::Unavailable("the chain is finished".into()),
                 "the chain is finished",

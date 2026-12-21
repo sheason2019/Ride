@@ -10,7 +10,7 @@ mod bindings {
 }
 
 use bindings::exports::ride::kernel::module_guest::Guest;
-use bindings::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
+use bindings::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
 use futures::FutureExt;
 use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
@@ -19,6 +19,7 @@ struct Listener;
 
 fn opts() -> RequestOptions {
     RequestOptions {
+        node: RequestNode::Auto,
         allow_draining: false,
         target: None,
         timeout_ms: None,

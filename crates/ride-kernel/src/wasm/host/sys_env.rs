@@ -12,7 +12,7 @@ impl bindings::ride::kernel::sys::Host for HostState {
     /// moved to the kernel's `/api/version`, the one door that answers it.
     fn env(&mut self) -> sys::SysEnv {
         let host_env = self.bundle_ctx.allows(DangerousPermission::HostEnv);
-        let connect_id = self.connections.connect_id().to_string();
+        let connect_id = self.bus.connect_id();
         let cwd = if host_env {
             crate::host::host_working_dir()
         } else {

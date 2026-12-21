@@ -73,11 +73,54 @@ interface bus {
         peer: option<string>,
     }
 
-    /// Options governing a `request`.
+    /// Node routing target for `request` and `request-stream`.
+    variant request-node {
+        auto,
+        local,
+        center,
+        peer(string),
+    }
+
+    /// Options governing `request` and `request-stream`.
     record request-options {
+        node: request-node,
         allow-draining: bool,
         target: option<module-id>,
         timeout-ms: option<u64>,
+    }
+
+    /// Destination scope for `publish`.
+    variant publish-target {
+        broadcast,
+        local,
+        center,
+        peer(string),
+    }
+
+    /// Zenoh transport congestion-control policy.
+    enum congestion-control {
+        drop,
+        block,
+    }
+
+    /// Zenoh traffic priority class.
+    enum priority {
+        real-time,
+        interactive-high,
+        interactive-low,
+        data-high,
+        data,
+        data-low,
+        background,
+    }
+
+    /// Options governing `publish`.
+    record publish-options {
+        target: publish-target,
+        ordering-key: option<string>,
+        congestion: congestion-control,
+        priority: priority,
+        express: bool,
     }
 
     /// One responder's isolated outcome in a `gather` fan-out.
@@ -87,22 +130,49 @@ interface bus {
     }
 
     /// Owned inbound message handle pulled from `subscribe`.
-    /// Dropping without calling `reply` or `fail` resolves the delivery with an empty OK ack.
+    /// Dropping without calling `reply` or `fail` resolves a unary delivery with an empty OK ack,
+    /// or closes a streaming delivery cleanly.
     resource delivery {
         meta: func() -> delivery-meta;
         payload: func() -> list<u8>;
+        reply-chunk: func(data: list<u8>) -> result<_, string>;
         reply: func(data: list<u8>);
         fail: func(reason: string);
+        wait-cancelled: async func();
     }
 
-    /// 1. Point-to-point request-reply (RPC): routes to single handler.
+    /// RAII liveliness presence token. Dropping undeclares presence automatically.
+    resource liveliness-token;
+
+    /// Presence transition yielded by `subscribe-liveliness`.
+    record liveliness-event {
+        channel: string,
+        caller: module-id,
+        peer: option<string>,
+        alive: bool,
+    }
+
+    /// 1. Point-to-point unary request-reply (RPC).
     request: async func(channel: string, payload: list<u8>, opts: request-options) -> result<list<u8>, string>;
 
-    /// 2. Scatter-gather: fans out concurrently to all subscribers, isolating errors and timeouts.
+    /// 2. Point-to-point streaming query (multi-chunk reply stream).
+    request-stream: async func(channel: string, payload: list<u8>, opts: request-options) -> result<stream<result<list<u8>, string>>, string>;
+
+    /// 3. Scatter-gather across all matching subscribers.
     gather: async func(channel: string, payload: list<u8>, timeout-ms: option<u64>) -> result<list<contribution>, string>;
 
-    /// 3. Pub/Sub broadcast: non-blocking async fan-out (per ordering-key FIFO).
-    publish: async func(channel: string, payload: list<u8>, ordering-key: option<string>) -> result<_, string>;
+    /// 4. Pub/Sub message emission with explicit routing scope and Zenoh QoS.
+    publish: async func(channel: string, payload: list<u8>, opts: publish-options) -> result<_, string>;
+
+    /// 5. Dynamic KeyExpr channel subscription (`*` single-segment, `**` multi-segment).
+    /// Dropping the returned `stream<delivery>` unsubscribes immediately.
+    subscribe: async func(channel: string) -> result<stream<delivery>, string>;
+
+    /// 6. Declare an ACL-confined liveliness token under an origin owned by this module.
+    declare-liveliness: async func(channel: string) -> result<liveliness-token, string>;
+
+    /// 7. Subscribe to liveliness transitions matching `pattern` (with optional initial `history`).
+    subscribe-liveliness: async func(pattern: string, history: bool) -> result<stream<liveliness-event>, string>;
 
     /// Module-scoped execution context passed to `module-guest::start`.
     resource module-context {

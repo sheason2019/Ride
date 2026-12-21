@@ -396,6 +396,7 @@ async fn stamp_agent_seen(agent_id: String, ts: String) {
         AGENT_API.to_string(),
         get_frame,
         RequestOptions {
+            node: bus::RequestNode::Local,
             allow_draining: false,
             target: None,
             timeout_ms: None,
@@ -428,6 +429,7 @@ async fn stamp_agent_seen(agent_id: String, ts: String) {
         AGENT_API.to_string(),
         put_frame,
         RequestOptions {
+            node: bus::RequestNode::Local,
             allow_draining: false,
             target: None,
             timeout_ms: None,
@@ -571,30 +573,41 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                 ctx.wait_teardown().await;
             }
             NodeRole::Peer => {
-                let mut row_sub = ctx.subscribe(CHAT_EXT_DECORATE_ROW.to_string()).await?;
-                let mut agents_sub = ctx.subscribe(CHAT_EXT_DECORATE_AGENTS.to_string()).await?;
-                let row_task = spawn_local(async move {
-                    while let Some(d) = row_sub.next().await {
-                        match handle_decorate_row(&d) {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
+                let mut tasks = Vec::with_capacity(2);
+                for ch in [CHAT_EXT_DECORATE_ROW, CHAT_EXT_DECORATE_AGENTS] {
+                    let mut sub = ctx.subscribe(ch.to_string()).await?;
+                    tasks.push(spawn_local(async move {
+                        while let Some(d) = sub.next().await {
+                            let res = if ch == CHAT_EXT_DECORATE_ROW {
+                                handle_decorate_row(&d)
+                            } else {
+                                handle_decorate_agents(&d)
+                            };
+                            match res {
+                                Ok(bytes) => d.reply(&bytes),
+                                Err(err) => d.fail(&err),
+                            }
                         }
-                    }
-                });
-                let agents_task = spawn_local(async move {
-                    while let Some(d) = agents_sub.next().await {
-                        match handle_decorate_agents(&d) {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
-                        }
-                    }
-                });
+                    }));
+                }
+                let notify_changed = || {
+                    bus::publish(
+                        CHAT_EXT_CHANGED.to_string(),
+                        Vec::new(),
+                        bus::PublishOptions {
+                            target: bus::PublishTarget::Local,
+                            ordering_key: None,
+                            congestion: bus::CongestionControl::Drop,
+                            priority: bus::Priority::Data,
+                            express: false,
+                        },
+                    )
+                };
                 ctx.ready();
-                let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+                let _ = notify_changed().await;
                 ctx.wait_teardown().await;
-                drop(row_task);
-                drop(agents_task);
-                let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), None).await;
+                drop(tasks);
+                let _ = notify_changed().await;
             }
         }
         Ok(())

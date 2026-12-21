@@ -238,13 +238,13 @@ impl Router {
 
     async fn resolve_route_after_restart(
         &mut self,
+        client: &ride_kernel::KernelRuntime,
         registry: &Arc<TuiRouteRegistry>,
-        services: &Arc<HostServices>,
         route: RegisteredRoute,
     ) -> RegisteredRoute {
         let old_instance = route.entry.instance_id;
         let mut rx = registry.watch();
-        if let Err(err) = services.client.restart_module(&route.id.id).await {
+        if let Err(err) = client.restart_module(&route.id.id).await {
             self.pending_toasts
                 .push((LogLevel::Error, format!("重启模块失败：{err}")));
             return route;
@@ -254,7 +254,7 @@ impl Router {
             if let Some(updated) = registry.snapshot_routes().into_iter().find(|r| {
                 r.id == route.id.id && r.spec.path == route.id.path && r.instance_id != old_instance
             }) {
-                self.sync_routes(registry, &services.caller_modules());
+                self.sync_routes(registry, &client.current_modules());
                 return self
                     .find_route(&route.id)
                     .cloned()
@@ -278,6 +278,7 @@ impl Router {
 
     pub async fn reload_focused(
         &mut self,
+        client: &ride_kernel::KernelRuntime,
         registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         rects: ShellRects,
@@ -287,7 +288,7 @@ impl Router {
             let mut route = top.route.clone();
             if need_restart {
                 route = self
-                    .resolve_route_after_restart(registry, services, route)
+                    .resolve_route_after_restart(client, registry, route)
                     .await;
             }
             let size = Size {
@@ -325,7 +326,7 @@ impl Router {
             || route.entry.tx.is_closed();
         if need_restart {
             route = self
-                .resolve_route_after_restart(registry, services, route)
+                .resolve_route_after_restart(client, registry, route)
                 .await;
         }
         let (mode, size) = if let Some(split) = &self.split {
@@ -462,39 +463,6 @@ impl Router {
         self.apply_commands(registry, services, cmds, content_size, 0)
             .await;
         handled
-    }
-
-    pub async fn deliver_stream_event(
-        &mut self,
-        registry: &Arc<TuiRouteRegistry>,
-        services: &Arc<HostServices>,
-        view_id: u64,
-        sub_id: u64,
-        payload_json: String,
-        content_size: Size,
-    ) {
-        let ev = UiEvent::StreamData {
-            sub_id,
-            payload_json,
-        };
-        let mut cmds = Vec::new();
-        for slot in self
-            .keep_alive
-            .values_mut()
-            .chain(self.modal_stack.iter_mut())
-        {
-            let matches = matches!(
-                &slot.state,
-                SlotState::Running { wasm, .. } if wasm.view_id() == view_id
-            );
-            if matches {
-                let deferred = self.deferred_upgrades.contains_key(&slot.route.id);
-                cmds = send_event_to_slot(slot, ev, deferred).await.1;
-                break;
-            }
-        }
-        self.apply_commands(registry, services, cmds, content_size, 0)
-            .await;
     }
 
     pub async fn prepare_frame(

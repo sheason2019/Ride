@@ -16,8 +16,7 @@
 //! to make visible.
 
 use clap::Args;
-use ride_kernel::RidePaths;
-use ride_kernel::http_client::KernelHttpClient;
+use ride_kernel::{BundleRpcExt, RidePaths, ZenohRpcClient};
 use serde_json::{Value, json};
 
 #[derive(Debug, Args)]
@@ -107,7 +106,7 @@ impl Check {
 impl DoctorArgs {
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         let paths = self.home.clone().map(RidePaths::new).unwrap_or_default();
-        let client = ride_kernel::http_client::for_home(self.url, &paths)?;
+        let client = ride_kernel::ZenohRpcClient::for_home(self.url, &paths)?;
         let report = diagnose(&client, &paths).await;
         if self.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
@@ -128,7 +127,7 @@ impl DoctorArgs {
 /// says so as its own finding rather than aborting the ones after it: a caller
 /// learns more from "the daemon did not answer, and here is what the disk says"
 /// than from one error.
-async fn diagnose(client: &KernelHttpClient, paths: &RidePaths) -> Value {
+async fn diagnose(client: &ZenohRpcClient, paths: &RidePaths) -> Value {
     let mut checks = Vec::new();
     let version = match client.version().await {
         Ok(value) => {

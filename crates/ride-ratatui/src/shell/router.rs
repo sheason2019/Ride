@@ -36,7 +36,6 @@ pub struct RegisteredRoute {
     pub hide_chrome: bool,
     pub entry: RegisteredRouteEntry,
     pub capabilities: Vec<String>,
-    pub topics: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,8 +183,7 @@ impl Router {
             let Some(meta) = synced.iter().find(|m| m.id == entry.id) else {
                 continue;
             };
-            let topics = registry.topics_for_instance(entry.instance_id);
-            new_routes.push(build_registered_route(entry, meta, topics));
+            new_routes.push(build_registered_route(entry, meta));
         }
 
         let mut new_commands = Vec::new();
@@ -507,11 +505,7 @@ fn slot_matches_route(slot: &RouteSlot, next: Option<&RegisteredRoute>) -> bool 
     slot.route.entry.instance_id == next.entry.instance_id && !slot.is_faulted()
 }
 
-fn build_registered_route(
-    entry: RegisteredRouteEntry,
-    meta: &SyncedModule,
-    topics: Vec<String>,
-) -> RegisteredRoute {
+fn build_registered_route(entry: RegisteredRouteEntry, meta: &SyncedModule) -> RegisteredRoute {
     RegisteredRoute {
         id: RouteId {
             id: entry.id.clone(),
@@ -526,7 +520,6 @@ fn build_registered_route(
         hide_chrome: entry.spec.hide_chrome,
         entry,
         capabilities: meta.capabilities.clone(),
-        topics,
     }
 }
 

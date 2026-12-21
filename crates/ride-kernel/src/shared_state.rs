@@ -55,10 +55,9 @@ pub fn authorize_state_patch(
         }
     }
     let Some(caps) = capabilities else {
-        return Err(KernelError::Http {
-            status: 403,
-            message: format!("module `{caller_id}` is not active"),
-        });
+        return Err(KernelError::Forbidden(format!(
+            "module `{caller_id}` is not active"
+        )));
     };
     if caps.iter().any(|c| c == "state:write" || c == "state:*") {
         return Ok(());
@@ -66,10 +65,9 @@ pub fn authorize_state_patch(
     for key in entries.keys() {
         let needed = format!("state:{key}");
         if !caps.iter().any(|c| c == &needed) {
-            return Err(KernelError::Http {
-                status: 403,
-                message: format!("module `{caller_id}` lacks `{needed}` capability"),
-            });
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller_id}` lacks `{needed}` capability"
+            )));
         }
     }
     Ok(())
@@ -205,7 +203,10 @@ impl SharedStateStore {
                     None,
                     KERNEL_STATE_CHANGED_CHANNEL,
                     payload.clone(),
-                    None,
+                    crate::wasm::PublishOptions {
+                        target: crate::wasm::PublishTarget::Local,
+                        ..crate::wasm::PublishOptions::default()
+                    },
                 )
                 .await;
         }
@@ -216,30 +217,55 @@ impl SharedStateStore {
         bus: &Bus,
         caller: &ModuleKey,
         payload: &[u8],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, KernelError> {
         let req: StateRequest = serde_json::from_slice(payload)
-            .map_err(|err| format!("invalid state request: {err}"))?;
+            .map_err(|err| KernelError::invalid(format!("invalid state request: {err}")))?;
         let reply: Value = match req {
-            StateRequest::Snapshot => {
-                serde_json::to_value(self.snapshot()).map_err(|err| err.to_string())?
-            }
+            StateRequest::Snapshot => serde_json::to_value(self.snapshot())
+                .map_err(|err| KernelError::internal(err.to_string()))?,
             StateRequest::Get { key } => {
                 if !is_valid_state_key(&key) {
-                    return Err(format!("invalid state key `{key}`"));
+                    return Err(KernelError::invalid(format!("invalid state key `{key}`")));
                 }
                 self.get(&key).unwrap_or(Value::Null)
             }
             StateRequest::Patch { entries } => {
                 if !caller.is_host() {
                     let caps = bus.module_capabilities(caller);
-                    authorize_state_patch(caps.as_deref(), caller.as_str(), &entries)
-                        .map_err(|err| err.to_string())?;
+                    authorize_state_patch(caps.as_deref(), caller.as_str(), &entries)?;
                 }
-                let updated = self.patch(entries).await.map_err(|err| err.to_string())?;
-                serde_json::to_value(updated.state).map_err(|err| err.to_string())?
+                let updated = self.patch(entries).await?;
+                serde_json::to_value(updated.state)
+                    .map_err(|err| KernelError::internal(err.to_string()))?
             }
         };
-        serde_json::to_vec(&reply).map_err(|err| err.to_string())
+        serde_json::to_vec(&reply).map_err(|err| KernelError::internal(err.to_string()))
+    }
+}
+
+pub(crate) struct SharedStateModule(pub(crate) Arc<SharedStateStore>);
+
+impl crate::wasm::BusModule for SharedStateModule {
+    fn manifest(&self) -> crate::wasm::ModuleManifest {
+        crate::wasm::ModuleManifest::new("host/state")
+    }
+
+    fn subscriptions(&self) -> Vec<String> {
+        vec![KERNEL_STATE_CHANNEL.to_string()]
+    }
+
+    fn deliver_kernel(
+        &self,
+        bus: &Bus,
+        delivery: crate::wasm::Delivery,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, KernelError>> {
+        let store = Arc::clone(&self.0);
+        let bus = bus.clone();
+        Box::pin(async move {
+            store
+                .handle_bus_request(&bus, &delivery.meta.caller, &delivery.payload)
+                .await
+        })
     }
 }
 

@@ -13,7 +13,7 @@
   },
   "capabilities": [
     "config:providers",
-    "ext_http:self",
+    "rpc:self",
     "ui.clipboard",
     "ui.pick_files",
     "navigation"

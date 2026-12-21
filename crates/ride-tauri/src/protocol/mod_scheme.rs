@@ -5,8 +5,7 @@ use ride_kernel::wasm::ModuleManifest;
 use ride_kernel::{RidePaths, SyncedModule};
 
 use super::{
-    allowed_origin, parse_scheme_target, resolve_confined_file, serve_file_with_range,
-    status_response,
+    allowed_origin, parse_scheme_target, resolve_confined_file, serve_static_file, status_response,
 };
 use tauri::http::{Request, Response, StatusCode};
 
@@ -23,9 +22,9 @@ pub fn build_l2_html_csp(storage_key: &str) -> String {
         "default-src 'none'; \
          script-src {prefix}; \
          style-src 'unsafe-inline' {prefix}; \
-         img-src {prefix} ride-media: https://ride-media.localhost http://ride-media.localhost data: blob:; \
+         img-src {prefix} asset: https://asset.localhost http://asset.localhost data: blob:; \
          font-src {prefix} data:; \
-         media-src {prefix} ride-media: https://ride-media.localhost http://ride-media.localhost data: blob:; \
+         media-src {prefix} asset: https://asset.localhost http://asset.localhost data: blob:; \
          connect-src 'none'; \
          frame-ancestors 'self' tauri://localhost https://tauri.localhost http://tauri.localhost{dev_ancestors}"
     )
@@ -144,9 +143,9 @@ pub fn serve_mod_from_root(
         .and_then(|s| s.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
     if is_html {
-        serve_file_with_range(request, &file_path, &html_headers)
+        serve_static_file(request, &file_path, &html_headers)
     } else {
-        serve_file_with_range(
+        serve_static_file(
             request,
             &file_path,
             &[("Cache-Control", "no-store, must-revalidate")],

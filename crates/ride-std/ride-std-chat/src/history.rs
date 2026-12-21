@@ -4,11 +4,13 @@ use std::collections::HashMap;
 
 use serde_json::json;
 
-use crate::model::{CLIENT_TARGET, ChatPart, PromptStatus, PromptView, StepMove};
+use crate::model::{CLIENT_TARGET, ChatPart, ConversationMove, PromptStatus, PromptView};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
 use crate::virtual_list::{VirtualDom, VirtualScroll};
+
+const MAX_FILL_ROUNDS: usize = 6;
 
 struct SlotEntry {
     node: Node,
@@ -19,13 +21,17 @@ struct SlotEntry {
 struct WitVirtualDom<'a> {
     surface: &'a Surface,
     container: &'a Node,
-    agent_id: Option<&'a str>,
+    row_cache: &'a HashMap<usize, PromptView>,
     open_activity: &'a HashMap<String, bool>,
+    missing: Vec<usize>,
 }
 
 impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
     fn mount_item(&mut self, idx: usize) -> Option<SlotEntry> {
-        let view = self.agent_id.and_then(|id| fetch_prompt_at(id, idx))?;
+        let Some(view) = self.row_cache.get(&idx).cloned() else {
+            self.missing.push(idx);
+            return None;
+        };
         let (node, md_nodes) = build_prompt_row(self.surface, &view, self.open_activity);
         Some(SlotEntry {
             node,
@@ -58,6 +64,7 @@ impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
 pub struct HistoryState {
     pub row_count: usize,
     scroll: VirtualScroll<SlotEntry>,
+    row_cache: HashMap<usize, PromptView>,
     pub open_activity: HashMap<String, bool>,
 }
 
@@ -66,7 +73,38 @@ impl HistoryState {
         self.scroll.stick_to_bottom
     }
 
-    pub fn reset(
+    async fn sync_and_fill(&mut self, surface: &Surface, container: &Node, agent_id: Option<&str>) {
+        let sz = container.client_size();
+        for _ in 0..MAX_FILL_ROUNDS {
+            let mut dom = WitVirtualDom {
+                surface,
+                container,
+                row_cache: &self.row_cache,
+                open_activity: &self.open_activity,
+                missing: Vec::new(),
+            };
+            self.scroll.sync(sz.width, sz.height, &mut dom);
+            let mut missing = dom.missing;
+            missing.sort_unstable();
+            missing.dedup();
+            if missing.is_empty() {
+                break;
+            }
+            let Some(id) = agent_id else { break };
+            let mut fetched = false;
+            for idx in missing {
+                if let Some(view) = fetch_prompt_at(id, idx).await {
+                    self.row_cache.insert(idx, view);
+                    fetched = true;
+                }
+            }
+            if !fetched {
+                break;
+            }
+        }
+    }
+
+    pub async fn reset(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
@@ -74,16 +112,19 @@ impl HistoryState {
         row_count: usize,
     ) {
         self.row_count = row_count;
+        self.row_cache.clear();
         if let Some(box_node) = container {
-            let sz = box_node.client_size();
-            let mut dom = WitVirtualDom {
-                surface,
-                container: box_node,
-                agent_id,
-                open_activity: &self.open_activity,
-            };
-            self.scroll.reset(row_count, true, &mut dom);
-            self.scroll.sync(sz.width, sz.height, &mut dom);
+            {
+                let mut dom = WitVirtualDom {
+                    surface,
+                    container: box_node,
+                    row_cache: &self.row_cache,
+                    open_activity: &self.open_activity,
+                    missing: Vec::new(),
+                };
+                self.scroll.reset(row_count, true, &mut dom);
+            }
+            self.sync_and_fill(surface, box_node, agent_id).await;
         } else {
             self.scroll.mounted.clear();
             self.scroll.total = row_count;
@@ -93,7 +134,7 @@ impl HistoryState {
         }
     }
 
-    pub fn sync_viewport(
+    pub async fn sync_viewport(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
@@ -102,17 +143,10 @@ impl HistoryState {
         let Some(box_node) = container else {
             return;
         };
-        let sz = box_node.client_size();
-        let mut dom = WitVirtualDom {
-            surface,
-            container: box_node,
-            agent_id,
-            open_activity: &self.open_activity,
-        };
-        self.scroll.sync(sz.width, sz.height, &mut dom);
+        self.sync_and_fill(surface, box_node, agent_id).await;
     }
 
-    pub fn scroll_by(
+    pub async fn scroll_by(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
@@ -123,16 +157,20 @@ impl HistoryState {
             return;
         };
         let sz = box_node.client_size();
-        let mut dom = WitVirtualDom {
-            surface,
-            container: box_node,
-            agent_id,
-            open_activity: &self.open_activity,
-        };
-        self.scroll.scroll_by(delta, sz.width, sz.height, &mut dom);
+        {
+            let mut dom = WitVirtualDom {
+                surface,
+                container: box_node,
+                row_cache: &self.row_cache,
+                open_activity: &self.open_activity,
+                missing: Vec::new(),
+            };
+            self.scroll.scroll_by(delta, sz.width, sz.height, &mut dom);
+        }
+        self.sync_and_fill(surface, box_node, agent_id).await;
     }
 
-    pub fn scroll_to_bottom(
+    pub async fn scroll_to_bottom(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
@@ -142,49 +180,55 @@ impl HistoryState {
             return;
         };
         let sz = box_node.client_size();
-        let mut dom = WitVirtualDom {
-            surface,
-            container: box_node,
-            agent_id,
-            open_activity: &self.open_activity,
-        };
-        self.scroll.scroll_to_bottom(sz.width, sz.height, &mut dom);
+        {
+            let mut dom = WitVirtualDom {
+                surface,
+                container: box_node,
+                row_cache: &self.row_cache,
+                open_activity: &self.open_activity,
+                missing: Vec::new(),
+            };
+            self.scroll.scroll_to_bottom(sz.width, sz.height, &mut dom);
+        }
+        self.sync_and_fill(surface, box_node, agent_id).await;
     }
 
-    pub fn apply_step(
+    pub async fn apply_step(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
         agent_id: Option<&str>,
         row_count: usize,
-        step: &StepMove,
+        step: &ConversationMove,
     ) -> bool {
         match step {
-            StepMove::Whole => {
-                self.reset(surface, container, agent_id, row_count);
+            ConversationMove::Whole => {
+                self.reset(surface, container, agent_id, row_count).await;
                 true
             }
-            StepMove::Live => {
+            ConversationMove::Live => {
                 let count_changed = self.row_count != row_count;
                 self.row_count = row_count;
                 if let Some(box_node) = container {
-                    let sz = box_node.client_size();
-                    let mut dom = WitVirtualDom {
-                        surface,
-                        container: box_node,
-                        agent_id,
-                        open_activity: &self.open_activity,
-                    };
-                    self.scroll.set_total(row_count, &mut dom);
+                    {
+                        let mut dom = WitVirtualDom {
+                            surface,
+                            container: box_node,
+                            row_cache: &self.row_cache,
+                            open_activity: &self.open_activity,
+                            missing: Vec::new(),
+                        };
+                        self.scroll.set_total(row_count, &mut dom);
+                    }
                     if count_changed {
-                        self.scroll.sync(sz.width, sz.height, &mut dom);
+                        self.sync_and_fill(surface, box_node, agent_id).await;
                     }
                 } else {
                     self.scroll.total = row_count;
                 }
                 count_changed
             }
-            StepMove::Moved { data } => {
+            ConversationMove::Rows(data) => {
                 let count_changed = self.row_count != row_count;
                 self.row_count = row_count;
                 let Some(box_node) = container else {
@@ -192,60 +236,88 @@ impl HistoryState {
                     return count_changed;
                 };
                 let sz = box_node.client_size();
-                let mut dom = WitVirtualDom {
-                    surface,
-                    container: box_node,
-                    agent_id,
-                    open_activity: &self.open_activity,
-                };
-                self.scroll.set_total(row_count, &mut dom);
+                {
+                    let mut dom = WitVirtualDom {
+                        surface,
+                        container: box_node,
+                        row_cache: &self.row_cache,
+                        open_activity: &self.open_activity,
+                        missing: Vec::new(),
+                    };
+                    self.scroll.set_total(row_count, &mut dom);
+                }
 
-                let mut indices: Vec<usize> =
-                    data.changed.iter().copied().chain(data.listing).collect();
+                let mut indices: Vec<usize> = data
+                    .changed
+                    .iter()
+                    .copied()
+                    .chain(data.listing)
+                    .map(|n| n as usize)
+                    .collect();
                 indices.sort_unstable();
                 indices.dedup();
 
+                let mut refreshed = Vec::new();
+                if let Some(id) = agent_id {
+                    for idx in indices {
+                        if idx >= row_count {
+                            continue;
+                        }
+                        self.row_cache.remove(&idx);
+                        if self.scroll.mounted.contains_key(&idx)
+                            && let Some(fresh) = fetch_prompt_at(id, idx).await
+                        {
+                            self.row_cache.insert(idx, fresh.clone());
+                            refreshed.push((idx, fresh));
+                        }
+                    }
+                }
+
                 let mut mutated = false;
-                for idx in indices {
-                    if idx >= row_count || !self.scroll.mounted.contains_key(&idx) {
-                        continue;
-                    }
-                    let Some(fresh) = agent_id.and_then(|id| fetch_prompt_at(id, idx)) else {
-                        continue;
+                {
+                    let mut dom = WitVirtualDom {
+                        surface,
+                        container: box_node,
+                        row_cache: &self.row_cache,
+                        open_activity: &self.open_activity,
+                        missing: Vec::new(),
                     };
-                    if let Some(slot) = self.scroll.mounted.get_mut(&idx)
-                        && let Some((part_idx, delta)) =
-                            streaming_text_delta(&slot.item.view, &fresh)
-                        && let Some(md) = slot.item.md_nodes.get(&part_idx)
-                    {
-                        md.append_markdown(delta);
-                        slot.item.view = fresh;
-                        slot.height = slot.item.node.measure(sz.width.max(1)).height.max(1);
+                    for (idx, fresh) in refreshed {
+                        if let Some(slot) = self.scroll.mounted.get_mut(&idx)
+                            && let Some((part_idx, delta)) =
+                                streaming_text_delta(&slot.item.view, &fresh)
+                            && let Some(md) = slot.item.md_nodes.get(&part_idx)
+                        {
+                            md.append_markdown(delta);
+                            slot.item.view = fresh;
+                            slot.height = slot.item.node.measure(sz.width.max(1)).height.max(1);
+                            mutated = true;
+                            continue;
+                        }
+                        let (node, md_nodes) =
+                            build_prompt_row(surface, &fresh, &self.open_activity);
+                        self.scroll.replace_mounted(
+                            idx,
+                            SlotEntry {
+                                node,
+                                view: fresh,
+                                md_nodes,
+                            },
+                            sz.width,
+                            &mut dom,
+                        );
                         mutated = true;
-                        continue;
                     }
-                    let (node, md_nodes) = build_prompt_row(surface, &fresh, &self.open_activity);
-                    self.scroll.replace_mounted(
-                        idx,
-                        SlotEntry {
-                            node,
-                            view: fresh,
-                            md_nodes,
-                        },
-                        sz.width,
-                        &mut dom,
-                    );
-                    mutated = true;
                 }
                 if count_changed || mutated {
-                    self.scroll.sync(sz.width, sz.height, &mut dom);
+                    self.sync_and_fill(surface, box_node, agent_id).await;
                 }
                 count_changed
             }
         }
     }
 
-    pub fn set_activity_open(
+    pub async fn set_activity_open(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
@@ -267,33 +339,36 @@ impl HistoryState {
             .filter(|(_, s)| s.item.view.id == row_id)
             .map(|(&idx, _)| idx)
             .collect();
-        let mut dom = WitVirtualDom {
-            surface,
-            container: box_node,
-            agent_id,
-            open_activity: &self.open_activity,
-        };
-        for idx in affected {
-            if let Some(slot) = self.scroll.mounted.get(&idx) {
-                let view = slot.item.view.clone();
-                let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
-                self.scroll.replace_mounted(
-                    idx,
-                    SlotEntry {
-                        node,
-                        view,
-                        md_nodes,
-                    },
-                    sz.width,
-                    &mut dom,
-                );
+        {
+            let mut dom = WitVirtualDom {
+                surface,
+                container: box_node,
+                row_cache: &self.row_cache,
+                open_activity: &self.open_activity,
+                missing: Vec::new(),
+            };
+            for idx in affected {
+                if let Some(slot) = self.scroll.mounted.get(&idx) {
+                    let view = slot.item.view.clone();
+                    let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
+                    self.scroll.replace_mounted(
+                        idx,
+                        SlotEntry {
+                            node,
+                            view,
+                            md_nodes,
+                        },
+                        sz.width,
+                        &mut dom,
+                    );
+                }
             }
         }
-        self.scroll.sync(sz.width, sz.height, &mut dom);
+        self.sync_and_fill(surface, box_node, agent_id).await;
         true
     }
 
-    pub fn toggle_latest_visible(
+    pub async fn toggle_latest_visible(
         &mut self,
         surface: &Surface,
         container: Option<&Node>,
@@ -321,23 +396,26 @@ impl HistoryState {
                     let sz = box_node.client_size();
                     let view = slot.item.view.clone();
                     let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
-                    let mut dom = WitVirtualDom {
-                        surface,
-                        container: box_node,
-                        agent_id,
-                        open_activity: &self.open_activity,
-                    };
-                    self.scroll.replace_mounted(
-                        idx,
-                        SlotEntry {
-                            node,
-                            view,
-                            md_nodes,
-                        },
-                        sz.width,
-                        &mut dom,
-                    );
-                    self.scroll.sync(sz.width, sz.height, &mut dom);
+                    {
+                        let mut dom = WitVirtualDom {
+                            surface,
+                            container: box_node,
+                            row_cache: &self.row_cache,
+                            open_activity: &self.open_activity,
+                            missing: Vec::new(),
+                        };
+                        self.scroll.replace_mounted(
+                            idx,
+                            SlotEntry {
+                                node,
+                                view,
+                                md_nodes,
+                            },
+                            sz.width,
+                            &mut dom,
+                        );
+                    }
+                    self.sync_and_fill(surface, box_node, agent_id).await;
                 }
                 return true;
             }
@@ -373,13 +451,14 @@ pub fn streaming_text_delta<'a>(
     None
 }
 
-pub(crate) fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView> {
+pub(crate) async fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView> {
     let payload = json!({
         "op": "prompt_at",
         "agent_id": agent_id,
         "index": index,
     });
     ui::rpc_json::<_, Option<PromptView>>(CLIENT_TARGET, &payload)
+        .await
         .ok()
         .flatten()
 }
@@ -396,7 +475,10 @@ mod tests {
             status: PromptStatus::Streaming,
             badges: vec![],
             images: vec![],
-            parts: vec![ChatPart::Content(ContentPart { text: text.into() })],
+            parts: vec![ChatPart::Content(ContentPart {
+                text: text.into(),
+                image_sizes: vec![],
+            })],
         }
     }
 

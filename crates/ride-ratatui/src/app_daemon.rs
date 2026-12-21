@@ -7,8 +7,7 @@ use futures::future::BoxFuture;
 use futures::stream::StreamExt;
 use ratatui::layout::Rect;
 use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_kernel::http_client::{login, probe};
-use ride_kernel::{KernelConfig, KernelRuntime};
+use ride_kernel::{BundleRpcExt, KernelConfig, KernelRuntime, login, probe};
 
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry, create_tui_extension};
 use crate::screens::{DaemonAction, DaemonProbeStatus, SurfaceTheme};
@@ -288,11 +287,7 @@ impl TuiAppHost {
         self.routes_rx = new_registry.watch();
         self.bundles_rx = new_client.bundle_channel().expect("peer").watch();
         self.modules_updated_rx = new_client.modules_updated();
-        self.services = Arc::new(HostServices::new(
-            new_client,
-            Arc::clone(&self.services.clipboard),
-            self.stream_tx.clone(),
-        ));
+        self.services = Arc::new(HostServices::new(Arc::clone(&self.services.clipboard)));
         new_registry.set_call_timeout(self.limits.call_timeout);
         new_registry.attach_services(Arc::clone(&self.services));
         self.registry = new_registry;
@@ -341,7 +336,7 @@ pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> D
 
 async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJobResult {
     let status = match probe(&url, None).await {
-        Ok(()) => DaemonProbeStatus::Online,
+        Ok(_) => DaemonProbeStatus::Online,
         Err(err) if err.is_unauthorized() => {
             if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
                 && probe(&url, Some(&tok)).await.is_ok()
@@ -420,7 +415,7 @@ async fn connect_daemon_job(
                 need_secret: true,
             }
         }
-        Ok(()) => {
+        Ok(_) => {
             if remember_on_success {
                 let _ = ride_kernel::auth::remember_daemon(paths.root(), &url, None);
             }
@@ -465,7 +460,7 @@ pub async fn run_connect(
     host.set_theme(detected_theme);
 
     for (topic, payload_json) in initial_topics {
-        host.seed_topic(topic, payload_json);
+        host.seed_topic(topic, payload_json).await;
     }
 
     let mut inputs = Box::pin(crossterm_inputs());
@@ -475,7 +470,7 @@ pub async fn run_connect(
     loop {
         let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
         let area = Rect::new(0, 0, w, h);
-        host.drain_async(area).await;
+        host.drain_async().await;
         host.prepare_frame(area).await;
         if host.quit_requested {
             break;
@@ -491,10 +486,6 @@ pub async fn run_connect(
             Ok(()) = host.routes_rx.changed() => false,
             Ok(()) = host.conn_rx.changed() => false,
             Ok(()) = host.bundles_rx.changed() => false,
-            Some(wake) = host.stream_rx.recv() => {
-                host.deliver_stream_wake(wake, area).await;
-                false
-            }
             _ = tick.tick() => false,
             _ = async {
                 match deadline {
@@ -522,9 +513,7 @@ pub async fn run_connect(
     }
 
     session.leave()?;
-    if let Some(connections) = host.client.orchestrator().connections() {
-        connections.shutdown();
-    }
+    host.client.shutdown();
     drop(host);
     Ok(())
 }

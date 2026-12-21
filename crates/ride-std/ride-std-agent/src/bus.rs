@@ -1,7 +1,9 @@
 //! `ride-network` bus helpers, provider delta routing, targeted tool calls,
 //! in-process event projection, and coarse `ride-std::agent::event` publishing.
 
-use crate::ride::kernel::bus::{self, RequestOptions};
+use crate::ride::kernel::bus::{
+    self, CongestionControl, Priority, PublishOptions, PublishTarget, RequestNode, RequestOptions,
+};
 use crate::ride::std_agent::events::AgentEvent;
 use crate::ride::std_agent::ext::{
     AssistantAnnotateRequest, AssistantAnnotateResponse, CompactionFactsRequest,
@@ -9,19 +11,14 @@ use crate::ride::std_agent::ext::{
     PromptIngestRequest, PromptIngestResponse, ToolAnnotateRequest, ToolAnnotateResponse,
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_provider::provider::{
-    ProviderCancelRequest, ProviderError, ProviderStreamEvent, ProviderStreamRequest,
-};
+use crate::ride::std_provider::provider::ProviderStreamRequest;
 use crate::ride::std_provider::types::{
     ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolResult, ToolResultBlock,
     ToolSpec,
 };
 use crate::storage::types::{event_agent_id, is_coarse_event};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use uuid::Uuid;
+use std::collections::{HashMap, VecDeque};
+use wit_bindgen::StreamReader;
 
 const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
 const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
@@ -34,48 +31,91 @@ const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotat
 const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
 const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts";
 const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
-const CANCEL_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#cancel";
-const DELTA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#provider-delta";
 
-struct StreamSink {
-    tx: UnboundedSender<Result<PromptDelta, String>>,
-    done: Arc<AtomicBool>,
-}
-
-static STREAMS: LazyLock<Mutex<HashMap<String, StreamSink>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
+/// Streaming provider turn backed directly by `bus::request_stream`.
+/// Dropping `ProviderStream` drops the underlying `StreamReader`, triggering
+/// `d.wait_cancelled()` in `ride-std-provider` and aborting the HTTP SSE stream.
 pub(crate) struct ProviderStream {
-    rx: UnboundedReceiver<Result<PromptDelta, String>>,
-    _cancel: CancelOnDrop,
+    pending_request: Option<Vec<u8>>,
+    stream: Option<StreamReader<Result<Vec<u8>, String>>>,
+    buffered: VecDeque<PromptDelta>,
+    finished: bool,
 }
 
 impl ProviderStream {
     pub(crate) async fn next(&mut self) -> Option<Result<PromptDelta, String>> {
-        self.rx.recv().await
-    }
-}
-
-struct CancelOnDrop(String, Arc<AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if self.1.load(Ordering::Acquire) {
-            return;
+        if let Some(delta) = self.buffered.pop_front() {
+            if matches!(delta, PromptDelta::Finish(_)) {
+                self.finished = true;
+            }
+            return Some(Ok(delta));
         }
-        let Ok(frame) = serde_json::to_vec(&ProviderCancelRequest {
-            stream_id: self.0.clone(),
-        }) else {
-            return;
-        };
-        drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            let _ = bus::request(CANCEL_CHANNEL.to_string(), frame, req_opts()).await;
-        }));
+        if self.finished {
+            return None;
+        }
+        if self.stream.is_none() {
+            let frame = self.pending_request.take()?;
+            match bus::request_stream(
+                STREAM_CHANNEL.to_string(),
+                frame,
+                RequestOptions {
+                    node: RequestNode::Local,
+                    allow_draining: false,
+                    target: None,
+                    timeout_ms: None,
+                },
+            )
+            .await
+            {
+                Ok(reader) => self.stream = Some(reader),
+                Err(err) => {
+                    self.finished = true;
+                    return Some(Err(err));
+                }
+            }
+        }
+        loop {
+            let item = self.stream.as_mut()?.next().await;
+            match item {
+                Some(Ok(bytes)) => {
+                    let deltas: Vec<PromptDelta> = match serde_json::from_slice(&bytes) {
+                        Ok(list) => list,
+                        Err(err) => {
+                            self.finished = true;
+                            return Some(Err(format!("invalid provider stream chunk: {err}")));
+                        }
+                    };
+                    if deltas.is_empty() {
+                        continue;
+                    }
+                    self.buffered.extend(deltas);
+                    if let Some(delta) = self.buffered.pop_front() {
+                        if matches!(delta, PromptDelta::Finish(_)) {
+                            self.finished = true;
+                        }
+                        return Some(Ok(delta));
+                    }
+                }
+                Some(Err(err)) => {
+                    self.finished = true;
+                    return Some(Err(err));
+                }
+                None => {
+                    self.stream = None;
+                    if !self.finished {
+                        self.finished = true;
+                        return Some(Err("the provider stream ended without its goodbye".into()));
+                    }
+                    return None;
+                }
+            }
+        }
     }
 }
 
 fn req_opts() -> RequestOptions {
     RequestOptions {
+        node: RequestNode::Local,
         allow_draining: false,
         target: None,
         timeout_ms: None,
@@ -90,103 +130,20 @@ pub(crate) fn stream_provider(
     tools: &[ToolSpec],
     disable_tools: bool,
 ) -> ProviderStream {
-    let stream_id = Uuid::new_v4().to_string();
-    let (tx, rx) = unbounded_channel();
-    let done = Arc::new(AtomicBool::new(false));
-    STREAMS.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        stream_id.clone(),
-        StreamSink {
-            tx,
-            done: done.clone(),
-        },
-    );
     let request = ProviderStreamRequest {
-        stream_id: stream_id.clone(),
         session_id: agent_id.to_string(),
         model: model.to_string(),
         effort,
         prompts: prompts.to_vec(),
         tools: tools.to_vec(),
         disable_tools,
-        sink_channel: DELTA_CHANNEL.to_string(),
     };
-    match serde_json::to_vec(&request) {
-        Ok(frame) => {
-            let opened = stream_id.clone();
-            drop(wit_bindgen::rt::async_support::spawn_local(async move {
-                let _ = bus::request(STREAM_CHANNEL.to_string(), frame, req_opts()).await;
-                let sink = STREAMS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&opened);
-                if let Some(sink) = sink
-                    && !sink.done.swap(true, Ordering::SeqCst)
-                {
-                    let _ = sink
-                        .tx
-                        .send(Err("the provider stream ended without its goodbye".into()));
-                }
-            }));
-        }
-        Err(err) => {
-            if let Some(sink) = STREAMS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&stream_id)
-            {
-                let _ = sink.tx.send(Err(err.to_string()));
-            }
-        }
-    }
+    let pending_request = serde_json::to_vec(&request).ok();
     ProviderStream {
-        rx,
-        _cancel: CancelOnDrop(stream_id, done),
-    }
-}
-
-pub(crate) fn provider_delta(frame: &[u8]) {
-    let Ok(packet) = serde_json::from_slice::<ProviderStreamEvent>(frame) else {
-        return;
-    };
-    match packet {
-        ProviderStreamEvent::Delta(delta) => deliver_delta(delta),
-        ProviderStreamEvent::Batch(batch) => {
-            for delta in batch {
-                deliver_delta(delta);
-            }
-        }
-        ProviderStreamEvent::Failed(failure) => {
-            let sink = STREAMS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&failure.stream_id);
-            if let Some(sink) = sink {
-                sink.done.store(true, Ordering::SeqCst);
-                let _ = sink.tx.send(Err(provider_error_message(failure.error)));
-            }
-        }
-    }
-}
-
-fn deliver_delta(packet: crate::ride::std_provider::provider::ProviderDeltaPacket) {
-    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(sink) = streams.get(&packet.stream_id) else {
-        return;
-    };
-    if packet.done {
-        sink.done.store(true, Ordering::SeqCst);
-    }
-    let broken = sink.tx.send(Ok(packet.delta)).is_err();
-    if packet.done || broken {
-        streams.remove(&packet.stream_id);
-    }
-}
-
-fn provider_error_message(error: ProviderError) -> String {
-    match error {
-        ProviderError::Upstream(message)
-        | ProviderError::Refused(message)
-        | ProviderError::Internal(message) => message,
+        pending_request,
+        stream: None,
+        buffered: VecDeque::new(),
+        finished: false,
     }
 }
 
@@ -202,7 +159,18 @@ pub(crate) async fn emit_event(event: &AgentEvent) {
         return;
     };
     let key = event_agent_id(event).to_string();
-    let _ = bus::publish(AGENT_EVENT.to_string(), bytes, Some(key)).await;
+    let _ = bus::publish(
+        AGENT_EVENT.to_string(),
+        bytes,
+        PublishOptions {
+            target: PublishTarget::Local,
+            ordering_key: Some(key),
+            congestion: CongestionControl::Block,
+            priority: Priority::DataHigh,
+            express: false,
+        },
+    )
+    .await;
 }
 
 pub(crate) async fn prompt_ingest(

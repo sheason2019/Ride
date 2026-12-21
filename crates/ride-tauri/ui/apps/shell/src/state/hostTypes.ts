@@ -86,8 +86,6 @@ export type PackageDependency =
       optional?: boolean;
     };
 
-export type ModuleKind = 'static' | 'live';
-
 export type BundleSourceInfo =
   | { kind: 'binary' }
   | {
@@ -97,10 +95,6 @@ export type BundleSourceInfo =
       config_digest: string;
       metadata_digest?: string;
       last_good_digest?: string | null;
-    }
-  | {
-      kind: 'live';
-      url: string;
     };
 
 export interface BundleView {
@@ -123,7 +117,6 @@ export interface BundleView {
   has_assets?: boolean;
   essential: boolean;
   order: number;
-  module_kind?: ModuleKind;
   source: BundleSourceInfo | unknown;
   installed_at: string;
   last_error: string | null;

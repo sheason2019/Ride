@@ -3,7 +3,7 @@
 use crate::composer::ComposerNodes;
 use crate::help_card::{self, HelpCard};
 use crate::inbox;
-use crate::model::{InboxItem, chrome_slot_text};
+use crate::model::{MessageDraft, chrome_slot_text};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{ModalProps, Overflow, SurfaceTone};
 use crate::status_bar::{StatusBarInput, StatusBarNodes};
@@ -16,7 +16,7 @@ pub struct ChatDom {
     pub history_box: Option<Node>,
     last_help: Option<HelpCard>,
     pub inbox_slot: Node,
-    last_inbox: Option<Vec<InboxItem>>,
+    last_inbox: Option<Vec<MessageDraft>>,
     pub composer: ComposerNodes,
     pub status: StatusBarNodes,
     pub sub_slot: Node,

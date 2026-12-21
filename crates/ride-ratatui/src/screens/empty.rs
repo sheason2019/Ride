@@ -186,16 +186,7 @@ mod tests {
 
         let empty = EmptyWorkspaceScreen;
         let completed = terminal
-            .draw(|frame| {
-                empty.render(
-                    frame,
-                    frame.area(),
-                    "http://127.0.0.1:17433",
-                    11,
-                    &[],
-                    &theme,
-                )
-            })
+            .draw(|frame| empty.render(frame, frame.area(), "tcp/127.0.0.1:17433", 11, &[], &theme))
             .unwrap();
         let text = crate::test_buffer_text(completed.buffer);
         let last_line = text.lines().last().unwrap_or_default();
@@ -236,7 +227,7 @@ mod tests {
                 empty.render(
                     frame,
                     frame.area(),
-                    "http://127.0.0.1:17433",
+                    "tcp/127.0.0.1:17433",
                     0,
                     &catalog,
                     &theme,

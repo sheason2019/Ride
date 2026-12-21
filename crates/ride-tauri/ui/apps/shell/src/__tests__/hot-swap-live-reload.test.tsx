@@ -92,7 +92,6 @@ function makeBridge(
       onEventCb(cb);
     }),
     pickBundleArchive: vi.fn().mockResolvedValue(null),
-    moduleExtHttp: vi.fn().mockResolvedValue({ status: 200, headers: {}, body: {} }),
     moduleRpc: vi.fn().mockResolvedValue({}),
   };
 }

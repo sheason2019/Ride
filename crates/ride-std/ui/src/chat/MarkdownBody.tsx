@@ -3,7 +3,7 @@ import { Streamdown } from 'streamdown';
 import type { CodeHighlighterPlugin } from '@streamdown/code';
 import type { DiagramPlugin } from '@streamdown/mermaid';
 import type { MathPlugin } from '@streamdown/math';
-import { mediaAssetUrl } from '@ride/sdk';
+import { peekMediaAssetUrl, resolveMediaAssetUrl } from '@ride/sdk';
 
 let cachedCodePlugin: CodeHighlighterPlugin | null = null;
 let codePluginPromise: Promise<CodeHighlighterPlugin> | null = null;
@@ -121,14 +121,31 @@ export function MarkdownBody({
     return map;
   }, [codePlugin, mermaidPlugin, mathPlugin]);
 
+  const [mediaRev, setMediaRev] = useState(0);
+  useEffect(() => {
+    if (!agentId) return;
+    const matches = text.match(/asset:[^\s)"'>]+/g);
+    if (!matches) return;
+    let cancelled = false;
+    const unresolved = [...new Set(matches)].filter((u) => !peekMediaAssetUrl(agentId, u));
+    if (unresolved.length === 0) return;
+    void Promise.all(unresolved.map((u) => resolveMediaAssetUrl(agentId, u))).then(() => {
+      if (!cancelled) setMediaRev((r) => r + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, text]);
+
   const urlTransform = useMemo(
     () => (url: string) => {
+      void mediaRev;
       if (url.startsWith('asset:') && agentId) {
-        return mediaAssetUrl(agentId, url);
+        return peekMediaAssetUrl(agentId, url);
       }
       return url;
     },
-    [agentId],
+    [agentId, mediaRev],
   );
 
   return (

@@ -1,0 +1,200 @@
+//! Host implementation of `ride:kernel/bus` (`request`, `request-stream`,
+//! `gather`, `publish`, `subscribe`, and direct Zenoh liveliness streams).
+
+use super::*;
+
+fn prepare_bus_call(
+    accessor: &Accessor<HostState, HasSelf<HostState>>,
+    channel: &str,
+) -> Result<(Bus, ModuleKey, String), String> {
+    let (bus, caller, resolved) = accessor.with(|mut access| {
+        let state = access.get();
+        let caller = state.caller_key();
+        let resolved = crate::bundle::resolve_channel(channel, &caller.0);
+        (state.bus.clone(), caller, resolved)
+    });
+    Ok((bus, caller, resolved?))
+}
+
+fn convert_req_opts(opts: bindings::ride::kernel::bus::RequestOptions) -> RequestOptions {
+    use bindings::ride::kernel::bus::RequestNode as WitNode;
+    let node = match opts.node {
+        WitNode::Auto => RequestNode::Auto,
+        WitNode::Local => RequestNode::Local,
+        WitNode::Center => RequestNode::Center,
+        WitNode::Peer(uid) => RequestNode::Peer(uid),
+    };
+    RequestOptions {
+        node,
+        allow_draining: opts.allow_draining,
+        target: opts.target.map(ModuleKey::new),
+        timeout_ms: opts.timeout_ms,
+    }
+}
+
+fn convert_pub_opts(opts: bindings::ride::kernel::bus::PublishOptions) -> PublishOptions {
+    use bindings::ride::kernel::bus::{
+        CongestionControl as WitCc, Priority as WitPrio, PublishTarget as WitTarget,
+    };
+    let target = match opts.target {
+        WitTarget::Broadcast => PublishTarget::Broadcast,
+        WitTarget::Local => PublishTarget::Local,
+        WitTarget::Center => PublishTarget::Center,
+        WitTarget::Peer(uid) => PublishTarget::Peer(uid),
+    };
+    let congestion = match opts.congestion {
+        WitCc::Drop => BusCongestion::Drop,
+        WitCc::Block => BusCongestion::Block,
+    };
+    let priority = match opts.priority {
+        WitPrio::RealTime => BusPriority::RealTime,
+        WitPrio::InteractiveHigh => BusPriority::InteractiveHigh,
+        WitPrio::InteractiveLow => BusPriority::InteractiveLow,
+        WitPrio::DataHigh => BusPriority::DataHigh,
+        WitPrio::Data => BusPriority::Data,
+        WitPrio::DataLow => BusPriority::DataLow,
+        WitPrio::Background => BusPriority::Background,
+    };
+    PublishOptions {
+        target,
+        ordering_key: opts.ordering_key,
+        congestion,
+        priority,
+        express: opts.express,
+    }
+}
+
+impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState> {
+    async fn request(
+        accessor: &Accessor<HostState, Self>,
+        channel: String,
+        payload: Vec<u8>,
+        opts: bindings::ride::kernel::bus::RequestOptions,
+    ) -> Result<Vec<u8>, String> {
+        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
+        bus.request_from(caller, None, &channel, payload, convert_req_opts(opts))
+            .await
+    }
+
+    async fn request_stream(
+        accessor: &Accessor<HostState, Self>,
+        channel: String,
+        payload: Vec<u8>,
+        opts: bindings::ride::kernel::bus::RequestOptions,
+    ) -> Result<StreamReader<Result<Vec<u8>, String>>, String> {
+        use futures::StreamExt;
+        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
+        let inner = bus
+            .request_stream_from(caller, None, &channel, payload, convert_req_opts(opts))
+            .await?;
+        let wrapped = inner.map(Ok).boxed();
+        accessor
+            .with(|mut access| {
+                StreamReader::new(
+                    &mut access,
+                    TypedProducer {
+                        stream: wrapped,
+                        on_error: None,
+                    },
+                )
+            })
+            .map_err(|err| err.to_string())
+    }
+
+    async fn gather(
+        accessor: &Accessor<HostState, Self>,
+        channel: String,
+        payload: Vec<u8>,
+        timeout_ms: Option<u64>,
+    ) -> Result<Vec<bindings::ride::kernel::bus::Contribution>, String> {
+        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
+        let items = bus
+            .gather_from(caller, None, &channel, payload, timeout_ms)
+            .await?;
+        Ok(to_wit_contributions(items))
+    }
+
+    async fn publish(
+        accessor: &Accessor<HostState, Self>,
+        channel: String,
+        payload: Vec<u8>,
+        opts: bindings::ride::kernel::bus::PublishOptions,
+    ) -> Result<(), String> {
+        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
+        bus.publish_from(caller, None, &channel, payload, convert_pub_opts(opts))
+            .await
+    }
+
+    async fn subscribe(
+        accessor: &Accessor<HostState, Self>,
+        channel: String,
+    ) -> Result<StreamReader<Resource<HostDelivery>>, String> {
+        subscribe_channel(accessor, None, channel).await
+    }
+
+    async fn declare_liveliness(
+        accessor: &Accessor<HostState, Self>,
+        channel: String,
+    ) -> Result<Resource<HostLivelinessToken>, String> {
+        let (bus, manifest, caller) = accessor.with(|mut access| {
+            let state = access.get();
+            (
+                state.bus.clone(),
+                state.module_manifest.clone(),
+                state.caller_key(),
+            )
+        });
+        let token = bus.declare_liveliness(&manifest, &caller, &channel).await?;
+        accessor
+            .with(|mut access| {
+                access
+                    .get()
+                    .table
+                    .push(HostLivelinessToken { token: Some(token) })
+            })
+            .map_err(|err| err.to_string())
+    }
+
+    async fn subscribe_liveliness(
+        accessor: &Accessor<HostState, Self>,
+        pattern: String,
+        history: bool,
+    ) -> Result<StreamReader<bindings::ride::kernel::bus::LivelinessEvent>, String> {
+        use futures::StreamExt;
+        let (bus, resolved) = accessor.with(|mut access| {
+            let state = access.get();
+            let caller = state.caller_key();
+            let resolved = crate::bundle::resolve_listen_channel(&pattern, &caller.0);
+            (state.bus.clone(), resolved)
+        });
+        let resolved = resolved?;
+        if !super::manifest::is_allowed_guest_subscribe(&resolved) {
+            return Err(format!(
+                "module is not allowed to subscribe to liveliness `{resolved}`"
+            ));
+        }
+        let stream = bus
+            .subscribe_liveliness(&resolved, history)
+            .await?
+            .map(|ev| {
+                Ok(bindings::ride::kernel::bus::LivelinessEvent {
+                    channel: ev.channel,
+                    caller: ev.caller.0,
+                    peer: ev.peer,
+                    alive: ev.alive,
+                })
+            })
+            .boxed();
+        accessor
+            .with(|mut access| {
+                StreamReader::new(
+                    &mut access,
+                    TypedProducer {
+                        stream,
+                        on_error: None,
+                    },
+                )
+            })
+            .map_err(|err| err.to_string())
+    }
+}

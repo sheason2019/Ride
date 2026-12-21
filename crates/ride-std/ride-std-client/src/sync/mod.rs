@@ -1,6 +1,7 @@
 //! Peer-side conversation replica cache & `agent-events` sync inside `ride-std-client`.
 
 pub(crate) mod replica;
+mod replica_apply;
 mod sqlite;
 pub(crate) mod stream;
 
@@ -15,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 
-pub(crate) const AGENT_EVENTS: &str = "ghcr.io/sheason2019/ride-api/agent#events";
+pub(crate) const AGENT_EVENTS_CATCHUP: &str = "ghcr.io/sheason2019/ride-api/agent#events/catchup";
+pub(crate) const AGENT_EVENTS_PAGE: &str = "ghcr.io/sheason2019/ride-api/agent#events/page";
 pub(crate) const FETCH_PAGE_SIZE: u32 = 100;
-pub(crate) const STREAM_GONE: &str = "stream_gone";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowMove {
@@ -87,43 +88,47 @@ pub(crate) struct PatchData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum SyncFrame {
-    Snapshot {
-        data: SnapshotData,
-    },
-    Patch {
-        patch: PatchData,
-    },
-    Event {
-        seq: u64,
-        event: AgentEvent,
-    },
-    Fetch {
-        start: u64,
-        limit: u32,
-    },
-    Page {
-        epoch: String,
-        records: Vec<(usize, Record)>,
-    },
-    Chunk {
-        id: u64,
-        offset: usize,
-        total: usize,
-        data: String,
-    },
-    Ack {
-        id: u64,
-        offset: usize,
-    },
-    Ready {
-        epoch: String,
-        seq: u64,
-    },
-    Error {
-        failure: Failure,
-    },
+pub(crate) struct CatchupRequest {
+    pub agent_id: String,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    pub since_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum CatchupDelta {
+    Snapshot { data: SnapshotData },
+    Patch { patch: PatchData },
+    UpToDate,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CatchupReply {
+    pub epoch: String,
+    pub seq: u64,
+    pub delta: CatchupDelta,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PageFetchRequest {
+    pub agent_id: String,
+    pub start: u64,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PageFetchReply {
+    pub epoch: String,
+    pub records: Vec<(usize, Record)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LiveAgentFrame {
+    pub epoch: String,
+    pub prev_seq: u64,
+    pub seq: u64,
+    pub event: AgentEvent,
 }
 
 pub(crate) fn is_visible_row(record: &Record) -> bool {

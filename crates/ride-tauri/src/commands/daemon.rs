@@ -2,7 +2,7 @@ use ride_kernel::auth::{
     DaemonEntry, DaemonPrefsSnapshot, forget_daemon, list_daemons, load_daemon_prefs,
     remember_daemon, set_current_daemon, stored_token,
 };
-use ride_kernel::http_client::{login, probe};
+use ride_kernel::{login, probe};
 use tauri::State;
 
 use crate::error::Failure;
@@ -31,7 +31,10 @@ pub fn daemon_list(state: State<'_, HostState>) -> Result<Vec<DaemonEntry>, Fail
 
 #[tauri::command]
 pub async fn daemon_probe(url: String, token: Option<String>) -> Result<(), Failure> {
-    probe(&url, token.as_deref()).await.map_err(Failure::from)
+    probe(&url, token.as_deref())
+        .await
+        .map(|_| ())
+        .map_err(Failure::from)
 }
 
 #[tauri::command]
@@ -138,11 +141,11 @@ mod tests {
 
     #[test]
     fn daemon_url_and_loopback_helpers_work_without_client() {
-        assert!(daemon_is_loopback("http://127.0.0.1:17433".into()));
-        assert!(!daemon_is_loopback("https://ride.example.com".into()));
+        assert!(daemon_is_loopback("tcp/127.0.0.1:17433".into()));
+        assert!(!daemon_is_loopback("tls/ride.example.com:17433".into()));
         assert_eq!(
-            daemon_url("https://ride.example.com/".into()).unwrap(),
-            "https://ride.example.com"
+            daemon_url("tls/ride.example.com:17433/".into()).unwrap(),
+            "tls/ride.example.com:17433"
         );
     }
 }

@@ -28,7 +28,7 @@ use oci_tar::{oci_tar_bytes, wasm_layer};
 
 use futures::future::BoxFuture;
 use ride_kernel::bundle::{BundleReport, ModuleLoader};
-use ride_kernel::wasm::{Bus, BusModule, Delivery};
+use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
     DangerousPermission, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime,
     storage_key,
@@ -226,7 +226,14 @@ fn json_field(bytes: &[u8], key: &str) -> String {
 /// Deliver on `hello`: `Ok` when a listener answered, the bus error when
 /// nothing subscribes to the channel (the table-level form of "this bundle is off").
 async fn hello(bus: &Bus) -> Result<Vec<u8>, String> {
-    bus.deliver(HELLO, "peer", String::new()).await
+    bus.request_from(
+        ModuleKey::host("host"),
+        Some("peer".to_string()),
+        HELLO,
+        Vec::new(),
+        RequestOptions::default(),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]

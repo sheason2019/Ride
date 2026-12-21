@@ -25,12 +25,9 @@ pub use sync::{BundleModulesUpdated, BundleSyncState, SyncReason, SyncedModule};
 
 use crate::auth::ClientCredential;
 use crate::bundle::channel::BundleChannel;
-use crate::bundle::{BundleReport, LoaderContext, ModuleLoader};
+use crate::bundle::{BundleReport, BundleRpcExt, LoaderContext, ModuleLoader};
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
-use crate::module_channel::{
-    ModuleAddress, ModuleDispatchChannel, ModuleStreamSubscription, ScopedHttpReply,
-    ScopedHttpRequest, authorize_module_call,
-};
+use crate::module_channel::{ModuleAddress, ModuleStreamSubscription, authorize_module_call};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 
 /// Generic flush channel broadcast to mounted peer and embedded-center modules.
@@ -273,13 +270,11 @@ impl Drop for KernelRuntimeInner {
     fn drop(&mut self) {
         match &self.mode {
             RuntimeMode::Center(center) => {
-                if let Some(loader) = self.orchestrator.bus().loader() {
-                    loader.shutdown_live_watchers();
-                }
-                center.server.0.abort();
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let center = Arc::clone(&center.center);
                     let orchestrator = self.orchestrator.clone();
                     runtime.spawn(async move {
+                        center.shutdown().await;
                         let modules = orchestrator.bus().running_modules();
                         futures::future::join_all(modules.iter().map(|m| m.teardown())).await;
                         drop(orchestrator);
@@ -287,8 +282,12 @@ impl Drop for KernelRuntimeInner {
                 }
             }
             RuntimeMode::Peer(_) => {
-                if let Some(connections) = self.orchestrator.connections() {
-                    connections.shutdown();
+                if let Some(peer) = self.orchestrator.zenoh_peer()
+                    && let Ok(runtime) = tokio::runtime::Handle::try_current()
+                {
+                    runtime.spawn(async move {
+                        peer.shutdown().await;
+                    });
                 }
             }
         }
@@ -301,11 +300,18 @@ pub struct KernelRuntime {
     pub(crate) inner: Arc<KernelRuntimeInner>,
 }
 
+pub(crate) struct BootSession {
+    pub(crate) session: zenoh::Session,
+    pub(crate) node_seg: String,
+    pub(crate) connect_id: String,
+    pub(crate) network_attached: bool,
+}
+
 pub(crate) async fn boot_orchestrator(
     paths: &RidePaths,
     role: NodeRole,
     peer_auth: Option<(ClientCredential, bool)>,
-    connect_id: Option<String>,
+    boot_session: BootSession,
     extensions: Vec<Arc<dyn HostExtension>>,
     shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
 ) -> Result<Orchestrator, String> {
@@ -315,15 +321,19 @@ pub(crate) async fn boot_orchestrator(
         loader_ctx = loader_ctx.with_client(cred.clone(), *allow_takeover);
     }
     let loader = Arc::new(ModuleLoader::new(loader_ctx));
-    let mut orchestrator = Orchestrator::for_role(role).with_loader(loader.clone());
+    let mut orchestrator = Orchestrator::with_session(
+        role,
+        boot_session.session,
+        boot_session.node_seg,
+        boot_session.connect_id,
+        boot_session.network_attached,
+    )
+    .with_loader(loader.clone());
     match peer_auth {
-        Some((cred, allow_takeover)) => {
-            orchestrator.init_connections_with_id(
-                Some(cred),
-                allow_takeover.then(|| paths.clone()),
-                connect_id,
-            );
-            if let Some(store) = shared_state {
+        Some(_) => {
+            let store = shared_state
+                .or_else(|| crate::shared_state::SharedStateStore::open(paths.state_file()).ok());
+            if let Some(store) = store {
                 orchestrator = orchestrator.with_shared_state(store);
             }
             init_boot_modules(&orchestrator, false).await?;
@@ -334,12 +344,10 @@ pub(crate) async fn boot_orchestrator(
             if let Some(store) = shared_state {
                 orchestrator = orchestrator.with_shared_state(store);
             }
-            orchestrator.init_connections_with_id(None, None, connect_id);
             if let Err(err) = loader.mount_installed(&orchestrator) {
                 eprintln!("warning: {err}");
             }
             init_boot_modules(&orchestrator, true).await?;
-            loader.start_installed_live_watchers(&orchestrator);
         }
     }
     Ok(orchestrator)
@@ -403,10 +411,12 @@ impl KernelRuntime {
     }
 
     pub fn shutdown(&self) {
-        if matches!(self.inner.mode, RuntimeMode::Peer(_))
-            && let Some(connections) = self.inner.orchestrator.connections()
+        if let Some(peer) = self.inner.orchestrator.zenoh_peer()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
-            connections.shutdown();
+            runtime.spawn(async move {
+                peer.shutdown().await;
+            });
         }
     }
 
@@ -421,10 +431,6 @@ impl KernelRuntime {
                 "operation is only available on peer runtime".into(),
             )),
         }
-    }
-
-    pub(crate) fn peer_credential(&self) -> Result<ClientCredential, KernelError> {
-        Ok(self.peer_state()?.credential.clone())
     }
 
     pub fn applied_generation(&self) -> u64 {
@@ -470,10 +476,9 @@ impl KernelRuntime {
     pub async fn restart_module(&self, id: &str) -> Result<(), KernelError> {
         let peer = self.peer_state()?;
         let Some(mounted) = peer.mounted_entry(id) else {
-            return Err(KernelError::Http {
-                status: 404,
-                message: format!("module `{id}` is not mounted"),
-            });
+            return Err(KernelError::NotFound(format!(
+                "module `{id}` is not mounted"
+            )));
         };
         let Some(loader) = self.inner.bus.loader() else {
             return Err(KernelError::Transport(
@@ -502,8 +507,8 @@ impl KernelRuntime {
     }
 
     pub fn reconnect(&self) {
-        if let Some(connections) = self.inner.orchestrator.connections() {
-            connections.reconnect();
+        if let Some(peer) = self.inner.orchestrator.zenoh_peer() {
+            peer.reconnect();
         }
     }
 
@@ -518,32 +523,11 @@ impl KernelRuntime {
     }
 
     pub fn bundle_channel(&self) -> Result<BundleChannel, KernelError> {
-        self.orchestrator().bundle_channel().ok_or_else(|| {
-            KernelError::Unavailable("bundle channel is only available on peer runtime".into())
-        })
-    }
-
-    pub fn module_dispatch_channel(&self) -> Result<ModuleDispatchChannel, KernelError> {
-        self.orchestrator()
-            .module_dispatch_channel()
-            .ok_or_else(|| {
-                KernelError::Unavailable(
-                    "module dispatch channel is only available on peer runtime".into(),
-                )
-            })
-    }
-
-    /// Dispatches a capability-checked scoped HTTP call from `caller` to `target`.
-    pub async fn ext_http(
-        &self,
-        caller: &ModuleAddress,
-        target: &ModuleAddress,
-        request: ScopedHttpRequest,
-    ) -> Result<ScopedHttpReply, KernelError> {
-        authorize_module_call(caller, target, "ext_http", &self.current_modules())?;
-        self.module_dispatch_channel()?
-            .ext_http(caller, target, request)
-            .await
+        let peer = self.peer_state()?;
+        Ok(BundleChannel::new(
+            self.inner.bus.clone(),
+            Arc::clone(&peer.bundle_state),
+        ))
     }
 
     /// Dispatches a capability-checked scoped RPC call from `caller` to `target`.
@@ -554,10 +538,31 @@ impl KernelRuntime {
         channel: &str,
         request: Value,
     ) -> Result<Value, KernelError> {
-        authorize_module_call(caller, target, "module_rpc", &self.current_modules())?;
-        self.module_dispatch_channel()?
-            .module_rpc(caller, target, channel, request)
-            .await
+        authorize_module_call(caller, target, "rpc", &self.current_modules())?;
+        let payload =
+            serde_json::to_vec(&request).map_err(|err| KernelError::internal(err.to_string()))?;
+        let raw = self
+            .inner
+            .bus
+            .request_typed(
+                crate::wasm::ModuleKey::new(caller.as_str()),
+                Some("local".to_string()),
+                channel,
+                payload,
+                crate::wasm::RequestOptions {
+                    node: crate::wasm::RequestNode::Auto,
+                    allow_draining: false,
+                    target: Some(crate::wasm::ModuleKey::new(target.as_str())),
+                    timeout_ms: Some(60_000),
+                },
+                false,
+            )
+            .await?;
+        if raw.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_slice(&raw)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned())))
     }
 
     /// Opens a capability-checked scoped event stream subscription from `caller`
@@ -569,10 +574,38 @@ impl KernelRuntime {
         channel: &str,
         filter: Option<Value>,
     ) -> Result<ModuleStreamSubscription, KernelError> {
-        authorize_module_call(caller, target, "module_stream", &self.current_modules())?;
-        self.module_dispatch_channel()?
-            .subscribe_module_stream(caller, target, channel, filter)
-            .await
+        authorize_module_call(caller, target, "stream", &self.current_modules())?;
+        let payload = serde_json::to_vec(&filter.unwrap_or(Value::Null))
+            .map_err(|err| KernelError::internal(err.to_string()))?;
+        let (responder, stream) = self
+            .inner
+            .bus
+            .request_stream_typed(
+                crate::wasm::ModuleKey::new(caller.as_str()),
+                Some("local".to_string()),
+                channel,
+                payload,
+                crate::wasm::RequestOptions {
+                    node: crate::wasm::RequestNode::Auto,
+                    allow_draining: false,
+                    target: Some(crate::wasm::ModuleKey::new(target.as_str())),
+                    timeout_ms: Some(60_000),
+                },
+                false,
+            )
+            .await?;
+        Ok(ModuleStreamSubscription::new(
+            responder.0,
+            channel.to_string(),
+            stream,
+        ))
+    }
+
+    async fn sync_if_enabled(&self, report: BundleReport) -> BundleReport {
+        if report.enabled {
+            let _ = self.sync_bundles().await;
+        }
+        report
     }
 
     pub async fn bundles_install(
@@ -581,10 +614,7 @@ impl KernelRuntime {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.install(archive, approve).await?;
-        if report.enabled {
-            let _ = self.sync_bundles().await;
-        }
-        Ok(report)
+        Ok(self.sync_if_enabled(report).await)
     }
 
     pub async fn bundles_install_url(
@@ -593,10 +623,7 @@ impl KernelRuntime {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.install_url(spec, approve).await?;
-        if report.enabled {
-            let _ = self.sync_bundles().await;
-        }
-        Ok(report)
+        Ok(self.sync_if_enabled(report).await)
     }
 
     pub async fn bundles_install_path(
@@ -605,10 +632,7 @@ impl KernelRuntime {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.install_path(path, approve).await?;
-        if report.enabled {
-            let _ = self.sync_bundles().await;
-        }
-        Ok(report)
+        Ok(self.sync_if_enabled(report).await)
     }
 
     pub async fn bundles_upgrade(
@@ -617,18 +641,12 @@ impl KernelRuntime {
         approve: &[String],
     ) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.upgrade(id, approve).await?;
-        if report.enabled {
-            let _ = self.sync_bundles().await;
-        }
-        Ok(report)
+        Ok(self.sync_if_enabled(report).await)
     }
 
     pub async fn bundles_rollback(&self, id: &str) -> Result<BundleReport, KernelError> {
         let report = self.bundle_channel()?.rollback(id).await?;
-        if report.enabled {
-            let _ = self.sync_bundles().await;
-        }
-        Ok(report)
+        Ok(self.sync_if_enabled(report).await)
     }
 
     pub async fn bundles_set_enabled(
@@ -667,7 +685,6 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::module_channel::{MODULE_HTTP_CHANNEL, MODULE_RPC_CHANNEL};
     use crate::wasm::{BundleContext, BundlePermissions, ModuleManifest, WasmModule, WasmRuntime};
     use std::path::Path;
 
@@ -709,15 +726,15 @@ mod tests {
     fn kernel_config_role_depends_solely_on_remote_url() {
         let center = KernelConfig::center("/tmp/center");
         assert_eq!(center.role(), NodeRole::Center);
-        let peer = KernelConfig::peer("http://127.0.0.1:17433");
+        let peer = KernelConfig::peer("tcp/127.0.0.1:17433");
         assert_eq!(peer.role(), NodeRole::Peer);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn peer_boots_without_panic_when_home_has_no_bundles() {
         let dir = tempfile::tempdir().unwrap();
         let peer = KernelRuntime::start(
-            KernelConfig::peer("http://127.0.0.1:1").with_paths(RidePaths::new(dir.path())),
+            KernelConfig::peer("tcp/127.0.0.1:1").with_paths(RidePaths::new(dir.path())),
         )
         .await
         .expect("peer boots");
@@ -741,7 +758,7 @@ mod tests {
     async fn thin_peer_syncs_empty_daemon_to_connected_state() {
         let (dir, server) = start_empty_daemon().await;
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(RidePaths::new(dir.path())),
         )
         .await
@@ -762,7 +779,7 @@ mod tests {
     async fn thin_peer_reports_sync_error_when_daemon_rejects_auth() {
         let (_dir, server) = start_empty_daemon().await;
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
                 .with_token("invalid-token"),
         )
         .await
@@ -841,7 +858,9 @@ mod tests {
         )
         .await
         .expect("daemon starts");
-        std::fs::copy(daemon_paths.jwt_key(), client_paths.jwt_key()).expect("copy jwt-key");
+        daemon_paths
+            .copy_local_auth_to(&client_paths)
+            .expect("copy local auth");
         SeededTestEnv {
             daemon_home,
             _client_home: client_home,
@@ -873,7 +892,7 @@ mod tests {
         .await;
 
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", env.server.port().unwrap()))
                 .with_paths(env.client_paths.clone()),
         )
         .await
@@ -911,12 +930,11 @@ mod tests {
                 "wasm": "notes_client.wasm",
                 "assets": "ui",
                 "capabilities": [
-                    "ext_http:local/notes-daemon",
-                    "module_rpc:local/notes-daemon",
-                    "module_stream:local/notes-daemon"
+                    "rpc:local/notes-daemon",
+                    "stream:local/notes-daemon"
                 ],
                 "listens": [
-                    MODULE_HTTP_CHANNEL,
+                    "local/notes-client#rpc",
                     KERNEL_FLUSH_CHANNEL
                 ]
             }),
@@ -941,7 +959,7 @@ mod tests {
         let client_sandbox = env.client_paths.module_sandbox("local/notes-client");
 
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", env.server.port().unwrap()))
                 .with_paths(env.client_paths.clone()),
         )
         .await
@@ -973,80 +991,36 @@ mod tests {
             "client-notes-id"
         );
 
-        // Scoped ext_http -> daemon module via ModuleDispatchChannel.
+        // Scoped module_rpc -> daemon module directly over the Zenoh bus.
         let caller = ModuleAddress::new("local/notes-client");
         let daemon_target = ModuleAddress::new("local/notes-daemon");
-        let http_reply = peer
-            .ext_http(
-                &caller,
-                &daemon_target,
-                ScopedHttpRequest {
-                    method: "GET".into(),
-                    path: "/items".into(),
-                    query: vec![("limit".into(), "10".into())],
-                    headers: Vec::new(),
-                    body: Vec::new(),
-                },
-            )
-            .await
-            .expect("scoped ext_http succeeds on daemon module");
-        assert_eq!(http_reply.status, 200);
-        let body_json: Value = serde_json::from_slice(&http_reply.body).unwrap();
-        assert_eq!(body_json["identity"], "daemon-notes-id");
-        assert_eq!(body_json["caller"], "local/notes-client");
-        assert_eq!(body_json["request"]["path"], "/items");
-
-        // Scoped ext_http -> local peer WASM module runs locally inside its sandbox.
-        let client_target = ModuleAddress::new("local/notes-client");
-        let local_reply = peer
-            .ext_http(
-                &ModuleAddress::host(),
-                &client_target,
-                ScopedHttpRequest {
-                    method: "POST".into(),
-                    path: "/local".into(),
-                    query: Vec::new(),
-                    headers: Vec::new(),
-                    body: b"hi".to_vec(),
-                },
-            )
-            .await
-            .expect("scoped ext_http succeeds on peer module");
-        let local_json: Value = serde_json::from_slice(&local_reply.body).unwrap();
-        assert_eq!(local_json["identity"], "client-notes-id");
-        assert_eq!(local_json["caller"], "host/host");
-
-        // Capability denial when module calls undeclared target.
-        let denied = peer
-            .ext_http(
-                &caller,
-                &client_target,
-                ScopedHttpRequest {
-                    method: "GET".into(),
-                    path: "/secret".into(),
-                    query: Vec::new(),
-                    headers: Vec::new(),
-                    body: Vec::new(),
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(denied.status(), Some(403));
-
-        // Scoped module_rpc -> daemon module.
         let rpc_reply = peer
             .module_rpc(
                 &caller,
                 &daemon_target,
-                MODULE_RPC_CHANNEL,
+                "local/notes-daemon#rpc",
                 serde_json::json!({ "ping": 42 }),
             )
             .await
             .expect("scoped module_rpc succeeds");
         assert_eq!(rpc_reply["identity"], "daemon-notes-id");
+        assert_eq!(rpc_reply["caller"], "local/notes-client");
         assert_eq!(rpc_reply["request"]["ping"], 42);
 
-        // Scoped subscribe_module_stream receives event emitted on host/kernel#module/stream.
+        // Capability denial when module calls undeclared target.
+        let client_target = ModuleAddress::new("local/notes-client");
+        let denied = peer
+            .module_rpc(
+                &caller,
+                &client_target,
+                "local/notes-client#rpc",
+                serde_json::json!({ "secret": true }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.status(), Some(403));
+
+        // Scoped subscribe_module_stream receives chunk directly via bus request_stream.
         let mut sub = peer
             .subscribe_module_stream(&caller, &daemon_target, "local/notes-daemon#updates", None)
             .await
@@ -1058,6 +1032,6 @@ mod tests {
         assert_eq!(event.id, "local/notes-daemon");
         assert_eq!(event.channel, "local/notes-daemon#updates");
         assert_eq!(event.payload["identity"], "daemon-notes-id");
-        sub.unsubscribe().await;
+        drop(sub);
     }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   detectPlatform,
+  fallbackMediaAssetUrl,
   normalizeGuestSubPath,
   normalizeSystemInsets,
   type RideModuleContext,
@@ -225,18 +226,6 @@ export function L2SandboxHost({
     const adapter = hostRef.current;
 
     switch (req.kind) {
-      case 'ext:http': {
-        const p = req.payload as {
-          target?: string;
-          method: string;
-          path: string;
-          query?: Record<string, string>;
-          body?: unknown;
-        };
-        const target = !p.target || p.target === 'self' ? slot.mod.id : p.target;
-        const doHttp = adapter?.moduleExtHttp ?? hostApi.moduleExtHttp;
-        return await doHttp(slot.mod.id, target, p.method, p.path, p.query ?? {}, p.body);
-      }
       case 'module:rpc': {
         const p = req.payload as {
           target?: string;
@@ -247,11 +236,15 @@ export function L2SandboxHost({
         const doRpc = adapter?.moduleRpc ?? hostApi.moduleRpc;
         return await doRpc(slot.mod.id, target, p.request, p.channel ?? null);
       }
-      case 'media:streamInfo':
-        if (adapter?.mediaStreamInfo) {
-          return (await adapter.mediaStreamInfo()) ?? null;
+      case 'media:resolveUrl': {
+        const p = req.payload as { scope: string; path: string };
+        if (adapter?.mediaResolveUrl) {
+          return await adapter.mediaResolveUrl(p.scope, p.path);
         }
-        return isTauriEnvironment() ? await hostApi.mediaStreamInfo() : null;
+        return isTauriEnvironment()
+          ? await hostApi.mediaResolveUrl(p.scope, p.path)
+          : fallbackMediaAssetUrl(p.scope, p.path);
+      }
       case 'context:get':
         return manager.buildSlotContext(slot);
       case 'navigation:pushSubPath': {

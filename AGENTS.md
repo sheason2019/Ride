@@ -105,14 +105,14 @@
 | `crates/ride-tauri/gen/android/` 源码骨架（`MainActivity.kt` 等） | 同目录源码 | 直接维护源码，构建产物与 `.so` 已在 `.gitignore` 中忽略 |
 
 ### 3. 单一事实源与单一通信通道 (One truth, one channel)
-- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，持久化为唯一的 `snapshot.json` 文件，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条双工 WebSocket（`/api/agents/{id}/events`）以 `Snapshot` / `Patch` / `Event` 增量同步给客户端副本**：
-  - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`：如人设与记忆树 `persona` / `memory`、Story 角色卡与日志 `cast` / `logs` 等）**全部在这个 `Conversation` 文档里**。
-  - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**增加额外的 HTTP 文档同步接口。
-- **所有事件流统一走 WebSocket（`http::sse::ws` 与 `Session::live` / `live_duplex`）**：
-  - WebSocket 底层已内置 10 秒心跳（`PING_EVERY`）与 30 秒超时断连（`QUIET_AFTER`）以及自动重连退避。
-  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）或 SSE（`eventsource-stream`）流。
+- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-api/agent#events/stream` / `ghcr.io/sheason2019/ride-api/client#stream`）增量同步给客户端副本**：
+  - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`）**全部在这个 `Conversation` 文档里**。
+  - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**重新引入内部 HTTP / WebSocket 同步接口。
+- **所有跨节点调用、事件流与活跃探测统一走纯 Zenoh 总线（`tcp/<host>:17433`，`WireQueryMode::{Unary, Stream, Gather}`）**：
+  - 活跃性由原生 Zenoh Session liveliness token 与传输层 keepalive + 自动重连退避维护。
+  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个服务一律暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`）。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
-  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定，结果以 WIT/RPC 记录交给两端。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-client/wit/client.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/client.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
 - **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 10 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 6 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
@@ -145,7 +145,7 @@
 
 1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保只 commit 到 `<task>` 分支，而**不触碰 `main` 分支**（等待用户 Review）？
 2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
-3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（`snapshot.json`）和 `agent-events` WebSocket 通道，而没有发明新的旁路状态、新的 Channel 或重复的包装函数？
+3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和纯 Zenoh 总线 / `request_stream` 通道，而没有发明新的旁路状态、HTTP/WebSocket 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
 5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、TypeScript/Vitest 前端门禁），过不了就说明有东西该修。
 

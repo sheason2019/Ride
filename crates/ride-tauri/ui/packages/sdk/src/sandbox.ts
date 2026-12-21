@@ -1,5 +1,4 @@
 import type {
-  MediaProxyInfo,
   ModuleStreamEvent,
   NavigationStateSnapshot,
   PlatformName,
@@ -13,6 +12,7 @@ import type {
 } from './types';
 
 import { normalizeSystemInsets, sameSystemInsets } from './insets';
+import { clearMediaUrlCache, setMediaUrlResolver } from './media';
 import { createSubPathController } from './navigation';
 
 export {
@@ -144,22 +144,18 @@ export function requiredCapability(
   caller?: CapabilityCaller,
 ): string | null {
   switch (kind) {
-    case 'ext:http': {
-      const target = parseModuleTarget(payload, caller);
-      return `ext_http:${target.target}`;
-    }
     case 'module:rpc': {
       const target = parseModuleTarget(payload, caller);
       return `rpc:${target.target}`;
     }
     case 'module:streamSubscribe': {
       const target = parseModuleTarget(payload, caller);
-      return `module_stream:${target.target}`;
+      return `stream:${target.target}`;
     }
     case 'module:streamUnsubscribe':
     case 'context:get':
     case 'navigation:pushSubPath':
-    case 'media:streamInfo':
+    case 'media:resolveUrl':
     case 'state:load':
       return null;
     case 'navigation:navigateApp':
@@ -183,21 +179,18 @@ export function isCapabilityAllowed(
   if (declared.has('*')) {
     return true;
   }
-  if (kind === 'ext:http') {
-    return isTargetCallAllowed(declared, ['ext_http', 'ext.http'], payload, caller);
-  }
   if (kind === 'module:rpc') {
-    return isTargetCallAllowed(declared, ['rpc', 'module_rpc', 'module.rpc'], payload, caller);
+    return isTargetCallAllowed(declared, ['rpc'], payload, caller);
   }
   if (kind === 'module:streamSubscribe') {
-    return isTargetCallAllowed(declared, ['module_stream'], payload, caller);
+    return isTargetCallAllowed(declared, ['stream'], payload, caller);
   }
   if (kind === 'state:patch') {
     return missingStatePatchCapability(declared, payload) === null;
   }
   if (
     kind === 'module:streamUnsubscribe' ||
-    kind === 'media:streamInfo' ||
+    kind === 'media:resolveUrl' ||
     kind === 'context:get' ||
     kind === 'navigation:pushSubPath' ||
     kind === 'state:load'
@@ -301,6 +294,8 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           stateListeners.clear();
           insetListeners.clear();
           frameInsetListeners.clear();
+          setMediaUrlResolver(null);
+          clearMediaUrlCache();
           hooks?.onDispose?.();
           return;
         }
@@ -399,9 +394,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
       });
 
       const sdk: RideModuleSdk = {
-        ext: {
-          http: (opts) => call('ext:http', opts),
-        },
         rpc: {
           call: (opts) => call('module:rpc', opts),
         },
@@ -424,7 +416,7 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           },
         },
         media: {
-          streamInfo: () => call<MediaProxyInfo | null>('media:streamInfo', {}),
+          resolveUrl: (scope, path) => call<string>('media:resolveUrl', { scope, path }),
         },
         context: {
           get: () => call<RideModuleContext>('context:get'),
@@ -535,6 +527,9 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           getLocale: () => currentLocale,
         },
       };
+      setMediaUrlResolver((scope, relPath) =>
+        call<string>('media:resolveUrl', { scope, path: relPath }),
+      );
       hooks?.onInit?.(sdk, data);
       resolve(sdk);
     };

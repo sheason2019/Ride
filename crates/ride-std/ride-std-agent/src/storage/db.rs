@@ -60,15 +60,49 @@ impl ConversationMeta {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) struct DbConn {
-    conn: std::sync::Mutex<Option<crate::ride::kernel::sqlite::Connection>>,
+    conn: std::sync::Mutex<Option<backend::RawConn>>,
+}
+
+impl DbConn {
+    pub fn open_raw(path: &str) -> Result<Self, String> {
+        Ok(Self {
+            conn: std::sync::Mutex::new(Some(backend::raw_open(path)?)),
+        })
+    }
+
+    pub fn close(&self) {
+        let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    pub fn execute(&self, sql: &str, params: &[SqlVal]) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
+        let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.as_ref().ok_or("sqlite connection closed")?;
+        backend::raw_exec(conn, sql, params)
+    }
+
+    pub fn execute_batch(&self, sql: &str) -> Result<(), String> {
+        let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.as_ref().ok_or("sqlite connection closed")?;
+        backend::raw_batch(conn, sql)
+    }
+
+    pub fn transaction(&self, stmts: Vec<(String, Vec<SqlVal>)>) -> Result<(), String> {
+        if stmts.is_empty() {
+            return Ok(());
+        }
+        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = guard.as_mut().ok_or("sqlite connection closed")?;
+        backend::raw_tx(conn, stmts)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod backend {
-    use super::*;
+    use super::SqlVal;
     use crate::ride::kernel::sqlite::{Connection, SqlStmt, SqlValue};
+
+    pub(super) type RawConn = Connection;
 
     fn to_wit(val: &SqlVal) -> SqlValue {
         match val {
@@ -90,76 +124,52 @@ mod backend {
         }
     }
 
-    impl DbConn {
-        pub fn open_raw(path: &str) -> Result<Self, String> {
-            let conn = Connection::open(path)?;
-            Ok(Self {
-                conn: std::sync::Mutex::new(Some(conn)),
+    pub(super) fn raw_open(path: &str) -> Result<RawConn, String> {
+        Connection::open(path)
+    }
+
+    pub(super) fn raw_exec(
+        conn: &RawConn,
+        sql: &str,
+        params: &[SqlVal],
+    ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
+        let wit_params: Vec<SqlValue> = params.iter().map(to_wit).collect();
+        let res = conn.execute(sql, &wit_params)?;
+        let rows = res
+            .rows
+            .into_iter()
+            .map(|r| r.values.into_iter().map(from_wit).collect())
+            .collect();
+        Ok((rows, res.rows_affected))
+    }
+
+    pub(super) fn raw_batch(conn: &RawConn, sql: &str) -> Result<(), String> {
+        conn.execute_batch(sql)
+    }
+
+    pub(super) fn raw_tx(
+        conn: &mut RawConn,
+        stmts: Vec<(String, Vec<SqlVal>)>,
+    ) -> Result<(), String> {
+        let batch: Vec<SqlStmt> = stmts
+            .into_iter()
+            .map(|(sql, params)| SqlStmt {
+                sql,
+                params: params.iter().map(to_wit).collect(),
             })
-        }
-
-        pub fn close(&self) {
-            let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
-        }
-
-        pub fn execute(
-            &self,
-            sql: &str,
-            params: &[SqlVal],
-        ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
-            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(conn) = guard.as_ref() else {
-                return Err("sqlite connection closed".into());
-            };
-            let wit_params: Vec<SqlValue> = params.iter().map(to_wit).collect();
-            let res = conn.execute(sql, &wit_params)?;
-            let rows = res
-                .rows
-                .into_iter()
-                .map(|r| r.values.into_iter().map(from_wit).collect())
-                .collect();
-            Ok((rows, res.rows_affected))
-        }
-
-        pub fn execute_batch(&self, sql: &str) -> Result<(), String> {
-            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(conn) = guard.as_ref() else {
-                return Err("sqlite connection closed".into());
-            };
-            conn.execute_batch(sql)
-        }
-
-        pub fn transaction(&self, stmts: Vec<(String, Vec<SqlVal>)>) -> Result<(), String> {
-            if stmts.is_empty() {
-                return Ok(());
-            }
-            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(conn) = guard.as_ref() else {
-                return Err("sqlite connection closed".into());
-            };
-            let batch: Vec<SqlStmt> = stmts
-                .into_iter()
-                .map(|(sql, params)| SqlStmt {
-                    sql,
-                    params: params.iter().map(to_wit).collect(),
-                })
-                .collect();
-            conn.transaction(&batch)?;
-            Ok(())
-        }
+            .collect();
+        conn.transaction(&batch)?;
+        Ok(())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct DbConn {
-    conn: std::sync::Mutex<Option<rusqlite::Connection>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 mod backend {
-    use super::*;
+    use super::{Path, SqlVal};
     use rusqlite::types::{Value as SqliteValue, ValueRef};
     use rusqlite::{Connection, params_from_iter};
+
+    pub(super) type RawConn = Connection;
 
     fn to_rusqlite(val: &SqlVal) -> SqliteValue {
         match val {
@@ -181,7 +191,31 @@ mod backend {
         }
     }
 
-    fn run_stmt(
+    pub(super) fn raw_open(path: &str) -> Result<RawConn, String> {
+        let in_memory = path == ":memory:";
+        let conn = if in_memory {
+            Connection::open_in_memory().map_err(|err| err.to_string())?
+        } else {
+            let fs_path = Path::new(path);
+            if let Some(parent) = fs_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+            }
+            Connection::open(fs_path).map_err(|err| err.to_string())?
+        };
+        if !in_memory {
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .map_err(|err| err.to_string())?;
+        }
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;",
+        )
+        .map_err(|err| err.to_string())?;
+        Ok(conn)
+    }
+
+    pub(super) fn raw_exec(
         conn: &Connection,
         sql: &str,
         params: &[SqlVal],
@@ -212,71 +246,19 @@ mod backend {
         }
     }
 
-    impl DbConn {
-        pub fn open_raw(path: &str) -> Result<Self, String> {
-            let in_memory = path == ":memory:";
-            let conn = if in_memory {
-                Connection::open_in_memory().map_err(|err| err.to_string())?
-            } else {
-                let fs_path = Path::new(path);
-                if let Some(parent) = fs_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-                }
-                Connection::open(fs_path).map_err(|err| err.to_string())?
-            };
-            if !in_memory {
-                conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-                    .map_err(|err| err.to_string())?;
-            }
-            conn.execute_batch(
-                "PRAGMA foreign_keys = ON;
-                 PRAGMA busy_timeout = 5000;
-                 PRAGMA temp_store = MEMORY;",
-            )
-            .map_err(|err| err.to_string())?;
-            Ok(Self {
-                conn: std::sync::Mutex::new(Some(conn)),
-            })
-        }
+    pub(super) fn raw_batch(conn: &RawConn, sql: &str) -> Result<(), String> {
+        conn.execute_batch(sql).map_err(|err| err.to_string())
+    }
 
-        pub fn close(&self) {
-            let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
+    pub(super) fn raw_tx(
+        conn: &mut RawConn,
+        stmts: Vec<(String, Vec<SqlVal>)>,
+    ) -> Result<(), String> {
+        let tx = conn.transaction().map_err(|err| err.to_string())?;
+        for (sql, params) in stmts {
+            raw_exec(&tx, &sql, &params)?;
         }
-
-        pub fn execute(
-            &self,
-            sql: &str,
-            params: &[SqlVal],
-        ) -> Result<(Vec<Vec<SqlVal>>, u64), String> {
-            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(conn) = guard.as_ref() else {
-                return Err("sqlite connection closed".into());
-            };
-            run_stmt(conn, sql, params)
-        }
-
-        pub fn execute_batch(&self, sql: &str) -> Result<(), String> {
-            let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(conn) = guard.as_ref() else {
-                return Err("sqlite connection closed".into());
-            };
-            conn.execute_batch(sql).map_err(|err| err.to_string())
-        }
-
-        pub fn transaction(&self, stmts: Vec<(String, Vec<SqlVal>)>) -> Result<(), String> {
-            if stmts.is_empty() {
-                return Ok(());
-            }
-            let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(conn) = guard.as_mut() else {
-                return Err("sqlite connection closed".into());
-            };
-            let tx = conn.transaction().map_err(|err| err.to_string())?;
-            for (sql, params) in stmts {
-                run_stmt(&tx, &sql, &params)?;
-            }
-            tx.commit().map_err(|err| err.to_string())
-        }
+        tx.commit().map_err(|err| err.to_string())
     }
 }
 

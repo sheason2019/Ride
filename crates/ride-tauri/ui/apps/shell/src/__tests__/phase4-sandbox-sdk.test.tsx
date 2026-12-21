@@ -70,7 +70,7 @@ function makeShellBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       ready: true,
       connection_ready: true,
       ui_module_count: 2,
-      url: 'http://127.0.0.1:17433',
+      url: 'tcp/127.0.0.1:17433',
       bundle_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
     ...overrides,
@@ -111,8 +111,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime & Scoped @ride/sdk', () => {
     expect(iframe.style.backgroundColor).toBe('transparent');
   });
 
-  it('binds host caller identity on sdk.ext.http & sdk.rpc.call and rejects spoofing or unauthorized targets', async () => {
-    const moduleExtHttp = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: { ok: true } });
+  it('binds host caller identity on sdk.rpc.call and rejects spoofing or unauthorized targets', async () => {
     const moduleRpc = vi.fn().mockResolvedValue({ echoed: true });
 
     const mod: SyncedUiModule = {
@@ -124,9 +123,8 @@ describe('Phase 4 Uniform L2 Sandbox Runtime & Scoped @ride/sdk', () => {
         entry: 'ui/index.html',
         routes: [{ path: '/', title: 'Notes', placement: 'sidebar' }],
         capabilities: [
-          'ext_http:self',
           'rpc:self',
-          'ext_http:interface:ghcr.io/sheason2019/ride-api/dispatch',
+          'rpc:interface:ghcr.io/sheason2019/ride-api/dispatch',
         ],
       },
     };
@@ -134,7 +132,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime & Scoped @ride/sdk', () => {
     render(
       <L2SandboxHost
         mod={mod}
-        host={{ moduleExtHttp, moduleRpc }}
+        host={{ moduleRpc }}
         context={makeContext('acme/notes')}
         themeSnapshot={{ mode: 'light' }}
         isCompact={false}
@@ -145,37 +143,24 @@ describe('Phase 4 Uniform L2 Sandbox Runtime & Scoped @ride/sdk', () => {
     );
 
     // Even if an attacker injects caller in payload, host binds 'acme/notes'
-    await (guest.ext.http as (opts: unknown) => Promise<unknown>)({
+    await (guest.rpc.call as (opts: unknown) => Promise<unknown>)({
       caller: 'acme/admin',
       target: 'self',
-      method: 'GET',
-      path: '/items',
+      channel: 'sync',
+      request: { op: 'ping' },
     });
-    expect(moduleExtHttp).toHaveBeenCalledWith(
-      'acme/notes',
-      'acme/notes',
-      'GET',
-      '/items',
-      {},
-      undefined,
-    );
-
-    await guest.rpc.call({ target: 'self', channel: 'sync', request: { op: 'ping' } });
     expect(moduleRpc).toHaveBeenCalledWith('acme/notes', 'acme/notes', { op: 'ping' }, 'sync');
 
-    // Authorized interface-targeted ext_http works with bound caller
-    await guest.ext.http({
+    // Authorized interface-targeted rpc works with bound caller
+    await guest.rpc.call({
       target: 'interface:ghcr.io/sheason2019/ride-api/dispatch',
-      method: 'GET',
-      path: '/machines',
+      request: { op: 'machines' },
     });
-    expect(moduleExtHttp).toHaveBeenLastCalledWith(
+    expect(moduleRpc).toHaveBeenLastCalledWith(
       'acme/notes',
       'interface:ghcr.io/sheason2019/ride-api/dispatch',
-      'GET',
-      '/machines',
-      {},
-      undefined,
+      { op: 'machines' },
+      null,
     );
 
     // context:get bootstraps the guest without a context.read declaration
@@ -184,18 +169,15 @@ describe('Phase 4 Uniform L2 Sandbox Runtime & Scoped @ride/sdk', () => {
       moduleIdentity: { id: 'acme/notes' },
     });
 
-    // Unauthorized cross-module rpc and ext_http rejected
+    // Unauthorized cross-module rpc rejected
     await expect(
       guest.rpc.call({ target: 'acme/vault', request: { op: 'steal' } }),
     ).rejects.toThrow(/capability denied \(rpc:acme\/vault\)/);
-    await expect(
-      guest.ext.http({ target: 'other/secret', method: 'GET', path: '/' }),
-    ).rejects.toThrow(/capability denied \(ext_http:other\/secret\)/);
 
     // Tauri Failure objects ({ code, message }) reject with `.message` instead of "[object Object]"
-    moduleExtHttp.mockRejectedValueOnce({ code: 'internal', message: 'provider route failed' });
+    moduleRpc.mockRejectedValueOnce({ code: 'internal', message: 'provider route failed' });
     await expect(
-      guest.ext.http({ target: 'self', method: 'GET', path: '/meta' }),
+      guest.rpc.call({ target: 'self', request: { op: 'meta' } }),
     ).rejects.toThrow('provider route failed');
   });
 
@@ -225,7 +207,7 @@ describe('Phase 4 Uniform L2 Sandbox Runtime & Scoped @ride/sdk', () => {
     });
 
     const initialMods = [makeMod('mod-alpha', '0.1.0', 10, true), makeMod('mod-beta', '0.1.0', 20)];
-    let currentUrl = 'http://127.0.0.1:17433';
+    let currentUrl = 'tcp/127.0.0.1:17433';
 
     const bridge = makeShellBridge({
       uiModulesList: vi.fn().mockResolvedValue(initialMods),

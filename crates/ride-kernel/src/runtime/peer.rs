@@ -3,16 +3,17 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{broadcast, watch};
 
 use super::sync::{BundleModulesUpdated, BundleSyncState, SyncedModule, spawn_sync_loop};
 use super::{
-    AbortGuard, ConnectionState, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner,
-    RuntimeMode, boot_orchestrator,
+    AbortGuard, BootSession, ConnectionState, KernelBootError, KernelConfig, KernelRuntime,
+    KernelRuntimeInner, RuntimeMode, boot_orchestrator,
 };
 use crate::auth::ClientCredential;
+use crate::bundle::channel::BundleChannelState;
 use crate::bundle::{ModuleLoader, PeerBundleModuleEntry, storage_key};
 use crate::host::RidePaths;
 use crate::wasm::{Bus, DangerousPermission, KernelError, NodeRole};
@@ -33,8 +34,8 @@ pub struct MountedModule {
 }
 
 pub(crate) struct PeerState {
-    pub(crate) credential: ClientCredential,
     pub(crate) mounted: Mutex<HashMap<String, MountedModule>>,
+    pub(crate) bundle_state: Arc<BundleChannelState>,
     pub(crate) connection_state: watch::Sender<ConnectionState>,
     pub(crate) sync_state: watch::Sender<BundleSyncState>,
     pub(crate) modules: watch::Receiver<Vec<SyncedModule>>,
@@ -42,19 +43,19 @@ pub(crate) struct PeerState {
     pub(crate) applied_generation: AtomicU64,
     pub(crate) modules_updated_tx: broadcast::Sender<BundleModulesUpdated>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) _sync_abort: AbortGuard,
+    pub(crate) sync_abort: OnceLock<AbortGuard>,
 }
 
 impl PeerState {
-    pub(crate) fn new(credential: ClientCredential, weak: Weak<KernelRuntimeInner>) -> Self {
+    pub(crate) fn new(bus: &Bus) -> Self {
+        let bundle_state = Arc::new(BundleChannelState::new(bus));
         let (connection_state, _) = watch::channel(ConnectionState::Connecting);
         let (sync_state, _) = watch::channel(BundleSyncState::Connecting);
         let (modules_tx, modules) = watch::channel(Vec::new());
         let (modules_updated_tx, _) = broadcast::channel(32);
-        let sync_abort = spawn_sync_loop(weak);
         Self {
-            credential,
             mounted: Mutex::new(HashMap::new()),
+            bundle_state,
             connection_state,
             sync_state,
             modules,
@@ -62,7 +63,7 @@ impl PeerState {
             applied_generation: AtomicU64::new(0),
             modules_updated_tx,
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
-            _sync_abort: sync_abort,
+            sync_abort: OnceLock::new(),
         }
     }
 
@@ -166,6 +167,8 @@ pub(crate) async fn start_peer(
     config: KernelConfig,
     remote_url: String,
 ) -> Result<KernelRuntime, KernelBootError> {
+    let locator =
+        crate::zenoh_net::normalize_locator(&remote_url).map_err(KernelBootError::Wasm)?;
     let credential = match config.credential {
         Some(cred) => cred,
         None => ClientCredential::key(&config.paths)
@@ -176,28 +179,54 @@ pub(crate) async fn start_peer(
         None => crate::shared_state::SharedStateStore::open(config.paths.state_file())
             .map_err(KernelBootError::Wasm)?,
     };
+    let connect_id = config
+        .connect_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(crate::zenoh_net::fresh_connect_id);
+    let peer_uid = crate::zenoh_net::format_peer_uid(&connect_id);
+    let opened = crate::zenoh_net::ZenohPeer::open_session(&locator, &credential)
+        .await
+        .map_err(KernelBootError::Wasm)?;
+    let (bus_session, network_attached) = match &opened.session {
+        Some(session) => (session.clone(), true),
+        None => (crate::wasm::bus::open_local_session(), false),
+    };
     let orchestrator = boot_orchestrator(
         &config.paths,
         NodeRole::Peer,
         Some((credential.clone(), config.allow_takeover)),
-        config.connect_id,
+        BootSession {
+            session: bus_session,
+            node_seg: crate::zenoh_net::protocol::peer_node_seg(&peer_uid),
+            connect_id,
+            network_attached,
+        },
         config.extensions,
         Some(Arc::clone(&shared_state)),
     )
     .await
     .map_err(KernelBootError::Wasm)?;
     let bus = orchestrator.bus();
-    if let Some(connections) = orchestrator.connections() {
-        connections.spawn_remote(bus.clone(), remote_url.clone());
-    }
-    let inner = Arc::new_cyclic(|weak| KernelRuntimeInner {
+    crate::zenoh_net::ZenohPeer::attach(
+        bus.clone(),
+        opened,
+        peer_uid,
+        Some(crate::zenoh_net::MachineIdentity::local()),
+        config.allow_takeover.then(|| config.paths.clone()),
+    )
+    .await;
+    let peer_bus = bus.clone();
+    let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
-        url: remote_url,
+        url: locator,
         paths: config.paths,
         orchestrator,
         bus,
         shared_state: Some(shared_state),
-        mode: RuntimeMode::Peer(PeerState::new(credential, weak.clone())),
+        mode: RuntimeMode::Peer(PeerState::new(&peer_bus)),
     });
+    if let RuntimeMode::Peer(peer) = &inner.mode {
+        let _ = peer.sync_abort.set(spawn_sync_loop(Arc::downgrade(&inner)));
+    }
     Ok(KernelRuntime { inner })
 }

@@ -54,6 +54,7 @@ struct SetSourcesReq<'a> {
 
 fn default_opts() -> RequestOptions {
     RequestOptions {
+        node: crate::ride::kernel::bus::RequestNode::Local,
         allow_draining: false,
         target: None,
         timeout_ms: None,

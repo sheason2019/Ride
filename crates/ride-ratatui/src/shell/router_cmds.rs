@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 use crate::engine::{
     DomUiEvent, FocusResult, SurfaceTheme, handle_key_event, handle_mouse_event, handle_paste_event,
 };
-use crate::runtime::{HostServices, RouterCommand, TuiRouteRegistry, check_topic_cap};
+use crate::runtime::{HostServices, RouterCommand, TuiRouteRegistry};
 use crate::terminal::input::{to_sdk_key, to_sdk_mouse};
 
 use super::chrome::ShellRects;
@@ -85,37 +85,6 @@ impl Router {
                     }
                     RouterCommand::HostAction(action) => {
                         self.pending_host_actions.push(action);
-                    }
-                    RouterCommand::TopicUpdated {
-                        topic,
-                        payload_json,
-                    } => {
-                        let mut fanout = Vec::new();
-                        let ev = UiEvent::TopicChanged {
-                            topic: topic.clone(),
-                            payload_json,
-                        };
-                        for slot in self
-                            .keep_alive
-                            .values_mut()
-                            .chain(self.modal_stack.iter_mut())
-                        {
-                            let can_read = check_topic_cap(
-                                &slot.route.capabilities,
-                                &slot.route.topics,
-                                &topic,
-                                false,
-                            )
-                            .is_ok();
-                            if can_read {
-                                let deferred = self.deferred_upgrades.contains_key(&slot.route.id);
-                                let (_, cmds) =
-                                    send_event_to_slot(slot, ev.clone(), deferred).await;
-                                fanout.extend(cmds);
-                            }
-                        }
-                        self.apply_commands(registry, services, fanout, content_size, depth + 1)
-                            .await;
                     }
                 }
             }

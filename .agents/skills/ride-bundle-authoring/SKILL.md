@@ -1,11 +1,11 @@
 ---
 name: ride-bundle-authoring
-description: Write and publish Ride bundles/modules: bundle.json, ESM or iframe UI, kernel/client WASM, TUI, local pack/install, GHCR/oras publish, and per-module toggles.
+description: Write and publish Ride bundles/modules: module.json, ESM or iframe UI, kernel/client WASM, TUI, local pack/install, GHCR/oras publish, and per-module toggles.
 ---
 
 # Ride Bundle / Module Authoring
 
-A Ride bundle is one installable unit: a `bundle.json` manifest plus the files it names (UI assets and/or `.wasm` modules). This skill is the authoring SOP: pick the module form, write the manifest, iterate locally, then pack and share.
+A Ride module bundle is one installable unit: a `module.json` manifest plus the files it names (UI assets and/or `.wasm`). This skill is the authoring SOP: pick the module form, write the manifest, iterate locally, then pack and share.
 
 Copy a starter from `templates/` next to this file, rename the bundle and module, and edit from there:
 
@@ -18,10 +18,10 @@ Copy a starter from `templates/` next to this file, rename the bundle and module
 
 | Form | Manifest shape | Runs where | Build needed |
 | --- | --- | --- | --- |
-| **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.2.0`, paired with `assets: "ui"` | Desktop GUI, remote Linux daemon, **Android embedded daemon** | None for plain JS/CSS UI assets + tiny guest WASM |
-| **iframe UI** (`mode: "iframe"`) | `wasm` registers a `mode: "iframe"` route via `ride:tauri/host@0.2.0`, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
-| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `listens` / `emits` / `capabilities` | Runs on Center (`NodeRole::Center`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<context>` subscriptions | Rust + `wasm32-wasip2` target, built on a desktop/Linux machine |
-| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.3.0` and `ride:ratatui/dom@0.3.0` when `ctx.has_extension("ride:ratatui@0.3.0")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a Ratatui client | Rust + `wasm32-wasip2`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
+| **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Desktop GUI, remote Linux daemon, **Android embedded daemon** | None for plain JS/CSS UI assets + tiny guest WASM |
+| **iframe UI** (`mode: "iframe"`) | `wasm` registers a `mode: "iframe"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
+| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Center (`NodeRole::Center`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip2` target, built on a desktop/Linux machine |
+| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a Ratatui client | Rust + `wasm32-wasip2`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
 Boundary rules:
 
@@ -29,43 +29,36 @@ Boundary rules:
 - **Desktop / remote Linux daemon supports every form**, including kernel/client WASM and TUI views, local directory installs, and registry installs.
 - There is **no `ride bundle init` scaffolding and no dev-server/HMR override**: iteration uses the real install pipeline — `ride bundle dev ./my-bundle` (or `edit → pack/install → the shell reloads by content hash`). Pure-UI republish is the fast loop (no build step, and the kernel skips recompiling unchanged server WASM).
 
-## 2. `bundle.json` contract
+## 2. `module.json` contract
 
-Top level:
+Single-module schema (`protocol: "0.1.2"`):
 
 ```json
 {
-  "name": "my-bundle",
+  "id": "local/my-module",
   "version": "0.1.0",
-  "protocol": "0.2.0",
+  "protocol": "0.1.2",
   "essential": false,
-  "modules": [
-    {
-      "name": "my-module",
-      "phase": "extension",
-      "wasm": "my_module.wasm",
-      "permissions": { "dangerous": [] }
-    }
-  ]
+  "wasm": "my_module.wasm",
+  "assets": "ui",
+  "provides": [],
+  "dependencies": [],
+  "permissions": { "dangerous": [] },
+  "capabilities": ["rpc:self", "stream:self", "storage:self"]
 }
 ```
 
-- `name` — bundle identity and install directory name. Must be 1–64 chars, start with a lowercase letter or digit, and use only `[a-z0-9._-]`. Two bundles may not share a name on one home.
-- `version` — semver of the bundle. This value is also the OCI tag a packed layout answers to (`org.opencontainers.image.ref.name`), so `oras cp --from-oci-layout <file>:<version>` must use exactly it.
-- `protocol` — must be exactly `"0.2.0"`; the kernel refuses any other protocol at parse time. Omit it only in throwaway fixtures — always write it in a real bundle.
-- `essential` — platform bundles only. Third-party bundles must **not** declare `"essential": true`, and must never overwrite `ride-std` or any other essential bundle.
-- `modules` — non-empty array. Each module owns its own `permissions` and activation gate; zero-perm / already-approved modules start immediately while unapproved sibling modules wait in `pending`. Module names of WASM modules are bus-wide addresses: a WASM module name already owned by another installed bundle cannot be re-declared.
-
-Per module:
-
-- `name`, `version`, `phase` (`intercept` | `extension` | `core`, default `extension`; execution onion order only). All enabled modules are distributed to both Center and connected Peer nodes identically.
-- `wasm` — bundle-relative `.wasm` path (required in `0.2.0`).
-- `assets` — optional bundle-relative asset directory unpacked to `/assets` in the sandbox and served under `ride-mod://<bundle>/<module>/...`.
-- `listens` — inbound bus channels this module may subscribe to (`kernel::module_rpc`, `kernel::ext_http`, your own `my.channel`, …). Checked at runtime on `ctx.subscribe(channel)`.
-- `emits` — outbound channels / WIT interfaces it may emit onto (`ride:kernel/bus@0.2.0`, `ride:tauri/host@0.2.0`, `ride:ratatui/host@0.3.0`, `ride:ratatui/dom@0.3.0`, channel patterns); exact names or trailing `*` prefix.
-- `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net` required by this module. Declare the minimum per module; an empty/omitted list needs no approval and activates immediately.
-- `capabilities` (optional) — flat list of host/shell capabilities declared by this module (e.g. `media:serve`, `ext_http:self`, `module_rpc:self`, `ui.toast`, `topic:read:...`).
-- **Dynamic UI/TUI registration**: UI routes (`ride:tauri/host@0.2.0` -> `register-route`, `register-slot`, `register-topics`) and Ratatui routes (`ride:ratatui/host@0.3.0`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension(...)` is true, rather than declared statically in `bundle.json`.
+- `id` — canonical module identity (`local/<name>` or `<registry>/<owner>/<repo>`).
+- `version` — semver of the module (also used as the OCI tag `org.opencontainers.image.ref.name`).
+- `protocol` — must be exactly `"0.1.2"`; the kernel refuses any other protocol at parse time.
+- `essential` — platform modules only. Third-party modules must **not** declare `"essential": true`, and must never overwrite `ride-std` modules.
+- `wasm` — module-relative `.wasm` path.
+- `assets` — optional asset directory unpacked to `/assets` in the sandbox and served under `ride-mod://...`.
+- `provides` / `dependencies` — interface URIs (e.g. `ghcr.io/alice/my-api@0.1.0`) for dependency resolution and `interface:<url>` target routing.
+- `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net`.
+- `capabilities` (optional) — flat list of host/shell/bus capabilities (e.g. `rpc:self`, `stream:self`, `rpc:interface:<url>`, `stream:interface:<url>`, `storage:self`, `state:write`, `navigation`, `ui.toast`). Do **not** use retired `module_rpc:`, `module_stream:`, or `media:serve` prefixes.
+- **Semantic channels (pure Zenoh)**: subscribe to relative `#rpc` / `#<path>` (resolves to `<id>#<path>`) or interface-owned `<iface>#rpc` channels; `host/kernel#module/rpc` is retired.
+- **Dynamic UI/TUI registration**: UI routes (`ride:tauri/host@0.1.2`) and Ratatui routes (`ride:ratatui/host@0.1.2`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension(...)` is true.
 
 A module's `/bundle` sandbox directory is private and needs no dangerous permission: pure-UI bundles and WASM modules that only use their sandbox plus the bus run with `"dangerous": []`.
 
@@ -87,14 +80,14 @@ export function mount(container, sdk) {
 
 The page receives a one-time `ride:init` message carrying a `MessagePort` (`event.ports[0]`). Either use `@ride/sdk`'s `createSandboxClientSdk()` (the normal path when you build with Vite/React), or speak the same port protocol directly — requests are `{ id, kind, payload }`, replies are `{ id, ok, result | error }`, with kinds such as `storage:get`, `ui:toast`, `module:rpc`, `ext:http`. `templates/iframe-ui/ui/index.html` (with its external `main.js`) is a complete zero-build example of the direct protocol. **Never inline `<script>` in the iframe HTML**: the L2 CSP `script-src` has no `'unsafe-inline'`, so inline blocks are blocked by the host — reference same-directory `.js` files with `<script type="module" src="./...">` instead. If you use Vite, set `build.modulePreload: { polyfill: false }` (the sandbox CSP blocks the preload polyfill's connections).
 
-### Isomorphic WASM (`ride:kernel/ride-module@0.2.0`)
+### Isomorphic WASM (`ride:kernel/ride-module@0.1.2`)
 
-Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.2.0` from `wit/kernel.wit` (keep it in step with the `ride:kernel@0.2.0` contract of the daemon you target). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`center` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to channels via `ctx.subscribe(...)` -> `stream<context>`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
+Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.1.2` from `wit/kernel.wit` (keep it byte-identical with `crates/ride-kernel/wit/kernel.wit`). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`center` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to semantic channels (`#rpc`, `<iface>#<path>`) via `ctx.subscribe(...)`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
 
 ```sh
 rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/<lib_name>.wasm <dir named in bundle.json>
+cp target/wasm32-wasip2/release/<lib_name>.wasm <dir named in module.json>
 ```
 
 ## 4. SDK surface and sandbox iron rules
@@ -167,14 +160,14 @@ Offline sharing: attach the `.oci.tar` to a GitHub Release or send the file; rec
 
 ## 8. Pre-flight checklist
 
-- [ ] `name` matches the bundle regex; `protocol` is exactly `"0.2.0"`; `version` is the tag you will push.
-- [ ] No `"essential": true`, no attempt to overwrite `ride-std`; WASM module names do not collide with another installed bundle.
-- [ ] Dangerous permissions are the minimum, declared per module (`modules[].permissions.dangerous`); pure-UI/sandbox-only modules omit `permissions` or declare `"dangerous": []`.
-- [ ] Every capability the module or its UI calls is declared in `modules[].capabilities`; `modules[].assets` contains all static assets.
-- [ ] No `fetch()`/network access from UI code; backend traffic goes through `sdk.ext.http` / `sdk.rpc.call`.
+- [ ] `id` matches canonical ID format; `protocol` is exactly `"0.1.2"`; `version` is the tag you will push.
+- [ ] No `"essential": true`, no attempt to overwrite `ride-std`; module `id` does not collide with another installed module.
+- [ ] Dangerous permissions are the minimum; pure-UI/sandbox-only modules omit `permissions` or declare `"dangerous": []`.
+- [ ] Every capability the module or its UI calls is declared in `capabilities` using canonical `rpc:` / `stream:` prefixes; `assets` contains all static assets.
+- [ ] No `fetch()`/network access from UI code; backend traffic goes through `sdk.ext.http` / `sdk.rpc.call` / `sdk.stream.subscribe`.
 - [ ] iframe HTML contains no inline `<script>` (L2 `script-src` has no `'unsafe-inline'`); scripts are external files inside `assets`.
-- [ ] WASM files named in the manifest actually exist beside `bundle.json` (pack fails loudly otherwise — that is the point of packing before publishing).
-- [ ] GHCR pushes carry both `<version>` and `protocol-0.2.0` tags; shared refs prefer `@sha256:<manifestDigest>`.
+- [ ] WASM files named in the manifest actually exist beside `module.json` (pack fails loudly otherwise).
+- [ ] GHCR pushes carry both `<version>` and `protocol-0.1.2` tags; shared refs prefer `@sha256:<manifestDigest>`.
 - [ ] After iterating, republish/reinstall once and confirm the shell picked up the new content hash; use `ride bundle enable|disable <bundle> --module <mod>` to isolate a misbehaving module.
 
 ## 9. Verify a template before shipping your bundle

@@ -510,11 +510,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn empty_badges_render_no_time_text() {
-        let tool = ToolPart {
-            call_id: "c2".into(),
-            name: "custom".into(),
+    fn empty_tool_part(call_id: &str, name: &str, status: ToolStatus) -> ToolPart {
+        ToolPart {
+            call_id: call_id.into(),
+            name: name.into(),
             icon: None,
             label: None,
             label_i18n: Vec::new(),
@@ -529,8 +528,13 @@ mod tests {
             preview: None,
             sections: Vec::new(),
             badges: Vec::new(),
-            status: ToolStatus::Running,
-        };
+            status,
+        }
+    }
+
+    #[test]
+    fn empty_badges_render_no_time_text() {
+        let tool = empty_tool_part("c2", "custom", ToolStatus::Running);
         assert_eq!(tool_verdict(&tool, 9_999_999), (None, Tone::Accent));
     }
 }

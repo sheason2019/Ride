@@ -7,7 +7,7 @@
 //! a conversation; the CLI is what covers the case where no conversation is
 //! open.
 //!
-//! Every call goes through the daemon (`KernelHttpClient`), never to a port
+//! Every call goes through the daemon (`ZenohRpcClient`), never to a port
 //! directly: the daemon's routing, authentication, and reconnection are what a
 //! client here already has.
 
@@ -16,12 +16,14 @@ use std::io::{IsTerminal, Write};
 use clap::{Args, Subcommand};
 use ride_kernel::bundle::{
     BundleCatalogConfig, BundleReport, BundleSource, BundleView, LocalBundlePayload,
-    RemoteBundlePreview, describe_permission, is_live_url, is_oci_spec, load_catalog, oci_auth,
+    RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog, oci_auth,
     pack_module_dir_to_oci_tar_with_digest, parse_permission, permission_name,
     prepare_local_install, resolve_bundle_alias,
 };
-use ride_kernel::http_client::KernelHttpClient;
-use ride_kernel::{DangerousPermission, ModuleManifest, PackageDependency, RidePaths, storage_key};
+use ride_kernel::{
+    BundleRpcExt, DangerousPermission, ModuleManifest, PackageDependency, RidePaths,
+    ZenohRpcClient, storage_key,
+};
 use serde_json::Value;
 
 const DEFAULT_CATALOG_JSON: &str = include_str!("../../../config/bundle-catalog.default.json");
@@ -73,20 +75,6 @@ enum BundleCommand {
         yes: bool,
         /// Polling interval in milliseconds
         #[arg(long, default_value_t = 300)]
-        interval_ms: u64,
-        /// Bind address when serving a plain module directory as a live endpoint
-        #[arg(long, default_value = "127.0.0.1:0")]
-        bind: std::net::SocketAddr,
-    },
-    /// Serve a plain module directory (`module.json`) as a live HTTP/WS hot-reload endpoint
-    Serve {
-        /// Plain module directory holding `module.json`
-        dir: std::path::PathBuf,
-        /// Bind address for the live HTTP/WS server
-        #[arg(long, default_value = "127.0.0.1:0")]
-        bind: std::net::SocketAddr,
-        /// File polling interval in milliseconds
-        #[arg(long, default_value_t = 250)]
         interval_ms: u64,
     },
     /// Pack a plain module directory (`module.json` + optional assets + wasm) into an OCI tar archive
@@ -234,34 +222,27 @@ impl BundleArgs {
             BundleCommand::Pack { dir, output } => {
                 return run_pack(dir, output.as_deref());
             }
-            BundleCommand::Serve {
-                dir,
-                bind,
-                interval_ms,
-            } => {
-                return crate::live::serve(dir.clone(), *bind, *interval_ms).await;
-            }
             _ => {}
         }
         let catalog = load_catalog(&paths, Some(DEFAULT_CATALOG_JSON));
-        let client = ride_kernel::http_client::for_home(self.url, &paths)?;
+        let client = ride_kernel::ZenohRpcClient::for_home(self.url, &paths)?;
         run_daemon_command(self.command, &client, &catalog).await
     }
 }
 
 async fn run_daemon_command(
     command: BundleCommand,
-    client: &KernelHttpClient,
+    client: &ZenohRpcClient,
     catalog: &BundleCatalogConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         BundleCommand::List => {
-            print_bundles(&client.bundles().await?);
+            print_bundles(&client.list().await?);
             Ok(())
         }
         BundleCommand::Info { spec } => {
             let resolved = resolve_bundle_alias(&spec, catalog);
-            let preview = client.bundles_inspect_remote(&resolved).await?;
+            let preview = client.inspect_remote(&resolved).await?;
             print_preview(&preview);
             Ok(())
         }
@@ -286,18 +267,14 @@ async fn run_daemon_command(
             approve,
             yes,
             interval_ms,
-            bind,
         } => {
             dev(
                 client,
                 catalog,
                 &source,
-                DevOptions {
-                    approve: flatten_approvals(approve),
-                    yes,
-                    interval_ms,
-                    bind,
-                },
+                flatten_approvals(approve),
+                yes,
+                interval_ms,
             )
             .await
         }
@@ -305,11 +282,11 @@ async fn run_daemon_command(
             upgrade(client, &id, flatten_approvals(approve), yes).await
         }
         BundleCommand::Rollback { id } => {
-            print_report(&client.bundles_rollback(&id).await?);
+            print_report(&client.rollback(&id).await?);
             Ok(())
         }
         BundleCommand::Gc => {
-            let gc = client.bundles_gc().await?;
+            let gc = client.gc().await?;
             println!(
                 "gc complete: removed {} blobs ({} bytes freed), kept {} blobs",
                 gc.removed_blobs, gc.freed_bytes, gc.kept_blobs
@@ -318,15 +295,15 @@ async fn run_daemon_command(
         }
         BundleCommand::Enable { id, approve } => {
             let flat = flatten_approvals(approve);
-            print_report(&client.bundles_set_enabled(&id, true, &flat).await?);
+            print_report(&client.set_enabled(&id, true, &flat).await?);
             Ok(())
         }
         BundleCommand::Disable { id } => {
-            print_report(&client.bundles_set_enabled(&id, false, &[]).await?);
+            print_report(&client.set_enabled(&id, false, &[]).await?);
             Ok(())
         }
         BundleCommand::Remove { id, purge } => {
-            let value = client.bundles_remove(&id, purge).await?;
+            let value = client.remove(&id, purge).await?;
             println!(
                 "removed {}{}",
                 value.get("removed").and_then(Value::as_str).unwrap_or(&id),
@@ -341,8 +318,7 @@ async fn run_daemon_command(
         BundleCommand::Login { .. }
         | BundleCommand::Logout { .. }
         | BundleCommand::Mirror { .. }
-        | BundleCommand::Pack { .. }
-        | BundleCommand::Serve { .. } => unreachable!(),
+        | BundleCommand::Pack { .. } => unreachable!(),
     }
 }
 
@@ -424,26 +400,25 @@ fn run_pack(
 }
 
 pub(crate) async fn push_local_bundle(
-    client: &KernelHttpClient,
+    client: &ZenohRpcClient,
     path: &std::path::Path,
     approve: &[String],
 ) -> Result<BundleReport, Box<dyn std::error::Error>> {
-    let report =
-        match prepare_local_install(path, ride_kernel::host::is_loopback(client.url()), true)? {
-            LocalBundlePayload::Path(abs) => {
-                client
-                    .bundles_install_path(&abs.to_string_lossy(), approve)
-                    .await?
-            }
-            LocalBundlePayload::Archive(archive) => {
-                client.bundles_install(archive, approve).await?
-            }
-        };
+    let report = match prepare_local_install(
+        path,
+        ride_kernel::host::is_loopback(client.locator()),
+        true,
+    )? {
+        LocalBundlePayload::Path(abs) => {
+            client.install_path(&abs.to_string_lossy(), approve).await?
+        }
+        LocalBundlePayload::Archive(archive) => client.install(archive, approve).await?,
+    };
     Ok(report)
 }
 
 async fn install(
-    client: &KernelHttpClient,
+    client: &ZenohRpcClient,
     catalog: &BundleCatalogConfig,
     source: &str,
     mut approve: Vec<String>,
@@ -460,11 +435,8 @@ async fn install(
     let resolved_remote = resolve_bundle_alias(source, catalog);
     let report = if std::path::Path::new(source).exists() {
         push_local_bundle(client, std::path::Path::new(source), initial).await?
-    } else if (is_oci_spec(&resolved_remote) || is_live_url(&resolved_remote))
-        && interactive
-        && ask_or_auto
-    {
-        let preview = client.bundles_inspect_remote(&resolved_remote).await?;
+    } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
+        let preview = client.inspect_remote(&resolved_remote).await?;
         print_preview(&preview);
         let pending_tokens = approval_tokens_from_pending(&preview.permissions);
         if !pending_tokens.is_empty() {
@@ -476,83 +448,39 @@ async fn install(
                 println!("cancelled");
                 return Ok(());
             };
-            let report = client
-                .bundles_install_url(&resolved_remote, &preapproved)
-                .await?;
+            let report = client.install_url(&resolved_remote, &preapproved).await?;
             print_report(&report);
             return Ok(());
         }
-        client
-            .bundles_install_url(&resolved_remote, initial)
-            .await?
-    } else if is_oci_spec(&resolved_remote) || is_live_url(&resolved_remote) {
-        client
-            .bundles_install_url(&resolved_remote, initial)
-            .await?
+        client.install_url(&resolved_remote, initial).await?
+    } else if is_oci_spec(&resolved_remote) {
+        client.install_url(&resolved_remote, initial).await?
     } else {
-        return Err(format!(
-            "`{source}` is not an existing file and not a valid OCI/URL package spec"
-        )
-        .into());
+        return Err(
+            format!("`{source}` is not an existing file and not a valid OCI package spec").into(),
+        );
     };
     finish_approval(client, report, interactive, ask_or_auto, yes).await
 }
 
-pub(crate) async fn install_live_endpoint(
-    client: &KernelHttpClient,
-    url: &str,
-    approve: Vec<String>,
-    yes: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let empty_catalog = BundleCatalogConfig::default();
-    install(client, &empty_catalog, url, approve, yes, false).await
-}
-
-struct DevOptions {
+async fn dev(
+    client: &ZenohRpcClient,
+    catalog: &BundleCatalogConfig,
+    source: &str,
     approve: Vec<String>,
     yes: bool,
     interval_ms: u64,
-    bind: std::net::SocketAddr,
-}
-
-async fn dev(
-    client: &KernelHttpClient,
-    catalog: &BundleCatalogConfig,
-    source: &str,
-    opts: DevOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source_path = std::path::Path::new(source);
     if !source_path.exists() {
         return Err(format!("`{source}` does not exist on disk").into());
     }
-    let is_plain_dir = source_path.is_dir() && source_path.join("module.json").is_file();
-    let can_serve_live = is_plain_dir
-        && (ride_kernel::host::is_loopback(client.url()) || !opts.bind.ip().is_unspecified());
-    if can_serve_live {
-        return crate::live::dev_live(
-            client,
-            source_path,
-            opts.bind,
-            opts.approve,
-            opts.yes,
-            opts.interval_ms,
-        )
-        .await;
-    }
-    install(
-        client,
-        catalog,
-        source,
-        opts.approve.clone(),
-        opts.yes,
-        false,
-    )
-    .await?;
-    crate::live::dev_push_loop(client, source, &opts.approve, opts.interval_ms).await
+    install(client, catalog, source, approve.clone(), yes, false).await?;
+    crate::live::dev_push_loop(client, source, &approve, interval_ms).await
 }
 
 async fn upgrade(
-    client: &KernelHttpClient,
+    client: &ZenohRpcClient,
     id: &str,
     approve: Vec<String>,
     yes: bool,
@@ -560,7 +488,7 @@ async fn upgrade(
     let interactive = std::io::stdin().is_terminal();
     ensure_yes_flag(yes, interactive)?;
     let ask_or_auto = approve.is_empty();
-    let report = client.bundles_upgrade(id, &approve).await?;
+    let report = client.upgrade(id, &approve).await?;
     finish_approval(client, report, interactive, ask_or_auto, yes).await
 }
 
@@ -656,7 +584,7 @@ fn collect_pending_dependencies(root_id: &str, all: &[BundleView]) -> Vec<Bundle
 }
 
 async fn approve_or_print_pending(
-    client: &KernelHttpClient,
+    client: &ZenohRpcClient,
     id: &str,
     version: &str,
     pending: &[DangerousPermission],
@@ -674,13 +602,13 @@ async fn approve_or_print_pending(
         if let Some(selected) =
             prompt_approvals("Grant these? Unapproved modules stay off. [y/N] ", &all)?
         {
-            return Ok(Some(client.bundles_set_enabled(id, true, &selected).await?));
+            return Ok(Some(client.set_enabled(id, true, &selected).await?));
         }
         return Ok(None);
     }
     if ask_or_auto && yes {
         eprintln!("approving without asking: {}", all.join(" "));
-        return Ok(Some(client.bundles_set_enabled(id, true, &all).await?));
+        return Ok(Some(client.set_enabled(id, true, &all).await?));
     }
     println!("{id} {version} has pending dependency approvals:");
     print_pending(pending);
@@ -691,7 +619,7 @@ async fn approve_or_print_pending(
 }
 
 async fn finish_approval(
-    client: &KernelHttpClient,
+    client: &ZenohRpcClient,
     report: BundleReport,
     interactive: bool,
     ask_or_auto: bool,
@@ -713,7 +641,7 @@ async fn finish_approval(
         report
     };
     print_report(&report);
-    if let Ok(all) = client.bundles().await {
+    if let Ok(all) = client.list().await {
         for dep in collect_pending_dependencies(&report.id, &all) {
             if let Some(dep_report) = approve_or_print_pending(
                 client,
@@ -871,7 +799,6 @@ fn print_bundles(bundles: &[BundleView]) {
                     None => println!("  source: oci {label} ({short})"),
                 }
             }
-            BundleSource::Live { url } => println!("  source: live {url}"),
             BundleSource::Binary => {}
         }
         if let Some(error) = &bundle.last_error {
@@ -986,21 +913,6 @@ mod tests {
             dev_cmd.bundle.command,
             BundleCommand::Dev { source, interval_ms: 200, .. }
                 if source == "./my-mod"
-        ));
-
-        let serve_cmd = Cli::try_parse_from([
-            "ride-bundle",
-            "serve",
-            "./my-mod",
-            "--bind",
-            "127.0.0.1:17440",
-        ])
-        .expect("parses serve");
-        assert!(matches!(
-            serve_cmd.bundle.command,
-            BundleCommand::Serve { dir, bind, .. }
-                if dir.as_path() == std::path::Path::new("./my-mod")
-                    && bind.to_string() == "127.0.0.1:17440"
         ));
 
         let upgrade = Cli::try_parse_from(["ride-bundle", "upgrade", "local/persona"])

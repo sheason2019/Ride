@@ -306,7 +306,7 @@ pub fn validate_remote_web_url(raw: &str) -> Result<String, String> {
         .to_ascii_lowercase();
     if matches!(
         host.as_str(),
-        "tauri.localhost" | "ride-mod.localhost" | "ride-media.localhost" | "ipc.localhost"
+        "tauri.localhost" | "ride-mod.localhost" | "asset.localhost" | "ipc.localhost"
     ) || host.ends_with(".tauri.localhost")
     {
         return Err(format!(
@@ -480,7 +480,7 @@ mod tests {
             "https://tauri.localhost",
             "http://tauri.localhost:1420",
             "https://ride-mod.localhost",
-            "https://ride-media.localhost",
+            "https://asset.localhost",
             "http://ipc.localhost",
             "https://sub.tauri.localhost",
         ] {

@@ -115,7 +115,8 @@ fn resolve_host(cwd: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
 pub async fn execute(
     request: ToolExecuteRequest,
     cwd: Option<PathBuf>,
-    remote_peer: Option<&str>,
+    on_output: Option<&dyn Fn(crate::ride::std_agent::ext::ToolOutputEvent) -> bool>,
+    cancel_delivery: Option<&crate::ride::kernel::bus::Delivery>,
 ) -> ToolExecuteResponse {
     let answer = match request.tool_name.as_str() {
         "bash" => match parse_input::<BashInput>("bash", &request.arguments_json) {
@@ -126,7 +127,8 @@ pub async fn execute(
                     &request.agent_id,
                     &request.call_id,
                     request.output_sink.as_deref(),
-                    remote_peer,
+                    on_output,
+                    cancel_delivery,
                 )
                 .await
             }

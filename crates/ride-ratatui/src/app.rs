@@ -17,10 +17,10 @@ use ride_kernel::bundle::{BundleCatalogConfig, BundleView, load_catalog};
 use ride_kernel::{
     BundleModulesUpdated, BundleSyncState, ConnectionState, KernelRuntime, SyncReason, SyncedModule,
 };
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, watch};
 
 use crate::platform::ClipboardProvider;
-use crate::runtime::{HostServices, SandboxLimits, StreamWake, TuiRouteRegistry};
+use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry};
 use crate::screens::{DaemonScreen, EmptyWorkspaceScreen, SurfaceTheme};
 use crate::shell::{CommandPalette, ConfirmDialog, Router, ShellRects, ToastState};
 use crate::terminal::HostInput;
@@ -46,8 +46,6 @@ pub struct TuiAppHost {
     pub(crate) quit_requested: bool,
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
-    pub(crate) stream_tx: mpsc::UnboundedSender<StreamWake>,
-    pub(crate) stream_rx: mpsc::UnboundedReceiver<StreamWake>,
     pub(crate) conn_rx: watch::Receiver<ConnectionState>,
     pub(crate) sync_rx: watch::Receiver<BundleSyncState>,
     pub(crate) modules_rx: watch::Receiver<Vec<SyncedModule>>,
@@ -64,12 +62,7 @@ impl TuiAppHost {
         clipboard: Arc<dyn ClipboardProvider>,
         limits: SandboxLimits,
     ) -> Result<Self, String> {
-        let (stream_tx, stream_rx) = mpsc::unbounded_channel();
-        let services = Arc::new(HostServices::new(
-            client.clone(),
-            clipboard,
-            stream_tx.clone(),
-        ));
+        let services = Arc::new(HostServices::new(clipboard));
         registry.set_call_timeout(limits.call_timeout);
         registry.attach_services(Arc::clone(&services));
         let conn_rx = client.connection_state();
@@ -105,8 +98,6 @@ impl TuiAppHost {
             quit_requested: false,
             active_is_local,
             paths,
-            stream_tx,
-            stream_rx,
             conn_rx,
             sync_rx,
             modules_rx,
@@ -156,9 +147,13 @@ impl TuiAppHost {
         self.refresh_daemon_status();
     }
 
-    pub fn seed_topic(&self, topic: impl Into<String>, payload_json: impl Into<String>) {
-        if let Ok(mut topics) = self.services.topics.lock() {
-            topics.set(topic.into(), payload_json.into());
+    pub async fn seed_topic(&self, topic: impl Into<String>, payload_json: impl Into<String>) {
+        if let Some(store) = self.client.shared_state()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&payload_json.into())
+        {
+            let mut entries = std::collections::BTreeMap::new();
+            entries.insert(topic.into(), val);
+            let _ = store.patch(entries).await;
         }
     }
 
@@ -272,33 +267,7 @@ impl TuiAppHost {
         }
     }
 
-    pub async fn next_stream_wake(&mut self) -> Option<StreamWake> {
-        self.stream_rx.recv().await
-    }
-
-    pub async fn deliver_stream_wake(&mut self, wake: StreamWake, area: Rect) {
-        let rects = self.shell_rects(area);
-        let content_size = Size {
-            width: rects.content.width.max(1),
-            height: rects.content.height.max(1),
-        };
-        self.router
-            .deliver_stream_event(
-                &self.registry,
-                &self.services,
-                wake.view_id,
-                wake.sub_id,
-                wake.payload_json,
-                content_size,
-            )
-            .await;
-        let _ = self.drain_host_actions();
-    }
-
-    pub async fn drain_async(&mut self, area: Rect) {
-        while let Ok(wake) = self.stream_rx.try_recv() {
-            self.deliver_stream_wake(wake, area).await;
-        }
+    pub async fn drain_async(&mut self) {
         while let Some(Some(job)) = futures::FutureExt::now_or_never(self.jobs.next()) {
             self.handle_job_result(job);
         }

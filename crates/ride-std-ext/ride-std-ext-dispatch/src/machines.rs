@@ -13,9 +13,16 @@ use std::sync::{LazyLock, Mutex};
 
 /// The input field that names where a call runs.
 pub const TARGET_FIELD: &str = "machine";
-/// The kernel's built-in events about the machines linked to this hub.
-pub const JOIN: &str = "host/kernel#machine/join";
-pub const LEAVE: &str = "host/kernel#machine/leave";
+/// Zenoh liveliness pattern announcing connected machines.
+pub const LIVELINESS_PATTERN: &str = "host/kernel#machines/*";
+
+pub fn decode_liveliness_channel(channel: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let seg = channel.strip_prefix("host/kernel#machines/")?;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(seg)
+        .ok()
+}
 
 /// What a machine says of itself: the frame of `machine::join`, and what
 /// `sys::env` says of this one.

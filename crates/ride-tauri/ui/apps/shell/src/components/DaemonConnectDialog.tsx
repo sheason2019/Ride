@@ -92,7 +92,7 @@ export function DaemonConnectDialog({
       >
         <TextField
           label="URL"
-          placeholder="https://ride.example.com"
+          placeholder="tls/ride.example.com:17433"
           value={urlInput}
           disabled={busy}
           errorText={failure ? formatFailureSummary(t, failure) : undefined}

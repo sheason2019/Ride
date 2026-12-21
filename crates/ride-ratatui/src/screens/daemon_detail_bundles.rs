@@ -268,8 +268,7 @@ fn bundle_action_labels(b: &BundleView, has_pending: bool) -> Vec<&'static str> 
     if matches!(
         &b.source,
         BundleSource::Oci { reference, .. } if !reference.is_empty()
-    ) || b.source.is_live()
-    {
+    ) {
         acts.push("[u] 升级");
     }
     if matches!(
@@ -291,6 +290,5 @@ fn bundle_source_short(source: &BundleSource) -> String {
         BundleSource::Binary => "本地".to_string(),
         BundleSource::Oci { reference, .. } if reference.is_empty() => "本地 OCI".to_string(),
         BundleSource::Oci { reference, .. } => reference.clone(),
-        BundleSource::Live { url, .. } => format!("Live {url}"),
     }
 }

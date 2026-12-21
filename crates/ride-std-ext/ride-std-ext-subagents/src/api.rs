@@ -54,6 +54,7 @@ async fn call_raw<Req: Serialize, Resp: DeserializeOwned>(
         channel.to_string(),
         frame,
         RequestOptions {
+            node: bus::RequestNode::Local,
             allow_draining: false,
             target: None,
             timeout_ms: None,
