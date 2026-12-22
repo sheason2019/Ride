@@ -11,7 +11,7 @@
 ### Step 1：无条件创建 Worktree（无论改动大小！）
 - **铁律**：**任何改动（哪怕只改 1 行代码、修 1 个 typo、或改 1 个文档）都严禁直接在主工作区（repo root）修改！** 主工作区的 index、working tree 和 stash 不属于你，严禁在主工作区执行 `git add`、`git stash`、`git reset` 或直接编辑文件。
 - **固定目录**：所有 worktree 必须建在仓库内的 `.worktrees/<task>` 目录下（已被 `.gitignore` 忽略），**严禁**建在仓库外的同级目录。
-- **严禁自行合入 `main`**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 分支上 commit。**在用户明确 Review 并下达“合入 `main`”指令之前，严禁执行 `git merge`、`git update-ref refs/heads/main` 或删除 worktree！**
+- **严禁未经评审自行合入 `main`**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 分支上 commit。**在通过 `scripts/review-worktree.mjs` 与独立只读 Reviewer Subagent `VERDICT: APPROVE` 之前，严禁合入 `main`；除非用户在本轮指令或 `/goal` 中明确授权“审过直接合”（且无协议破坏与版本分歧），否则必须输出《Agent 评审裁决单》并停下来等待用户一句“合入”确认后再执行 `git merge`、`git update-ref refs/heads/main` 或删除 worktree！**
 - **标准启动命令**：
   ```bash
   # 1. 创建并进入独立 worktree（将 <task> 替换为简短的任务英文名）
@@ -40,7 +40,7 @@
 - **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM bundle 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 daemon/client 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_bundle_hotload`、`e2e_headless`）进行验证。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
-### Step 5：在 Worktree 分支提交并等待用户 Review（Commit & Wait for User Review）
+### Step 5：Worktree 提交、双层对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
 - **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
@@ -54,31 +54,27 @@
   7. 前端 TypeScript 类型检查与 Vitest 测试（`pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
-  只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。门禁在本仓库实测过**零误拦**（干净树 exit 0，热缓存约 5 秒），所以「它挡了我」不是跳过它的理由，是修代码的理由。
+  只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。注意在 `.worktrees/<task>` 内提交时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`，确保跑的是当前分支自己的钩子。
 - **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
   `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --bundle all` 生成 OCI bundle（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<bundle>-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-bundle`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
-- **铁律：严禁擅自合入 `main`！**
-  - 完成编码与编译检查后，**只允许把 commit 留在 `.worktrees/<task>` 的 `<task>` 分支上**，然后向用户汇报分支名、commit 哈希和修改摘要，**停下来等待用户 Review**。
-  - **绝对禁止**在未收到用户本轮明确指示（如“可以合入 main 了”）的情况下自行移动 `main` 分支！
-- **阶段 A：任务完成时的标准提交命令（所有任务必做，做完即停）**：
+- **阶段 A — Worktree 原子提交与机械预检（所有任务必做）**：
   ```bash
-  # 1. 在 worktree 内格式化并检查编译与 lint
   cargo fmt && cargo check --tests && cargo clippy --tests
-
-  # 2. 仅在当前 worktree 分支上提交，然后停下来等待用户 Review！
-  git add -A && git commit -m "<all-lowercase imperative sentence>"
+  git add -A && git -c core.hooksPath="$PWD/.githooks" commit -m "<all-lowercase imperative sentence>"
+  node scripts/review-worktree.mjs
   ```
-- **合入前必做：远端版本锚定检查与询问（Pre-Merge Version Gate）**：
-  - 在向用户申请合入 `main`、或收到合入指令但用户尚未明确指定本次版本策略时，**必须先运行 `node scripts/version.mjs status`**，向用户准确汇报：
-    1. 远端 `origin` 最新正式版 Tag、最新预发布 Tag 及 `origin/main` 版本；
-    2. 本地当前全仓 `version` 与内核 `protocol` 版本；
-    3. 按「远端锚定防膨胀」规则得出的结论（例如：本地版本已领先远端 Tag 且尚未发版 → 建议**不 bump** 保持现值；或本地仍停留在远端已发布 Tag → 给出准确的候选新版本号），并**明确询问用户是否需要 bump 版本**。
-  - 若用户明确指示需要改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 一键改齐全部清单并提交，**严禁**手改散落清单或修改 `"protocol"` 字段。
-- **阶段 B：仅在用户 Review 通过并明确指示“合入 main”后才允许执行的命令**：
+  `scripts/review-worktree.mjs` 会硬拦隔离/卫生/抑制符/基线红线，执行分支本地 7 道 pre-commit、UI 构建与变更 crate 单测，并输出生产 vs 测试净行数、跨边界契约热点、吞错热点、热路径告警与 `version.mjs status`。
+- **阶段 B — 独立只读 Subagent 对抗评审（详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
+  - **严禁写代码的 Agent 自己审自己放行！** `review-worktree.mjs` exit 0 后，必须拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD` 与 `review-worktree.mjs` 原始输出（严禁传入作者自辩摘要），按 D1–D6 六维红线给出二元裁决 `VERDICT: APPROVE | REJECT`。
+  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交 → 重跑 `node scripts/review-worktree.mjs` → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
+- **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与合入 `main` 权限边界**：
+  - 核对 `review-worktree.mjs` 输出的 `version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
+  - **默认模式（免人工读代码，一键确认合入）**：向用户展示精简《Agent 评审裁决单》（分支/净代码量、门禁状态、6 维裁决证据、版本结论），停下来等待用户回复一句“合入”。
+  - **预授权自动合入模式**：仅当用户在本轮指令或 `/goal` 中**明确事先授权**（如“审过直接合”/“通过后自动合入 main”），且同时满足 ① `review-worktree.mjs` exit 0、② 独立 Reviewer Subagent `VERDICT: APPROVE`、③ 无宿主 `"protocol"` 变更且本地版本已领先远端 Tag 无需 bump 时，才允许直接执行合入命令并汇报裁决单：
   ```bash
-  # 仅当用户明确同意合入后执行：
+  # 仅在获准合入（一键确认或满足上述预授权三条件）后执行：
   old_main=$(git rev-parse main)
   new_head=$(git rev-parse HEAD)
   git update-ref refs/heads/main "$new_head" "$old_main"
@@ -141,15 +137,16 @@
 
 ---
 
-## 四、提交前强制自检清单 (Pre-Commit Checklist)
+## 四、提交与提审前强制自检清单 (Pre-Commit & Pre-Review Checklist)
 
-在运行 `git commit` 之前，你必须逐条确认以下 5 个问题（全部回答“是”才允许提交）：
+在提交与向用户呈交《Agent 评审裁决单》之前，必须逐条确认以下 6 个问题（全部回答“是”才允许放行）：
 
-1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保只 commit 到 `<task>` 分支，而**不触碰 `main` 分支**（等待用户 Review）？
+1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保未经 `VERDICT: APPROVE` 与合入许可（或预授权三条件）**不触碰 `main` 分支**？
 2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码（包括**只剩旧单测还在调用**的冗余逻辑及失效单测本身）？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
 3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和纯 Zenoh 总线 / `request_stream` 通道，而没有发明新的旁路状态、HTTP/WebSocket 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
-5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、TypeScript/Vitest 前端门禁），过不了就说明有东西该修。
+5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests` 与 `git -c core.hooksPath="$PWD/.githooks" commit`，且输出为 **0 errors, 0 warnings**？
+6. **[双层对抗评审检查]**：我是否已通过 `node scripts/review-worktree.mjs`（exit 0），并由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？
 
 ### 反劣化规则从哪来
 
