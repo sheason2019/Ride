@@ -11,17 +11,18 @@
 机器判定，且必须在 commit 之前。**门禁不能只是配置好看**——每一条都在
 本仓库上实测过拦得住，见「实测证据」。
 
-## 七道门，跑在 `.githooks/pre-commit`
+## 八道门，跑在 `.githooks/pre-commit`（缺失工具一律 fail closed）
 
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
-| 1 | Rust 存量与新增的一切 clippy 违规 | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的八个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（8 个 crate 并行） | 同上 |
-| 3 | 新增的**逐字重复代码**（Rust + TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
-| 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`） | pre-commit 内的行数检查 + 冻结清单 | 列出超限文件与上限，拒 commit |
-| 5 | 漂移的 `wit/deps/*.wit` 拷贝 | pre-commit 内对每个拷贝 `cmp` 它的唯一源 | 列出漂移的拷贝与源，拒 commit |
-| 6 | 全仓清单 `version` 漂移或误改 `protocol` | `node scripts/version.mjs check` | 列出漂移清单路径与期望值，拒 commit |
-| 7 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
+| 0 | Rust 格式漂移 | `cargo fmt --check` | 打印 diff，拒 commit |
+| 1 | 单一事实源 / 单向数据流 / 单向依赖违例（含 WIT 拷贝、通道声明、前端包与目录层级、`@tauri-apps/*` 隔离、`tokens.css` 新鲜度、`en/zh` i18n 一致性与死键） | `node scripts/check-architecture.mjs` | 打印 `[Gate A/B/C]` 违规项，拒 commit |
+| 2 | Rust 存量与新增的一切 clippy 违规（native crates） | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
+| 3 | 同上，但目标是 wasm 的八个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（8 个 crate 并行） | 同上 |
+| 4 | 新增的**逐字重复代码**（Rust + `ride-std/ui` + `ride-tauri/ui` TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
+| 5 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
+| 6 | 全仓清单 `version` 漂移、误改 `protocol`、或新前端 workspace 包漏登记 | `node scripts/version.mjs check`（含 `pnpm-workspace.yaml` 覆盖校验；`PROTOCOL_VERSION` 唯一源在 `crates/ride-kernel/src/foundation.rs`） | 列出漂移清单路径与期望值，拒 commit |
+| 7 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
 
 第 2 道覆盖**八个**目标 `wasm32-wasip2` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`）。
@@ -255,9 +256,9 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 ## 前端 TypeScript 与 Vitest 门禁（第 7 道）
 
 `crates/ride-tauri/ui` 下所有 workspace 包均启用 TypeScript 严格模式（`strict: true`），
-由 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck` 校验跨包类型契约，
-再运行 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell test`（Vitest + Testing Library）
-验证壳层布局、虚拟列表、Microfrontend SDK 能力网关与移动端适配逻辑。
+由 `pnpm --dir crates/ride-tauri/ui -r typecheck` 校验全部 5 个前端包（`@ride/tokens` / `@ride/sdk` / `@ride/ui` / `@ride/shell` / `@ride/std-ui`）跨包类型契约，
+再运行 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell test` 与 `pnpm --dir crates/ride-tauri/ui --filter @ride/std-ui test`（Vitest + Testing Library）
+验证壳层布局、虚拟列表、Microfrontend SDK 能力网关、模块配置表单与移动端适配逻辑。
 
 ## 全仓版本号锁步门禁（第 6 道）
 
@@ -265,8 +266,8 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 6 个前端 `package.json` 与 10 个 `ride-std` / `ride-std-ext` `module.json` 共用同一个发版 SemVer，
 由 `node scripts/version.mjs check` 统一守卫：
 
-1. 全部 18 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0。
-2. 全部 10 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/wasm/mod.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
+1. 全部 18 个清单的 `version` 必须严格等于 `Cargo.toml` `[workspace.package].version` 且为合法 SemVer 2.0，且 `crates/ride-tauri/ui/pnpm-workspace.yaml` 匹配的每个前端包都必须登记在 `JSON_PACKAGE_PATHS` 中。
+2. 全部 10 个 `module.json` 的 `"protocol"` 必须保持等于 `crates/ride-kernel/src/foundation.rs` 中的 `PROTOCOL_VERSION`——发版号升级或切换 `-dev.x` 预发布后缀时绝不允许误改协议号。
 3. 本门禁只校验“多处清单一致”，不阻止合法开发提交；是否递增版本号由 `AGENTS.md` 中的远端锚定检查（`node scripts/version.mjs status`）与用户确认控制。
 
 ## 存量：从 54 处到 0

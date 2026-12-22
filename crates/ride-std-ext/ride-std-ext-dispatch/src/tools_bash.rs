@@ -206,6 +206,6 @@ async fn emit_delta(
     if let Some(cb) = on_output {
         let _ = cb(event);
     } else {
-        crate::wire::emit_tool_output(sink, &event).await;
+        crate::tool_types::emit_tool_output(sink, &event).await;
     }
 }

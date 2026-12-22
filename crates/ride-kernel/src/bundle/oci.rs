@@ -59,7 +59,7 @@ pub struct PulledOciBundle {
 }
 
 fn build_client(protocol: ClientProtocol) -> Client {
-    crate::ensure_rustls_provider();
+    crate::foundation::ensure_rustls_provider();
     #[cfg(target_os = "android")]
     let tls_certs_only = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()

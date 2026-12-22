@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::sha256_hex;
+use crate::foundation::{ModuleAddress, sha256_hex};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 /// Maximum length of a canonical OCI repository URL or `local/<name>` ID.
 pub const MAX_CANONICAL_ID_LEN: usize = 255;
@@ -12,7 +14,7 @@ pub const MAX_CANONICAL_ID_LEN: usize = 255;
 pub const MAX_CHANNEL_PATH_LEN: usize = 256;
 
 /// Reserved origin for kernel-owned bus and network channels.
-pub const KERNEL_ORIGIN: &str = "host/kernel";
+pub use crate::foundation::KERNEL_ORIGIN;
 
 /// Canonical logical identity of a Ride module package or WIT interface.
 ///
@@ -495,10 +497,8 @@ pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
 /// Returns `true` when `pattern` matches `channel` using Zenoh segment-level wildcards
 /// (`*` matches one segment; `**` matches zero or more segments).
 pub fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
-    let (Ok(pat_tail), Ok(ch_tail)) = (
-        crate::zenoh_net::protocol::encode_channel_tail(pattern),
-        crate::zenoh_net::protocol::encode_channel_tail(channel),
-    ) else {
+    let (Ok(pat_tail), Ok(ch_tail)) = (encode_channel_tail(pattern), encode_channel_tail(channel))
+    else {
         return false;
     };
     let (Ok(pat_ke), Ok(ch_ke)) = (
@@ -584,6 +584,84 @@ pub fn is_ext_channel(channel: &str) -> bool {
 /// Returns the `<origin>` portion of `<origin>#<path>`, if `#` is present.
 pub fn channel_origin(channel: &str) -> Option<&str> {
     channel.split_once('#').map(|(origin, _)| origin)
+}
+
+pub fn encode_seg(raw: &str) -> String {
+    URL_SAFE_NO_PAD.encode(raw.as_bytes())
+}
+
+pub fn decode_seg(seg: &str) -> Result<String, String> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(seg)
+        .map_err(|err| format!("invalid key segment `{seg}`: {err}"))?;
+    String::from_utf8(bytes).map_err(|err| format!("non-utf8 key segment `{seg}`: {err}"))
+}
+
+/// Encodes `<origin>#<path>` as `<base64(origin)>/<path>` so Zenoh KeyExpr
+/// natively evaluates segment-level `*` and `**` wildcards across `<path>`.
+pub fn encode_channel_tail(channel: &str) -> Result<String, String> {
+    let (origin, path) = channel
+        .split_once('#')
+        .ok_or_else(|| format!("channel `{channel}` missing `#`"))?;
+    if origin.is_empty() || path.is_empty() {
+        return Err(format!("channel `{channel}` has empty origin or path"));
+    }
+    Ok(format!("{}/{path}", encode_seg(origin)))
+}
+
+/// Decodes `<prefix><base64(origin)>/<path>` back into canonical `<origin>#<path>`.
+pub fn decode_channel_tail(prefix: &str, key_expr: &str) -> Result<String, String> {
+    let rest = key_expr
+        .strip_prefix(prefix)
+        .ok_or_else(|| format!("key `{key_expr}` does not start with `{prefix}`"))?;
+    let (origin_seg, path) = rest
+        .split_once('/')
+        .ok_or_else(|| format!("key `{key_expr}` missing channel path"))?;
+    let origin = decode_seg(origin_seg)?;
+    canonicalize_channel(&format!("{origin}#{path}"))
+}
+
+pub(crate) fn provided_interface_matches(provides: &[String], interface_id: &str) -> bool {
+    provides.iter().any(|raw| {
+        raw == interface_id
+            || ProvidedInterface::parse(raw).is_ok_and(|parsed| parsed.interface == interface_id)
+    })
+}
+
+pub fn capability_matches(
+    declared: &[String],
+    caller: &ModuleAddress,
+    target: &ModuleAddress,
+    target_provides: &[String],
+    kind: &str,
+) -> bool {
+    let same_module = caller == target;
+    let target_iface = parse_interface_target(target.as_str());
+    for cap in declared {
+        if cap == "*" || cap == &format!("{kind}:*") {
+            return true;
+        }
+        if same_module && cap == &format!("{kind}:self") {
+            return true;
+        }
+        if let Some(iface) = target_iface {
+            if cap == &format!("{kind}:interface:{iface}") {
+                return true;
+            }
+        } else {
+            if cap == &format!("{kind}:{}", target.as_str()) {
+                return true;
+            }
+            if let Some((cap_prefix, cap_rest)) = cap.split_once(':')
+                && cap_prefix == kind
+                && let Some(cap_iface) = parse_interface_target(cap_rest)
+                && provided_interface_matches(target_provides, cap_iface)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

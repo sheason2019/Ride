@@ -6,13 +6,28 @@
 //! the way out. That is what makes a bundle that crashes mid-command leave no
 //! orphan behind.
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostSpawnRequest {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostProcessEvent {
+    Stdout(String),
+    Stderr(String),
+    Exit(i32),
+}
+
 use futures::stream::{BoxStream, StreamExt};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-use crate::KernelError;
+use crate::foundation::KernelError;
 
 #[cfg(test)]
 mod tests;
@@ -44,18 +59,18 @@ impl Drop for ProcessGroup {
 fn pump_pipe(
     pipe: Option<impl AsyncRead + Unpin + Send + 'static>,
     stderr: bool,
-    tx: mpsc::UnboundedSender<crate::wasm::process::ProcessEvent>,
+    tx: mpsc::UnboundedSender<HostProcessEvent>,
 ) -> tokio::task::JoinHandle<()> {
-    use crate::wasm::process::ProcessEvent;
+    use HostProcessEvent;
     tokio::spawn(async move {
         let Some(mut pipe) = pipe else { return };
         let emit = |bytes: &[u8]| {
             let text = String::from_utf8_lossy(bytes).into_owned();
             if !text.is_empty() {
                 let _ = tx.send(if stderr {
-                    ProcessEvent::Stderr(text)
+                    HostProcessEvent::Stderr(text)
                 } else {
-                    ProcessEvent::Stdout(text)
+                    HostProcessEvent::Stdout(text)
                 });
             }
         };
@@ -101,13 +116,13 @@ where
 }
 
 pub fn spawn_process<S>(
-    req: crate::wasm::process::SpawnRequest,
+    req: HostSpawnRequest,
     stdin: Option<S>,
-) -> Result<BoxStream<'static, Result<crate::wasm::process::ProcessEvent, KernelError>>, KernelError>
+) -> Result<BoxStream<'static, Result<HostProcessEvent, KernelError>>, KernelError>
 where
     S: futures::Stream<Item = String> + Unpin + Send + 'static,
 {
-    use crate::wasm::process::ProcessEvent;
+    use HostProcessEvent;
     let mut cmd = tokio::process::Command::new(&req.command);
     cmd.args(&req.args);
     // The process leads its own group, so a kill reaches the grandchildren a
@@ -140,7 +155,7 @@ where
     };
     let stdin_abort = stdin_task.map(|task| task.abort_handle());
 
-    let (tx, rx) = mpsc::unbounded_channel::<ProcessEvent>();
+    let (tx, rx) = mpsc::unbounded_channel::<HostProcessEvent>();
     let mut out_task = pump_pipe(child.stdout.take(), false, tx.clone());
     let mut err_task = pump_pipe(child.stderr.take(), true, tx.clone());
     let out_abort = out_task.abort_handle();
@@ -150,7 +165,7 @@ where
         let code = match child.wait().await {
             Ok(status) => status.code().unwrap_or(-1),
             Err(err) => {
-                let _ = tx.send(ProcessEvent::Stderr(format!("wait failed: {err}")));
+                let _ = tx.send(HostProcessEvent::Stderr(format!("wait failed: {err}")));
                 -1
             }
         };
@@ -166,7 +181,7 @@ where
             out_task.abort();
             err_task.abort();
         }
-        let _ = tx.send(ProcessEvent::Exit(code));
+        let _ = tx.send(HostProcessEvent::Exit(code));
     })
     .abort_handle();
 

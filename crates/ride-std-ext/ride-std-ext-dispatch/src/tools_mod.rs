@@ -167,7 +167,15 @@ pub async fn execute(
             .map(text),
         other => Err(format!("this machine has no tool `{other}`")),
     };
-    crate::answered(answer)
+    crate::tool_types::answered(answer)
+}
+
+/// Run one of the tools locally; the response comes back as it ended.
+pub(crate) async fn run_local(
+    request: ToolExecuteRequest,
+    cwd: Option<String>,
+) -> ToolExecuteResponse {
+    execute(request, cwd.map(PathBuf::from), None, None).await
 }
 
 fn run_read(vision: bool, cwd: Option<&Path>, raw: &str) -> Result<Vec<ContentBlock>, String> {

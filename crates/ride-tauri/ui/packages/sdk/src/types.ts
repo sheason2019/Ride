@@ -1,8 +1,19 @@
-export type ResolvedThemeMode = 'light' | 'dark';
-export type ThemePreference = 'system' | 'light' | 'dark';
-export type GlassTier = 'native-vibrancy' | 'web-blur' | 'mobile-alpha';
+import type { GlassTier, ResolvedThemeMode, ThemePreference } from '@ride/tokens';
 
-export type LocalePreference = 'system' | 'en' | 'zh';
+export type { GlassTier, ResolvedThemeMode, ThemePreference };
+
+export type ResolvedLocale = 'en' | 'zh';
+export type LocalePreference = 'system' | ResolvedLocale;
+
+export function resolveSystemLocale(): ResolvedLocale {
+  if (typeof navigator === 'undefined') return 'en';
+  const lang = navigator.language.toLowerCase();
+  return lang.startsWith('zh') ? 'zh' : 'en';
+}
+
+export function resolveLocale(pref: LocalePreference): ResolvedLocale {
+  return pref === 'system' ? resolveSystemLocale() : pref;
+}
 
 export interface SystemInsets {
   top: number;

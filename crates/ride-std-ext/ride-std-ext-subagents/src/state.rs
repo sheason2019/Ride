@@ -1,9 +1,20 @@
 //! Persistent Center-side relationship graph and finish-watch registry stored
 //! under `/bundle/subagents.json`.
 
+use crate::ride::std_agent::api::AgentView;
+use crate::ride::std_agent::events::Status;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+pub(crate) const SUBAGENT_GROUP: &str = "subagent";
+const FINISHED_CAP: usize = 64;
+
+static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+static STATE: LazyLock<Mutex<StateStore>> = LazyLock::new(|| Mutex::new(StateStore::empty()));
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Relation {
@@ -167,6 +178,108 @@ impl StateStore {
 fn read_state(path: &Path) -> Option<SubagentState> {
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+pub(crate) fn init_state(path: impl Into<PathBuf>) {
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = StateStore::open(path);
+}
+
+pub(crate) fn relation_of_view(
+    view: &AgentView,
+    state: Option<&SubagentState>,
+) -> Option<Relation> {
+    if view.meta.group.as_deref() != Some(SUBAGENT_GROUP) {
+        return None;
+    }
+    if let Some(rel) = state.and_then(|s| s.relations.get(&view.meta.id)) {
+        return Some(rel.clone());
+    }
+    let raw = view.meta.extra_json.as_deref()?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let parent_id = parsed
+        .get("parent_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let name = parsed
+        .get("subagent_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&view.meta.name)
+        .to_string();
+    Some(Relation { parent_id, name })
+}
+
+pub(crate) fn relation_of(view: &AgentView) -> Option<Relation> {
+    let store = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    relation_of_view(view, Some(store.state()))
+}
+
+pub(crate) fn record_relation(child_id: &str, parent_id: &str, name: &str) {
+    STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record_relation(child_id, parent_id, name);
+}
+
+pub(crate) fn take_finished(item_id: &str) -> Option<Status> {
+    let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+    fin.iter()
+        .rposition(|(id, _)| id == item_id)
+        .and_then(|pos| fin.remove(pos))
+        .map(|(_, status)| status)
+}
+
+pub(crate) fn record_finished(item_id: String, status: Status) {
+    let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
+    if fin.len() >= FINISHED_CAP {
+        fin.pop_front();
+    }
+    fin.push_back((item_id, status));
+}
+
+pub(crate) fn add_watch(agent_id: &str, item_id: &str) {
+    STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .add_watch(agent_id, item_id);
+}
+
+pub(crate) fn take_watches(agent_id: &str, item_id: &str) -> Vec<String> {
+    STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_watches(agent_id, item_id)
+}
+
+pub(crate) fn purge_subtree(root_id: &str, extra_edges: &[(String, String)]) -> Vec<String> {
+    STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .purge_subtree(root_id, extra_edges)
+}
+
+/// The ending line posted to the parent that assigned the task when a watched
+/// task finishes — not to the top-level agent unless that parent is top-level.
+pub(crate) fn ended_line(status: &Status, answer: Option<&str>, name: &str) -> String {
+    let ending = match status {
+        Status::Idle => "finished".to_string(),
+        Status::Interrupted => "was interrupted".to_string(),
+        Status::Failed(reason) => format!("failed: {reason}"),
+        _ => "could not be watched to its end".to_string(),
+    };
+    let mut line = format!(
+        "sub-agent `{name}` task {ending}. What it did is in its history: \
+         audit(action:\"history\", agent:\"{name}\"), then audit(action:\"read\", agent:\"{name}\", record:\"<id>\")."
+    );
+    if let Some(answer) = answer
+        && !answer.trim().is_empty()
+    {
+        line.push_str(&format!("\nIts last answer: {answer}"));
+    }
+    line
 }
 
 #[cfg(test)]

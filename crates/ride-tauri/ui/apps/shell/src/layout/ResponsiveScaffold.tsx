@@ -1,14 +1,15 @@
 import { useEffect, type CSSProperties, type ReactNode } from 'react';
 import type { Breakpoint } from '../state/useBreakpoint';
 import {
-  DESKTOP_TITLEBAR_HEIGHT_PX,
   DesktopTitlebar,
   MacTrafficLightSpacer,
   useDesktopWindowChrome,
+  type DesktopWindowChromeState,
 } from './DesktopWindowChrome';
 
 export interface ResponsiveScaffoldProps {
   breakpoint: Breakpoint;
+  chrome?: DesktopWindowChromeState;
   /** Reports the host desktop titlebar / traffic-light strip height so guests
    *  can read it from sdk.layout.getWindowChromeTop(). Overlays sit inside
    *  <main> from y = 0 so guest iframes and scrims cover 100% of the window. */
@@ -20,17 +21,15 @@ export interface ResponsiveScaffoldProps {
   children: ReactNode;
 }
 
-export function ResponsiveScaffold({
+function ResponsiveScaffoldInner({
   breakpoint,
+  chrome,
   onWindowChromeTopChange,
   renderWindowChrome = true,
   children,
-}: ResponsiveScaffoldProps) {
-  const { isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
-
+}: ResponsiveScaffoldProps & { chrome: DesktopWindowChromeState }) {
+  const { isMacOverlay, isCustomChrome, windowState, windowChromeTopPx } = chrome;
   const macSpacerVisible = isMacOverlay && !windowState.fullscreen;
-  const windowChromeTopPx =
-    macSpacerVisible || isCustomChrome ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
 
   useEffect(() => {
     onWindowChromeTopChange?.(windowChromeTopPx);
@@ -58,4 +57,16 @@ export function ResponsiveScaffold({
       {renderWindowChrome && macSpacerVisible && <MacTrafficLightSpacer />}
     </div>
   );
+}
+
+function ResponsiveScaffoldWithHook(props: ResponsiveScaffoldProps) {
+  const chrome = useDesktopWindowChrome();
+  return <ResponsiveScaffoldInner {...props} chrome={chrome} />;
+}
+
+export function ResponsiveScaffold(props: ResponsiveScaffoldProps) {
+  if (props.chrome) {
+    return <ResponsiveScaffoldInner {...props} chrome={props.chrome} />;
+  }
+  return <ResponsiveScaffoldWithHook {...props} />;
 }

@@ -71,7 +71,18 @@ impl Cli {
             Command::Connect(args) => Self::connect(args).await,
             Command::Daemon(args) => Self::daemon(args).await,
             Command::Reload => Self::reload().await,
-            Command::Bundle(args) => args.run().await,
+            Command::Bundle(args) => {
+                if let Some(watch) = args.run().await? {
+                    crate::live::dev_push_loop(
+                        &watch.client,
+                        &watch.source,
+                        &watch.approve,
+                        watch.interval_ms,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
             Command::Doctor(args) => args.run().await,
         }
     }

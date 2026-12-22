@@ -179,7 +179,7 @@ fn require_agent(client: &DaemonClient, agent_id: Option<String>) -> Result<Stri
         .ok_or_else(|| "no agent selected".to_string())
 }
 
-fn draft_of(text: String, media: Vec<String>) -> MessageDraft {
+fn user_draft(text: String, media: Vec<String>) -> MessageDraft {
     MessageDraft {
         id: None,
         display_text: text.clone(),
@@ -188,7 +188,7 @@ fn draft_of(text: String, media: Vec<String>) -> MessageDraft {
     }
 }
 
-fn err_str(err: crate::ClientError) -> String {
+fn err_str(err: crate::protocol::ClientError) -> String {
     serde_json::to_string(&err).unwrap_or_else(|_| format!("{err:?}"))
 }
 
@@ -302,7 +302,7 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             text,
             media,
         } => {
-            send_chat(agent_id, draft_of(text, media))
+            send_chat(agent_id, user_draft(text, media))
                 .await
                 .map_err(err_str)?;
             Ok(json!({ "ok": true }))
@@ -333,7 +333,6 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
                 .await
                 .map_err(|e| err_str(from_api_err(e)))?;
             let withdrawn = item.as_ref().map(crate::client::conversation::take_back);
-            client.refresh_pending(&id).await;
             Ok(json!(withdrawn))
         }
         ClientRpc::SendInboxNow { agent_id, item_id } => {
@@ -343,7 +342,6 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
                 .send_now(&id, &item_id)
                 .await
                 .map_err(|e| err_str(from_api_err(e)))?;
-            client.refresh_pending(&id).await;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::RunSlash { agent_id, line } => {
@@ -368,7 +366,7 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
                 name,
                 model,
                 effort,
-                draft: draft_of(text, media),
+                draft: user_draft(text, media),
             };
             let agent = start_agent(req).await.map_err(err_str)?;
             Ok(json!(agent))

@@ -3,20 +3,17 @@
 //! - On `NodeRole::Center`: tracks thinking/tool stopwatches from `agent#event`,
 //!   attaches write-time `[time: ...]` `ContentBlock::Info` annotations for LLM
 //!   prompts and tool results, persists `thinking_elapsed_ms` via
-//!   `agent#ext/assistant-annotate`, and stamps `time_seen_at` onto agent
-//!   metadata `extra_json`.
-//! - On `NodeRole::Peer`: progressively decorates chat rows and agent views
-//!   using ONLY annotations stamped by `ride-std-ext-time` and live in-flight
-//!   streaming state (never falling back to core `created_at` / `seen_at`).
+//!   `agent#ext/assistant-annotate`.
+//! - On `NodeRole::Peer`: progressively decorates chat rows using ONLY
+//!   annotations stamped by `ride-std-ext-time` and live in-flight streaming
+//!   state, and decorates agent views from the canonical `AgentView::seen_at`.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::api::{
-    AgentView, ApiReply, ApiRequest, ApiResponse, FieldPatch, GetRequest, PutRequest,
-};
+use crate::ride::std_agent::api::AgentView;
 use crate::ride::std_agent::events::{AgentEvent, RecordEntry, State};
 use crate::ride::std_agent::ext::{
     AssistantAnnotateRequest, AssistantAnnotateResponse, PromptIngestRequest, PromptIngestResponse,
@@ -36,17 +33,15 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
 const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
 const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-row";
-const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-agents";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/chat#ext/changed";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
+const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-agents";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
 
 const THINKING_ELAPSED_KEY: &str = "thinking_elapsed_ms";
-const AGENT_SEEN_KEY: &str = "time_seen_at";
 
 #[derive(Debug, Clone, Copy)]
 enum LiveThinking {
@@ -300,14 +295,10 @@ fn decorate_row_at(req: &RowDecorateRequest, now_ms: i64) -> RowDecorateResponse
 fn decorate_agents(req: &AgentsDecorateRequest) -> AgentsDecorateResponse {
     let mut resp = AgentsDecorateResponse::default();
     for a in &req.agents {
-        let Some(seen_at) = parse_extra_obj(a.meta.extra_json.as_deref()).and_then(|e| {
-            e.get(AGENT_SEEN_KEY)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        }) else {
+        if a.seen_at.is_empty() {
             continue;
-        };
-        if let Some(label) = format_time_label(&seen_at) {
+        }
+        if let Some(label) = format_time_label(&a.seen_at) {
             resp.agent_badges
                 .insert(a.meta.id.clone(), vec![static_badge(label)]);
         }
@@ -353,7 +344,7 @@ fn clear_agent_timers(agent_id: &str) {
         .retain(|(id, _), _| id != agent_id);
 }
 
-fn record_agent_event(event: &AgentEvent, now: DateTime<Utc>) -> Option<String> {
+fn record_agent_event(event: &AgentEvent, now: DateTime<Utc>) {
     match event {
         AgentEvent::ThinkingMarked(ev) => {
             let mut map = ACTIVE_THINKING.lock().unwrap_or_else(|e| e.into_inner());
@@ -362,80 +353,21 @@ fn record_agent_event(event: &AgentEvent, now: DateTime<Utc>) -> Option<String> 
             } else if let Some(slot) = map.get_mut(&ev.agent_id) {
                 slot.1.get_or_insert(now);
             }
-            None
         }
         AgentEvent::ToolStarted(ev) => {
             ACTIVE_TOOLS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert((ev.agent_id.clone(), ev.call_id.clone()), now);
-            None
         }
-        AgentEvent::AgentCreated(id) => Some(id.clone()),
         AgentEvent::RecordCut(ev) => {
             clear_agent_timers(&ev.agent_id);
-            Some(ev.agent_id.clone())
         }
         AgentEvent::AgentDeleted(id) | AgentEvent::TurnDetached(id) => {
             clear_agent_timers(id);
-            None
         }
-        _ => None,
+        _ => {}
     }
-}
-
-async fn stamp_agent_seen(agent_id: String, ts: String) {
-    let get_frame = match serde_json::to_vec(&ApiRequest::Get(GetRequest {
-        id: agent_id.clone(),
-        open: false,
-    })) {
-        Ok(bytes) => bytes,
-        Err(_) => return,
-    };
-    let raw = match bus::request(
-        AGENT_API.to_string(),
-        get_frame,
-        RequestOptions {
-            node: bus::RequestNode::Local,
-            allow_draining: false,
-            target: None,
-            timeout_ms: None,
-        },
-    )
-    .await
-    {
-        Ok(bytes) => bytes,
-        Err(_) => return,
-    };
-    let Ok(ApiResponse::Ok(ApiReply::View(view))) = serde_json::from_slice::<ApiResponse>(&raw)
-    else {
-        return;
-    };
-    let mut map = parse_extra_obj(view.meta.extra_json.as_deref()).unwrap_or_default();
-    map.insert(AGENT_SEEN_KEY.to_string(), Value::String(ts));
-    let Ok(put_frame) = serde_json::to_vec(&ApiRequest::Put(PutRequest {
-        id: agent_id,
-        name: None,
-        model: None,
-        effort: None,
-        description: None,
-        avatar: None,
-        group: None,
-        extra_json: Some(FieldPatch::Set(Value::Object(map).to_string())),
-    })) else {
-        return;
-    };
-    let _ = bus::request(
-        AGENT_API.to_string(),
-        put_frame,
-        RequestOptions {
-            node: bus::RequestNode::Local,
-            allow_draining: false,
-            target: None,
-            timeout_ms: None,
-        },
-    )
-    .await;
 }
 
 fn handle_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
@@ -446,7 +378,6 @@ fn handle_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: PromptIngestRequest =
         serde_json::from_slice(&req_raw).map_err(|err| err.to_string())?;
     let ts = ingest_timestamp(&req);
-    spawn_local(stamp_agent_seen(req.agent_id.clone(), ts.clone()));
     if has_time_info(&req.content) {
         return Ok(Vec::new());
     }
@@ -486,7 +417,6 @@ fn handle_assistant_annotate(d: &Delivery) -> Result<Vec<u8>, String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&req.agent_id);
-    spawn_local(stamp_agent_seen(req.agent_id, format_rfc3339(now)));
     let extra_json = thinking.map(|(started, ended)| {
         let elapsed_ms = ended
             .unwrap_or(now)
@@ -506,10 +436,7 @@ fn handle_agent_event(d: &Delivery) {
     let Ok(event) = serde_json::from_slice::<AgentEvent>(&raw) else {
         return;
     };
-    let now = Utc::now();
-    if let Some(agent_id) = record_agent_event(&event, now) {
-        spawn_local(stamp_agent_seen(agent_id, format_rfc3339(now)));
-    }
+    record_agent_event(&event, Utc::now());
 }
 
 fn handle_decorate_row(d: &Delivery) -> Result<Vec<u8>, String> {
@@ -727,8 +654,10 @@ mod tests {
         );
         assert!(user_resp.header_badges.is_empty());
 
+        let mut old_agent = base_agent("a-old", None);
+        old_agent.seen_at.clear();
         let agents_resp = decorate_agents(&AgentsDecorateRequest {
-            agents: vec![base_agent("a-old", None)],
+            agents: vec![old_agent],
         });
         assert!(agents_resp.agent_badges.is_empty());
     }
@@ -811,10 +740,7 @@ mod tests {
         assert_eq!(ended_resp.thinking_badges[0].text.as_deref(), Some("1.4s"));
 
         let agents_resp = decorate_agents(&AgentsDecorateRequest {
-            agents: vec![base_agent(
-                "a-ann",
-                Some(r#"{"time_seen_at":"2026-12-18T12:00:00Z"}"#.into()),
-            )],
+            agents: vec![base_agent("a-ann", None)],
         });
         assert!(agents_resp.agent_badges["a-ann"][0].text.is_some());
     }

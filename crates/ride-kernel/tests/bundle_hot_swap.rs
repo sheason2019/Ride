@@ -110,7 +110,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     }
     let mut changes = channel.changes();
 
-    let loader = server.orchestrator().bus().loader().expect("loader");
+    let loader = ride_kernel::bus_loader(&server.orchestrator().bus()).expect("loader");
     assert_eq!(loader.generation(), 1);
 
     // 1. Failed install (broken archive) does NOT bump generation and does NOT broadcast Changed.

@@ -7,8 +7,7 @@ use std::collections::HashMap;
 
 use crate::model::{
     BadgeTone, ChatPart, FoldedPart, NoticePart, PromptRole, PromptStatus, PromptView,
-    ThinkingPart, ToolDisplayStyle, ToolPart, ToolStatus, format_badges, now_utc_ms,
-    resolve_i18n_label, tildify,
+    ThinkingPart, ToolPart, ToolStatus, format_badges, now_utc_ms, resolve_i18n_label,
 };
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{CollapsibleProps, Tone};
@@ -225,13 +224,7 @@ fn tool_headline_and_target(tool: &ToolPart) -> (String, Option<String>) {
         .as_deref()
         .filter(|s| !s.is_empty())
         .or_else(|| tool.location.as_deref().filter(|s| !s.is_empty()))
-        .map(|raw| {
-            if tool.display_style == ToolDisplayStyle::Path {
-                tildify(raw)
-            } else {
-                raw.to_string()
-            }
-        });
+        .map(str::to_string);
     (headline, target)
 }
 
@@ -461,7 +454,7 @@ fn collect_content_text(row: &PromptView) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{I18nLabel, SlotBadge, ToolSection};
+    use crate::model::{I18nLabel, SlotBadge, ToolDisplayStyle, ToolSection};
 
     #[test]
     fn tool_headline_and_verdict_use_self_describing_meta_and_badges() {

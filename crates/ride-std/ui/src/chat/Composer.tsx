@@ -6,6 +6,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type RefObject,
 } from 'react';
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -26,6 +27,7 @@ export interface ComposerProps {
   agentId: string | null;
   value: string;
   onChange: (next: string) => void;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
   attachments: ComposerAttachment[];
   onAttachFiles: (files: FileList | File[]) => Promise<void>;
   onRemoveAttachment: (id: string) => void;
@@ -48,15 +50,11 @@ export interface ComposerProps {
   uploading?: boolean;
 }
 
-function isLocalConfigSlash(raw: string): boolean {
-  const trimmed = raw.trim();
-  return trimmed === '/config' || trimmed.startsWith('/config ');
-}
-
 export function Composer({
   agentId,
   value,
   onChange,
+  inputRef,
   attachments,
   onAttachFiles,
   onRemoveAttachment,
@@ -79,23 +77,26 @@ export function Composer({
   uploading = false,
 }: ComposerProps) {
   const { t } = useTranslation();
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const internalRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = inputRef ?? internalRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [dragging, setDragging] = useState(false);
 
   const slashPrefix = useMemo(() => {
-    if (!agentId) return null;
     if (!value.startsWith('/') || value.includes('\n') || value.includes(' ')) {
       return null;
     }
     return value.slice(1).toLowerCase();
-  }, [agentId, value]);
+  }, [value]);
 
   const slashMatches = useMemo(() => {
     if (slashPrefix === null) return [];
-    return commands.filter((cmd) => cmd.name.toLowerCase().startsWith(slashPrefix)).slice(0, 6);
-  }, [commands, slashPrefix]);
+    return commands
+      .filter((cmd) => (agentId ? true : cmd.scope === 'Local'))
+      .filter((cmd) => cmd.name.toLowerCase().startsWith(slashPrefix))
+      .slice(0, 6);
+  }, [agentId, commands, slashPrefix]);
 
   useEffect(() => {
     setSlashIndex(0);
@@ -220,7 +221,7 @@ export function Composer({
 
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
       e.preventDefault();
-      if ((agentId && value.trim().startsWith('/')) || isLocalConfigSlash(value)) {
+      if (value.trim().startsWith('/')) {
         void onRunSlash(value.trim());
         onChange('');
       } else if (value.trim().length > 0 || attachments.length > 0) {
@@ -401,7 +402,7 @@ export function Composer({
                       data-testid="send-btn"
                       disabled={!canSubmit}
                       onClick={() => {
-                        if ((agentId && value.trim().startsWith('/')) || isLocalConfigSlash(value)) {
+                        if (value.trim().startsWith('/')) {
                           void onRunSlash(value.trim());
                           onChange('');
                         } else {

@@ -275,7 +275,7 @@ pub fn machines_spec() -> ToolSpec {
 pub fn offered(specs: &mut [ToolSpec]) {
     for spec in specs
         .iter_mut()
-        .filter(|spec| crate::CLAIMED.contains(&spec.name.as_str()))
+        .filter(|spec| crate::tool_types::CLAIMED.contains(&spec.name.as_str()))
     {
         spec.input_schema_json = place(&spec.input_schema_json);
     }

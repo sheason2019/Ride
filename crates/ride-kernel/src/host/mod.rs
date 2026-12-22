@@ -7,7 +7,7 @@ pub(crate) mod lock;
 mod process;
 mod stdio;
 
-pub use process::spawn_process;
+pub use process::{HostProcessEvent, HostSpawnRequest, spawn_process};
 pub use stdio::StderrRedirect;
 
 static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -84,22 +84,8 @@ pub fn host_working_dir() -> String {
     cwd
 }
 
-pub const DEFAULT_PORT: u16 = 17433;
-
-pub fn local_url(port: u16) -> String {
-    crate::zenoh_net::local_locator(port)
-}
-
-pub fn is_loopback(typed: &str) -> bool {
-    crate::zenoh_net::normalize_locator(typed).map_or_else(
-        |_| crate::zenoh_net::locator_is_loopback(typed),
-        |loc| crate::zenoh_net::locator_is_loopback(&loc),
-    )
-}
-
-pub fn daemon_url(typed: &str) -> Result<String, String> {
-    crate::zenoh_net::normalize_locator(typed)
-}
+pub use crate::foundation::DEFAULT_PORT;
+pub use crate::locator::{daemon_url, is_loopback, local_url};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RidePaths {
@@ -249,14 +235,14 @@ impl RidePaths {
     pub fn module_sandbox(&self, module_id: &str) -> PathBuf {
         self.root
             .join("sandboxes")
-            .join(crate::bundle::storage_key(module_id))
+            .join(crate::identity::storage_key(module_id))
     }
 
     /// Per-module client UI key-value storage file (`<home>/storage/<storage_key>.json`).
     pub fn module_storage_file(&self, module_id: &str) -> PathBuf {
         self.root
             .join("storage")
-            .join(format!("{}.json", crate::bundle::storage_key(module_id)))
+            .join(format!("{}.json", crate::identity::storage_key(module_id)))
     }
 }
 

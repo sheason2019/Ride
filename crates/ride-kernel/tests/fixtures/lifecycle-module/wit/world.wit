@@ -1,0 +1,9 @@
+package ride:lifecycle-fixture@0.1.2;
+
+world lifecycle-fixture {
+    import sys;
+    import process;
+    import bus;
+    import wasi:clocks/monotonic-clock@0.3.0;
+    export module-guest;
+}

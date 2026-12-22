@@ -13,7 +13,7 @@ import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { cn } from '../lib/utils';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
-import { TOAST_MOTION } from '../motion';
+import { TOAST_MOTION } from '../lib/motion';
 import { IconButton } from './IconButton';
 
 export type ToastSeverity = 'info' | 'success' | 'warning' | 'error';

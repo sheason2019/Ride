@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub const CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-api/chat#ext/config-schema";
-pub const CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-api/chat#ext/config-apply";
+pub const CONFIG_SCHEMA_GATHER: &str = "host/kernel#config/schema";
+pub const CONFIG_APPLY_PREFIX: &str = "host/kernel#config/apply";
 pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#config";
 pub const CHAT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-chat#rpc";
 const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";

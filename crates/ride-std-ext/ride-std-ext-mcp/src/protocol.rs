@@ -5,10 +5,11 @@ use crate::ride::std_provider::types::{
     Base64Image, ContentBlock, ImageSource, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 pub(crate) const PROTOCOL_VERSION: &str = "2025-11-25";
 const MAX_TOOL_NAME_LEN: usize = 64;
+const MAX_LINE: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InitOutcome {
@@ -390,6 +391,43 @@ fn convert_content_item(item: &Value) -> Option<ContentBlock> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LineBuffer {
+    pending: String,
+    ready: VecDeque<String>,
+}
+
+impl LineBuffer {
+    pub(crate) fn push(&mut self, chunk: &str) {
+        self.pending.push_str(chunk);
+        let mut start = 0;
+        while let Some(pos) = self.pending[start..].find('\n') {
+            let line = self.pending[start..start + pos].trim_end_matches('\r');
+            if !line.trim().is_empty() {
+                self.ready.push_back(line.to_string());
+            }
+            start += pos + 1;
+        }
+        if start > 0 {
+            self.pending.drain(..start);
+        }
+        if self.pending.len() > MAX_LINE {
+            self.pending.clear();
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> Option<String> {
+        self.ready.pop_front()
+    }
+
+    pub(crate) fn finish(&mut self) -> Option<String> {
+        let trimmed = self.pending.trim_end_matches('\r');
+        let last = (!trimmed.trim().is_empty()).then(|| trimmed.to_string());
+        self.pending.clear();
+        last
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,5 +531,18 @@ mod tests {
             Some(&json!("hi"))
         );
         assert!(parse_tool_arguments("[1,2]").is_err());
+    }
+
+    #[test]
+    fn line_buffer_handles_chunk_boundaries_and_crlf() {
+        let mut buf = LineBuffer::default();
+        buf.push("{\"a\":1");
+        assert!(buf.next().is_none());
+        buf.push("}\r\n\n{\"b\":2}\n");
+        assert_eq!(buf.next().as_deref(), Some("{\"a\":1}"));
+        assert_eq!(buf.next().as_deref(), Some("{\"b\":2}"));
+        assert!(buf.next().is_none());
+        buf.push("tail");
+        assert_eq!(buf.finish().as_deref(), Some("tail"));
     }
 }

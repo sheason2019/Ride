@@ -218,7 +218,7 @@ fn finish_active(agent_id: &str, run_id: &str, clear_queue: bool) {
 async fn drive(agent_id: String, initial_run_id: String, done_tx: watch::Sender<bool>) {
     let mut current_run_id = initial_run_id;
     loop {
-        if crate::is_retiring() {
+        if crate::foundation::is_retiring() {
             finish_active(&agent_id, &current_run_id, false);
             break;
         }
@@ -264,7 +264,7 @@ async fn drive(agent_id: String, initial_run_id: String, done_tx: watch::Sender<
                     id: Uuid::now_v7().to_string(),
                     kind: "failed".into(),
                     message: Some(message.clone()),
-                    created_at: crate::now_rfc3339(),
+                    created_at: crate::foundation::now_rfc3339(),
                 }))
                 .await;
                 emit_status(&agent_id, Status::Failed(message), item_id).await;
@@ -307,7 +307,7 @@ async fn run_turn(
     config: RunConfig,
     fallback: Option<(String, Prompt)>,
 ) -> RunOutcome {
-    if crate::is_retiring() {
+    if crate::foundation::is_retiring() {
         return RunOutcome::Detached;
     }
     let (ids, raw_prompts): (Vec<String>, Vec<Prompt>) =
@@ -321,7 +321,7 @@ async fn run_turn(
     let vision = config.vision;
     let messages = runner::prepare_prompts(raw_prompts, agent_id, vision).await;
     let (tools, owners) = bus::extend_catalog(agent_id, vision, config.group.as_deref()).await;
-    if crate::is_retiring() {
+    if crate::foundation::is_retiring() {
         return RunOutcome::Detached;
     }
     runner::run(RunRequest {
@@ -343,7 +343,7 @@ async fn run_turn(
 }
 
 async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOutcome {
-    if crate::is_retiring() {
+    if crate::foundation::is_retiring() {
         return RunOutcome::Detached;
     }
     let ctx = crate::storage::context(agent_id).await.unwrap_or_default();
@@ -359,7 +359,7 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
     let vision = config.vision;
     let prompts = runner::prepare_prompts(raw_prompts.clone(), agent_id, vision).await;
     let (tools, _) = bus::extend_catalog(agent_id, vision, config.group.as_deref()).await;
-    if crate::is_retiring() {
+    if crate::foundation::is_retiring() {
         return RunOutcome::Detached;
     }
     match compact::compact(CompactRequest {
@@ -391,7 +391,7 @@ async fn compact_turn(run_id: &str, agent_id: &str, config: RunConfig) -> RunOut
                 content,
                 kept_from,
                 usage: usage.counted().then_some(usage),
-                created_at: crate::now_rfc3339(),
+                created_at: crate::foundation::now_rfc3339(),
             }))
             .await;
             RunOutcome::Completed

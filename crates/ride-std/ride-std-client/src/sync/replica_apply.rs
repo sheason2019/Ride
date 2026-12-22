@@ -269,14 +269,10 @@ impl ReplicaState {
     }
 
     fn on_status_changed(&mut self, status: &PersistStatus) -> Option<RowMove> {
-        let next = match status {
-            PersistStatus::Failed(_) => PersistStatus::Interrupted,
-            other => other.clone(),
-        };
-        if self.meta.state.as_ref() == Some(&next) {
+        if self.meta.state.as_ref() == Some(status) {
             return None;
         }
-        self.meta.state = Some(next);
+        self.meta.state = Some(status.clone());
         self.dirty_meta = true;
         Some(RowMove::Rows {
             listing: None,

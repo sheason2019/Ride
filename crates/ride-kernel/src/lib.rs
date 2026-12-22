@@ -8,7 +8,10 @@ pub mod auth;
 mod auth_store;
 pub mod build_info;
 pub mod bundle;
+pub mod foundation;
 pub mod host;
+pub mod identity;
+pub mod locator;
 pub mod module_channel;
 pub mod runtime;
 pub mod shared_config;
@@ -16,6 +19,7 @@ pub mod shared_state;
 pub mod storage;
 pub mod wasm;
 pub mod zenoh_net;
+pub mod zenoh_proto;
 
 pub use auth::{
     AuthGate, ClientCredential, ClientTlsAuth, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
@@ -27,9 +31,9 @@ pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
 
 pub use bundle::{
-    BundleReport, BundleRpcExt, BundleView, CanonicalId, InterfaceId, PackageDependency,
-    ProvidedInterface, RemoteBundlePreview, SemVer, parse_interface_target, storage_key,
-    valid_host_module_id,
+    BundleReport, BundleRpcExt, BundleView, CanonicalId, DEFAULT_BUNDLE_CATALOG_JSON, InterfaceId,
+    PackageDependency, ProvidedInterface, RemoteBundlePreview, SemVer, bus_loader,
+    mount_bundle_loader, parse_interface_target, storage_key, valid_host_module_id,
 };
 
 pub use module_channel::{
@@ -49,11 +53,13 @@ pub use runtime::{
 pub use shared_config::{
     KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_CHANNEL, RESERVED_CONFIG_SECTIONS,
     SharedConfigStore, authorize_reload, authorize_section, is_reserved_section,
-    is_valid_section_name, read_disk_object, update_config_object, write_disk_object_atomic,
+    is_valid_section_name, mount_shared_config, read_disk_object, update_config_object,
+    write_disk_object_atomic,
 };
 pub use shared_state::{
     KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_CHANNEL, MAX_SHARED_STATE_BYTES, SharedStateMap,
     SharedStateStore, SharedStateUpdate, authorize_state_patch, is_valid_state_key,
+    mount_shared_state,
 };
 pub use wasm::{
     BundleContext, BundlePermissions, Bus, BusModule, DangerousPermission, Delivery, DeliveryMeta,
@@ -65,6 +71,4 @@ pub use wasm::{
 /// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
 /// transports and OCI clients read it via `CryptoProvider::get_default()`;
 /// idempotent across calls.
-pub fn ensure_rustls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-}
+pub use foundation::ensure_rustls_provider;

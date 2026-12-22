@@ -1,6 +1,8 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import * as m from 'motion/react-m';
-import { cn, usePrefersReducedMotion, VIEW_SWITCH_TRANSITION } from '@ride/ui';
+import { cn } from '../lib/utils';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
+import { VIEW_SWITCH_TRANSITION } from '../lib/motion';
 
 export interface ViewLayerProps {
   /** Logical active page: drives tab-order/a11y state and stacking. */

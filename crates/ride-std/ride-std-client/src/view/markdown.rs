@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChatPart, ContentPart, FilePart, ImageDimension, VideoPart};
+use crate::protocol::{ChatPart, ContentPart, FilePart, ImageDimension, VideoPart};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaStat {

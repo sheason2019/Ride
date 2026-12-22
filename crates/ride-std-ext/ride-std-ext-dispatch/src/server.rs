@@ -1,13 +1,13 @@
 //! Center dispatch handlers: tool catalog, direct streaming RPC dispatch to
 //! peer machines via `bus::request_stream`, and compaction facts.
 
-use crate::answered;
 use crate::ride::kernel::bus::{self, Delivery, RequestNode, RequestOptions};
 use crate::ride::std_agent::ext::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
     ToolExecuteRequest, ToolExecuteResponse,
 };
 use crate::ride::std_provider::types::ContentBlock;
+use crate::tool_types::{CLAIMED, answered, display_for};
 use crate::wire::{self, RemoteExecuteChunk, RemoteExecuteRequest};
 use serde_json::Value;
 
@@ -48,7 +48,7 @@ pub(crate) async fn dispatch(
         };
         match serde_json::from_slice::<RemoteExecuteChunk>(&bytes) {
             Ok(RemoteExecuteChunk::Output { event }) => {
-                wire::emit_tool_output(TOOL_OUTPUT_CHANNEL, &event).await;
+                crate::tool_types::emit_tool_output(TOOL_OUTPUT_CHANNEL, &event).await;
             }
             Ok(RemoteExecuteChunk::Done { response }) => return response,
             Err(err) => {
@@ -67,8 +67,8 @@ pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let _: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let mut specs = Vec::new();
-    for mut spec in crate::specs() {
-        spec.display = Some(crate::display_for(&spec.name));
+    for mut spec in crate::tools::specs() {
+        spec.display = Some(display_for(&spec.name));
         specs.push(spec);
     }
     crate::machines::offered(&mut specs);
@@ -89,7 +89,7 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
             String::from_utf8_lossy(&listed).into_owned(),
         )])));
     }
-    if !crate::CLAIMED.contains(&request.tool_name.as_str()) {
+    if !CLAIMED.contains(&request.tool_name.as_str()) {
         return encode(answered(Err(format!(
             "unknown tool: {}",
             request.tool_name
@@ -104,7 +104,7 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
             Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code, &cwd) {
                 Ok(crate::machines::Route::Local) => {
                     request.arguments_json = input.to_string();
-                    crate::run_local(request, Some(cwd)).await
+                    crate::tools::run_local(request, Some(cwd)).await
                 }
                 Ok(crate::machines::Route::Remote(peer)) => {
                     request.arguments_json = input.to_string();

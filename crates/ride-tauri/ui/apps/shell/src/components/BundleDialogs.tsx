@@ -4,7 +4,7 @@ import { Badge, Button, Dialog, ProgressRing, Switch } from '@ride/ui';
 import {
   describeBundlePermission,
   type BundleManagerState,
-} from '../modules/settings/useBundleManager';
+} from '../state/useBundleManager';
 import { useBackHandler } from '../state/backStack';
 
 export function BundleDialogs({ manager }: { manager: BundleManagerState }) {

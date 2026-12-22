@@ -156,7 +156,7 @@ pub(crate) fn spawn_doc_publisher(agent_id: String, held: Arc<HeldDoc>) {
             let coalesce = is_streaming_event(&first.event);
             let mut queue = vec![first];
             if coalesce {
-                crate::sleep(PUSH_WINDOW).await;
+                crate::foundation::sleep(PUSH_WINDOW).await;
                 while let Ok((epoch, prev_seq, seq, event)) = events.try_recv() {
                     if epoch == sent_epoch && seq <= sent_seq {
                         continue;

@@ -1,4 +1,4 @@
-//! Borderless elevated host overlays (`CommandPalette`, `ConfirmDialog`, `ToastState`)
+//! Borderless elevated host overlays (`CommandPalette`, `ToastState`)
 //! rendered declaratively via `crate::engine`.
 
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use crate::engine::widgets::list::ListItemData;
 use crate::engine::widgets::text::clip_display_width;
 use crate::engine::{ModalProps, Style, SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
 
-use super::router::RouteId;
+use crate::types::RouteId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -192,67 +192,6 @@ impl CommandPalette {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ConfirmDialog {
-    pub title: String,
-    pub message: String,
-    pub confirmed: bool,
-}
-
-impl ConfirmDialog {
-    pub fn handle_key(&mut self, key: KeyEvent) -> Option<bool> {
-        match key.code {
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab => {
-                self.confirmed = !self.confirmed;
-                None
-            }
-            KeyCode::Enter => Some(self.confirmed),
-            KeyCode::Char('y' | 'Y') => Some(true),
-            KeyCode::Esc | KeyCode::Char('n' | 'N') => Some(false),
-            _ => None,
-        }
-    }
-
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
-        if area.width < 16 || area.height < 6 {
-            return;
-        }
-        let (no_span, yes_span) = if self.confirmed {
-            (
-                TextSpan::styled("[否]", Tone::Muted),
-                TextSpan::styled("> 是 <", Tone::Inverse)
-                    .with_bg(SurfaceTone::Cta)
-                    .bold(),
-            )
-        } else {
-            (
-                TextSpan::styled("> 否 <", Tone::Inverse)
-                    .with_bg(SurfaceTone::Cta)
-                    .bold(),
-                TextSpan::styled("[是]", Tone::Muted),
-            )
-        };
-        let tree = h::modal(
-            ModalProps {
-                title: format!("⚠ {}", self.title),
-                subtitle: None,
-                width_pct: 0,
-                height_pct: 0,
-                dismissible: true,
-            },
-            Style::col().max_w(58).max_h(10).gap(1),
-            vec![
-                h::text_trunc(self.message.clone(), Style::default().h(1)),
-                h::rich_text(
-                    vec![TextSpan::raw("  "), no_span, TextSpan::raw("   "), yes_span],
-                    Style::default().h(1),
-                ),
-            ],
-        );
-        h::render_vnode(frame, area, theme, tree);
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct ToastState {
     active: Option<(LogLevel, String, Instant)>,
@@ -306,70 +245,5 @@ impl ToastState {
             )],
         );
         h::render_vnode(frame, rect, theme, tree);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-    use ratatui::style::Color;
-
-    use crate::engine::ThemeBrightness;
-
-    use super::*;
-
-    #[test]
-    fn toast_confirm_and_palette_render_borderless_with_scrim_and_shadow() {
-        for theme in [SurfaceTheme::dark(None), SurfaceTheme::light(None)] {
-            let mut toast = ToastState::default();
-            toast.push(
-                LogLevel::Info,
-                "已切换模型为测试模型".to_string(),
-                Instant::now(),
-            );
-            let backend = TestBackend::new(60, 12);
-            let mut term = Terminal::new(backend).unwrap();
-            let completed = term.draw(|f| toast.render(f, f.area(), &theme)).unwrap();
-            let text = crate::test_buffer_text(completed.buffer);
-            assert!(text.contains("已切换模型为测试模型"), "{text}");
-            assert!(!text.contains('┌') && !text.contains('┘'), "{text}");
-
-            let dlg = ConfirmDialog {
-                title: "确认卸载核心扩展包".to_string(),
-                message: "确定要移除这个包含中文描述的扩展包吗？".to_string(),
-                confirmed: true,
-            };
-            let backend2 = TestBackend::new(35, 10);
-            let mut term2 = Terminal::new(backend2).unwrap();
-            let c2 = term2.draw(|f| dlg.render(f, f.area(), &theme)).unwrap();
-            let t2 = crate::test_buffer_text(c2.buffer);
-            assert!(t2.contains("[否]   > 是 <"), "{t2}");
-            assert!(!t2.contains('┌') && !t2.contains('┘'), "{t2}");
-            assert!(t2.contains('▀'), "missing bottom half-block shadow: {t2}");
-            assert_ne!(c2.buffer[(0, 0)].bg, Color::Reset);
-            for y in 0..10 {
-                assert!(c2.buffer[(34, y)].symbol().width() <= 1);
-            }
-
-            let mut pal = CommandPalette::default();
-            pal.open(vec![PaletteEntry {
-                label: "选择模型".to_string(),
-                subtitle: "/m/ride-std/models".to_string(),
-                shortcut_hint: Some("F3".to_string()),
-                action: PaletteAction::OpenDaemonScreen,
-            }]);
-            let backend3 = TestBackend::new(76, 16);
-            let mut term3 = Terminal::new(backend3).unwrap();
-            let c3 = term3.draw(|f| pal.render(f, f.area(), &theme)).unwrap();
-            let t3 = crate::test_buffer_text(c3.buffer);
-            assert!(t3.contains("命令面板 (Ctrl+K)"), "{t3}");
-            assert!(t3.contains("选择模型"), "{t3}");
-            assert!(!t3.contains('┌') && !t3.contains('┘'), "{t3}");
-            assert_ne!(c3.buffer[(0, 0)].bg, Color::Reset);
-            if theme.brightness == ThemeBrightness::Light {
-                assert_ne!(c3.buffer[(0, 0)].bg, Color::Rgb(0, 0, 0));
-            }
-        }
     }
 }

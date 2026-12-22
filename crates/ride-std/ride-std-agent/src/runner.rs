@@ -56,13 +56,13 @@ pub(crate) async fn prepare_prompts(
     let mut out = Vec::with_capacity(prompts.len());
     for mut prompt in prompts {
         if compact::is_summary(&prompt) {
-            let wrapped = compact::wrap_summary(&prompt.content);
+            let wrapped = crate::compact_policy::wrap_summary(&prompt.content);
             prompt.content = wrapped.content;
             prompt.extra_json = wrapped.extra_json;
         }
         out.push(prompt);
     }
-    crate::entities::resolve_prompts(agent_id, out, vision).await
+    crate::media::resolve_prompts(agent_id, out, vision)
 }
 
 pub(crate) async fn run(request: RunRequest) -> RunOutcome {
@@ -178,7 +178,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                                                 content,
                                                 kept_from: kept_id,
                                                 usage: usage.counted().then_some(usage),
-                                                created_at: crate::now_rfc3339(),
+                                                created_at: crate::foundation::now_rfc3339(),
                                             },
                                         ))
                                         .await;
@@ -204,7 +204,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                             AssistantStartedEvent {
                                 agent_id: agent_id.clone(),
                                 id,
-                                created_at: crate::now_rfc3339(),
+                                created_at: crate::foundation::now_rfc3339(),
                             },
                         ))
                         .await;
@@ -288,7 +288,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                 id: record_id.clone(),
                 call_id: call.id.clone(),
                 name: call.name.clone(),
-                created_at: crate::now_rfc3339(),
+                created_at: crate::foundation::now_rfc3339(),
             }))
             .await;
             tool_records.push(record_id);
@@ -319,7 +319,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         let mut results = Vec::with_capacity(completed.len());
         let first_id = tool_records.first().cloned();
         for (result, record_id) in completed.into_iter().zip(tool_records) {
-            let ended_at = crate::now_rfc3339();
+            let ended_at = crate::foundation::now_rfc3339();
             crate::bus::emit_event(&AgentEvent::ToolFinished(ToolFinishedEvent {
                 agent_id: agent_id.clone(),
                 id: record_id,
@@ -348,33 +348,14 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
 }
 
 fn stopped_or_failed(message: String) -> RunOutcome {
-    if crate::is_retiring() {
+    if crate::foundation::is_retiring() {
         RunOutcome::Detached
     } else {
         RunOutcome::Failed(message)
     }
 }
 
-/// Whether a provider error says the prompt exceeded the model's context
-/// window. Deliberately narrow: rate and throughput limits are not overflows.
-pub(crate) fn is_context_overflow(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    const PATTERNS: &[&str] = &[
-        "context_length_exceeded",
-        "context window",
-        "context length",
-        "maximum context length",
-        "prompt is too long",
-        "input is too long",
-        "input tokens exceed",
-        "token count exceeds",
-        "exceeds the maximum number of tokens",
-        "too many tokens",
-        "request too large",
-        "max_tokens_exceeded",
-    ];
-    PATTERNS.iter().any(|p| lower.contains(p))
-}
+use crate::compact_policy::is_context_overflow;
 
 fn stopped(reason: CancelReason) -> RunOutcome {
     match reason {
@@ -539,7 +520,7 @@ mod tests {
 
     #[test]
     fn now_rfc3339_formats_millisecond_precision() {
-        let ts = crate::now_rfc3339();
+        let ts = crate::foundation::now_rfc3339();
         let parsed = chrono::DateTime::parse_from_rfc3339(&ts).expect("valid RFC3339");
         assert!(ts.ends_with('Z'), "expected UTC Z suffix, got {ts}");
         assert!(ts.contains('.'), "expected millisecond fraction, got {ts}");

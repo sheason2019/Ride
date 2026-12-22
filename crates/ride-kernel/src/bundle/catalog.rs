@@ -8,9 +8,13 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::host::RidePaths;
+use crate::shared_config::read_disk_object;
+
+/// Single authoritative embedded default bundle catalog JSON.
+pub const DEFAULT_BUNDLE_CATALOG_JSON: &str =
+    include_str!("../../../../config/bundle-catalog.default.json");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleCatalogEntry {
@@ -69,7 +73,7 @@ fn parse_catalog_str(raw: &str) -> Option<BundleCatalogConfig> {
 pub fn load_catalog(paths: &RidePaths, shell_default_json: Option<&str>) -> BundleCatalogConfig {
     let mut cfg = BundleCatalogConfig::default();
 
-    if let Some(raw) = shell_default_json
+    if let Some(raw) = shell_default_json.or(Some(DEFAULT_BUNDLE_CATALOG_JSON))
         && let Some(layer) = parse_catalog_str(raw)
     {
         cfg.apply_layer(layer);
@@ -82,27 +86,24 @@ pub fn load_catalog(paths: &RidePaths, shell_default_json: Option<&str>) -> Bund
         cfg.apply_layer(layer);
     }
 
-    if let Ok(raw) = std::fs::read_to_string(paths.config()) {
-        let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(stripped) {
-            if let Some(aliases_val) = obj.get("bundle_aliases")
-                && let Ok(aliases) =
-                    serde_json::from_value::<BTreeMap<String, String>>(aliases_val.clone())
-            {
-                cfg.apply_layer(BundleCatalogConfig {
-                    aliases,
-                    catalog: Vec::new(),
-                });
-            }
-            if let Some(catalog_val) = obj.get("bundle_catalog")
-                && let Ok(catalog) =
-                    serde_json::from_value::<Vec<BundleCatalogEntry>>(catalog_val.clone())
-            {
-                cfg.apply_layer(BundleCatalogConfig {
-                    aliases: BTreeMap::new(),
-                    catalog,
-                });
-            }
+    if let Ok(obj) = read_disk_object(&paths.config()) {
+        if let Some(aliases_val) = obj.get("bundle_aliases")
+            && let Ok(aliases) =
+                serde_json::from_value::<BTreeMap<String, String>>(aliases_val.clone())
+        {
+            cfg.apply_layer(BundleCatalogConfig {
+                aliases,
+                catalog: Vec::new(),
+            });
+        }
+        if let Some(catalog_val) = obj.get("bundle_catalog")
+            && let Ok(catalog) =
+                serde_json::from_value::<Vec<BundleCatalogEntry>>(catalog_val.clone())
+        {
+            cfg.apply_layer(BundleCatalogConfig {
+                aliases: BTreeMap::new(),
+                catalog,
+            });
         }
     }
 

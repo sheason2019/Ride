@@ -3,8 +3,7 @@
 
 use crate::config::{McpServerConfig, McpTransport};
 use crate::http::{self, GetSseOutcome, HttpEndpoint, PostError};
-use crate::inbox::{self, LineBuffer};
-use crate::protocol::{self, IncomingFrame, RegisteredTool};
+use crate::protocol::{self, IncomingFrame, LineBuffer, RegisteredTool};
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
 use crate::ride::std_provider::types::{ContentBlock, ToolSpec};
 use futures::channel::{mpsc, oneshot};
@@ -24,6 +23,10 @@ const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const MAX_TOOL_PAGES: usize = 32;
 const STDIO_TX_BUFFER: usize = 64;
+const DEDUP_CAP: usize = 2048;
+
+pub(crate) type InboundHandler =
+    Arc<dyn Fn(String, Vec<String>, Option<String>, Value) + Send + Sync>;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 type Supervised = (String, JoinHandle<()>);
@@ -33,6 +36,12 @@ static RUNNING: LazyLock<Mutex<HashMap<String, Supervised>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static STATES: LazyLock<Mutex<HashMap<String, ServerState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static INBOUND_HANDLER: LazyLock<Mutex<Option<InboundHandler>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+pub(crate) fn set_inbound_handler(handler: Option<InboundHandler>) {
+    *INBOUND_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = handler;
+}
 
 struct ServerState {
     session_gen: u64,
@@ -527,20 +536,40 @@ fn handle_notification(ctx: &FrameContext, method: &str, params: Value) {
     }
 }
 
+fn record_dedup(dedup: &mut VecDeque<String>, params: &Value) -> bool {
+    let Some(key) = params.get("dedup").and_then(Value::as_str) else {
+        return true;
+    };
+    if dedup.iter().any(|seen| seen == key) {
+        return false;
+    }
+    dedup.push_back(key.to_string());
+    if dedup.len() > DEDUP_CAP {
+        dedup.pop_front();
+    }
+    true
+}
+
 fn enqueue_inbox(ctx: &FrameContext, params: Value) {
     let accepted = {
         let mut dedup = ctx.dedup.lock().unwrap_or_else(|e| e.into_inner());
-        inbox::record_dedup(&mut dedup, &params)
+        record_dedup(&mut dedup, &params)
     };
     if !accepted {
         return;
     }
-    let server = ctx.server_name.clone();
-    let subscribers = ctx.subscribers.clone();
-    let tips = ctx.tips.clone();
-    spawn_local(async move {
-        inbox::deliver_inbound(&server, &subscribers, tips.as_deref(), params).await;
-    });
+    let handler = INBOUND_HANDLER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(handler) = handler {
+        handler(
+            ctx.server_name.clone(),
+            ctx.subscribers.clone(),
+            ctx.tips.clone(),
+            params,
+        );
+    }
 }
 
 async fn fetch_all_tools(

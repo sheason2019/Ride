@@ -1,10 +1,10 @@
 @import "../../node_modules/tailwindcss/index.css";
 @import "../../node_modules/tw-animate-css/dist/tw-animate.css";
 @import "../../node_modules/shadcn/dist/tailwind.css";
-@import "../../../../ride-tauri/ui/packages/tokens/src/theme.css";
+@import "@ride/tokens/theme.css";
 @import "../../node_modules/streamdown/styles.css";
 @import "../../node_modules/katex/dist/katex.min.css";
-@import "../../../../ride-tauri/ui/packages/ui/src/styles/ui.css";
+@import "@ride/ui/styles.css";
 @import "./markdown.css";
 
 @source "../../../../ride-tauri/ui/packages/ui/src";

@@ -122,7 +122,8 @@ impl Harness {
             paths.clone(),
             NodeRole::Center,
         )));
-        let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
+        let orchestrator = Orchestrator::new();
+        ride_kernel::mount_bundle_loader(&orchestrator, Arc::clone(&loader));
         let bus = orchestrator.bus();
         let proofs = Arc::new(std::sync::Mutex::new(Vec::new()));
         orchestrator.mount_module(Arc::new(ProofObserver {
@@ -704,7 +705,8 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
         paths,
         NodeRole::Center,
     )));
-    let orchestrator = Orchestrator::new().with_loader(Arc::clone(&loader));
+    let orchestrator = Orchestrator::new();
+    ride_kernel::mount_bundle_loader(&orchestrator, Arc::clone(&loader));
     (orchestrator, loader)
 }
 

@@ -2,6 +2,7 @@
 //! and Streamable HTTP transports, dynamically exposes `mcp_<server>_<tool>`
 //! tools, and unifies external IM sources as the `inbox/*` MCP dialect.
 
+mod agent_client;
 mod config;
 mod http;
 mod inbox;
@@ -9,9 +10,8 @@ mod protocol;
 mod schema;
 mod supervisor;
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::api::{AgentView, ApiReply, ApiRequest, ApiResponse, PostRequest};
 use crate::ride::std_agent::ext::{
     InstructionRequest, InstructionResponse, InstructionSection, ToolCatalogRequest,
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
@@ -24,6 +24,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wit_bindgen::rt::async_support::spawn_local;
 
 wit_bindgen::generate!({
@@ -37,10 +38,9 @@ wit_bindgen::generate!({
 pub struct McpComponent;
 
 const MCP_TOOL: &str = "mcp";
-const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-row";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/chat#ext/changed";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
 
 impl exports::ride::kernel::module_guest::Guest for McpComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
@@ -82,6 +82,11 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
             subs.push((ch, ctx.subscribe(ch.to_string()).await?));
         }
         inbox::init_pending("/bundle/pending.json");
+        supervisor::set_inbound_handler(Some(Arc::new(|server, subscribers, tips, params| {
+            spawn_local(async move {
+                inbox::deliver_inbound(&server, &subscribers, tips.as_deref(), params).await;
+            });
+        })));
         match config::load().await {
             Ok(servers) => supervisor::reconcile(servers),
             Err(err) => eprintln!("mcp: init config load failed: {err}"),
@@ -122,6 +127,7 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
         }
         ctx.ready();
         ctx.wait_teardown().await;
+        supervisor::set_inbound_handler(None);
         supervisor::stop_all();
         Ok(())
     }
@@ -147,10 +153,7 @@ fn decorate_row_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
     else {
         return Ok(Vec::new());
     };
-    if !matches!(
-        extra.get("via").and_then(Value::as_str),
-        Some("mcp" | "sources")
-    ) {
+    if !matches!(extra.get("via").and_then(Value::as_str), Some("mcp")) {
         return Ok(Vec::new());
     }
     let Some(source) = extra
@@ -169,62 +172,6 @@ fn decorate_row_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
 
 fn decorate_row(d: &Delivery) -> Result<Vec<u8>, String> {
     decorate_row_payload(&d.payload())
-}
-
-async fn call_agent(req: &ApiRequest) -> Result<ApiReply, String> {
-    let frame = serde_json::to_vec(req).map_err(|e| e.to_string())?;
-    let raw = bus::request(
-        AGENT_API.to_string(),
-        frame,
-        RequestOptions {
-            node: RequestNode::Local,
-            allow_draining: false,
-            target: None,
-            timeout_ms: None,
-        },
-    )
-    .await?;
-    if raw.is_empty() {
-        return Err(format!("channel `{AGENT_API}` wrote no response"));
-    }
-    match serde_json::from_slice::<ApiResponse>(&raw).map_err(|e| e.to_string())? {
-        ApiResponse::Ok(reply) => Ok(reply),
-        ApiResponse::Err(failure) => Err(failure.message),
-    }
-}
-
-pub(crate) async fn post_to_agent(request: PostRequest) -> Result<String, String> {
-    match call_agent(&ApiRequest::Post(request)).await? {
-        ApiReply::ItemId(id) => Ok(id),
-        _ => Err(format!("unexpected reply from `{AGENT_API}`")),
-    }
-}
-
-pub(crate) async fn history_last_answer(agent_id: &str) -> Option<String> {
-    match call_agent(&ApiRequest::LastAnswer(agent_id.to_string()))
-        .await
-        .ok()?
-    {
-        ApiReply::Text(text) => text,
-        _ => None,
-    }
-}
-
-pub(crate) async fn resolve_agent_id(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("subscriber must not be empty".into());
-    }
-    let views: Vec<AgentView> = match call_agent(&ApiRequest::ListAgents).await? {
-        ApiReply::Views(views) => views,
-        _ => return Err(format!("unexpected reply from `{AGENT_API}`")),
-    };
-    views
-        .iter()
-        .find(|v| v.meta.id == trimmed)
-        .or_else(|| views.iter().find(|v| v.meta.name == trimmed))
-        .map(|v| v.meta.id.clone())
-        .ok_or_else(|| format!("agent `{trimmed}` not found"))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -498,7 +445,7 @@ async fn apply(caller_agent_id: &str, input: McpInput) -> Result<String, String>
                         }
                         caller_agent_id.to_string()
                     } else {
-                        resolve_agent_id(trimmed).await?
+                        agent_client::resolve_agent_id(trimmed).await?
                     };
                     if !resolved.contains(&id) {
                         resolved.push(id);
@@ -568,16 +515,14 @@ mod tests {
     }
 
     #[test]
-    fn decorate_row_matches_mcp_and_legacy_sources_via() {
-        for via in ["mcp", "sources"] {
-            let raw = make_record(Some(&format!(r#"{{"via":"{via}","source":"lark:alice"}}"#)));
-            let out = decorate_row_payload(&raw).expect("decorate");
-            let parsed: Value = serde_json::from_slice(&out).unwrap();
-            assert_eq!(
-                parsed["header_badges"],
-                json!([{ "text": "lark:alice", "tone": "Accent" }])
-            );
-        }
+    fn decorate_row_matches_mcp_via() {
+        let raw = make_record(Some(r#"{"via":"mcp","source":"lark:alice"}"#));
+        let out = decorate_row_payload(&raw).expect("decorate");
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            parsed["header_badges"],
+            json!([{ "text": "lark:alice", "tone": "Accent" }])
+        );
         assert!(
             decorate_row_payload(&make_record(Some(r#"{"via":"other","source":"x"}"#)))
                 .unwrap()

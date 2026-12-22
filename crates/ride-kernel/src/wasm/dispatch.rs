@@ -9,15 +9,19 @@ use futures::StreamExt;
 use zenoh::query::{ConsolidationMode, QueryTarget};
 use zenoh::sample::Locality;
 
-use crate::bundle::{
-    channel_origin, channel_pattern_matches, is_wildcard_channel, parse_interface_target,
-    pattern_specificity_key, same_publisher,
+use crate::foundation::{
+    KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_FLUSH_CHANNEL, KERNEL_STATE_CHANGED_CHANNEL,
+    KERNEL_STATE_CHANNEL, ModuleAddress,
 };
-use crate::zenoh_net::ZenohCenter;
-use crate::zenoh_net::protocol::{
-    CENTER_NODE_SEG, RemoteQuery, WirePubMeta, WireQueryMeta, bus_pub_key, gather_selector,
-    map_congestion, map_priority, node_pub_key, node_query_key, peer_node_seg, query_remote_stream,
-    query_remote_unary,
+use crate::identity::{
+    capability_matches, channel_origin, channel_pattern_matches, is_wildcard_channel,
+    parse_interface_target, pattern_specificity_key, provided_interface_matches, same_publisher,
+};
+use crate::zenoh_proto::{
+    CENTER_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
+    bus_pub_key, decode_pub_channel, gather_selector, map_congestion, map_priority, node_pub_key,
+    node_query_key, peer_node_seg, query_remote_stream, query_remote_unary, read_attachment,
+    reply_kernel_err, reply_ok_bytes, sanitize_remote_caller, serve_delivery_stream,
 };
 
 use super::{
@@ -37,7 +41,7 @@ type MatchedHandler = (
 
 enum DispatchTarget {
     RemotePeer {
-        center: Arc<ZenohCenter>,
+        center: Arc<dyn NetworkLink>,
         key_expr: String,
         opts: RequestOptions,
     },
@@ -48,10 +52,10 @@ enum DispatchTarget {
 pub(super) fn is_local_only_channel(channel: &str) -> bool {
     matches!(
         channel,
-        crate::runtime::KERNEL_FLUSH_CHANNEL
-            | crate::shared_state::KERNEL_STATE_CHANNEL
-            | crate::shared_state::KERNEL_STATE_CHANGED_CHANNEL
-            | crate::shared_config::KERNEL_CONFIG_CHANGED_CHANNEL
+        KERNEL_FLUSH_CHANNEL
+            | KERNEL_STATE_CHANNEL
+            | KERNEL_STATE_CHANGED_CHANNEL
+            | KERNEL_CONFIG_CHANGED_CHANNEL
             | LINK_UP_CHANNEL
     )
 }
@@ -246,19 +250,19 @@ impl Bus {
         ),
         KernelError,
     > {
-        let Some(zpeer) = self.zenoh_peer() else {
+        let Some(zpeer) = self.peer_link() else {
             return Err(missing_handler_error(opts.target.as_ref(), channel));
         };
         zpeer.wait_linked(LINK_WAIT_TIMEOUT).await?;
         let session = zpeer
-            .current_session()
+            .session()
             .ok_or_else(|| KernelError::Unavailable("peer link is offline".into()))?;
         let key_expr = node_query_key(CENTER_NODE_SEG, channel).map_err(KernelError::invalid)?;
         Ok((
             session,
-            zpeer.peer_uid().to_string(),
+            zpeer.peer_uid().unwrap_or_default().to_string(),
             key_expr,
-            zpeer.linked_watch(),
+            zpeer.linked_watch().expect("peer link provides watch"),
         ))
     }
 
@@ -323,7 +327,7 @@ impl Bus {
                         "only center nodes can target a specific peer",
                     ));
                 }
-                let center = self.zenoh_center().ok_or_else(|| {
+                let center = self.center_link().ok_or_else(|| {
                     KernelError::Unavailable(format!("peer `{target_peer}` is unreachable"))
                 })?;
                 let key_expr = node_query_key(&peer_node_seg(target_peer), channel)
@@ -415,8 +419,8 @@ impl Bus {
         target: &ModuleKey,
         kind: &str,
     ) -> Result<(), KernelError> {
-        let caller_addr = crate::module_channel::ModuleAddress::new(caller.as_str());
-        let target_addr = crate::module_channel::ModuleAddress::new(target.as_str());
+        let caller_addr = ModuleAddress::new(caller.as_str());
+        let target_addr = ModuleAddress::new(target.as_str());
         let caps = self.module_capabilities(caller).unwrap_or_default();
         let target_iface = parse_interface_target(target.as_str());
         let target_provides = self
@@ -429,21 +433,12 @@ impl Bus {
             .find(|m| {
                 m.key == *target
                     || target_iface.is_some_and(|iface| {
-                        crate::module_channel::provided_interface_matches(
-                            &m.manifest.provides,
-                            iface,
-                        )
+                        provided_interface_matches(&m.manifest.provides, iface)
                     })
             })
             .map(|m| m.manifest.provides.clone())
             .unwrap_or_default();
-        if !crate::module_channel::capability_matches(
-            &caps,
-            &caller_addr,
-            &target_addr,
-            &target_provides,
-            kind,
-        ) {
+        if !capability_matches(&caps, &caller_addr, &target_addr, &target_provides, kind) {
             return Err(KernelError::Forbidden(format!(
                 "module `{caller}` lacks `{kind}:{target}` capability"
             )));
@@ -467,7 +462,9 @@ impl Bus {
                 opts: inner_opts,
             } => {
                 query_remote_unary(RemoteQuery {
-                    session: center.session(),
+                    session: &center
+                        .session()
+                        .ok_or_else(|| KernelError::Unavailable("center session closed".into()))?,
                     peer_uid: None,
                     key_expr: &key_expr,
                     caller: &caller,
@@ -525,7 +522,9 @@ impl Bus {
                 opts: inner_opts,
             } => {
                 query_remote_stream(RemoteQuery {
-                    session: center.session(),
+                    session: &center
+                        .session()
+                        .ok_or_else(|| KernelError::Unavailable("center session closed".into()))?,
                     peer_uid: None,
                     key_expr: &key_expr,
                     caller: &caller,
@@ -591,16 +590,16 @@ impl Bus {
         .map_err(|err| err.to_string())?;
         let query_timeout = timeout_ms
             .map(|ms| Duration::from_millis(ms.saturating_add(500)))
-            .unwrap_or(crate::zenoh_net::wire::DEFAULT_RPC_TIMEOUT);
+            .unwrap_or(DEFAULT_RPC_TIMEOUT);
         let remote_peer = if self.role() == NodeRole::Peer && !is_local_only_channel(channel) {
-            self.zenoh_peer().filter(|p| p.is_linked())
+            self.peer_link().filter(|p| p.is_linked())
         } else {
             None
         };
         let mut items = if let Some(zpeer) = remote_peer {
             let remote_sel = gather_selector(CENTER_NODE_SEG, channel)?;
             let remote_att = serde_json::to_vec(&WireQueryMeta {
-                peer_uid: Some(zpeer.peer_uid().to_string()),
+                peer_uid: Some(zpeer.peer_uid().unwrap_or_default().to_string()),
                 caller: Some(caller.as_str().to_string()),
                 timeout_ms,
                 local: false,
@@ -672,7 +671,7 @@ impl Bus {
                     if is_local_only_channel(channel) {
                         return Err(format!("channel `{channel}` is local-only"));
                     }
-                    if !self.zenoh_peer().is_some_and(|p| p.is_linked()) {
+                    if !self.peer_link().is_some_and(|p| p.is_linked()) {
                         return Err("peer link is offline".to_string());
                     }
                     (
@@ -686,7 +685,7 @@ impl Bus {
                 if self.role() != NodeRole::Center {
                     return Err("only center nodes can publish directly to a peer".into());
                 }
-                if self.zenoh_center().is_none() {
+                if self.center_link().is_none() {
                     return Err(format!("peer `{target_peer}` is unreachable"));
                 }
                 (
@@ -760,5 +759,67 @@ fn missing_handler_error(target: Option<&ModuleKey>, channel: &str) -> KernelErr
             "target module `{target}` does not listen on `{channel}`"
         )),
         None => KernelError::not_found(format!("no listener subscribes to channel `{channel}`")),
+    }
+}
+
+/// Unified inbound handler for every node's `ride/v1/q/<node_seg>/**` queryable.
+pub(super) async fn handle_inbound_node_query(
+    bus: Bus,
+    prefix: String,
+    query: zenoh::query::Query,
+) {
+    let att = read_attachment(&query);
+    let (caller, peer_uid, unary_node) = match bus.role() {
+        NodeRole::Center => (
+            sanitize_remote_caller(att.caller.clone()),
+            att.peer_uid.clone(),
+            RequestNode::Auto,
+        ),
+        NodeRole::Peer => (
+            ModuleKey::new(att.caller.clone().unwrap_or_else(|| "host/host".into())),
+            None,
+            RequestNode::Local,
+        ),
+    };
+    let key_expr = query.key_expr().as_str();
+    let channel = match decode_pub_channel(&prefix, key_expr) {
+        Ok(ch) => ch,
+        Err(err) => {
+            reply_kernel_err(&query, &KernelError::invalid(err)).await;
+            return;
+        }
+    };
+    let payload = query
+        .payload()
+        .map(|p| p.to_bytes().into_owned())
+        .unwrap_or_default();
+    let opts = RequestOptions {
+        node: if att.stream {
+            RequestNode::Local
+        } else {
+            unary_node
+        },
+        allow_draining: att.allow_draining,
+        target: att.target.map(ModuleKey::new),
+        timeout_ms: att.timeout_ms,
+    };
+    if att.stream {
+        match bus
+            .request_stream_typed(caller, peer_uid, &channel, payload, opts, true)
+            .await
+        {
+            Ok((responder, stream)) => {
+                serve_delivery_stream(&query, &responder, stream).await;
+            }
+            Err(err) => reply_kernel_err(&query, &err).await,
+        }
+    } else {
+        match bus
+            .request_typed(caller, peer_uid, &channel, payload, opts, true)
+            .await
+        {
+            Ok(bytes) => reply_ok_bytes(&query, bytes).await,
+            Err(err) => reply_kernel_err(&query, &err).await,
+        }
     }
 }

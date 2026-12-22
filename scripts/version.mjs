@@ -28,7 +28,7 @@ const JSON_PACKAGE_PATHS = [
 ];
 
 const MODULE_MANIFEST_PATHS = Object.values(MODULE_CONFIGS).map((c) => c.manifestPath);
-const PROTOCOL_SOURCE_PATH = "crates/ride-kernel/src/wasm/mod.rs";
+const PROTOCOL_SOURCE_PATH = "crates/ride-kernel/src/foundation.rs";
 
 function repoRoot() {
   return path.resolve(import.meta.dirname, "..");
@@ -147,12 +147,63 @@ function readAllManifests(root) {
   return { expectedProtocol, expectedVersion: cargoParsed.version, manifests };
 }
 
+function discoverPnpmWorkspacePackages(root) {
+  const uiDir = path.join(root, "crates/ride-tauri/ui");
+  const wsPath = path.join(uiDir, "pnpm-workspace.yaml");
+  if (!fs.existsSync(wsPath)) return [];
+  const raw = fs.readFileSync(wsPath, "utf8");
+  const patterns = [];
+  let inPackages = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (/^packages\s*:/.test(trimmed)) {
+      inPackages = true;
+      continue;
+    }
+    if (inPackages) {
+      const m = /^-\s*['"]?([^'"]+)['"]?$/.exec(trimmed);
+      if (m) patterns.push(m[1]);
+      else inPackages = false;
+    }
+  }
+  const found = new Set(["crates/ride-tauri/ui/package.json"]);
+  for (const pat of patterns) {
+    if (pat.endsWith("/*")) {
+      const parentAbs = path.resolve(uiDir, pat.slice(0, -2));
+      if (!fs.existsSync(parentAbs)) continue;
+      for (const ent of fs.readdirSync(parentAbs, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const pkgAbs = path.join(parentAbs, ent.name, "package.json");
+        if (fs.existsSync(pkgAbs)) {
+          found.add(path.relative(root, pkgAbs).split(path.sep).join("/"));
+        }
+      }
+    } else {
+      const pkgAbs = path.resolve(uiDir, pat, "package.json");
+      if (fs.existsSync(pkgAbs)) {
+        found.add(path.relative(root, pkgAbs).split(path.sep).join("/"));
+      }
+    }
+  }
+  return [...found].sort();
+}
+
 function evaluateLockstep(root) {
   const { expectedProtocol, expectedVersion, manifests } = readAllManifests(root);
   const errors = [];
 
   if (!parseSemver(expectedVersion)) {
     errors.push(`Cargo.toml: invalid SemVer "[workspace.package] version = ${expectedVersion}"`);
+  }
+
+  const registeredJsonPaths = new Set(JSON_PACKAGE_PATHS);
+  for (const relPkg of discoverPnpmWorkspacePackages(root)) {
+    if (!registeredJsonPaths.has(relPkg)) {
+      errors.push(
+        `${relPkg}: workspace package is missing from JSON_PACKAGE_PATHS in scripts/version.mjs`,
+      );
+    }
   }
 
   for (const m of manifests) {

@@ -6,11 +6,11 @@ import {
   PageTransition,
   RideMotionProvider,
   VIEW_SWITCH_TRANSITION,
+  ViewLayer,
 } from '@ride/ui';
 import type { RideModuleContext, RideThemeSnapshot } from '@ride/sdk';
 import type { SyncedUiModule } from '../state/hostTypes';
 import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-import { ViewLayer } from '../components/ViewLayer';
 
 const themeSnapshot: RideThemeSnapshot = { mode: 'light' };
 
@@ -74,7 +74,7 @@ function mockReducedMotion(reduced: boolean) {
 }
 
 async function settleFeatures() {
-  await import('../../../../packages/ui/src/motionFeatures');
+  await import('motion/react');
   await act(async () => {
     await new Promise((r) => setTimeout(r, 30));
   });

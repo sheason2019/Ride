@@ -23,6 +23,30 @@ const MAX_NAMED_MOVES: usize = 1024;
 static REPLICAS: LazyLock<RwLock<HashMap<String, Arc<HeldReplica>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 static SELECTED: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
+static PERSIST_SINK: LazyLock<RwLock<Option<UnboundedSender<PersistEvent>>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+pub(crate) fn set_persist_sink(sink: Option<UnboundedSender<PersistEvent>>) {
+    *PERSIST_SINK.write().unwrap_or_else(|e| e.into_inner()) = sink;
+}
+
+fn emit_persist_event(event: PersistEvent) {
+    if let Some(sink) = PERSIST_SINK
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        let _ = sink.send(event);
+    }
+}
+
+pub(crate) fn selected() -> Option<String> {
+    SELECTED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(crate) fn set_selected(agent_id: Option<&str>) {
+    *SELECTED.write().unwrap_or_else(|e| e.into_inner()) = agent_id.map(str::to_string);
+}
 
 pub(crate) fn clear_replicas() {
     let drained: Vec<Arc<HeldReplica>> = REPLICAS
@@ -181,12 +205,10 @@ pub(crate) fn failed(agent_id: &str, failure: Failure) {
         .as_deref()
         == Some(agent_id)
     {
-        crate::client::daemon_client::on_persist_event(PersistEvent::SyncFailed(
-            super::SyncFailedEvent {
-                agent_id: agent_id.to_string(),
-                failure,
-            },
-        ));
+        emit_persist_event(PersistEvent::SyncFailed(super::SyncFailedEvent {
+            agent_id: agent_id.to_string(),
+            failure,
+        }));
     }
 }
 
@@ -216,7 +238,7 @@ fn announce_move(agent_id: &str, held: &HeldReplica, mv: RowMove) {
             live_stamp,
         },
     };
-    crate::client::daemon_client::on_persist_event(PersistEvent::Moved(ev));
+    emit_persist_event(PersistEvent::Moved(ev));
 }
 
 fn announce_whole(agent_id: &str, held: &HeldReplica) {

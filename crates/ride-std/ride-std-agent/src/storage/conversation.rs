@@ -115,6 +115,27 @@ impl ConversationStore {
         self.conn.last_created_at()
     }
 
+    pub fn last_assistant_usage(&mut self) -> Option<crate::ride::std_provider::types::Usage> {
+        self.context_slice().into_iter().rev().find_map(|r| {
+            if r.prompt.role != Role::Assistant || r.is_compaction() || r.is_notice() {
+                return None;
+            }
+            if r.input_tokens.is_none()
+                && r.output_tokens.is_none()
+                && r.cache_read_tokens.is_none()
+                && r.cache_write_tokens.is_none()
+            {
+                return None;
+            }
+            Some(crate::ride::std_provider::types::Usage {
+                input_tokens: r.input_tokens,
+                output_tokens: r.output_tokens,
+                cache_read_tokens: r.cache_read_tokens,
+                cache_write_tokens: r.cache_write_tokens,
+            })
+        })
+    }
+
     pub fn context_slice(&mut self) -> Vec<Record> {
         let _ = self.flush_dirty();
         self.conn.context_records()

@@ -1,7 +1,7 @@
 //! Slash commands: a line that opens with `/` names a command instead of being
 //! a message, and the catalog assigns each its scope and shell action.
 
-use crate::{CommandAction, CommandScope, SlashCommand};
+use crate::protocol::{CommandAction, CommandScope, SlashCommand};
 
 const AGENT_COMMANDS: [(&str, &str, &str, CommandAction); 4] = [
     (

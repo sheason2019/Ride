@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   BOUNDARY_RE,
@@ -157,4 +159,11 @@ test("scanAddedUiAntiPattern and UI_SURFACE_RE enforce Cathedral Glass UI guidel
   );
   assert.equal(scanAddedUiAntiPattern("crates/ride-tauri/ui/apps/shell/src/__tests__/a.test.tsx", "border-dashed"), false);
   assert.equal(scanAddedUiAntiPattern("crates/ride-tauri/ui/packages/ui/src/components/button.tsx", 'variant="outline"'), false);
+});
+
+test("review-worktree.mjs monitors foundation.rs for PROTOCOL_VERSION changes", () => {
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, "review-worktree.mjs"), "utf8");
+  assert.match(src, /crates\/ride-kernel\/src\/foundation\.rs/);
+  assert.match(src, /check-architecture\.mjs/);
+  assert.match(src, /@ride\/shell.*build/s);
 });

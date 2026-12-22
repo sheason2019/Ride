@@ -1,9 +1,10 @@
 //! The module table, orchestrator, and single-session Zenoh-backed `Bus`.
 
+use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use futures::stream::BoxStream;
@@ -14,13 +15,18 @@ use zenoh::query::Queryable;
 use zenoh::sample::Locality;
 
 use super::dispatch::is_local_only_channel;
-use super::host::{ZenohGuard, run_zenoh_sync, wasm_executor};
 use super::*;
-use crate::zenoh_net::protocol::{
-    CENTER_NODE_SEG, KEY_BUS_PUB_PREFIX, WirePubMeta, bus_pub_key, decode_channel_tail, decode_seg,
-    gather_decl_key, node_pub_key, node_pub_prefix, node_query_prefix, node_query_sub,
-    peer_node_seg, read_attachment, sanitize_remote_caller,
+use crate::identity::{
+    KERNEL_ORIGIN, canonicalize_channel, channel_origin, decode_channel_tail, decode_seg,
+    is_wildcard_channel, resolve_channel, same_publisher,
 };
+use crate::zenoh_proto::{
+    CENTER_NODE_SEG, KEY_BUS_PUB_PREFIX, NetworkLink, WirePubMeta, build_local_session_config,
+    bus_pub_key, format_peer_uid, fresh_connect_id, gather_decl_key, guest_liveliness_key,
+    node_pub_key, node_pub_prefix, node_query_prefix, node_query_sub, peer_node_seg,
+    read_attachment, sanitize_remote_caller, subscribe_guest_liveliness_stream,
+};
+use crate::zenoh_proto::{ZenohGuard, run_zenoh_sync, wasm_executor};
 
 pub(super) struct PatternDecl {
     pub(super) bcast_sub: ZenohGuard<Subscriber<()>>,
@@ -61,22 +67,26 @@ pub(crate) fn module_key_of(module: &dyn BusModule) -> ModuleKey {
     ModuleKey::new(module.manifest().id)
 }
 
-pub(crate) enum ZenohLink {
-    Center(std::sync::Weak<crate::zenoh_net::ZenohCenter>),
-    Peer(Arc<crate::zenoh_net::ZenohPeer>),
-}
-
 pub(crate) struct BusInner {
     pub(super) session: ZenohGuard<zenoh::Session>,
     pub(super) node_seg: String,
-    pub(super) link: OnceLock<ZenohLink>,
+    pub(super) link: OnceLock<Weak<dyn NetworkLink>>,
     pub(super) _node_queryable: OnceLock<ZenohGuard<Queryable<()>>>,
     pub(super) table: RwLock<RoutingTable>,
     pub(super) connect_id: String,
-    pub(super) loader: OnceLock<Arc<crate::bundle::ModuleLoader>>,
+    pub(super) loader: OnceLock<Arc<dyn Any + Send + Sync>>,
     pub(super) draining: Mutex<Vec<DrainingEntry>>,
     pub(super) observers_in_flight: Arc<AtomicUsize>,
     pub(super) observers_drained: Arc<Notify>,
+}
+
+#[derive(Clone)]
+pub struct WeakBus(pub(super) Weak<BusInner>);
+
+impl WeakBus {
+    pub fn upgrade(&self) -> Option<Bus> {
+        self.0.upgrade().map(|inner| Bus(inner, None))
+    }
 }
 
 #[derive(Clone)]
@@ -106,8 +116,7 @@ impl Deref for Orchestrator {
 
 pub(crate) fn open_local_session() -> zenoh::Session {
     run_zenoh_sync(async {
-        let cfg = crate::zenoh_net::protocol::build_local_session_config()
-            .expect("local zenoh config builds");
+        let cfg = build_local_session_config().expect("local zenoh config builds");
         zenoh::open(cfg).await.expect("local zenoh session opens")
     })
 }
@@ -144,10 +153,10 @@ impl Orchestrator {
     }
 
     pub fn for_role(role: NodeRole) -> Self {
-        let connect_id = crate::zenoh_net::fresh_connect_id();
+        let connect_id = fresh_connect_id();
         let node_seg = match role {
             NodeRole::Center => CENTER_NODE_SEG.to_string(),
-            NodeRole::Peer => peer_node_seg(&crate::zenoh_net::format_peer_uid(&connect_id)),
+            NodeRole::Peer => peer_node_seg(&format_peer_uid(&connect_id)),
         };
         Self::with_session(role, open_local_session(), node_seg, connect_id, false)
     }
@@ -181,29 +190,6 @@ impl Orchestrator {
         Self { bus }
     }
 
-    pub fn with_loader(self, loader: Arc<crate::bundle::ModuleLoader>) -> Self {
-        let _ = self.0.loader.set(loader);
-        if self.role() == NodeRole::Center && !self.is_mounted("host/bundles") {
-            let _ = self.mount_local(Arc::new(crate::bundle::channel::BundleControlModule));
-        }
-        self
-    }
-
-    pub fn with_shared_config(self, config: Arc<crate::shared_config::SharedConfigStore>) -> Self {
-        if !self.is_mounted("host/config") {
-            let _ = self.mount_local(Arc::new(crate::shared_config::SharedConfigModule(config)));
-        }
-        self
-    }
-
-    pub fn with_shared_state(self, state: Arc<crate::shared_state::SharedStateStore>) -> Self {
-        state.attach_bus(self.bus());
-        if !self.is_mounted("host/state") {
-            let _ = self.mount_local(Arc::new(crate::shared_state::SharedStateModule(state)));
-        }
-        self
-    }
-
     pub fn with_module(self, module: impl BusModule) -> Self {
         self.mount_module(Arc::new(module));
         self
@@ -235,8 +221,8 @@ impl Orchestrator {
         self.bus.clone()
     }
 
-    pub(crate) fn attach_center(&self, center: &Arc<crate::zenoh_net::ZenohCenter>) {
-        let _ = self.0.link.set(ZenohLink::Center(Arc::downgrade(center)));
+    pub(crate) fn attach_link(&self, link: Weak<dyn NetworkLink>) {
+        let _ = self.0.link.set(link);
     }
 }
 
@@ -248,8 +234,24 @@ impl Bus {
         )
     }
 
-    pub(crate) fn attach_peer(&self, peer: &Arc<crate::zenoh_net::ZenohPeer>) {
-        let _ = self.0.link.set(ZenohLink::Peer(Arc::clone(peer)));
+    pub fn downgrade(&self) -> WeakBus {
+        WeakBus(Arc::downgrade(&self.0))
+    }
+
+    pub(crate) fn attach_link(&self, link: Weak<dyn NetworkLink>) {
+        let _ = self.0.link.set(link);
+    }
+
+    pub(crate) fn set_loader_any(&self, loader: Arc<dyn Any + Send + Sync>) {
+        let _ = self.0.loader.set(loader);
+    }
+
+    pub(crate) fn loader_any(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.0.loader.get().cloned()
+    }
+
+    pub(crate) fn network_link(&self) -> Option<Arc<dyn NetworkLink>> {
+        self.0.link.get().and_then(Weak::upgrade)
     }
 
     pub(crate) fn session(&self) -> &zenoh::Session {
@@ -258,10 +260,6 @@ impl Bus {
 
     pub(super) fn session_and_node(&self) -> (&zenoh::Session, &str) {
         (&self.0.session, &self.0.node_seg)
-    }
-
-    pub fn loader(&self) -> Option<Arc<crate::bundle::ModuleLoader>> {
-        self.0.loader.get().cloned()
     }
 
     pub fn role(&self) -> NodeRole {
@@ -407,25 +405,24 @@ impl Bus {
         caller: &ModuleKey,
         raw_channel: &str,
     ) -> Result<String, String> {
-        let channel = crate::bundle::resolve_channel(raw_channel, caller.as_str())?;
-        if crate::bundle::is_wildcard_channel(&channel) {
+        let channel = resolve_channel(raw_channel, caller.as_str())?;
+        if is_wildcard_channel(&channel) {
             return Err(format!(
                 "liveliness token channel `{channel}` must not contain wildcards"
             ));
         }
-        let Some(origin) = crate::bundle::channel_origin(&channel) else {
+        let Some(origin) = channel_origin(&channel) else {
             return Err(format!("invalid liveliness channel `{channel}`"));
         };
-        if origin == crate::bundle::KERNEL_ORIGIN {
+        if origin == KERNEL_ORIGIN {
             return Err(format!(
                 "module `{caller}` cannot declare liveliness on kernel origin `{}`",
-                crate::bundle::KERNEL_ORIGIN
+                KERNEL_ORIGIN
             ));
         }
         let owns = manifest.id == origin
             || caller.is_host()
-            || (manifest.provides_interface(origin)
-                && crate::bundle::same_publisher(&manifest.id, origin));
+            || (manifest.provides_interface(origin) && same_publisher(&manifest.id, origin));
         if !owns {
             return Err(format!(
                 "module `{caller}` is not allowed to declare liveliness on `{channel}`"
@@ -445,8 +442,7 @@ impl Bus {
             NodeRole::Center => CENTER_NODE_SEG.to_string(),
             NodeRole::Peer => self.peer_uid(),
         };
-        let key_expr =
-            crate::zenoh_net::protocol::guest_liveliness_key(&node_id, caller.as_str(), &channel)?;
+        let key_expr = guest_liveliness_key(&node_id, caller.as_str(), &channel)?;
         self.0
             .session
             .liveliness()
@@ -460,12 +456,7 @@ impl Bus {
         pattern: &str,
         history: bool,
     ) -> Result<BoxStream<'static, LivelinessEventData>, String> {
-        crate::zenoh_net::protocol::subscribe_guest_liveliness_stream(
-            &self.0.session,
-            pattern,
-            history,
-        )
-        .await
+        subscribe_guest_liveliness_stream(&self.0.session, pattern, history).await
     }
 
     pub fn module_sandbox_for(&self, id: &str) -> Option<std::path::PathBuf> {
@@ -540,18 +531,12 @@ impl Bus {
         }
     }
 
-    pub(crate) fn zenoh_center(&self) -> Option<Arc<crate::zenoh_net::ZenohCenter>> {
-        match self.0.link.get()? {
-            ZenohLink::Center(weak) => weak.upgrade(),
-            ZenohLink::Peer(_) => None,
-        }
+    pub(crate) fn center_link(&self) -> Option<Arc<dyn NetworkLink>> {
+        self.network_link().filter(|l| l.is_center())
     }
 
-    pub(crate) fn zenoh_peer(&self) -> Option<Arc<crate::zenoh_net::ZenohPeer>> {
-        match self.0.link.get()? {
-            ZenohLink::Peer(peer) => Some(Arc::clone(peer)),
-            ZenohLink::Center(_) => None,
-        }
+    pub(crate) fn peer_link(&self) -> Option<Arc<dyn NetworkLink>> {
+        self.network_link().filter(|l| !l.is_center())
     }
 
     pub fn connect_id(&self) -> String {
@@ -559,10 +544,12 @@ impl Bus {
     }
 
     pub(crate) fn peer_uid(&self) -> String {
-        if let Some(zpeer) = self.zenoh_peer() {
-            return zpeer.peer_uid().to_string();
+        if let Some(zpeer) = self.peer_link()
+            && let Some(uid) = zpeer.peer_uid()
+        {
+            return uid.to_string();
         }
-        crate::zenoh_net::format_peer_uid(&self.0.connect_id)
+        format_peer_uid(&self.0.connect_id)
     }
 
     pub(super) fn build_decls_for(
@@ -691,7 +678,7 @@ fn decode_gather_channel(key_expr: &str) -> Result<String, String> {
     let origin_seg = parts.next().ok_or("missing gather origin segment")?;
     let path = parts.next().ok_or("missing gather channel path")?;
     let origin = decode_seg(origin_seg)?;
-    crate::bundle::canonicalize_channel(&format!("{origin}#{path}"))
+    canonicalize_channel(&format!("{origin}#{path}"))
 }
 
 async fn declare_module_sub(
@@ -893,7 +880,7 @@ fn declare_node_queryable(bus: &Bus) -> Option<ZenohGuard<Queryable<()>>> {
                 let bus = bus_c.clone();
                 let prefix = prefix.clone();
                 wasm_executor().spawn(async move {
-                    crate::zenoh_net::wire::handle_inbound_node_query(bus, prefix, query).await;
+                    super::dispatch::handle_inbound_node_query(bus, prefix, query).await;
                 });
             })
             .await

@@ -16,26 +16,18 @@ use crate::ride::std_agent::ext::{
 use crate::ride::std_provider::types::{ContentBlock, Prompt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use state::{Relation, StateStore, SubagentState};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use state::{SUBAGENT_GROUP, SubagentState, relation_of_view};
+use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) const SUBAGENT_GROUP: &str = "subagent";
-
 const STATE_PATH: &str = "/bundle/subagents.json";
-const FINISHED_CAP: usize = 64;
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-row";
-const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/chat#ext/panels";
-const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/chat#ext/panel-action";
-const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/chat#ext/chrome";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/chat#ext/changed";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
+const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/client#ext/panels";
+const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/client#ext/panel-action";
+const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/client#ext/chrome";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
 const CLIENT_RPC: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
 const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
-
-static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::new()));
-static STATE: LazyLock<Mutex<StateStore>> = LazyLock::new(|| Mutex::new(StateStore::empty()));
 
 wit_bindgen::generate!({
     path: "wit",
@@ -108,7 +100,7 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
             emit_chat_changed().await;
             return Ok(());
         }
-        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = StateStore::open(STATE_PATH);
+        state::init_state(STATE_PATH);
         let channels = [
             "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
             "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
@@ -202,46 +194,6 @@ fn status_label(status: &Status) -> &'static str {
 
 fn status_is_busy(status: &Status) -> bool {
     matches!(status, Status::Answering | Status::Compacting)
-}
-
-pub(crate) fn relation_of_view(
-    view: &AgentView,
-    state: Option<&SubagentState>,
-) -> Option<Relation> {
-    if view.meta.group.as_deref() != Some(SUBAGENT_GROUP) {
-        return None;
-    }
-    if let Some(rel) = state.and_then(|s| s.relations.get(&view.meta.id)) {
-        return Some(rel.clone());
-    }
-    let raw = view.meta.extra_json.as_deref()?;
-    let parsed: Value = serde_json::from_str(raw).ok()?;
-    let parent_id = parsed
-        .get("parent_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_string();
-    let name = parsed
-        .get("subagent_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&view.meta.name)
-        .to_string();
-    Some(Relation { parent_id, name })
-}
-
-pub(crate) fn relation_of(view: &AgentView) -> Option<Relation> {
-    let store = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    relation_of_view(view, Some(store.state()))
-}
-
-pub(crate) fn record_relation(child_id: &str, parent_id: &str, name: &str) {
-    STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .record_relation(child_id, parent_id, name);
 }
 
 fn build_children_map<'a>(
@@ -449,24 +401,6 @@ async fn tool_execute(d: &Delivery) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-pub(crate) async fn watch_task(agent_id: &str, item_id: &str) {
-    let already_finished = {
-        let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
-        fin.iter()
-            .rposition(|(id, _)| id == item_id)
-            .and_then(|pos| fin.remove(pos))
-            .map(|(_, status)| status)
-    };
-    if let Some(status) = already_finished {
-        post_finish(agent_id, &status).await;
-        return;
-    }
-    STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .add_watch(agent_id, item_id);
-}
-
 async fn on_agent_event(frame: &[u8]) {
     let Ok(event) = serde_json::from_slice::<AgentEvent>(frame) else {
         return;
@@ -479,19 +413,12 @@ async fn on_agent_event(frame: &[u8]) {
             let Some(item_id) = ev.inbox_id else {
                 return;
             };
-            let due = STATE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take_watches(&ev.agent_id, &item_id);
+            let due = state::take_watches(&ev.agent_id, &item_id);
             if due.is_empty() {
-                let mut fin = FINISHED.lock().unwrap_or_else(|e| e.into_inner());
-                if fin.len() >= FINISHED_CAP {
-                    fin.pop_front();
-                }
-                fin.push_back((item_id, ev.status.clone()));
+                state::record_finished(item_id, ev.status.clone());
             }
             for agent_id in due {
-                post_finish(&agent_id, &ev.status).await;
+                api::post_finish(&agent_id, &ev.status).await;
             }
         }
         AgentEvent::AgentDeleted(id) => {
@@ -504,45 +431,13 @@ async fn on_agent_event(frame: &[u8]) {
                     Some((v.meta.id, rel.parent_id))
                 })
                 .collect();
-            let to_delete = STATE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .purge_subtree(&id, &extra_edges);
+            let to_delete = state::purge_subtree(&id, &extra_edges);
             for child_id in to_delete {
                 let _ = api::delete(&child_id).await;
             }
         }
         _ => {}
     }
-}
-
-async fn post_finish(agent_id: &str, status: &Status) {
-    let Ok(view) = api::view(agent_id).await else {
-        return;
-    };
-    let Some(rel) = relation_of(&view) else {
-        return;
-    };
-    let answer = if matches!(status, Status::Idle) {
-        api::last_answer(agent_id).await
-    } else {
-        None
-    };
-    let line = tools::ended_line(status, answer.as_deref(), &rel.name);
-    let mut extra = serde_json::Map::new();
-    let source = format!("agent:{}", rel.name);
-    extra.insert("source".into(), serde_json::Value::String(source.clone()));
-    extra.insert("kind".into(), serde_json::Value::String("report".into()));
-    let _ = api::post(
-        &rel.parent_id,
-        vec![
-            ContentBlock::Info(format!("[source: {source}] [kind: report]")),
-            ContentBlock::Text(line),
-        ],
-        extra,
-        true,
-    )
-    .await;
 }
 
 const SUB_AGENTS_MAX: usize = 10;

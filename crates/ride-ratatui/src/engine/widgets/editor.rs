@@ -11,9 +11,6 @@ pub struct Editor {
     pub cursor: usize,
     pub scroll: usize,
     pub text_width: usize,
-    pub history: Vec<String>,
-    history_index: Option<usize>,
-    history_draft: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,51 +207,6 @@ impl Editor {
             view_rows.max(1),
             self.scroll,
         );
-    }
-
-    pub fn push_history(&mut self, text: &str) {
-        self.history = record_history(std::mem::take(&mut self.history), text);
-        self.history_index = None;
-        self.history_draft.clear();
-    }
-
-    pub fn recall_prev(&mut self) {
-        if self.history.is_empty() {
-            return;
-        }
-        if self.history_index.is_none() {
-            self.history_draft = std::mem::take(&mut self.input);
-        }
-        let (idx, text) =
-            step_history(&self.history, self.history_index, &self.history_draft, true);
-        self.history_index = idx;
-        self.set_text(text);
-    }
-
-    pub fn recall_next(&mut self) {
-        if self.history_index.is_none() {
-            return;
-        }
-        let (idx, text) = step_history(
-            &self.history,
-            self.history_index,
-            &self.history_draft,
-            false,
-        );
-        self.history_index = idx;
-        self.set_text(text);
-    }
-
-    pub fn matches_recalled(&self) -> bool {
-        match self.history_index {
-            Some(i) => self.history.get(i).map(|h| h.as_str()) == Some(self.input.as_str()),
-            None => false,
-        }
-    }
-
-    pub fn reset_history_nav(&mut self) {
-        self.history_index = None;
-        self.history_draft.clear();
     }
 
     /// Handles a host keystroke locally unless it matches `intercept_keys` or is
@@ -508,51 +460,6 @@ pub fn scroll_for_cursor(
         scroll = cursor_row + margin + 1 - view_rows;
     }
     scroll.min(max_scroll)
-}
-
-fn record_history(mut history: Vec<String>, text: &str) -> Vec<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return history;
-    }
-    if history.last().map(|h| h.as_str()) == Some(text) {
-        return history;
-    }
-    const MAX_HISTORY: usize = 200;
-    if history.len() >= MAX_HISTORY {
-        history.remove(0);
-    }
-    history.push(text.to_string());
-    history
-}
-
-fn step_history(
-    history: &[String],
-    index: Option<usize>,
-    draft: &str,
-    older: bool,
-) -> (Option<usize>, String) {
-    if history.is_empty() {
-        return (None, draft.to_string());
-    }
-    match (index, older) {
-        (None, true) => (Some(history.len() - 1), history[history.len() - 1].clone()),
-        (Some(i), true) => {
-            if i == 0 {
-                (Some(0), history[0].clone())
-            } else {
-                (Some(i - 1), history[i - 1].clone())
-            }
-        }
-        (Some(i), false) => {
-            if i + 1 >= history.len() {
-                (None, draft.to_string())
-            } else {
-                (Some(i + 1), history[i + 1].clone())
-            }
-        }
-        (None, false) => (None, draft.to_string()),
-    }
 }
 
 #[cfg(test)]

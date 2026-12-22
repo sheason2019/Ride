@@ -9,7 +9,6 @@
 //! through the typed `ride:std-client/{session,api,view}` interfaces — no JSON
 //! envelope, no slice channel.
 
-pub mod api_error;
 pub mod cache;
 pub mod conversation;
 pub mod daemon_client;
@@ -18,16 +17,15 @@ pub mod media;
 pub mod rpc_bridge;
 pub mod session;
 
-use crate::client::api_error::ApiError;
 use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
 use crate::protocol::wire::Failure;
+use crate::protocol::{ApiError, ClientApiError, ClientError, ExternalError};
 use crate::ride::std_client::view::{
     CommandAction, ConversationSnapshot, MessageDraft, PromptView, SlashAnswer, StartAgentRequest,
 };
 use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::view::slash::{self, catalog};
-use crate::{ClientApiError, ClientError, ExternalError};
 use std::sync::{LazyLock, RwLock};
 
 pub(crate) static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> =
@@ -152,7 +150,7 @@ fn draft_blocks(draft: &MessageDraft) -> Vec<ContentBlock> {
 pub(crate) fn resolve_slash_with(
     line: &str,
     selected: u32,
-    commands: &[crate::SlashCommand],
+    commands: &[crate::protocol::SlashCommand],
 ) -> Option<SlashAnswer> {
     let (name, args) = slash::parse(line)?;
     let matched = commands
@@ -269,7 +267,6 @@ pub(crate) async fn send_chat(
     let draft = staged(&agent_id, draft).await?;
     let content = draft_blocks(&draft);
     chat(&client, &agent_id, content).await?;
-    client.refresh_pending(&agent_id).await;
     Ok(current_conversation(
         client.conversation().borrow().as_ref(),
     ))

@@ -33,8 +33,8 @@ Every handoff plan MUST include four blocks:
 **Author self-review is banned.** An agent that just authored the diff suffers from confirmation bias and sunk-cost anchoring. Before presenting any branch as ready (or auto-merging under explicit pre-authorization), both layers MUST pass:
 
 1. **Layer 1 — Mechanical Preflight (`node scripts/review-worktree.mjs`)**:
-   - Hard-blocks dirty trees, wrong worktree locations, `main` commits, uppercase commit subjects, new `#[allow(...)]` / `@ts-ignore`, unauthorized `.jscpd-baseline.json` fingerprint additions, syntax errors, version drift, missing `jscpd` or `node_modules`, `cargo fmt --check`, worktree-local `.githooks/pre-commit` (all 7 gates), L2 UI build, and touched-crate unit tests.
-   - Outputs structured telemetry: Production vs. Test/Doc line delta, `[SIGNAL: REFACTOR_NET_GROWTH]`, exact `file:line` cross-boundary/routing hotspots, production error-swallowing hotspots, hot-path file alerts, and `version.mjs status`.
+   - Hard-blocks dirty trees, wrong worktree locations, `main` commits, uppercase commit subjects, new `#[allow(...)]` / `@ts-ignore`, unauthorized `.jscpd-baseline.json` fingerprint additions, syntax errors, version drift (incl. `pnpm-workspace.yaml` coverage), missing `node`/`pnpm`/`jscpd`/`node_modules`, `cargo fmt --check`, `scripts/check-architecture.mjs` (SSOT / UDF / DAG / WIT / token / i18n checks), all `scripts/*.test.mjs`, worktree-local `.githooks/pre-commit`, both `@ride/shell` and `ride-std/ui` builds, and touched-crate unit tests.
+   - Outputs structured telemetry: Production vs. Test/Doc line delta, `[SIGNAL: REFACTOR_NET_GROWTH]`, exact `file:line` cross-boundary/routing hotspots, production error-swallowing hotspots, hot-path file alerts, and `version.mjs status` (tracking `crates/ride-kernel/src/foundation.rs` `PROTOCOL_VERSION`).
 2. **Layer 2 — Clean-Context Read-Only Reviewer Subagent**:
    - Spawn an independent subagent with **write tools disabled** (`EnableWriteTools: false`, `EnableSubagentTools: false`).
    - **Anti-Anchoring Input Rule**: Pass the Reviewer Subagent **ONLY**:

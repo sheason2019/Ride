@@ -43,15 +43,16 @@
 ### Step 5：Worktree 提交、双层对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
 - **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
-- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」：
-  1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
+- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
+  0. `cargo fmt --check`（Rust 格式化校验）
+  1. `node scripts/check-architecture.mjs`（SSOT / UDF / DAG 架构门禁：12 个 Rust crate 层级 rank + 0 SCC 环 + 0 root 反向依赖 + `version.workspace`/`[lints] workspace`；10 个 `module.json` 无环 + 零 `ride-std -> ride-std-ext` + `wit/guest.wit` 与 `ride-api/<api>#...` 通道声明对账 + `wit/deps/*.wit` 与 skill 模板逐字节一致；前端包 DAG `@ride/tokens < @ride/sdk < @ride/ui < {shell, std-ui}` + `@ride/sdk` 零运行时依赖 + 零跨包相对导入 + 文件无环与目录层级 + `@tauri-apps/*` 隔离 + `tokens.css` 新鲜度 + `en/zh` i18n 1:1 与零死键）
+  2. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
+  3. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
      （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-client` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust 与 `crates/ride-tauri/ui` TypeScript/TSX）
-  4. 文件生产行数 ≤ 1000（超标存量文件冻结，只准缩）
-  5. 每个 `wit/deps/*.wit` 与其唯一源逐字节相同（各模块只 vendor 自己需要的契约，拷贝不许漂移）
-  6. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json` 与 10 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
-  7. 前端 TypeScript 类型检查与 Vitest 测试（`pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test`）
+  4. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
+  5. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
+  6. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 10 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
+  7. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。注意在 `.worktrees/<task>` 内提交时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`，确保跑的是当前分支自己的钩子。

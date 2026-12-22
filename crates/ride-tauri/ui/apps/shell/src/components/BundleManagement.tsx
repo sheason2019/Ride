@@ -4,7 +4,7 @@ import type { BundleView } from '../state/hostTypes';
 import {
   describeBundlePermission,
   hasPendingApprovals,
-} from '../modules/settings/useBundleManager';
+} from '../state/useBundleManager';
 
 export function getBundleStatus(
   t: (k: string) => string,

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { HashRouter, useLocation, useNavigate } from 'react-router';
-import { AnimatePresence, LazyMotion, MotionConfig, useIsPresent } from 'motion/react';
+import { AnimatePresence, useIsPresent } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
+  RideMotionProvider,
   ToastProvider,
   TooltipProvider,
   VIEW_SWITCH_TRANSITION,
+  ViewLayer,
   useToast,
 } from '@ride/ui';
-
-const loadMotionFeatures = () => import('./lib/motionFeatures').then((mod) => mod.default);
 import {
   detectPlatform,
   installNativeContextMenuGuard,
@@ -20,8 +20,10 @@ import {
   type RideModuleContext,
   type RideThemeSnapshot,
 } from '@ride/sdk';
-import { ViewLayer } from './components/ViewLayer';
-import { DesktopWindowChromeOverlay } from './layout/DesktopWindowChrome';
+import {
+  DesktopWindowChromeOverlay,
+  useDesktopWindowChrome,
+} from './layout/DesktopWindowChrome';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { L2SandboxHost } from './microfrontends/L2SandboxHost';
 import {
@@ -43,7 +45,7 @@ import {
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
-import { hasPendingApprovals } from './modules/settings/useBundleManager';
+import { hasPendingApprovals } from './state/useBundleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
@@ -82,10 +84,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const [moduleRouteParams, setModuleRouteParams] = useState<
     Record<string, { path: string; params: Record<string, unknown> }>
   >({});
-  const [windowChromeTopPx, setWindowChromeTopPx] = useState(0);
-  const handleWindowChromeTopChange = useCallback((windowPx: number) => {
-    setWindowChromeTopPx((prev) => (prev === windowPx ? prev : windowPx));
-  }, []);
+  const desktopChrome = useDesktopWindowChrome();
+  const windowChromeTopPx = desktopChrome.windowChromeTopPx;
 
   const activeModuleView = useMemo(() => {
     if (!shell.connectionReady) return null;
@@ -537,9 +537,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           ) : (
             <TierLayer key="tier-2-workspace">
               <ResponsiveScaffold
+                chrome={desktopChrome}
                 renderWindowChrome={false}
                 breakpoint={breakpoint}
-                onWindowChromeTopChange={handleWindowChromeTopChange}
               >
                 <div
                   data-testid="host-ready-screen"
@@ -563,7 +563,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           )}
         </AnimatePresence>
 
-        <DesktopWindowChromeOverlay fallbackTestId={viewKind !== 'workspace' ? 'daemon-drag-region' : undefined} />
+        <DesktopWindowChromeOverlay
+          chrome={desktopChrome}
+          fallbackTestId={viewKind !== 'workspace' ? 'daemon-drag-region' : undefined}
+        />
       </div>
     </SandboxPoolContext.Provider>
   );
@@ -571,17 +574,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
 export function App({ bridge }: { bridge?: HostBridge }) {
   return (
-    <MotionConfig reducedMotion="user">
-      <LazyMotion features={loadMotionFeatures} strict>
-        <TooltipProvider>
-          <ToastProvider>
-            <HashRouter>
-              <ShellInner bridge={bridge} />
-            </HashRouter>
-          </ToastProvider>
-        </TooltipProvider>
-      </LazyMotion>
-    </MotionConfig>
+    <RideMotionProvider>
+      <TooltipProvider>
+        <ToastProvider>
+          <HashRouter>
+            <ShellInner bridge={bridge} />
+          </HashRouter>
+        </ToastProvider>
+      </TooltipProvider>
+    </RideMotionProvider>
   );
 }
 

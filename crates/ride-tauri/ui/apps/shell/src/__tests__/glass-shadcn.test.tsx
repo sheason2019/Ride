@@ -6,11 +6,6 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import '../i18n';
 import i18n from '../i18n';
-import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
-import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
-
-i18n.addResourceBundle('en', 'translation', stdEn, true, true);
-i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
 import {
   Badge,
   Button,
@@ -36,12 +31,9 @@ import { getThemeTokenSnapshot } from '@ride/tokens';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
 import { BundleDialogs } from '../components/BundleDialogs';
-import { useBundleManager } from '../modules/settings/useBundleManager';
+import { useBundleManager } from '../state/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { RideModuleSdk } from '@ride/sdk';
 import type { BundleView } from '../state/hostTypes';
-import { ModuleConfigView } from '../../../../../../ride-std/ui/src/config/ModuleConfigView';
-import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 
 function GlassComponentsHarness() {
   const [enabled, setEnabled] = useState(false);
@@ -437,7 +429,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     }
   });
 
-  it('replaces native select in ModuleConfigView and native checkbox in BundleDialogs with shadcn Select & Switch', async () => {
+  it('replaces native checkbox in BundleDialogs with shadcn Switch', async () => {
     await i18n.changeLanguage('en');
     const bridge = {
       stateLoad: vi.fn(),
@@ -455,18 +447,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       pickBundleArchive: vi.fn(),
       bundleRemove: vi.fn().mockResolvedValue(undefined),
     } as unknown as HostBridge;
-
-    const moduleSdk = {
-      rpc: {
-        call: vi.fn().mockImplementation(async ({ request }: { request: { op?: string } }) => {
-          if (request?.op === 'list_configs') {
-            return { modules: [SAMPLE_MCP_ENTRY] };
-          }
-          return {};
-        }),
-      },
-      ui: { toast: vi.fn() },
-    } as unknown as RideModuleSdk;
 
     const demoBundle: BundleView = {
       id: 'local/demo-bundle',
@@ -493,20 +473,11 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       );
     }
 
-    const { container } = render(
+    render(
       <ToastProvider>
-        <ModuleConfigView sdk={moduleSdk} />
         <SwitchDialogWrapper />
       </ToastProvider>,
     );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
-    });
-    await userEvent.click(screen.getByRole('button', { name: /expand mcp server fs/i }));
-    expect(container.querySelector('select')).toBeNull();
-    expect(screen.getByRole('combobox')).toBeInTheDocument();
-    expect(container.querySelector('[data-slot="switch"]')).not.toBeNull();
 
     await userEvent.click(screen.getByRole('button', { name: 'OpenRemove' }));
     await waitFor(() => {
@@ -780,53 +751,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
         getThemeTokenSnapshot(mode, { glassTier: 'mobile-alpha' })['--glass-backdrop-enabled'],
       ).toBe('0');
     }
-  });
-
-  it('collapses existing named_map entries by default and expands newly added ones', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    const moduleSdk = {
-      rpc: {
-        call: vi.fn().mockImplementation(async ({ request }: { request: { op?: string } }) => {
-          if (request?.op === 'list_configs') {
-            return { modules: [SAMPLE_PROVIDERS_ENTRY] };
-          }
-          return {};
-        }),
-      },
-      ui: { toast: vi.fn() },
-    } as unknown as RideModuleSdk;
-
-    const { container } = render(
-      <ToastProvider>
-        <ModuleConfigView sdk={moduleSdk} />
-      </ToastProvider>,
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
-    });
-    expect(container.querySelector('.glass-pane-amethyst')).toBeNull();
-
-    const namePlaceholder = 'e.g. gpt-5.4, claude-sonnet-4-5';
-    expect(screen.queryByPlaceholderText(namePlaceholder)).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
-    expect(screen.queryByPlaceholderText(namePlaceholder)).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: /expand model gpt-5/i }));
-    const nameInput = screen.getByPlaceholderText(namePlaceholder) as HTMLInputElement;
-    expect(nameInput.value).toBe('gpt-5');
-    expect(
-      (screen.getByPlaceholderText('Defaults to model name') as HTMLInputElement).value,
-    ).toBe('gpt-5-upstream');
-
-    await user.click(screen.getByRole('button', { name: /collapse model gpt-5/i }));
-    expect(screen.queryByPlaceholderText(namePlaceholder)).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: /add model/i }));
-    const newNameInput = screen.getByPlaceholderText(namePlaceholder) as HTMLInputElement;
-    expect(newNameInput.value).toBe('');
-    expect(screen.getAllByPlaceholderText(namePlaceholder)).toHaveLength(1);
   });
 
   it('uses stained-glass blur and tint transitions instead of scale transforms on buttons, rows, and interactive cards', () => {

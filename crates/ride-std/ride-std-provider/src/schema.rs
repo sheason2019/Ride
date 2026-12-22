@@ -7,9 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(crate) const SCHEMA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#ext/config-schema";
-pub(crate) const APPLY_SELF_CHANNEL: &str =
-    "ghcr.io/sheason2019/ride-api/chat#ext/config-apply/@self";
+pub(crate) const SCHEMA_CHANNEL: &str = "host/kernel#config/schema";
+pub(crate) const APPLY_SELF_CHANNEL: &str = "host/kernel#config/apply/@self";
 
 fn model_fields_schema() -> Value {
     json!({
@@ -50,7 +49,7 @@ fn model_fields_schema() -> Value {
                 "schema": {
                     "kind": "integer",
                     "min": 1,
-                    "placeholder": "8192"
+                    "placeholder": crate::config::DEFAULT_MAX_OUTPUT_TOKENS.to_string()
                 }
             },
             {

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::bundle::{
+use super::{
     PeerBundleModuleEntry, cas::BlobCas, is_valid_sha256_hex, sha256_hex, unpack_assets_tar_gz,
 };
 use crate::host::RidePaths;

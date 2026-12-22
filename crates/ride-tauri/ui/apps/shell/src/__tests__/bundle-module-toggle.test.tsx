@@ -8,7 +8,7 @@ import i18n from '../i18n';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
 import type { BundleView } from '../state/hostTypes';
 import { BundleDialogs } from '../components/BundleDialogs';
-import { useBundleManager } from '../modules/settings/useBundleManager';
+import { useBundleManager } from '../state/useBundleManager';
 import { DaemonExtensionsSection } from '../screens/daemon/DaemonExtensionsSection';
 import { ModuleDetailView } from '../screens/daemon/ModuleDetailView';
 import type { HostBridge } from '../state/hostBridge';

@@ -89,7 +89,8 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
         paths,
         NodeRole::Center,
     )));
-    let orch = Orchestrator::new().with_loader(Arc::clone(&loader));
+    let orch = Orchestrator::new();
+    ride_kernel::mount_bundle_loader(&orch, Arc::clone(&loader));
     let bus = orch.bus();
 
     let missing_assets_manifest = serde_json::json!({

@@ -25,6 +25,8 @@
   --ride-top-bar-gap: 8px;
   --ride-top-bar-pad: 12px;
   --ride-chrome-top: calc(var(--ride-top-bar-pad) * 2 + var(--ride-top-fab-size));
+  --ride-window-chrome-top: 0px;
+  --ride-top-bar-offset: 0px;
   --background: #f5f7fc;
   --foreground: #141722;
   --card: rgb(255 255 255 / 0.76);

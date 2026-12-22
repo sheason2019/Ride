@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
-import { DRILL_DOWN_TRANSITION, VIEW_SWITCH_TRANSITION } from '../motion';
+import { DRILL_DOWN_TRANSITION, VIEW_SWITCH_TRANSITION } from '../lib/motion';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { cn } from '../lib/utils';
 

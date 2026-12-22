@@ -7,11 +7,9 @@
 use serde::Deserialize;
 
 #[cfg(test)]
+pub use crate::ride::std_client::view::{AgentState, ContentPart, PanelKeyBinding, ToolSection};
 pub use crate::ride::std_client::view::{
-    AgentState, CommandScope, ContentPart, PanelKeyBinding, ToolSection,
-};
-pub use crate::ride::std_client::view::{
-    AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction,
+    AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction, CommandScope,
     ConversationMove, FoldedPart, I18nLabel, LiveState, MessageDraft, ModelView, NoticePart,
     PanelSlotRow, PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge,
     ThinkingPart, ToolDisplayStyle, ToolPart, ToolStatus,
@@ -19,7 +17,7 @@ pub use crate::ride::std_client::view::{
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
 pub const CLIENT_STREAM: &str = "ghcr.io/sheason2019/ride-api/client#stream";
-pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/chat#ext/paste";
+pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/client#ext/paste";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 
@@ -142,23 +140,6 @@ pub fn format_badges(badges: &[SlotBadge], now_ms: i64) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-pub fn tildify(path: &str) -> String {
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-        && let Some(home_str) = home.to_str()
-        && !home_str.is_empty()
-        && let Some(rest) = path.strip_prefix(home_str)
-    {
-        return if rest.is_empty() {
-            "~".to_string()
-        } else if rest.starts_with('/') || rest.starts_with('\\') {
-            format!("~{rest}")
-        } else {
-            format!("~/{rest}")
-        };
-    }
-    path.to_string()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashRouteDecision {
     Unknown,
@@ -174,50 +155,40 @@ pub enum SlashRouteDecision {
     RunOnAgent(String),
 }
 
-pub fn route_slash_answer(
-    answer: Option<&SlashAnswer>,
-    has_active_agent: bool,
-) -> SlashRouteDecision {
-    let Some(ans) = answer else {
+pub fn route_slash_answer(ans: Option<&SlashAnswer>, has_agent: bool) -> SlashRouteDecision {
+    let Some(ans) = ans else {
         return SlashRouteDecision::Unknown;
     };
-    if ans.scope.is_none() {
-        return SlashRouteDecision::Unknown;
-    }
+    let trimmed_args = ans.args.trim();
     match ans.action {
         CommandAction::Help => SlashRouteDecision::Help,
-        CommandAction::Config => {
-            let section = ans
-                .args
-                .split_whitespace()
-                .next()
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            SlashRouteDecision::OpenConfigModal { section }
-        }
         CommandAction::Bundles => SlashRouteDecision::Bundles,
         CommandAction::Exit => SlashRouteDecision::Exit,
         CommandAction::Reload => SlashRouteDecision::Reload,
         CommandAction::NewAgent => SlashRouteDecision::NewAgent {
-            name: ans.args.trim().to_string(),
+            name: trimmed_args.to_string(),
         },
-        CommandAction::Models if ans.args.trim().is_empty() => SlashRouteDecision::OpenModelsModal,
         CommandAction::Models => {
-            let model = ans
-                .args
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            if model.is_empty() {
+            if trimmed_args.is_empty() {
                 SlashRouteDecision::OpenModelsModal
             } else {
-                SlashRouteDecision::SetModel { model }
+                SlashRouteDecision::SetModel {
+                    model: trimmed_args.to_string(),
+                }
             }
         }
-        CommandAction::Extension => SlashRouteDecision::RunOnAgent(ans.line.clone()),
+        CommandAction::Config => SlashRouteDecision::OpenConfigModal {
+            section: (!trimmed_args.is_empty()).then(|| trimmed_args.to_string()),
+        },
+        CommandAction::Extension => {
+            if !has_agent && ans.scope == Some(CommandScope::Agent) {
+                SlashRouteDecision::NeedsAgent(ans.name.clone())
+            } else {
+                SlashRouteDecision::RunOnAgent(ans.line.clone())
+            }
+        }
         CommandAction::Agent => {
-            if has_active_agent {
+            if has_agent {
                 SlashRouteDecision::RunOnAgent(ans.line.clone())
             } else {
                 SlashRouteDecision::NeedsAgent(ans.name.clone())

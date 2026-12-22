@@ -95,38 +95,9 @@ impl ClipboardProvider for MemoryClipboard {
 }
 
 /// Verifies whether `caps` permits clipboard read or write for a TUI module.
-pub fn check_clipboard_cap(caps: &[String], write: bool) -> Result<(), String> {
-    let needed = if write {
-        "clipboard:write"
-    } else {
-        "clipboard:read"
-    };
-    let ok = caps
-        .iter()
-        .any(|cap| cap == "*" || cap == "clipboard:*" || cap == "ui.clipboard" || cap == needed);
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("403 forbidden: capability denied ({needed})"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn capability_check_allows_scoped_and_denies_missing_caps() {
-        let read_only = vec!["clipboard:read".to_string()];
-        assert!(check_clipboard_cap(&read_only, false).is_ok());
-        assert!(check_clipboard_cap(&read_only, true).is_err());
-
-        let ui_clip = vec!["ui.clipboard".to_string()];
-        assert!(check_clipboard_cap(&ui_clip, false).is_ok());
-        assert!(check_clipboard_cap(&ui_clip, true).is_ok());
-
-        assert!(check_clipboard_cap(&[], false).is_err());
-    }
 
     #[test]
     fn memory_clipboard_roundtrips_text() {

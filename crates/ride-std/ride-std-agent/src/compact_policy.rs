@@ -477,10 +477,47 @@ fn cut_result_blocks(blocks: &mut [ToolResultBlock], each: u64) {
     }
 }
 
+pub(crate) const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
+pub(crate) const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
+
+/// Wraps clean compaction summary blocks for provider consumption while
+/// preserving `extra["kind"] == "compaction"` for repeat compaction checks.
+pub(crate) fn wrap_summary(content: &[ContentBlock]) -> Prompt {
+    let mut wrapped = Vec::with_capacity(content.len() + 2);
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
+    wrapped.extend(content.iter().cloned());
+    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
+    let mut prompt = Prompt::new(Role::User, wrapped);
+    let mut extra = prompt.extra();
+    extra.insert("kind".into(), Value::String("compaction".into()));
+    prompt.set_extra(&extra);
+    prompt
+}
+
+/// Whether a provider error says the prompt exceeded the model's context
+/// window. Deliberately narrow: rate and throughput limits are not overflows.
+pub(crate) fn is_context_overflow(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "context_length_exceeded",
+        "context window",
+        "context length",
+        "maximum context length",
+        "prompt is too long",
+        "input is too long",
+        "input tokens exceed",
+        "token count exceeds",
+        "exceeds the maximum number of tokens",
+        "too many tokens",
+        "request too large",
+        "max_tokens_exceeded",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compact::wrap_summary;
     use crate::ride::std_provider::types::{ImageSource, Thinking, ToolCall, ToolResult};
 
     fn text(role: Role, body: &str) -> Prompt {

@@ -5,7 +5,7 @@ import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import { cn } from '../lib/utils';
-import { DIALOG_MOTION } from '../motion';
+import { DIALOG_MOTION } from '../lib/motion';
 
 interface DialogMotionContextValue {
   isOpen: boolean;

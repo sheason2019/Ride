@@ -158,26 +158,45 @@ pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
     state.shared_state().snapshot()
 }
 
+const SHELL_STATE_CAPS: &[&str] = &[
+    "state:theme",
+    "state:locale",
+    "state:glass_tier",
+    "state:ride-std.active-agent",
+];
+
 #[tauri::command]
 pub async fn state_patch(
     state: State<'_, HostState>,
     patch: BTreeMap<String, Value>,
     caller: Option<String>,
 ) -> Result<SharedStateMap, Failure> {
-    if let Some(raw_caller) = caller.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && raw_caller != "host"
-        && !raw_caller.starts_with("host/")
-        && raw_caller != "shell"
-        && !raw_caller.starts_with("shell/")
-    {
-        CanonicalId::parse(raw_caller).map_err(Failure::invalid)?;
-        let client = state.client()?;
-        let modules = client.current_modules();
-        let caps = modules
-            .iter()
-            .find(|m| m.id == raw_caller)
-            .map(|m| m.capabilities.as_slice());
-        authorize_state_patch(caps, raw_caller, &patch).map_err(Failure::from)?;
+    match caller.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("shell") => {
+            let shell_caps: Vec<String> =
+                SHELL_STATE_CAPS.iter().map(|s| (*s).to_string()).collect();
+            authorize_state_patch(Some(&shell_caps), "shell/ui", &patch).map_err(Failure::from)?;
+        }
+        Some(raw_caller) if raw_caller.starts_with("shell/") => {
+            let shell_caps: Vec<String> =
+                SHELL_STATE_CAPS.iter().map(|s| (*s).to_string()).collect();
+            authorize_state_patch(Some(&shell_caps), raw_caller, &patch).map_err(Failure::from)?;
+        }
+        Some(raw_caller) if raw_caller == "host" || raw_caller.starts_with("host/") => {
+            return Err(Failure::from(ride_kernel::KernelError::Forbidden(
+                "webview callers cannot impersonate kernel host principal".into(),
+            )));
+        }
+        Some(raw_caller) => {
+            CanonicalId::parse(raw_caller).map_err(Failure::invalid)?;
+            let client = state.client()?;
+            let modules = client.current_modules();
+            let caps = modules
+                .iter()
+                .find(|m| m.id == raw_caller)
+                .map(|m| m.capabilities.as_slice());
+            authorize_state_patch(caps, raw_caller, &patch).map_err(Failure::from)?;
+        }
     }
     let updated = state
         .shared_state()

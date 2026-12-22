@@ -90,17 +90,17 @@ pub fn models_summary(models: &[PublicModel]) -> String {
     }
 }
 
-pub fn agent_state(status: &Status) -> crate::AgentState {
+pub fn agent_state(status: &Status) -> super::AgentState {
     match status {
-        Status::Idle => crate::AgentState::Idle,
-        Status::Answering => crate::AgentState::Answering,
-        Status::Compacting => crate::AgentState::Compacting,
-        Status::Interrupted => crate::AgentState::Interrupted,
-        Status::Failed(message) => crate::AgentState::Failed(message.clone()),
+        Status::Idle => super::AgentState::Idle,
+        Status::Answering => super::AgentState::Answering,
+        Status::Compacting => super::AgentState::Compacting,
+        Status::Interrupted => super::AgentState::Interrupted,
+        Status::Failed(message) => super::AgentState::Failed(message.clone()),
     }
 }
 
-pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
+pub fn agent_view(info: &AgentInfo) -> super::AgentView {
     let context = info.context.unwrap_or_else(Usage::empty);
     let context_tokens: u64 = [
         context.input_tokens,
@@ -111,7 +111,7 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
     .flatten()
     .map(u64::from)
     .sum();
-    let usage = crate::TokenMeter {
+    let usage = super::TokenMeter {
         input_tokens: info.spent.input_tokens.unwrap_or(0),
         output_tokens: info.spent.output_tokens.unwrap_or(0),
         cache_read_tokens: info.spent.cache_read_tokens.unwrap_or(0),
@@ -131,14 +131,14 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
     let state = agent_state(&info.status);
     let busy = matches!(
         state,
-        crate::AgentState::Answering | crate::AgentState::Compacting
+        super::AgentState::Answering | super::AgentState::Compacting
     );
-    let interrupted = matches!(state, crate::AgentState::Interrupted);
+    let interrupted = matches!(state, super::AgentState::Interrupted);
     let failed = match &state {
-        crate::AgentState::Failed(msg) => Some(msg.clone()),
+        super::AgentState::Failed(msg) => Some(msg.clone()),
         _ => None,
     };
-    crate::AgentView {
+    super::AgentView {
         id: info.meta.id.clone(),
         name: info.meta.name.clone(),
         model: info.meta.model.clone(),
@@ -158,7 +158,7 @@ pub fn agent_view(info: &AgentInfo) -> crate::AgentView {
     }
 }
 
-pub fn model_view(entry: &PublicModel) -> crate::ModelView {
+pub fn model_view(entry: &PublicModel) -> super::ModelView {
     let context_label = entry
         .context_length
         .filter(|&n| n > 0)
@@ -168,7 +168,7 @@ pub fn model_view(entry: &PublicModel) -> crate::ModelView {
     } else {
         vec!["text".into()]
     };
-    crate::ModelView {
+    super::ModelView {
         name: entry.name.clone(),
         provider: entry.provider.clone(),
         id: (!entry.id.is_empty()).then(|| entry.id.clone()),
@@ -197,7 +197,7 @@ fn format_token_count(n: u64) -> String {
     }
 }
 
-fn format_usage_parts(usage: &crate::TokenMeter) -> Vec<String> {
+fn format_usage_parts(usage: &super::TokenMeter) -> Vec<String> {
     let count = |sign: &str, n: u64| (n > 0).then(|| format!("{sign}{}", format_token_count(n)));
     let mut parts: Vec<String> = [
         count("↑", usage.input_tokens),
@@ -217,7 +217,7 @@ fn format_usage_parts(usage: &crate::TokenMeter) -> Vec<String> {
     parts
 }
 
-fn format_context_label(usage: &crate::TokenMeter) -> Option<String> {
+fn format_context_label(usage: &super::TokenMeter) -> Option<String> {
     (usage.context_tokens > 0).then(|| match usage.context_window.filter(|&w| w > 0) {
         Some(window) => format!(
             "{}/{}",

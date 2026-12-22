@@ -4,10 +4,11 @@ import type { BadgeTone, SlotBadge } from '../shared/types';
 
 export function formatElapsedMs(ms: number): string {
   if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
-  const secs = ms / 1000;
-  if (secs < 60) return `${secs.toFixed(1)}s`;
-  const mins = Math.floor(secs / 60);
-  const rem = Math.round(secs % 60);
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const totalSecs = Math.floor(ms / 1000);
+  const mins = Math.floor(totalSecs / 60);
+  const rem = totalSecs % 60;
   return `${mins}m ${rem}s`;
 }
 

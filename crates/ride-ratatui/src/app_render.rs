@@ -145,12 +145,8 @@ impl TuiAppHost {
 
         self.toast.render(frame, area, &self.theme);
         self.palette.render(frame, area, &self.theme);
-        if let Some(dialog) = &self.confirm {
-            dialog.render(frame, area, &self.theme);
-        }
 
         if !self.palette.is_open()
-            && self.confirm.is_none()
             && let Some((cx, cy)) = cursor_target
         {
             frame.set_cursor_position(Position::new(cx, cy));

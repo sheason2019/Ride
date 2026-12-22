@@ -105,6 +105,35 @@ pub(crate) fn pending_recovery() -> Vec<String> {
     recovery::pending_recovery_agents()
 }
 
+pub(crate) fn agent_home_dir(agent_id: &str) -> Result<PathBuf, Failure> {
+    agent_home(agent_id)
+}
+
+pub(crate) fn is_open(agent_id: &str) -> bool {
+    DOCS.get(agent_id).is_some()
+}
+
+pub(crate) fn live_status(agent_id: &str) -> Option<types::Status> {
+    DOCS.get(agent_id)?
+        .conversation
+        .read(|d| d.meta.state.clone())
+}
+
+pub(crate) fn inbox_of(agent_id: &str) -> Vec<types::InboxEntry> {
+    DOCS.get(agent_id)
+        .map(|held| held.conversation.read(|d| d.meta.inbox.clone()))
+        .unwrap_or_default()
+}
+
+pub(crate) fn live_summary(
+    agent_id: &str,
+) -> Option<(Option<types::Status>, types::Spent, Option<String>)> {
+    DOCS.get(agent_id).map(|held| {
+        held.conversation
+            .read(|d| (d.meta.state.clone(), d.meta.spent, d.last_created_at()))
+    })
+}
+
 pub(crate) async fn bootstrap(
     agent_id: &str,
     now_secs: i64,
@@ -115,10 +144,9 @@ pub(crate) async fn bootstrap(
     Ok(recovery::bootstrap(&held, agent_id, now_secs, at, read_only).await)
 }
 
-pub(crate) async fn interrupt(agent_id: &str, at: &str) -> Result<(), Failure> {
+pub(crate) async fn interrupt(agent_id: &str, at: &str) -> Result<Vec<AgentEvent>, Failure> {
     let held = ensure_open(agent_id).await?;
-    recovery::interrupt(&held, agent_id, at).await;
-    Ok(())
+    Ok(recovery::interrupt(&held, agent_id, at).await)
 }
 
 pub(crate) async fn context(agent_id: &str) -> Option<Vec<ContextMessage>> {

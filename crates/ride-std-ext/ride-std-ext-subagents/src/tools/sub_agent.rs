@@ -63,7 +63,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         .iter()
         .find(|view| view.meta.id == agent_id)
         .ok_or_else(|| format!("agent `{agent_id}` not found"))?;
-    let owner_name = crate::relation_of(owner)
+    let owner_name = crate::state::relation_of(owner)
         .map(|r| r.name)
         .unwrap_or_else(|| owner.meta.name.clone());
     let owner_model = owner.meta.model.clone();
@@ -89,7 +89,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         ContentBlock::Text(prompt),
     ];
     let item = api::post(&child_id, content, extra, false).await?;
-    crate::watch_task(&child_id, &item).await;
+    api::watch_task(&child_id, &item).await;
 
     Ok(json!({
         "task_id": uuid::Uuid::new_v4().to_string(),

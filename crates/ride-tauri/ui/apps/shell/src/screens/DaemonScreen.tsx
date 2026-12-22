@@ -37,7 +37,7 @@ import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
 import type { LocalePreference } from '../i18n';
 import { useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
-import { useBundleManager } from '../modules/settings/useBundleManager';
+import { useBundleManager } from '../state/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';

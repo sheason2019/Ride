@@ -1,6 +1,6 @@
 //! Agent metadata rows stored flat under `/bundle/agents/<id>/agent.json`.
 
-use super::error::AgentError;
+use crate::foundation::{AgentError, unknown_agent};
 use crate::ride::std_agent::events::{Spent, Status};
 use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset, Utc};
@@ -11,7 +11,6 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 pub const AGENT: &str = "agent.json";
-pub const MEDIA: &str = "media";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRecord {
@@ -141,7 +140,7 @@ impl Store {
 
     pub async fn remove_dir(&self, path: &Path) -> Result<(), AgentError> {
         let _gate = self.gate.lock().await;
-        for child in ["conversation", MEDIA] {
+        for child in ["conversation", crate::media::MEDIA_DIR] {
             match std::fs::remove_dir_all(path.join(child)) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -159,10 +158,6 @@ impl Store {
 pub fn plain(id: &str) -> bool {
     let mut parts = Path::new(id).components();
     matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
-}
-
-pub(crate) fn unknown_agent(id: &str) -> AgentError {
-    AgentError::agent("unknown_agent", format!("agent `{id}` not found"), 404)
 }
 
 fn read_unlocked<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, AgentError> {
@@ -233,7 +228,7 @@ mod tests {
 
         let full = store.agent("full-agent");
         std::fs::create_dir_all(full.join("conversation")).unwrap();
-        std::fs::create_dir_all(full.join(MEDIA)).unwrap();
+        std::fs::create_dir_all(full.join(crate::media::MEDIA_DIR)).unwrap();
         std::fs::write(full.join(AGENT), b"{}").unwrap();
         std::fs::write(full.join("conversation/conversation.db"), b"db").unwrap();
         assert!(store.agent_dir("full-agent").is_some());

@@ -5,44 +5,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::bundle::{
+use crate::identity::{
     CanonicalId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, is_wildcard_channel,
 };
 
-use super::{PROTOCOL_VERSION, default_protocol};
-
-/// Runtime role of the host node mounting this orchestrator.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NodeRole {
-    #[default]
-    Center,
-    Peer,
-}
-
-/// A host capability a module may explicitly ask for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DangerousPermission {
-    /// Read and write the host filesystem through the `/host` mount.
-    HostFs,
-    /// Run host processes (`process.spawn`).
-    HostExec,
-    /// Read host environment variables (never `PWD`).
-    HostEnv,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BundlePermissions {
-    #[serde(default)]
-    pub dangerous: Vec<DangerousPermission>,
-}
-
-impl BundlePermissions {
-    pub fn allows(&self, permission: DangerousPermission) -> bool {
-        self.dangerous.contains(&permission)
-    }
-}
+use crate::foundation::{
+    BundlePermissions, DangerousPermission, NodeRole, PROTOCOL_VERSION, default_protocol,
+};
 
 /// Unified declarative manifest of one OCI module package or kernel-native module,
 /// loaded from `module.json` (and embedded in OCI layer `application/vnd.ride.module.v1+json`).
@@ -234,8 +203,11 @@ pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
     let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
         return !channel.is_empty();
     };
-    matches!(path, "flush" | "config/changed" | "state/changed")
-        || (!is_wildcard_channel(channel) && path.starts_with("link/"))
+    matches!(
+        path,
+        "flush" | "config/changed" | "config/schema" | "state/changed"
+    ) || (!is_wildcard_channel(channel)
+        && (path.starts_with("link/") || path.starts_with("config/apply/")))
 }
 
 fn is_safe_manifest_rel(raw: &str) -> bool {
@@ -283,9 +255,7 @@ pub struct BundleContext {
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
     pub permissions: BundlePermissions,
-    pub client_auth: Option<crate::auth::ClientCredential>,
     pub paths: crate::host::RidePaths,
-    pub allow_embedded_takeover: bool,
 }
 
 impl BundleContext {
@@ -300,9 +270,7 @@ impl BundleContext {
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
             permissions,
-            client_auth: None,
             paths: crate::host::RidePaths::default(),
-            allow_embedded_takeover: false,
         }
     }
 
@@ -318,16 +286,6 @@ impl BundleContext {
 
     pub fn with_paths(mut self, paths: crate::host::RidePaths) -> Self {
         self.paths = paths;
-        self
-    }
-
-    pub fn with_client_auth(mut self, credential: crate::auth::ClientCredential) -> Self {
-        self.client_auth = Some(credential);
-        self
-    }
-
-    pub fn with_embedded_takeover(mut self, allow: bool) -> Self {
-        self.allow_embedded_takeover = allow;
         self
     }
 

@@ -1,4 +1,5 @@
 export { cn } from './lib/utils';
+export { formatCjkSpacing } from './lib/cjk';
 export {
   DIALOG_MOTION,
   DRILL_DOWN_TRANSITION,
@@ -10,9 +11,10 @@ export {
   TOAST_MOTION,
   VIEW_SWITCH_TRANSITION,
   rideMotion,
-} from './motion';
+} from './lib/motion';
 export { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 export { PageTransition, type PageTransitionProps } from './components/PageTransition';
+export { ViewLayer, type ViewLayerProps } from './components/ViewLayer';
 export { RideMotionProvider } from './components/MotionProvider';
 export { SafeArea, type SafeAreaMinimum, type SafeAreaProps } from './components/SafeArea';
 export {

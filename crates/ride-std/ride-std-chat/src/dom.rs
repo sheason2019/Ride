@@ -6,9 +6,9 @@ use crate::inbox;
 use crate::model::{MessageDraft, chrome_slot_text};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{ModalProps, Overflow, SurfaceTone};
+use crate::state::ChatView;
 use crate::status_bar::{StatusBarInput, StatusBarNodes};
 use crate::ui;
-use crate::view::ChatView;
 
 pub struct ChatDom {
     pub root: Node,

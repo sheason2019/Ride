@@ -102,7 +102,7 @@ pub(crate) async fn create(
         name: String::new(),
         model: model.map(str::to_string),
         effort: None,
-        group: Some(crate::SUBAGENT_GROUP.to_string()),
+        group: Some(crate::state::SUBAGENT_GROUP.to_string()),
         extra_json: Some(
             serde_json::json!({ "parent_id": parent_id, "subagent_name": alias }).to_string(),
         ),
@@ -112,7 +112,7 @@ pub(crate) async fn create(
         ApiReply::View(view) => view,
         _ => return Err("the agent answered create with something else".into()),
     };
-    crate::record_relation(&view.meta.id, parent_id, alias);
+    crate::state::record_relation(&view.meta.id, parent_id, alias);
     Ok(view)
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn descendants_of(views: &[AgentView], agent_id: &str) -> Vec<Descend
     let mut by_parent: HashMap<String, Vec<&str>> = HashMap::new();
     let mut aliases: HashMap<&str, String> = HashMap::new();
     for view in views {
-        if let Some(rel) = crate::relation_of(view) {
+        if let Some(rel) = crate::state::relation_of(view) {
             by_parent
                 .entry(rel.parent_id)
                 .or_default()
@@ -249,4 +249,41 @@ pub(crate) async fn search_history(
         ApiReply::Records(records) => Ok(records),
         _ => Err("the agent answered search with something else".to_string()),
     }
+}
+
+pub(crate) async fn watch_task(agent_id: &str, item_id: &str) {
+    if let Some(status) = crate::state::take_finished(item_id) {
+        post_finish(agent_id, &status).await;
+        return;
+    }
+    crate::state::add_watch(agent_id, item_id);
+}
+
+pub(crate) async fn post_finish(agent_id: &str, status: &WireStatus) {
+    let Ok(view) = view(agent_id).await else {
+        return;
+    };
+    let Some(rel) = crate::state::relation_of(&view) else {
+        return;
+    };
+    let answer = if matches!(status, WireStatus::Idle) {
+        last_answer(agent_id).await
+    } else {
+        None
+    };
+    let line = crate::state::ended_line(status, answer.as_deref(), &rel.name);
+    let mut extra = serde_json::Map::new();
+    let source = format!("agent:{}", rel.name);
+    extra.insert("source".into(), serde_json::Value::String(source.clone()));
+    extra.insert("kind".into(), serde_json::Value::String("report".into()));
+    let _ = post(
+        &rel.parent_id,
+        vec![
+            ContentBlock::Info(format!("[source: {source}] [kind: report]")),
+            ContentBlock::Text(line),
+        ],
+        extra,
+        true,
+    )
+    .await;
 }

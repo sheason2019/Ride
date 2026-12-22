@@ -6,14 +6,14 @@ use serde_json::{Value, json};
 use crate::composer::StagedAttachment;
 use crate::dom::ChatDom;
 use crate::model::{
-    AgentView, CLIENT_TARGET, ConversationMove, ROUTE_CONFIG, ROUTE_MODELS, SlashAnswer,
-    SlashRouteDecision, WithdrawReply, route_slash_answer,
+    AgentView, CLIENT_TARGET, ROUTE_CONFIG, ROUTE_MODELS, SlashAnswer, SlashRouteDecision,
+    WithdrawReply, route_slash_answer,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::types::{HostAction, LogLevel};
+use crate::state::ChatView;
 use crate::ui;
-use crate::view::ChatView;
 
 impl ChatView {
     pub(super) async fn start_fresh_view(&mut self, surface: &Surface, dom: &mut ChatDom) {
@@ -55,7 +55,6 @@ impl ChatView {
             }
         };
 
-        self.optimistic_busy = true;
         if let Some(id) = self.active_agent_id.clone() {
             if let Err(err) = ui::rpc_json::<_, Value>(
                 CLIENT_TARGET,
@@ -63,23 +62,10 @@ impl ChatView {
             )
             .await
             {
-                self.optimistic_busy = false;
                 self.last_error = Some(err.clone());
                 surface.toast(LogLevel::Error, &err);
                 return;
             }
-            self.refresh_live_state().await;
-            let count = self.live_state.row_count as usize;
-            let box_node = dom.ensure_history_box(surface);
-            self.history
-                .apply_step(
-                    surface,
-                    Some(box_node),
-                    self.active_agent_id.as_deref(),
-                    count,
-                    &ConversationMove::Live,
-                )
-                .await;
             return;
         }
 
@@ -103,11 +89,9 @@ impl ChatView {
                 }
                 self.switch_selected_agent(surface, dom, Some(id.clone()))
                     .await;
-                self.optimistic_busy = true;
                 ui::state_set_active_agent(Some(&id)).await;
             }
             Err(err) => {
-                self.optimistic_busy = false;
                 self.last_error = Some(err.clone());
                 surface.toast(LogLevel::Error, &err);
             }
@@ -265,7 +249,6 @@ impl ChatView {
                 self.composer.attach_existing_url(url);
             }
             dom.composer.set_value(&self.composer.input);
-            self.refresh_live_state().await;
         }
     }
 }

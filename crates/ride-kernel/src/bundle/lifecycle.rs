@@ -283,7 +283,7 @@ impl ModuleLoader {
                 BlobCas::new(self.context.paths.blob_cache()).read_verified(&blob.sha256)?
         {
             let root = self.context.paths.root().join("blobs").join("assets");
-            Some(crate::runtime::cache::write_cached_assets(
+            Some(super::cache::write_cached_assets(
                 &root,
                 &blob.sha256,
                 &bytes,

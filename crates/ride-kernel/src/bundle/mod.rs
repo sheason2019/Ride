@@ -16,12 +16,13 @@ use crate::host::RidePaths;
 use crate::wasm::{BundlePermissions, DangerousPermission, ModuleManifest, NodeRole, WasmRuntime};
 
 pub(crate) mod archive;
+pub(crate) mod cache;
 pub mod cas;
 pub mod catalog;
 pub mod channel;
 mod deps;
 pub(crate) mod distribute;
-pub mod identity;
+pub use crate::identity;
 mod install;
 mod install_helpers;
 mod layout;
@@ -34,7 +35,10 @@ mod pack;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
-pub use catalog::{BundleCatalogConfig, BundleCatalogEntry, load_catalog, resolve_bundle_alias};
+pub use catalog::{
+    BundleCatalogConfig, BundleCatalogEntry, DEFAULT_BUNDLE_CATALOG_JSON, load_catalog,
+    resolve_bundle_alias,
+};
 pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, BundleRpcExt};
 pub use identity::{
     CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
@@ -58,11 +62,6 @@ pub use pack::{
     pack_oci_layout_dir_to_tar, prepare_local_install, snapshot_watch_tree,
 };
 pub use state::{BundleSource, BundleState, STATE_FORMAT};
-
-/// Returns `true` when `raw` looks like a remote OCI reference or GitHub spec.
-pub fn is_remote_spec(raw: &str) -> bool {
-    oci::is_oci_spec(raw)
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerBundleModuleEntry {
@@ -89,20 +88,7 @@ pub struct PeerBundleManifest {
     pub modules: Vec<PeerBundleModuleEntry>,
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
-pub fn is_valid_sha256_hex(raw: &str) -> bool {
-    raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
+pub use crate::foundation::{is_valid_sha256_hex, sha256_hex};
 
 /// One installed OCI module package as every shell renders it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,8 +379,6 @@ pub struct LoaderContext {
     pub runtime: WasmRuntime,
     pub paths: RidePaths,
     pub role: NodeRole,
-    pub client_auth: Option<crate::auth::ClientCredential>,
-    pub allow_takeover: bool,
 }
 
 impl LoaderContext {
@@ -403,19 +387,7 @@ impl LoaderContext {
             runtime,
             paths,
             role,
-            client_auth: None,
-            allow_takeover: false,
         }
-    }
-
-    pub fn with_client(
-        mut self,
-        credential: crate::auth::ClientCredential,
-        allow_takeover: bool,
-    ) -> Self {
-        self.client_auth = Some(credential);
-        self.allow_takeover = allow_takeover;
-        self
     }
 
     /// Build a sandboxed [`BundleContext`] for executing `module_id`.
@@ -433,16 +405,23 @@ impl LoaderContext {
             },
         )
         .with_role(self.role)
-        .with_paths(self.paths.clone())
-        .with_embedded_takeover(self.allow_takeover);
+        .with_paths(self.paths.clone());
         if let Some(assets) = assets_dir {
             ctx = ctx.with_assets_dir(assets);
         }
-        if let Some(credential) = &self.client_auth {
-            ctx = ctx.with_client_auth(credential.clone());
-        }
         ctx
     }
+}
+
+pub fn mount_bundle_loader(orch: &crate::wasm::Orchestrator, loader: std::sync::Arc<ModuleLoader>) {
+    orch.set_loader_any(loader);
+    if orch.role() == NodeRole::Center && !orch.is_mounted("host/bundles") {
+        let _ = orch.mount_local(std::sync::Arc::new(channel::BundleControlModule));
+    }
+}
+
+pub fn bus_loader(bus: &crate::wasm::Bus) -> Option<std::sync::Arc<ModuleLoader>> {
+    bus.loader_any()?.downcast::<ModuleLoader>().ok()
 }
 
 #[cfg(test)]

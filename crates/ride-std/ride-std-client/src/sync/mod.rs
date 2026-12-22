@@ -5,16 +5,14 @@ mod replica_apply;
 mod sqlite;
 pub(crate) mod stream;
 
-use crate::client::api_error::ApiError;
-use crate::protocol::types_ext::Extra;
 use crate::protocol::wire::Failure;
-pub(crate) use crate::ride::std_agent::events::{
-    AgentEvent, InboxEntry, RecordEntry as Record, Spent, State, Status as PersistStatus,
+pub(crate) use crate::protocol::{
+    AgentEvent, ApiError, InboxEntry, PersistStatus, Record, Spent, State,
 };
-use crate::ride::std_provider::types::Role;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
+use tokio::sync::mpsc::UnboundedSender;
 
 pub(crate) const AGENT_EVENTS_CATCHUP: &str = "ghcr.io/sheason2019/ride-api/agent#events/catchup";
 pub(crate) const AGENT_EVENTS_PAGE: &str = "ghcr.io/sheason2019/ride-api/agent#events/page";
@@ -132,29 +130,19 @@ pub(crate) struct LiveAgentFrame {
 }
 
 pub(crate) fn is_visible_row(record: &Record) -> bool {
-    record.prompt.role != Role::ToolResult
+    record.prompt.role != crate::ride::std_provider::types::Role::ToolResult
 }
 
-impl Record {
-    pub(crate) fn extra(&self) -> Extra {
-        self.prompt.extra()
-    }
+pub(crate) fn set_persist_sink(sink: Option<UnboundedSender<PersistEvent>>) {
+    replica::set_persist_sink(sink);
 }
 
-impl PersistStatus {
-    pub(crate) fn is_busy(&self) -> bool {
-        matches!(self, Self::Answering | Self::Compacting)
-    }
+pub(crate) fn selected() -> Option<String> {
+    replica::selected()
+}
 
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Answering => "answering",
-            Self::Compacting => "compacting",
-            Self::Interrupted => "interrupted",
-            Self::Failed(_) => "failed",
-        }
-    }
+pub(crate) fn set_selected(agent_id: Option<&str>) {
+    replica::set_selected(agent_id);
 }
 
 static ROOT: LazyLock<std::sync::Mutex<Option<String>>> =

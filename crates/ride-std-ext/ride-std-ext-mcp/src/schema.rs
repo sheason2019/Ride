@@ -2,14 +2,12 @@
 
 use crate::config::{self, McpServerConfig};
 use crate::ride::kernel::bus::Delivery;
-use crate::supervisor;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(crate) const SCHEMA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#ext/config-schema";
-pub(crate) const APPLY_SELF_CHANNEL: &str =
-    "ghcr.io/sheason2019/ride-api/chat#ext/config-apply/@self";
+pub(crate) const SCHEMA_CHANNEL: &str = "host/kernel#config/schema";
+pub(crate) const APPLY_SELF_CHANNEL: &str = "host/kernel#config/apply/@self";
 
 pub(crate) fn mcp_schema_json(current: &Value) -> Value {
     json!({
@@ -185,7 +183,6 @@ pub(crate) async fn handle_apply(d: &Delivery) -> Result<Vec<u8>, String> {
                 }
             };
             config::save(&servers).await?;
-            supervisor::reconcile(servers.clone());
             json!({ "ok": true, "issues": [], "value": servers })
         }
     };

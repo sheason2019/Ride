@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, watch};
 use crate::platform::ClipboardProvider;
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry};
 use crate::screens::{DaemonScreen, EmptyWorkspaceScreen, SurfaceTheme};
-use crate::shell::{CommandPalette, ConfirmDialog, Router, ShellRects, ToastState};
+use crate::shell::{CommandPalette, Router, ShellRects, ToastState};
 use crate::terminal::HostInput;
 
 use daemon::DaemonJob;
@@ -36,7 +36,6 @@ pub struct TuiAppHost {
     pub daemon_screen: DaemonScreen,
     pub empty_screen: EmptyWorkspaceScreen,
     pub palette: CommandPalette,
-    pub confirm: Option<ConfirmDialog>,
     pub toast: ToastState,
     pub theme: SurfaceTheme,
     pub daemon_page_open: bool,
@@ -74,10 +73,7 @@ impl TuiAppHost {
 
         let active_is_local = ride_kernel::is_loopback(client.url());
         let paths = client.paths().clone();
-        let bundle_catalog = load_catalog(
-            &paths,
-            Some(include_str!("../../../config/bundle-catalog.default.json")),
-        );
+        let bundle_catalog = load_catalog(&paths, None);
         let theme = SurfaceTheme::from_env();
         let router = Router::default();
         let mut host = Self {
@@ -88,7 +84,6 @@ impl TuiAppHost {
             daemon_screen: DaemonScreen::default(),
             empty_screen: EmptyWorkspaceScreen,
             palette: CommandPalette::default(),
-            confirm: None,
             toast: ToastState::default(),
             theme,
             daemon_page_open: true,
@@ -312,10 +307,7 @@ impl TuiAppHost {
                 false
             }
             HostInput::Mouse(mouse) => {
-                if !self.is_layer1_active()
-                    && !self.palette.is_open()
-                    && self.confirm.is_none()
-                    && self.router.has_modules()
+                if !self.is_layer1_active() && !self.palette.is_open() && self.router.has_modules()
                 {
                     self.handle_mouse(mouse, rects, content_size).await;
                 }

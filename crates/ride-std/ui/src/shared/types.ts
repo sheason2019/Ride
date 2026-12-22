@@ -109,28 +109,42 @@ export interface AgentView {
 export interface ModelView {
   name: string;
   provider: string;
-  id: string;
+  id?: string | null;
   default: boolean;
   context_length?: number | null;
   max_output_tokens?: number | null;
   input: string[];
   effort: string[];
+  context_label?: string | null;
 }
+
+export type CommandScope = 'Local' | 'Agent';
+
+export type CommandAction =
+  | 'Help'
+  | 'Reload'
+  | 'Exit'
+  | 'Config'
+  | 'Bundles'
+  | 'NewAgent'
+  | 'Models'
+  | 'Agent'
+  | 'Extension';
 
 export interface SlashCommand {
   name: string;
   usage: string;
   description: string;
-  scope: string;
-  action: string;
+  scope: CommandScope;
+  action: CommandAction;
 }
 
 export interface SlashAnswer {
   line: string;
   name: string;
   args: string;
-  scope: string | null;
-  action: string;
+  scope: CommandScope | null;
+  action: CommandAction;
 }
 
 export type ConversationMove =

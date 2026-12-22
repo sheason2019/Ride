@@ -10,7 +10,7 @@ fn prepare_bus_call(
     let (bus, caller, resolved) = accessor.with(|mut access| {
         let state = access.get();
         let caller = state.caller_key();
-        let resolved = crate::bundle::resolve_channel(channel, &caller.0);
+        let resolved = crate::identity::resolve_channel(channel, &caller.0);
         (state.bus.clone(), caller, resolved)
     });
     Ok((bus, caller, resolved?))
@@ -164,7 +164,7 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         let (bus, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
-            let resolved = crate::bundle::resolve_listen_channel(&pattern, &caller.0);
+            let resolved = crate::identity::resolve_listen_channel(&pattern, &caller.0);
             (state.bus.clone(), resolved)
         });
         let resolved = resolved?;

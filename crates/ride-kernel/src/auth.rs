@@ -20,8 +20,8 @@ use rcgen::{
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use sha2::{Digest, Sha256};
 
+use crate::foundation::KernelError;
 use crate::host::RidePaths;
-use crate::wasm::KernelError;
 
 pub const TOKEN_PREFIX: &str = "rc1_";
 const CRED_CONTEXT: &[u8] = b"ride-cred-v1|";

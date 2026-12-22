@@ -1,7 +1,7 @@
 /// <reference path="./env.d.ts" />
 import tokensCss from './tokens.css?raw';
 
-export const SEED_COLOR = '#2563EB' as const;
+export { SEED_COLOR } from './seed';
 
 export type ResolvedThemeMode = 'light' | 'dark';
 export type ThemePreference = 'system' | 'light' | 'dark';

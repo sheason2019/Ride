@@ -1,29 +1,25 @@
+import i18n from 'i18next';
+import { initReactI18next } from 'react-i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import '../i18n';
-import i18n from '../i18n';
-import stdEn from '../../../../../../ride-std/ui/src/i18n/en.json';
-import stdZh from '../../../../../../ride-std/ui/src/i18n/zh.json';
-
-i18n.addResourceBundle('en', 'translation', stdEn, true, true);
-i18n.addResourceBundle('zh', 'translation', stdZh, true, true);
-import { ToastProvider } from '@ride/ui';
+import { ToastProvider, formatCjkSpacing } from '@ride/ui';
 import {
   installNativeContextMenuGuard,
   type ModuleStreamEvent,
   type RideModuleContext,
   type RideModuleSdk,
 } from '@ride/sdk';
-import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
-import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { ModuleConfigView } from '../../../../../../ride-std/ui/src/config/ModuleConfigView';
+import stdEn from '../i18n/en.json';
+import stdZh from '../i18n/zh.json';
+import { ChatRow } from '../chat/ChatRow';
+import { ChatApp } from '../chat/ChatApp';
+import { ModuleConfigView } from '../config/ModuleConfigView';
 import {
   collectDraftIssues,
   draftToValue,
   fieldValueToDraft,
-  formatCjkSpacing,
-} from '../../../../../../ride-std/ui/src/config/schemaTypes';
+} from '../config/schemaTypes';
 import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 import type {
   AgentView,
@@ -32,7 +28,19 @@ import type {
   ModelView,
   PromptView,
   SlashCommand,
-} from '../../../../../../ride-std/ui/src/shared/types';
+} from '../shared/types';
+
+if (!i18n.isInitialized) {
+  void i18n.use(initReactI18next).init({
+    resources: {
+      en: { translation: stdEn },
+      zh: { translation: stdZh },
+    },
+    lng: 'en',
+    fallbackLng: 'en',
+    interpolation: { escapeValue: false },
+  });
+}
 
 const dummyContext: RideModuleContext = {
   daemonConnected: true,
@@ -45,9 +53,91 @@ const dummyContext: RideModuleContext = {
 };
 
 function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
+  const listeners = new Set<(ev: ModuleStreamEvent<ClientStreamPayload>) => void>();
+  const baseRpc = overrides.rpc?.call ?? vi.fn().mockResolvedValue({});
+  const customSubscribe = overrides.stream?.subscribe;
+  const emit = (payload: ClientStreamPayload) => {
+    const ev: ModuleStreamEvent<ClientStreamPayload> = {
+      subscription_id: '',
+      id: 'init',
+      channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+      payload,
+    };
+    for (const cb of listeners) cb(ev);
+  };
+  const pushSnapshot = async (cb: (ev: ModuleStreamEvent<ClientStreamPayload>) => void) => {
+    try {
+      const snap = await baseRpc<ClientSnapshot | null>({
+        target: 'interface:ghcr.io/sheason2019/ride-api/client',
+        request: { op: 'snapshot' },
+      });
+      if (!snap || typeof snap !== 'object' || !('agents' in snap)) return;
+      const send = (payload: ClientStreamPayload) =>
+        cb({
+          subscription_id: '',
+          id: 'init',
+          channel: 'ghcr.io/sheason2019/ride-api/client#stream',
+          payload,
+        });
+      send({ type: 'agents', data: snap.agents ?? [] });
+      send({ type: 'models', data: snap.models ?? [] });
+      send({ type: 'commands', data: snap.commands ?? [] });
+      if (snap.chrome_slots) send({ type: 'chrome', data: snap.chrome_slots });
+      send({
+        type: 'conversation_step',
+        selected: snap.selected ?? null,
+        step: 'Whole',
+        live: snap.live_state ?? {
+          busy: false,
+          state_label: null,
+          started: false,
+          row_count: 0,
+          inbox: [],
+        },
+      });
+    } catch {
+      // ignore mocks without snapshot
+    }
+  };
+
   return {
-    rpc: { call: vi.fn().mockResolvedValue({}) },
-    stream: { subscribe: () => () => {} },
+    rpc: {
+      call: async <Res = unknown>(opts: {
+        target?: string;
+        channel?: string | null;
+        request: unknown;
+      }) => {
+        const res = await baseRpc<Res>(opts);
+        const req = opts.request as { op?: string; agent_id?: string };
+        if (req?.op === 'select' && req.agent_id) {
+          const live = await baseRpc<ClientSnapshot['live_state'] | null>({
+            target: opts.target,
+            request: { op: 'live_state' },
+          }).catch(() => null);
+          if (live) {
+            emit({
+              type: 'conversation_step',
+              selected: req.agent_id,
+              step: 'Whole',
+              live,
+            });
+          }
+        }
+        return res;
+      },
+    },
+    stream: {
+      subscribe: (opts, cb) => {
+        const typedCb = cb as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
+        listeners.add(typedCb);
+        const innerUnsub = customSubscribe ? customSubscribe(opts, cb) : undefined;
+        void pushSnapshot(typedCb);
+        return () => {
+          listeners.delete(typedCb);
+          innerUnsub?.();
+        };
+      },
+    },
     context: {
       get: vi.fn().mockResolvedValue(dummyContext),
       subscribe: () => () => {},
@@ -75,7 +165,9 @@ function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
       getPlatform: () => 'macos',
       getLocale: () => 'en',
     },
-    ...overrides,
+    ...Object.fromEntries(
+      Object.entries(overrides).filter(([k]) => k !== 'rpc' && k !== 'stream'),
+    ),
   };
 }
 
@@ -128,15 +220,15 @@ const sampleCommands: SlashCommand[] = [
     name: 'compact',
     usage: '/compact',
     description: 'Compact conversation history',
-    scope: 'agent',
-    action: 'compact',
+    scope: 'Agent',
+    action: 'Agent',
   },
   {
     name: 'clear',
     usage: '/clear',
     description: 'Clear draft',
-    scope: 'agent',
-    action: 'clear',
+    scope: 'Agent',
+    action: 'Agent',
   },
 ];
 
@@ -147,6 +239,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     if (!URL.createObjectURL) {
       URL.createObjectURL = vi.fn(() => 'blob:mock-preview');
+    }
+    if (!URL.revokeObjectURL) {
+      URL.revokeObjectURL = vi.fn();
     }
 
     const rowAt29: PromptView = {
@@ -2023,6 +2118,15 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           live_state: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
         } satisfies ClientSnapshot;
       }
+      if (request.op === 'resolve_slash') {
+        return {
+          line: '/config providers',
+          name: 'config',
+          args: 'providers',
+          scope: 'Local',
+          action: 'Config',
+        };
+      }
       if (request.op === 'list_configs') {
         return { modules: [SAMPLE_PROVIDERS_ENTRY, SAMPLE_MCP_ENTRY] };
       }
@@ -2039,6 +2143,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     const input = await screen.findByTestId('composer-input');
     await user.type(input, '/config providers{Enter}');
     await screen.findByTestId('module-config-screen');
+    expect(rpcCall).not.toHaveBeenCalledWith(
+      expect.objectContaining({ request: expect.objectContaining({ op: 'run_slash' }) }),
+    );
     expect(rpcCall).not.toHaveBeenCalledWith(
       expect.objectContaining({ request: expect.objectContaining({ op: 'start_agent' }) }),
     );

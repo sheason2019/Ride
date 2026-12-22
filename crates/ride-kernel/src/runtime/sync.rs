@@ -9,29 +9,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use super::cache::{
+use super::{AbortGuard, ConnectionState, KernelRuntime, KernelRuntimeInner};
+use crate::bundle::cache::{
     has_cached_assets, peer_blob_cas, resolve_cached_assets_dir, write_cached_assets,
 };
-use super::{AbortGuard, ConnectionState, KernelRuntime, KernelRuntimeInner};
 use crate::bundle::{BundleRpcExt, ModuleLoader, PeerBundleModuleEntry, storage_key};
 use crate::wasm::{KernelError, wasm_executor};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncedModule {
-    pub id: String,
-    pub storage_key: String,
-    pub version: String,
-    #[serde(default)]
-    pub provides: Vec<String>,
-    pub wasm_sha256: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assets_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assets_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-    pub sandbox_dir: PathBuf,
-}
+pub use crate::foundation::SyncedModule;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,7 +70,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
             let Ok(channel) = runtime.bundle_channel() else {
                 return;
             };
-            let Some(zpeer) = runtime.bus().zenoh_peer() else {
+            let Some(zpeer) = runtime.peer_zpeer() else {
                 return;
             };
             let mut linked = zpeer.linked_watch();
@@ -281,7 +266,7 @@ impl KernelRuntime {
             return Ok(peer.sync_state.borrow().clone());
         }
         let channel = self.bundle_channel()?;
-        if !self.bus().zenoh_peer().is_some_and(|p| p.is_linked()) {
+        if !self.peer_zpeer().is_some_and(|p| p.is_linked()) {
             self.reconnect();
         }
         let _ = peer
@@ -410,8 +395,7 @@ impl KernelRuntime {
             return Ok(());
         }
         let zpeer = self
-            .bus()
-            .zenoh_peer()
+            .peer_zpeer()
             .ok_or_else(|| KernelError::Unavailable("peer Zenoh link not connected".into()))?;
         let bytes_total: u64 = missing.iter().map(|(_, _, _, size)| *size).sum();
         let mut bytes_done = 0u64;
@@ -476,8 +460,7 @@ impl KernelRuntime {
             Some(bytes) => bytes,
             None => {
                 let zpeer = self
-                    .bus()
-                    .zenoh_peer()
+                    .peer_zpeer()
                     .ok_or_else(|| "peer Zenoh link not connected".to_string())?;
                 let fetched = zpeer
                     .fetch_blob(&entry.wasm_sha256)
@@ -506,7 +489,7 @@ impl KernelRuntime {
         modules: &[PeerBundleModuleEntry],
     ) -> Result<(Vec<SyncedModule>, Vec<String>), KernelError> {
         let peer = self.peer_state()?;
-        let Some(loader) = self.bus().loader() else {
+        let Some(loader) = crate::bundle::bus_loader(self.bus()) else {
             return Err(KernelError::Transport(
                 "peer orchestrator has no module loader".into(),
             ));

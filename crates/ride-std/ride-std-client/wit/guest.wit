@@ -7,8 +7,7 @@ world client-guest {
     import ride:std-agent/events@0.1.0;
     import ride:std-agent/ext@0.1.0;
     import ride:std-agent/api@0.1.0;
-    import ride:kernel/sqlite@0.1.2;
-    import wasi:clocks/monotonic-clock@0.3.0;
+      import wasi:clocks/monotonic-clock@0.3.0;
     include ride:kernel/ride-module@0.1.2;
     import view;
 }

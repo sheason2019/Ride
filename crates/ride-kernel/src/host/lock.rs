@@ -31,3 +31,41 @@ pub fn is_file_locked(lock_path: &Path) -> bool {
     };
     matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
 }
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Holder {
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+pub fn record_holder(path: &Path, url: Option<&str>) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let holder = Holder {
+        pid: std::process::id(),
+        url: url.map(str::to_string),
+    };
+    if let Ok(json) = serde_json::to_vec_pretty(&holder) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+pub fn read_holder(path: &Path) -> Option<Holder> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn running_daemon_url(paths: &super::RidePaths) -> Option<String> {
+    if is_file_locked(&paths.daemon_lock()) {
+        read_holder(&paths.daemon_holder())?.url
+    } else {
+        None
+    }
+}
+
+pub fn last_daemon_port(paths: &super::RidePaths) -> Option<u16> {
+    let url = read_holder(&paths.daemon_holder())?.url?;
+    url.rsplit_once(':')?.1.parse().ok()
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import {
   type GlassTier,
@@ -6,12 +6,25 @@ import {
   type ThemePreference,
 } from '@ride/tokens';
 
-export function resolveThemeMode(pref: ThemePreference): ResolvedThemeMode {
-  if (pref === 'light' || pref === 'dark') return pref;
+function subscribeSystemTheme(cb: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+}
+
+function getSystemThemeSnapshot(): ResolvedThemeMode {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
   return 'light';
+}
+
+export function resolveThemeMode(pref: ThemePreference): ResolvedThemeMode {
+  if (pref === 'light' || pref === 'dark') return pref;
+  return getSystemThemeSnapshot();
 }
 
 export function detectNativeVibrancy(): boolean {
@@ -73,26 +86,17 @@ export function syncNativeWindowTheme(pref: ThemePreference): void {
 }
 
 export function useTheme(preference: ThemePreference) {
-  const [resolved, setResolved] = useState<ResolvedThemeMode>(() => resolveThemeMode(preference));
+  const systemMode = useSyncExternalStore(
+    subscribeSystemTheme,
+    getSystemThemeSnapshot,
+    () => 'light' as ResolvedThemeMode,
+  );
+  const resolved: ResolvedThemeMode = preference === 'system' ? systemMode : preference;
 
   useEffect(() => {
-    const nextResolved = resolveThemeMode(preference);
-    applyThemeAttribute(preference, nextResolved);
+    applyThemeAttribute(preference, resolved);
     syncNativeWindowTheme(preference);
-    setResolved(nextResolved);
-    if (preference !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return;
-    }
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => {
-      const next = mq.matches ? 'dark' : 'light';
-      applyThemeAttribute('system', next);
-      syncNativeWindowTheme('system');
-      setResolved(next);
-    };
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, [preference]);
+  }, [preference, resolved]);
 
   const nativeVibrancy = detectNativeVibrancy();
   const glassTier = detectGlassTier(nativeVibrancy);

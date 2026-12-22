@@ -117,11 +117,7 @@ export function nextDraftId(prefix: string): string {
   return `${prefix}-${draftSeq}`;
 }
 
-export function formatCjkSpacing(text: string): string {
-  return text
-    .replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, '$1 $2')
-    .replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, '$1 $2');
-}
+export { formatCjkSpacing } from '@ride/ui';
 
 export function pickSchemaText(
   fallback: string | null | undefined,
@@ -138,7 +134,7 @@ export function pickSchemaText(
   return fallback ?? '';
 }
 
-function defaultForNode(node: ConfigNode): unknown {
+function defaultForNode(node: ConfigNode, required = false): unknown {
   switch (node.kind) {
     case 'object':
       return objectValueToDraft(node.fields, {});
@@ -153,7 +149,7 @@ function defaultForNode(node: ConfigNode): unknown {
     case 'boolean':
       return Boolean(node.default);
     case 'select':
-      return node.default ?? node.options[0]?.value ?? '';
+      return node.default ?? (required ? (node.options[0]?.value ?? '') : '');
     case 'multi_select':
       return [];
     case 'string_list':
@@ -175,9 +171,10 @@ export function isFieldVisible(
     cond.field in draftObj
       ? draftObj[cond.field]
       : controller
-        ? defaultForNode(controller.schema)
+        ? defaultForNode(controller.schema, controller.required)
         : undefined;
-  return raw === cond.equals;
+  const materialized = controller ? draftToValue(controller.schema, raw) : raw;
+  return materialized === cond.equals;
 }
 
 export function objectValueToDraft(
@@ -196,12 +193,16 @@ export function objectValueToDraft(
     }
   }
   for (const field of fields) {
-    out[field.key] = fieldValueToDraft(field.schema, src[field.key]);
+    out[field.key] = fieldValueToDraft(field.schema, src[field.key], field.required);
   }
   return out;
 }
 
-export function fieldValueToDraft(node: ConfigNode, rawValue: unknown): unknown {
+export function fieldValueToDraft(
+  node: ConfigNode,
+  rawValue: unknown,
+  required = false,
+): unknown {
   switch (node.kind) {
     case 'object':
       return objectValueToDraft(node.fields, rawValue);
@@ -226,7 +227,7 @@ export function fieldValueToDraft(node: ConfigNode, rawValue: unknown): unknown 
     case 'select':
       return typeof rawValue === 'string'
         ? rawValue
-        : (node.default ?? node.options[0]?.value ?? '');
+        : (node.default ?? (required ? (node.options[0]?.value ?? '') : ''));
     case 'multi_select':
       return Array.isArray(rawValue) ? rawValue.filter((v): v is string => typeof v === 'string') : [];
     case 'string_list':

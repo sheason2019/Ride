@@ -2,7 +2,6 @@
 
 use super::display;
 use crate::api;
-use crate::ride::std_agent::events::Status;
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -51,7 +50,7 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         .iter()
         .find(|v| v.meta.id == agent_id)
         .ok_or_else(|| format!("agent `{agent_id}` not found"))?;
-    let rel = crate::relation_of(caller)
+    let rel = crate::state::relation_of(caller)
         .ok_or_else(|| "only a sub-agent can report to its parent".to_string())?;
     let mut extra = serde_json::Map::new();
     let source = format!("agent:{}", rel.name);
@@ -68,25 +67,4 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     )
     .await?;
     Ok(json!({ "text": "已汇报。" }))
-}
-
-/// The ending line posted to the parent that assigned the task when a watched
-/// task finishes — not to the top-level agent unless that parent is top-level.
-pub(crate) fn ended_line(status: &Status, answer: Option<&str>, name: &str) -> String {
-    let ending = match status {
-        Status::Idle => "finished".to_string(),
-        Status::Interrupted => "was interrupted".to_string(),
-        Status::Failed(reason) => format!("failed: {reason}"),
-        _ => "could not be watched to its end".to_string(),
-    };
-    let mut line = format!(
-        "sub-agent `{name}` task {ending}. What it did is in its history: \
-         audit(action:\"history\", agent:\"{name}\"), then audit(action:\"read\", agent:\"{name}\", record:\"<id>\")."
-    );
-    if let Some(answer) = answer
-        && !answer.trim().is_empty()
-    {
-        line.push_str(&format!("\nIts last answer: {answer}"));
-    }
-    line
 }

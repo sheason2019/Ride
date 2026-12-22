@@ -3,8 +3,8 @@
 use super::persist::needs_recovery_on_disk;
 use super::store::HeldDoc;
 use super::types::{
-    AgentEvent, InboxEntry, NoticeAppendedEvent, OwedToolResultsEvent, Record, RecordCutEvent,
-    RecoveryPromptEvent, Spent, State, Status, StatusChangedEvent, status_is_busy,
+    AgentEvent, NoticeAppendedEvent, OwedToolResultsEvent, Record, RecordCutEvent,
+    RecoveryPromptEvent, State, Status, StatusChangedEvent, status_is_busy,
 };
 use crate::ride::std_provider::types::{ContentBlock, Role, ToolResult, ToolResultBlock};
 use std::collections::HashSet;
@@ -31,10 +31,8 @@ pub(crate) enum RecoveryAction {
 #[derive(Debug, Clone)]
 pub(crate) struct BootstrapReply {
     pub action: RecoveryAction,
-    pub inbox: Vec<InboxEntry>,
-    pub status: Option<Status>,
-    pub spent: Spent,
-    pub last_active_at: Option<String>,
+    pub context: Option<crate::ride::std_provider::types::Usage>,
+    pub events: Vec<AgentEvent>,
 }
 
 pub(crate) fn pending_recovery_agents() -> Vec<String> {
@@ -161,19 +159,37 @@ fn owed_after_tool_results(records: &[Record], note: &str) -> Option<Vec<ToolRes
     (!missing.is_empty()).then_some(missing)
 }
 
-fn append_owed(held: &HeldDoc, agent_id: &str, note: &str, at: &str) -> bool {
+fn emit_tracked(held: &HeldDoc, events: &mut Vec<AgentEvent>, event: AgentEvent) -> bool {
+    let applied = held.project(event.clone());
+    if applied {
+        events.push(event);
+    }
+    applied
+}
+
+fn append_owed_tracked(
+    held: &HeldDoc,
+    events: &mut Vec<AgentEvent>,
+    agent_id: &str,
+    note: &str,
+    at: &str,
+) -> bool {
     let owed = held
         .conversation
         .read(|d| owed_after_tool_results(&d.context_slice(), note));
     let Some(results) = owed else {
         return false;
     };
-    held.project(AgentEvent::OwedToolResults(OwedToolResultsEvent {
-        agent_id: agent_id.to_string(),
-        id: Uuid::now_v7().to_string(),
-        created_at: at.to_string(),
-        results,
-    }))
+    emit_tracked(
+        held,
+        events,
+        AgentEvent::OwedToolResults(OwedToolResultsEvent {
+            agent_id: agent_id.to_string(),
+            id: Uuid::now_v7().to_string(),
+            created_at: at.to_string(),
+            results,
+        }),
+    )
 }
 
 fn project_recovery_sync(
@@ -184,9 +200,13 @@ fn project_recovery_sync(
     read_only: bool,
 ) -> (BootstrapReply, bool) {
     if read_only {
-        return (snapshot_reply(held, RecoveryAction::None, None), false);
+        return (
+            snapshot_reply(held, RecoveryAction::None, Vec::new()),
+            false,
+        );
     }
     let at = at.to_string();
+    let mut events = Vec::new();
     let disk_state = held.conversation.read(|d| d.meta.state.clone());
     let Some(busy) = disk_state.filter(status_is_busy) else {
         let mut mutated = false;
@@ -194,17 +214,21 @@ fn project_recovery_sync(
             cut_writing_event(agent_id, &d.context_slice(), Some(RECOVERED_TOOL_NOTE), &at)
         });
         if let Some((ev, _, _)) = cut {
-            mutated |= held.project(ev);
-            mutated |= append_owed(held, agent_id, UNANSWERED, &at);
-            mutated |= held.project(AgentEvent::NoticeAppended(NoticeAppendedEvent {
-                agent_id: agent_id.to_string(),
-                id: Uuid::now_v7().to_string(),
-                kind: "interrupted".into(),
-                message: None,
-                created_at: at,
-            }));
+            mutated |= emit_tracked(held, &mut events, ev);
+            mutated |= append_owed_tracked(held, &mut events, agent_id, UNANSWERED, &at);
+            mutated |= emit_tracked(
+                held,
+                &mut events,
+                AgentEvent::NoticeAppended(NoticeAppendedEvent {
+                    agent_id: agent_id.to_string(),
+                    id: Uuid::now_v7().to_string(),
+                    kind: "interrupted".into(),
+                    message: None,
+                    created_at: at,
+                }),
+            );
         }
-        return (snapshot_reply(held, RecoveryAction::None, None), mutated);
+        return (snapshot_reply(held, RecoveryAction::None, events), mutated);
     };
 
     let allowed = held.mutate_dirty(|d| d.record_recovery_attempt(now_secs));
@@ -214,25 +238,30 @@ fn project_recovery_sync(
             cut_writing_event(agent_id, &d.context_slice(), Some(RECOVERED_TOOL_NOTE), &at)
         });
         if let Some((ev, _, _)) = cut {
-            held.project(ev);
+            emit_tracked(held, &mut events, ev);
         }
-        append_owed(held, agent_id, UNANSWERED, &at);
-        held.project(AgentEvent::NoticeAppended(NoticeAppendedEvent {
-            agent_id: agent_id.to_string(),
-            id: Uuid::now_v7().to_string(),
-            kind: "failed".into(),
-            message: Some(reason.clone()),
-            created_at: at,
-        }));
-        held.project(AgentEvent::StatusChanged(StatusChangedEvent {
-            agent_id: agent_id.to_string(),
-            status: Status::Failed(reason.clone()),
-            inbox_id: None,
-        }));
-        return (
-            snapshot_reply(held, RecoveryAction::None, Some(Status::Failed(reason))),
-            true,
+        append_owed_tracked(held, &mut events, agent_id, UNANSWERED, &at);
+        emit_tracked(
+            held,
+            &mut events,
+            AgentEvent::NoticeAppended(NoticeAppendedEvent {
+                agent_id: agent_id.to_string(),
+                id: Uuid::now_v7().to_string(),
+                kind: "failed".into(),
+                message: Some(reason.clone()),
+                created_at: at,
+            }),
         );
+        emit_tracked(
+            held,
+            &mut events,
+            AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent_id.to_string(),
+                status: Status::Failed(reason.clone()),
+                inbox_id: None,
+            }),
+        );
+        return (snapshot_reply(held, RecoveryAction::None, events), true);
     }
 
     let was_compacting = matches!(busy, Status::Compacting);
@@ -243,35 +272,56 @@ fn project_recovery_sync(
         None => {
             if was_compacting {
                 RecoveryAction::ResumeCompacting
-            } else if append_owed(held, agent_id, RECOVERED_UNRUN_TOOL_NOTE, &at) {
+            } else if append_owed_tracked(
+                held,
+                &mut events,
+                agent_id,
+                RECOVERED_UNRUN_TOOL_NOTE,
+                &at,
+            ) {
                 RecoveryAction::ResumeAnswering
             } else {
-                resume_over_last(held, agent_id, &at)
+                resume_over_last(held, &mut events, agent_id, &at)
             }
         }
         Some((ev, role, is_compaction)) => {
-            held.project(ev);
+            emit_tracked(held, &mut events, ev);
             if is_compaction {
                 RecoveryAction::ResumeCompacting
             } else {
                 match role {
                     Role::ToolResult => {
-                        append_owed(held, agent_id, RECOVERED_UNRUN_TOOL_NOTE, &at);
+                        append_owed_tracked(
+                            held,
+                            &mut events,
+                            agent_id,
+                            RECOVERED_UNRUN_TOOL_NOTE,
+                            &at,
+                        );
                         RecoveryAction::ResumeAnswering
                     }
                     Role::Assistant => {
-                        if !append_owed(held, agent_id, RECOVERED_UNRUN_TOOL_NOTE, &at)
-                            && held
-                                .conversation
-                                .read(|d| last_readable_role(&d.context_slice()))
-                                == Some(Role::Assistant)
+                        if !append_owed_tracked(
+                            held,
+                            &mut events,
+                            agent_id,
+                            RECOVERED_UNRUN_TOOL_NOTE,
+                            &at,
+                        ) && held
+                            .conversation
+                            .read(|d| last_readable_role(&d.context_slice()))
+                            == Some(Role::Assistant)
                         {
-                            held.project(AgentEvent::RecoveryPrompted(RecoveryPromptEvent {
-                                agent_id: agent_id.to_string(),
-                                id: Uuid::now_v7().to_string(),
-                                created_at: at,
-                                text: RECOVERED_ANSWER_PROMPT.to_string(),
-                            }));
+                            emit_tracked(
+                                held,
+                                &mut events,
+                                AgentEvent::RecoveryPrompted(RecoveryPromptEvent {
+                                    agent_id: agent_id.to_string(),
+                                    id: Uuid::now_v7().to_string(),
+                                    created_at: at,
+                                    text: RECOVERED_ANSWER_PROMPT.to_string(),
+                                }),
+                            );
                         }
                         RecoveryAction::ResumeAnswering
                     }
@@ -282,29 +332,42 @@ fn project_recovery_sync(
     };
 
     if action == RecoveryAction::None {
-        held.project(AgentEvent::StatusChanged(StatusChangedEvent {
-            agent_id: agent_id.to_string(),
-            status: Status::Idle,
-            inbox_id: None,
-        }));
+        emit_tracked(
+            held,
+            &mut events,
+            AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent_id.to_string(),
+                status: Status::Idle,
+                inbox_id: None,
+            }),
+        );
         held.mutate_dirty(|d| d.reset_recovery());
     }
-    (snapshot_reply(held, action, None), true)
+    (snapshot_reply(held, action, events), true)
 }
 
-fn resume_over_last(held: &HeldDoc, agent_id: &str, at: &str) -> RecoveryAction {
+fn resume_over_last(
+    held: &HeldDoc,
+    events: &mut Vec<AgentEvent>,
+    agent_id: &str,
+    at: &str,
+) -> RecoveryAction {
     match held
         .conversation
         .read(|d| last_readable_role(&d.context_slice()))
     {
         Some(Role::User | Role::ToolResult) => RecoveryAction::ResumeAnswering,
         Some(Role::Assistant) => {
-            held.project(AgentEvent::RecoveryPrompted(RecoveryPromptEvent {
-                agent_id: agent_id.to_string(),
-                id: Uuid::now_v7().to_string(),
-                created_at: at.to_string(),
-                text: RECOVERED_ANSWER_PROMPT.to_string(),
-            }));
+            emit_tracked(
+                held,
+                events,
+                AgentEvent::RecoveryPrompted(RecoveryPromptEvent {
+                    agent_id: agent_id.to_string(),
+                    id: Uuid::now_v7().to_string(),
+                    created_at: at.to_string(),
+                    text: RECOVERED_ANSWER_PROMPT.to_string(),
+                }),
+            );
             RecoveryAction::ResumeAnswering
         }
         _ => RecoveryAction::None,
@@ -314,14 +377,12 @@ fn resume_over_last(held: &HeldDoc, agent_id: &str, at: &str) -> RecoveryAction 
 fn snapshot_reply(
     held: &HeldDoc,
     action: RecoveryAction,
-    override_status: Option<Status>,
+    events: Vec<AgentEvent>,
 ) -> BootstrapReply {
     held.conversation.read(|d| BootstrapReply {
         action,
-        inbox: d.meta.inbox.clone(),
-        status: override_status.or_else(|| d.meta.state.clone()),
-        spent: d.meta.spent,
-        last_active_at: d.last_created_at(),
+        context: d.last_assistant_usage(),
+        events,
     })
 }
 
@@ -339,27 +400,37 @@ pub(crate) async fn bootstrap(
     reply
 }
 
-pub(crate) async fn interrupt(held: &HeldDoc, agent_id: &str, at: &str) {
+pub(crate) async fn interrupt(held: &HeldDoc, agent_id: &str, at: &str) -> Vec<AgentEvent> {
+    let mut events = Vec::new();
     let cut = held
         .conversation
         .read(|d| cut_writing_event(agent_id, &d.context_slice(), None, at));
     if let Some((ev, _, _)) = cut {
-        held.project(ev);
+        emit_tracked(held, &mut events, ev);
     }
-    append_owed(held, agent_id, UNANSWERED, at);
-    held.project(AgentEvent::NoticeAppended(NoticeAppendedEvent {
-        agent_id: agent_id.to_string(),
-        id: Uuid::now_v7().to_string(),
-        kind: "interrupted".into(),
-        message: None,
-        created_at: at.to_string(),
-    }));
-    held.project(AgentEvent::StatusChanged(StatusChangedEvent {
-        agent_id: agent_id.to_string(),
-        status: Status::Interrupted,
-        inbox_id: None,
-    }));
+    append_owed_tracked(held, &mut events, agent_id, UNANSWERED, at);
+    emit_tracked(
+        held,
+        &mut events,
+        AgentEvent::NoticeAppended(NoticeAppendedEvent {
+            agent_id: agent_id.to_string(),
+            id: Uuid::now_v7().to_string(),
+            kind: "interrupted".into(),
+            message: None,
+            created_at: at.to_string(),
+        }),
+    );
+    emit_tracked(
+        held,
+        &mut events,
+        AgentEvent::StatusChanged(StatusChangedEvent {
+            agent_id: agent_id.to_string(),
+            status: Status::Interrupted,
+            inbox_id: None,
+        }),
+    );
     held.flush().await;
+    events
 }
 
 #[cfg(test)]
@@ -422,7 +493,9 @@ mod tests {
             );
         });
         let held = HeldDoc::in_memory(conv);
-        futures::executor::block_on(interrupt(&held, "agent", "2026-01-01T00:01:00Z"));
+        let emitted =
+            futures::executor::block_on(interrupt(&held, "agent", "2026-01-01T00:01:00Z"));
+        assert!(!emitted.is_empty());
         held.conversation.read(|d| {
             assert_eq!(d.meta.state, Some(Status::Interrupted));
             assert_eq!(d.record_at(1).unwrap().state, State::Cut);

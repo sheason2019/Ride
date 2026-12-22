@@ -110,3 +110,16 @@ pub struct CommandSpec {
     pub route_path: String,
     pub presentation: Presentation,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RouteId {
+    pub id: String,
+    pub storage_key: String,
+    pub path: String,
+}
+
+impl RouteId {
+    pub fn canonical_path(&self) -> String {
+        format!("/m/{}{}", self.storage_key, self.path)
+    }
+}

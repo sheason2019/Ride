@@ -18,7 +18,19 @@ use crate::ride::std_provider::types::{
 };
 use crate::storage::types::{event_agent_id, is_coarse_event};
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, RwLock};
 use wit_bindgen::StreamReader;
+
+pub(crate) type EventHook =
+    Arc<dyn Fn(AgentEvent) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+static EVENT_HOOK: LazyLock<RwLock<Option<EventHook>>> = LazyLock::new(|| RwLock::new(None));
+
+pub(crate) fn set_event_hook(hook: Option<EventHook>) {
+    *EVENT_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
+}
 
 const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
 const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
@@ -147,11 +159,13 @@ pub(crate) fn stream_provider(
     }
 }
 
-/// Projects `event` in-process onto `storage` and `entities` immediately, then
-/// publishes coarse lifecycle events onto `ride-std::agent::event`.
-pub(crate) async fn emit_event(event: &AgentEvent) {
-    let _ = crate::storage::project(event).await;
-    crate::entities::apply_event(event).await;
+/// Notifies the registered in-process event hook and publishes coarse events
+/// onto `agent#event` without re-projecting onto `storage`.
+pub(crate) async fn notify_event_projected(event: &AgentEvent) {
+    let hook = EVENT_HOOK.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(hook) = hook {
+        hook(event.clone()).await;
+    }
     if !is_coarse_event(event) {
         return;
     }
@@ -171,6 +185,13 @@ pub(crate) async fn emit_event(event: &AgentEvent) {
         },
     )
     .await;
+}
+
+/// Projects `event` onto `storage`, notifies the registered observer hook, and
+/// publishes coarse lifecycle events onto `ride-std::agent::event`.
+pub(crate) async fn emit_event(event: &AgentEvent) {
+    let _ = crate::storage::project(event).await;
+    notify_event_projected(event).await;
 }
 
 pub(crate) async fn prompt_ingest(
@@ -389,7 +410,7 @@ pub(crate) async fn call_tool(
         }
     }
     prefix.append(&mut parsed);
-    let blocks = crate::entities::externalize_blocks(agent_id, prefix).await;
+    let blocks = crate::media::externalize_blocks(agent_id, prefix);
     ToolResult {
         tool_use_id: call.id,
         name: call.name,

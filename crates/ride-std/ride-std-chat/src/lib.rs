@@ -14,6 +14,7 @@ mod models_modal;
 mod panel_slot;
 mod pending_model;
 mod row_render;
+mod state;
 mod status_bar;
 mod ui;
 mod view;

@@ -6,18 +6,18 @@
 //! screen draws, tell it what a screen decided, and hear what moved.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::conversation::{self, Snapshot};
 use crate::client::domains::{AGENTS_LIVE_CHANNEL, Agents, MODELS_LIVE_CHANNEL, Media};
 use crate::client::media::MediaCache;
 use crate::client::session::Session;
 use crate::network::sleep;
+use crate::protocol::ApiError;
 use crate::protocol::wire::Failure;
 use crate::ride::kernel::bus;
 use crate::ride::std_client::view::{ConversationMove, RowsMove};
@@ -43,13 +43,13 @@ pub struct DaemonClient {
 }
 
 struct Running {
-    url: String,
     state: Arc<State>,
     streams: Mutex<JoinHandle<()>>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
+        sync::set_persist_sink(None);
         self.streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -74,10 +74,9 @@ impl DaemonClient {
         state.seed();
         let state = Arc::new(state);
         let (events, heard) = mpsc::unbounded_channel();
-        *lock(&HEARD) = Some(events);
+        sync::set_persist_sink(Some(events));
         let follow = follow(state.clone(), agents.clone(), heard);
         let running = Running {
-            url,
             state,
             streams: Mutex::new(spawn_local(follow)),
         };
@@ -89,12 +88,8 @@ impl DaemonClient {
         }
     }
 
-    pub fn url(&self) -> &str {
-        &self.running.url
-    }
-
     pub fn selected(&self) -> Option<String> {
-        lock(&self.running.state.selected).clone()
+        sync::selected()
     }
 
     pub fn agent_list(&self) -> watch::Receiver<Option<Vec<AgentInfo>>> {
@@ -115,16 +110,10 @@ impl DaemonClient {
         self.running.state.errors.subscribe()
     }
 
-    /// Reads the live state again and says so when it moved: a write of this
-    /// side's own asks, since its own move is the screen's to see at once.
-    pub async fn refresh_pending(&self, agent_id: &str) {
-        self.running.state.refresh(agent_id, None).await;
-    }
-
     /// Selects `agent_id`: the module opens its copy, subscribes it, and this
     /// side reads the conversation as it stands.
     pub async fn select(&self, agent_id: &str) -> Result<(), ApiError> {
-        if lock(&self.running.state.selected).as_deref() == Some(agent_id) {
+        if sync::selected().as_deref() == Some(agent_id) {
             return Ok(());
         }
         self.running.state.select(Some(agent_id));
@@ -142,16 +131,9 @@ impl DaemonClient {
         Ok(())
     }
 
-    /// Forgets this agent's cached copy: what a delete leaves behind.
+    /// Forgets this agent's cached replica copy; the authoritative agent list
+    /// update arrives over `#agents/live`.
     pub async fn forget(&self, agent_id: &str) {
-        self.running.state.agent_list.send_if_modified(|list| {
-            let Some(items) = list.as_mut() else {
-                return false;
-            };
-            let before = items.len();
-            items.retain(|info| info.meta.id != agent_id);
-            items.len() != before
-        });
         self.running.state.evict(agent_id);
     }
 
@@ -159,18 +141,6 @@ impl DaemonClient {
     /// this stream's own copy of it: each reader is told each move.
     pub fn watch_moves(&self) -> tokio::sync::broadcast::Receiver<ConversationMove> {
         self.running.state.moves.subscribe()
-    }
-}
-
-/// Where a frame on the event channel goes: the one client this instance
-/// holds, which reads it as the move it names.
-static HEARD: LazyLock<Mutex<Option<mpsc::UnboundedSender<PersistEvent>>>> =
-    LazyLock::new(|| Mutex::new(None));
-
-/// An event announced by the local Peer conversation replica.
-pub(crate) fn on_persist_event(event: PersistEvent) {
-    if let Some(heard) = lock(&HEARD).as_ref() {
-        let _ = heard.send(event);
     }
 }
 
@@ -196,7 +166,6 @@ struct State {
     models: watch::Sender<Option<Vec<PublicModel>>>,
     conversation: watch::Sender<Option<Snapshot>>,
     errors: watch::Sender<StreamErrors>,
-    selected: Mutex<Option<String>>,
     moves: tokio::sync::broadcast::Sender<ConversationMove>,
     /// What the live state came to the last time a screen was told: a move
     /// that leaves it standing is not said again.
@@ -214,7 +183,6 @@ impl Default for State {
             models: watch::channel(None).0,
             conversation: watch::channel(None).0,
             errors: watch::channel(StreamErrors::default()).0,
-            selected: Mutex::new(None),
             moves: tokio::sync::broadcast::channel(1024).0,
             stamp: Mutex::new(None),
             cache: None,
@@ -225,8 +193,7 @@ impl Default for State {
 
 impl State {
     fn select(&self, agent_id: Option<&str>) {
-        let mut selected = lock(&self.selected);
-        *selected = agent_id.map(str::to_string);
+        sync::set_selected(agent_id);
         self.conversation.send_replace(None);
         *lock(&self.stamp) = None;
         self.set_error(|e| &mut e.agent, None);
@@ -235,7 +202,7 @@ impl State {
     }
 
     fn listening(&self, agent_id: &str) -> bool {
-        lock(&self.selected).as_deref() == Some(agent_id)
+        sync::selected().as_deref() == Some(agent_id)
     }
 
     /// The conversation as the module holds it now, said whole: a selection
@@ -385,7 +352,7 @@ impl State {
     }
 
     fn evict(&self, agent_id: &str) {
-        if lock(&self.selected).as_deref() == Some(agent_id) {
+        if sync::selected().as_deref() == Some(agent_id) {
             self.select(None);
         }
         sync::forget(agent_id);

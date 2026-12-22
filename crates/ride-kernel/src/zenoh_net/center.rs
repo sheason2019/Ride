@@ -7,15 +7,17 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::AbortHandle;
 
-use super::locator::{allocate_bind_addr, socket_addr_to_locator};
-use super::protocol::{
-    KEY_BLOBS_SUB, KEY_INFO, ProbeReply, blob_key, build_router_config, reply_kernel_err,
-    reply_ok_json, spawn_queryable, trailing_segment,
-};
 use crate::auth::{AuthGate, RouterTlsAuth};
 use crate::build_info::BUILD_INFO;
-use crate::bundle::is_valid_sha256_hex;
-use crate::wasm::{KernelError, Orchestrator, PROTOCOL_VERSION, ZenohGuard};
+use crate::foundation::{KernelError, PROTOCOL_VERSION, is_valid_sha256_hex};
+use crate::locator::{allocate_bind_addr, socket_addr_to_locator};
+use crate::wasm::Orchestrator;
+use crate::zenoh_proto::{
+    KEY_BLOBS_SUB, KEY_INFO, NetworkLink, ProbeReply, ZenohGuard, blob_key, build_router_config,
+    reply_kernel_err, reply_ok_json, spawn_queryable, trailing_segment,
+};
+
+type BlobReader = Arc<dyn Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync>;
 
 struct CenterTasks {
     handles: Vec<AbortHandle>,
@@ -53,13 +55,17 @@ impl ZenohCenter {
         })
     }
 
-    pub async fn attach(
+    pub async fn attach_with_blobs<F>(
         orchestrator: Orchestrator,
         opened: OpenedRouter,
-    ) -> Result<Arc<Self>, String> {
+        read_blob: F,
+    ) -> Result<Arc<Self>, String>
+    where
+        F: Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
+    {
         let handles = vec![
             spawn_info(&opened.session).await?,
-            spawn_blobs(&opened.session, orchestrator.clone()).await?,
+            spawn_blobs(&opened.session, Arc::new(read_blob)).await?,
         ];
         let center = Arc::new(Self {
             session: ZenohGuard::new(opened.session),
@@ -67,8 +73,16 @@ impl ZenohCenter {
             locator: opened.locator,
             tasks: Mutex::new(CenterTasks { handles }),
         });
-        orchestrator.attach_center(&center);
+        let link: Arc<dyn NetworkLink> = center.clone();
+        orchestrator.attach_link(Arc::downgrade(&link));
         Ok(center)
+    }
+
+    pub async fn attach(
+        orchestrator: Orchestrator,
+        opened: OpenedRouter,
+    ) -> Result<Arc<Self>, String> {
+        Self::attach_with_blobs(orchestrator, opened, |_| Ok(None)).await
     }
 
     pub fn bound_addr(&self) -> SocketAddr {
@@ -77,10 +91,6 @@ impl ZenohCenter {
 
     pub fn locator(&self) -> &str {
         &self.locator
-    }
-
-    pub(crate) fn session(&self) -> &zenoh::Session {
-        &self.session
     }
 
     pub async fn shutdown(&self) {
@@ -126,37 +136,60 @@ async fn spawn_info(session: &zenoh::Session) -> Result<AbortHandle, String> {
     .await
 }
 
+impl NetworkLink for ZenohCenter {
+    fn is_center(&self) -> bool {
+        true
+    }
+
+    fn peer_uid(&self) -> Option<&str> {
+        None
+    }
+
+    fn is_linked(&self) -> bool {
+        true
+    }
+
+    fn linked_watch(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
+
+    fn session(&self) -> Option<zenoh::Session> {
+        Some((*self.session).clone())
+    }
+
+    fn wait_linked(
+        &self,
+        _timeout: std::time::Duration,
+    ) -> futures::future::BoxFuture<'_, Result<(), KernelError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 async fn spawn_blobs(
     session: &zenoh::Session,
-    orchestrator: Orchestrator,
+    read_blob: BlobReader,
 ) -> Result<AbortHandle, String> {
     spawn_queryable(session, KEY_BLOBS_SUB, move |query| {
-        let orchestrator = orchestrator.clone();
+        let read_blob = Arc::clone(&read_blob);
         async move {
-            let Some(sha256) = trailing_segment(query.key_expr().as_str()) else {
+            let Some(sha) = trailing_segment(query.key_expr().as_str()) else {
                 reply_kernel_err(&query, &KernelError::invalid("missing blob digest")).await;
                 return;
             };
-            if !is_valid_sha256_hex(sha256) {
+            if !is_valid_sha256_hex(sha) {
                 reply_kernel_err(&query, &KernelError::invalid("invalid sha256 digest")).await;
                 return;
             }
-            let Some(loader) = orchestrator.bus().loader() else {
-                reply_kernel_err(
-                    &query,
-                    &KernelError::NotFound("no bundle loader on this daemon".into()),
-                )
-                .await;
-                return;
-            };
-            match loader.peer_blob(sha256) {
+            match read_blob(sha) {
                 Ok(Some(bytes)) => {
-                    let _ = query.reply(blob_key(sha256), bytes).await;
+                    let _ = query.reply(blob_key(sha), bytes).await;
                 }
                 Ok(None) => {
-                    reply_kernel_err(&query, &KernelError::NotFound("blob not found".into())).await;
+                    reply_kernel_err(&query, &KernelError::not_found(format!("blob {sha}"))).await;
                 }
-                Err(err) => reply_kernel_err(&query, &KernelError::internal(err)).await,
+                Err(err) => {
+                    reply_kernel_err(&query, &KernelError::internal(err)).await;
+                }
             }
         }
     })

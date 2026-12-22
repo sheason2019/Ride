@@ -10,11 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::KernelError;
-use crate::wasm::{Bus, ModuleKey};
+use crate::foundation::KernelError;
+use crate::wasm::{Bus, ModuleKey, WeakBus};
 
-pub const KERNEL_STATE_CHANNEL: &str = "host/kernel#state";
-pub const KERNEL_STATE_CHANGED_CHANNEL: &str = "host/kernel#state/changed";
+pub use crate::foundation::{KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_CHANNEL};
 pub const MAX_SHARED_STATE_BYTES: usize = 1024 * 1024;
 
 pub type SharedStateMap = BTreeMap<String, Value>;
@@ -104,7 +103,7 @@ pub struct SharedStateStore {
     path: PathBuf,
     inner: Mutex<SharedStateMap>,
     watch_tx: watch::Sender<SharedStateUpdate>,
-    buses: Mutex<Vec<Bus>>,
+    buses: Mutex<Vec<WeakBus>>,
 }
 
 impl SharedStateStore {
@@ -126,9 +125,10 @@ impl SharedStateStore {
         &self.path
     }
 
-    pub(crate) fn attach_bus(&self, bus: Bus) {
+    pub(crate) fn attach_bus(&self, bus: &Bus) {
         let mut guard = self.buses.lock().unwrap_or_else(|e| e.into_inner());
-        guard.push(bus);
+        guard.retain(|weak| weak.upgrade().is_some());
+        guard.push(bus.downgrade());
     }
 
     pub fn snapshot(&self) -> SharedStateMap {
@@ -189,7 +189,18 @@ impl SharedStateStore {
     }
 
     async fn broadcast_update(&self, update: &SharedStateUpdate) {
-        let buses = self.buses.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let buses: Vec<Bus> = {
+            let mut guard = self.buses.lock().unwrap_or_else(|e| e.into_inner());
+            let mut live = Vec::with_capacity(guard.len());
+            guard.retain(|weak| match weak.upgrade() {
+                Some(bus) => {
+                    live.push(bus);
+                    true
+                }
+                None => false,
+            });
+            live
+        };
         if buses.is_empty() {
             return;
         }
@@ -243,6 +254,13 @@ impl SharedStateStore {
     }
 }
 
+pub fn mount_shared_state(orch: &crate::wasm::Orchestrator, state: Arc<SharedStateStore>) {
+    state.attach_bus(orch);
+    if !orch.is_mounted("host/state") {
+        let _ = orch.mount_local(Arc::new(SharedStateModule(state)));
+    }
+}
+
 pub(crate) struct SharedStateModule(pub(crate) Arc<SharedStateStore>);
 
 impl crate::wasm::BusModule for SharedStateModule {
@@ -292,7 +310,8 @@ mod tests {
         let store = SharedStateStore::open(path.clone()).unwrap();
         let mut rx = store.watch();
 
-        let orch = Orchestrator::new().with_shared_state(Arc::clone(&store));
+        let orch = Orchestrator::new();
+        mount_shared_state(&orch, Arc::clone(&store));
         let mut reader_manifest = ModuleManifest::new("local/reader");
         reader_manifest.capabilities = vec![];
         let reader = orch

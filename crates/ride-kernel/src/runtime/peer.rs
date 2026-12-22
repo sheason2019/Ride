@@ -43,6 +43,7 @@ pub(crate) struct PeerState {
     pub(crate) applied_generation: AtomicU64,
     pub(crate) modules_updated_tx: broadcast::Sender<BundleModulesUpdated>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
 }
 
@@ -63,6 +64,7 @@ impl PeerState {
             applied_generation: AtomicU64::new(0),
             modules_updated_tx,
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            zpeer: OnceLock::new(),
             sync_abort: OnceLock::new(),
         }
     }
@@ -203,17 +205,32 @@ pub(crate) async fn start_peer(
         },
         config.extensions,
         Some(Arc::clone(&shared_state)),
+        None,
     )
     .await
     .map_err(KernelBootError::Wasm)?;
     let bus = orchestrator.bus();
-    crate::zenoh_net::ZenohPeer::attach(
-        bus.clone(),
-        opened,
-        peer_uid,
-        config.allow_takeover.then(|| config.paths.clone()),
-    )
-    .await;
+    let takeover_hook: Option<crate::zenoh_net::peer::TakeoverHook> =
+        config.allow_takeover.then(|| {
+            let paths = config.paths.clone();
+            let hook: crate::zenoh_net::peer::TakeoverHook = Arc::new(move |locator: String| {
+                let paths = paths.clone();
+                Box::pin(async move {
+                    if crate::host::lock::running_daemon_url(&paths).is_some() {
+                        return;
+                    }
+                    if crate::host::lock::last_daemon_port(&paths)
+                        .is_some_and(|p| !locator.ends_with(&format!(":{p}")))
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                    let _ = super::center::ensure_embedded_in(&paths).await;
+                })
+            });
+            hook
+        });
+    let zpeer =
+        crate::zenoh_net::ZenohPeer::attach(bus.clone(), opened, peer_uid, takeover_hook).await;
     let peer_bus = bus.clone();
     let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
@@ -225,6 +242,7 @@ pub(crate) async fn start_peer(
         mode: RuntimeMode::Peer(PeerState::new(&peer_bus)),
     });
     if let RuntimeMode::Peer(peer) = &inner.mode {
+        let _ = peer.zpeer.set(zpeer);
         let _ = peer.sync_abort.set(spawn_sync_loop(Arc::downgrade(&inner)));
     }
     Ok(KernelRuntime { inner })

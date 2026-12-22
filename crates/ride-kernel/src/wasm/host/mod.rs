@@ -24,8 +24,7 @@ mod stream;
 mod sys_env;
 
 pub use actor::WasmModule;
-pub use actor::wasm_executor;
-pub(crate) use actor::{ZenohGuard, drop_zenoh_safe, run_zenoh_sync};
+pub(crate) use actor::drop_zenoh_safe;
 use bindings::ride::kernel::{process, sys};
 pub use runtime::WasmRuntime;
 pub(crate) use stream::TypedProducer;
@@ -603,10 +602,12 @@ async fn subscribe_channel(
         let state = access.get();
         let caller = state.caller_key();
         let bus = state.bus.clone();
-        let resolved = crate::bundle::resolve_listen_channel(&channel, &caller.0);
-        let allowed = resolved
-            .as_ref()
-            .is_ok_and(|ch| super::manifest::is_allowed_guest_subscribe(ch));
+        let resolved = crate::identity::resolve_listen_channel(&channel, &caller.0);
+        let allowed = resolved.as_ref().is_ok_and(|ch| {
+            let apply_prefix = format!("{}/", crate::foundation::KERNEL_CONFIG_APPLY_PREFIX);
+            super::manifest::is_allowed_guest_subscribe(ch)
+                && (!ch.starts_with(&apply_prefix) || *ch == format!("{apply_prefix}{}", caller.0))
+        });
         let channels = match ctx_res {
             Some(ref res) => state
                 .table
@@ -729,8 +730,22 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
                     .map_err(|err| process::SpawnError::Failed(err.reason()))?,
             ),
         };
-        let stream = crate::host::spawn_process(req, stdin)
-            .map_err(|err| process::SpawnError::Failed(err.reason()))?;
+        let host_req = crate::host::HostSpawnRequest {
+            command: req.command,
+            args: req.args,
+            env: req.env,
+            cwd: req.cwd,
+        };
+        let stream = crate::host::spawn_process(host_req, stdin)
+            .map_err(|err| process::SpawnError::Failed(err.reason()))?
+            .map(|ev| {
+                ev.map(|item| match item {
+                    crate::host::HostProcessEvent::Stdout(s) => process::ProcessEvent::Stdout(s),
+                    crate::host::HostProcessEvent::Stderr(s) => process::ProcessEvent::Stderr(s),
+                    crate::host::HostProcessEvent::Exit(code) => process::ProcessEvent::Exit(code),
+                })
+            })
+            .boxed();
         accessor
             .with(|mut access| {
                 StreamReader::new(

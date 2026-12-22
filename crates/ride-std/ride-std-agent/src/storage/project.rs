@@ -349,14 +349,10 @@ impl ConversationStore {
     }
 
     fn apply_status_changed(&mut self, status: &Status) -> bool {
-        let next = match status {
-            Status::Failed(_) => Status::Interrupted,
-            other => other.clone(),
-        };
-        if self.meta.state.as_ref() == Some(&next) {
+        if self.meta.state.as_ref() == Some(status) {
             return false;
         }
-        self.meta.state = Some(next);
+        self.meta.state = Some(status.clone());
         self.dirty_meta = true;
         true
     }

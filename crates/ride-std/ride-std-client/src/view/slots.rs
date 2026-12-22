@@ -2,7 +2,7 @@
 //!
 //! Zero knowledge of any specific extension module: gathers declarative badges,
 //! folded cards, tool section overrides, agent list ordering/panels, chrome
-//! lines, and dynamic slash commands over `ghcr.io/sheason2019/ride-api/chat#ext/*`.
+//! lines, and dynamic slash commands over `ghcr.io/sheason2019/ride-api/client#ext/*`.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -10,24 +10,25 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::ride::kernel::bus;
-use crate::ride::std_provider::types::{ContentBlock, ToolResult};
-use crate::sync::Record;
-use crate::view::AgentInfo;
-use crate::{
+use crate::protocol::Record;
+use crate::protocol::{
     AgentView, ChatPart, ChromeSlotItem, ClientError, CommandAction, CommandScope, FoldedPart,
     I18nLabel, PanelSlotRow, PromptRole, PromptView, SlashCommand, SlotBadge, ToolSection,
     ToolStatus,
 };
+use crate::ride::kernel::bus;
+use crate::ride::std_provider::types::{ContentBlock, ToolResult};
+use crate::view::AgentInfo;
 
-pub const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-row";
-pub const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/chat#ext/decorate-agents";
-pub const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/chat#ext/panels";
-pub const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/chat#ext/panel-action";
-pub const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/chat#ext/chrome";
-pub const CHAT_EXT_COMMANDS: &str = "ghcr.io/sheason2019/ride-api/chat#ext/commands";
-pub const CHAT_EXT_COMMAND_RUN: &str = "ghcr.io/sheason2019/ride-api/chat#ext/command-run";
-pub const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/chat#ext/changed";
+pub const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
+pub const CHAT_EXT_DECORATE_AGENTS: &str =
+    "ghcr.io/sheason2019/ride-api/client#ext/decorate-agents";
+pub const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/client#ext/panels";
+pub const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/client#ext/panel-action";
+pub const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/client#ext/chrome";
+pub const CHAT_EXT_COMMANDS: &str = "ghcr.io/sheason2019/ride-api/client#ext/commands";
+pub const CHAT_EXT_COMMAND_RUN: &str = "ghcr.io/sheason2019/ride-api/client#ext/command-run";
+pub const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
 
 const SLOT_TIMEOUT_MS: u64 = 150;
 
@@ -363,7 +364,7 @@ pub async fn run_ext_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BadgeTone, PromptStatus, ThinkingPart, ToolDisplayStyle, ToolPart};
+    use crate::protocol::{BadgeTone, PromptStatus, ThinkingPart, ToolDisplayStyle, ToolPart};
 
     #[test]
     fn row_decorations_merge_badges_sections_and_folding_without_hardcoded_ext_names() {
@@ -516,7 +517,7 @@ mod tests {
             vec![SlotBadge {
                 text: Some("2m".into()),
                 live_since_ms: None,
-                tone: crate::BadgeTone::Muted,
+                tone: crate::protocol::BadgeTone::Muted,
             }],
         );
         badges.insert(
@@ -524,7 +525,7 @@ mod tests {
             vec![SlotBadge {
                 text: Some("ignored".into()),
                 live_since_ms: None,
-                tone: crate::BadgeTone::Muted,
+                tone: crate::protocol::BadgeTone::Muted,
             }],
         );
         let decorated = project_agent_views(

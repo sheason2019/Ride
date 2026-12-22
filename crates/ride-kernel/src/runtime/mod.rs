@@ -2,12 +2,10 @@
 //! a Center (daemon, when `KernelConfig::remote_url` is `None`) or as a Peer
 //! (client, when `KernelConfig::remote_url` is `Some(url)`).
 
-pub(crate) mod cache;
 mod center;
 mod peer;
 mod sync;
 
-use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,18 +18,19 @@ use tokio::sync::{broadcast, watch};
 use center::{CenterState, global_wasm_runtime, init_boot_modules, start_center};
 use peer::{PeerState, start_peer};
 
+pub use crate::foundation::SyncedModule;
 pub use peer::MountedModule;
-pub use sync::{BundleModulesUpdated, BundleSyncState, SyncReason, SyncedModule};
+pub use sync::{BundleModulesUpdated, BundleSyncState, SyncReason};
 
 use crate::auth::ClientCredential;
 use crate::bundle::channel::BundleChannel;
-use crate::bundle::{BundleReport, BundleRpcExt, LoaderContext, ModuleLoader};
+use crate::bundle::{BundleReport, BundleRpcExt, LoaderContext, ModuleLoader, cache};
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
 use crate::module_channel::{ModuleAddress, ModuleStreamSubscription, authorize_module_call};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 
 /// Generic flush channel broadcast to mounted peer and embedded-center modules.
-pub const KERNEL_FLUSH_CHANNEL: &str = "host/kernel#flush";
+pub use crate::foundation::KERNEL_FLUSH_CHANNEL;
 
 /// Configuration for booting a [`KernelRuntime`].
 ///
@@ -81,23 +80,17 @@ impl KernelConfig {
     pub fn center_from_home(home: PathBuf) -> Result<Self, KernelBootError> {
         let paths = RidePaths::new(home.clone());
         let path = paths.config();
-        let remote_secret = match std::fs::read_to_string(&path) {
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            Err(err) => return Err(KernelBootError::Io(err)),
-            Ok(raw) => {
-                let stripped = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-                let val: Value =
-                    serde_json::from_str(stripped).map_err(|e| KernelBootError::ConfigParse {
-                        path: path.clone(),
-                        message: e.to_string(),
-                    })?;
-                val.as_object()
-                    .and_then(|obj| obj.get("remote_secret"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
+        let obj = crate::shared_config::read_disk_object(&path).map_err(|message| {
+            KernelBootError::ConfigParse {
+                path: path.clone(),
+                message,
             }
-        };
+        })?;
+        let remote_secret = obj
+            .get("remote_secret")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let mut cfg = Self::center(home);
         cfg.remote_secret = remote_secret;
         Ok(cfg)
@@ -281,8 +274,8 @@ impl Drop for KernelRuntimeInner {
                     });
                 }
             }
-            RuntimeMode::Peer(_) => {
-                if let Some(peer) = self.orchestrator.zenoh_peer()
+            RuntimeMode::Peer(peer_state) => {
+                if let Some(peer) = peer_state.zpeer.get().cloned()
                     && let Ok(runtime) = tokio::runtime::Handle::try_current()
                 {
                     runtime.spawn(async move {
@@ -314,35 +307,48 @@ pub(crate) async fn boot_orchestrator(
     boot_session: BootSession,
     extensions: Vec<Arc<dyn HostExtension>>,
     shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
+    center_auth: Option<crate::auth::AuthGate>,
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?.clone().with_extensions(extensions);
-    let mut loader_ctx = LoaderContext::new(wasm, paths.clone(), role);
-    if let Some((cred, allow_takeover)) = &peer_auth {
-        loader_ctx = loader_ctx.with_client(cred.clone(), *allow_takeover);
-    }
-    let loader = Arc::new(ModuleLoader::new(loader_ctx));
-    let mut orchestrator = Orchestrator::with_session(
+    let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+        wasm,
+        paths.clone(),
+        role,
+    )));
+    let orchestrator = Orchestrator::with_session(
         role,
         boot_session.session,
         boot_session.node_seg,
         boot_session.connect_id,
         boot_session.network_attached,
-    )
-    .with_loader(loader.clone());
+    );
+    crate::bundle::mount_bundle_loader(&orchestrator, loader.clone());
     match peer_auth {
         Some(_) => {
             let store = shared_state
                 .or_else(|| crate::shared_state::SharedStateStore::open(paths.state_file()).ok());
             if let Some(store) = store {
-                orchestrator = orchestrator.with_shared_state(store);
+                crate::shared_state::mount_shared_state(&orchestrator, store);
             }
             init_boot_modules(&orchestrator, false).await?;
         }
         None => {
-            orchestrator = orchestrator
-                .with_shared_config(crate::shared_config::SharedConfigStore::new(paths.config()));
+            let cfg_store = crate::shared_config::SharedConfigStore::new(paths.config());
+            if let Some(auth) = center_auth {
+                cfg_store.set_on_reload(move |map| {
+                    let secret = map
+                        .get("remote_secret")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if let Err(err) = auth.admit(secret) {
+                        eprintln!("warning: failed to refresh auth secret on reload: {err}");
+                    }
+                });
+            }
+            crate::shared_config::mount_shared_config(&orchestrator, cfg_store);
             if let Some(store) = shared_state {
-                orchestrator = orchestrator.with_shared_state(store);
+                crate::shared_state::mount_shared_state(&orchestrator, store);
             }
             if let Err(err) = loader.mount_installed(&orchestrator) {
                 eprintln!("warning: {err}");
@@ -365,10 +371,6 @@ impl KernelRuntime {
 
     pub fn running_daemon_url(paths: &RidePaths) -> Option<String> {
         center::running_daemon_url(paths)
-    }
-
-    pub(crate) fn last_daemon_port(paths: &RidePaths) -> Option<u16> {
-        center::last_daemon_port(paths)
     }
 
     pub async fn ensure_embedded() -> Result<String, KernelBootError> {
@@ -411,17 +413,43 @@ impl KernelRuntime {
     }
 
     pub fn shutdown(&self) {
-        if let Some(peer) = self.inner.orchestrator.zenoh_peer()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        if let RuntimeMode::Peer(peer) = &self.inner.mode
+            && let Some(guard) = peer.sync_abort.get()
         {
+            guard.0.abort();
+        }
+        let zpeer = self.peer_zpeer();
+        let center = match &self.inner.mode {
+            RuntimeMode::Center(c) => Some(Arc::clone(&c.center)),
+            RuntimeMode::Peer(_) => None,
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let orch = self.inner.orchestrator.clone();
             runtime.spawn(async move {
-                peer.shutdown().await;
+                for id in orch.mounted_modules() {
+                    if !id.starts_with("host/") {
+                        let _ = orch.unmount_module(&id).await;
+                    }
+                }
+                if let Some(p) = zpeer {
+                    p.shutdown().await;
+                }
+                if let Some(c) = center {
+                    c.shutdown().await;
+                }
             });
         }
     }
 
     pub fn paths(&self) -> &RidePaths {
         &self.inner.paths
+    }
+
+    pub(crate) fn peer_zpeer(&self) -> Option<Arc<crate::zenoh_net::ZenohPeer>> {
+        match &self.inner.mode {
+            RuntimeMode::Peer(peer) => peer.zpeer.get().cloned(),
+            RuntimeMode::Center(_) => None,
+        }
     }
 
     pub(crate) fn peer_state(&self) -> Result<&PeerState, KernelError> {
@@ -480,7 +508,7 @@ impl KernelRuntime {
                 "module `{id}` is not mounted"
             )));
         };
-        let Some(loader) = self.inner.bus.loader() else {
+        let Some(loader) = crate::bundle::bus_loader(&self.inner.bus) else {
             return Err(KernelError::Transport(
                 "client module loader unavailable".into(),
             ));
@@ -507,7 +535,7 @@ impl KernelRuntime {
     }
 
     pub fn reconnect(&self) {
-        if let Some(peer) = self.inner.orchestrator.zenoh_peer() {
+        if let Some(peer) = self.peer_zpeer() {
             peer.reconnect();
         }
     }
@@ -1033,5 +1061,50 @@ mod tests {
         assert_eq!(event.channel, "local/notes-daemon#updates");
         assert_eq!(event.payload["identity"], "daemon-notes-id");
         drop(sub);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_drop_triggers_zenoh_shutdown() {
+        let daemon_home = tempfile::tempdir().unwrap();
+        let client_home = tempfile::tempdir().unwrap();
+        let daemon_paths = RidePaths::new(daemon_home.path());
+        let client_paths = RidePaths::new(client_home.path());
+        let server = KernelRuntime::start(
+            KernelConfig::center(daemon_home.path())
+                .with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .await
+        .expect("daemon starts");
+        daemon_paths
+            .copy_local_auth_to(&client_paths)
+            .expect("copy local auth");
+
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+                .with_paths(client_paths),
+        )
+        .await
+        .expect("peer starts");
+
+        let zpeer = match &peer.inner.mode {
+            RuntimeMode::Peer(state) => state.zpeer.get().cloned().expect("peer has zpeer"),
+            RuntimeMode::Center(_) => unreachable!("expected peer runtime"),
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !zpeer.is_linked() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(zpeer.is_linked(), "peer should link before drop");
+
+        drop(peer);
+
+        let shutdown_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while zpeer.is_linked() && tokio::time::Instant::now() < shutdown_deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            !zpeer.is_linked(),
+            "dropping peer runtime should trigger ZenohPeer shutdown"
+        );
     }
 }

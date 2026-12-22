@@ -57,12 +57,6 @@ impl TuiAppHost {
         if let Some(l0) = match_l0(&key) {
             return self.handle_l0(l0, key, content_size).await;
         }
-        if let Some(dialog) = &mut self.confirm {
-            if dialog.handle_key(key).is_some() {
-                self.confirm = None;
-            }
-            return false;
-        }
         if self.palette.is_open() {
             if let Some(action) = self.palette.handle_key(key) {
                 self.run_palette_action(action, rects, content_size).await;
@@ -164,10 +158,7 @@ impl TuiAppHost {
                 }
             }
             L0Action::NextRoute | L0Action::PrevRoute => {
-                if !self.is_layer1_active()
-                    && !self.palette.is_open()
-                    && self.confirm.is_none()
-                    && self.router.has_modules()
+                if !self.is_layer1_active() && !self.palette.is_open() && self.router.has_modules()
                 {
                     self.router
                         .cycle_page(
@@ -180,10 +171,7 @@ impl TuiAppHost {
                 }
             }
             L0Action::SelectRouteIndex(idx) => {
-                if !self.is_layer1_active()
-                    && !self.palette.is_open()
-                    && self.confirm.is_none()
-                    && self.router.has_modules()
+                if !self.is_layer1_active() && !self.palette.is_open() && self.router.has_modules()
                 {
                     self.router
                         .select_page_index(&self.registry, &self.services, idx, content_size)
@@ -191,9 +179,6 @@ impl TuiAppHost {
                 }
             }
             L0Action::Escape => {
-                if self.confirm.take().is_some() {
-                    return false;
-                }
                 if self.palette.is_open() {
                     self.palette.close();
                     return false;

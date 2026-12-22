@@ -10,8 +10,6 @@ use crate::ride::std_provider::types::{
     ContentBlock, I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 
-pub(crate) use report::ended_line;
-
 pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     let mut all = vec![sub_agent::spec(), sub_agents::spec(), audit::spec()];
     if subagent {
@@ -54,7 +52,7 @@ pub(crate) async fn execute(request: &ToolExecuteRequest) -> Result<ToolExecuteR
         sub_agents::NAME => sub_agents::run(&request.agent_id).await,
         audit::NAME => audit::run(&request.agent_id, &request.arguments_json).await,
         report::NAME => {
-            if request.group.as_deref() != Some(crate::SUBAGENT_GROUP) {
+            if request.group.as_deref() != Some(crate::state::SUBAGENT_GROUP) {
                 Err("only a sub-agent has a task to report".into())
             } else {
                 report::run(&request.agent_id, &request.arguments_json).await

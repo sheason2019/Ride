@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use ride_kernel::bundle::BundleDirs;
-use ride_kernel::wasm::ModuleManifest;
 use ride_kernel::{RidePaths, SyncedModule};
 
 use super::{
@@ -30,75 +28,26 @@ pub fn build_l2_html_csp(storage_key: &str) -> String {
     )
 }
 
-fn manifest_ui_assets(dir: &Path) -> Option<(bool, PathBuf)> {
-    let manifest_path = dir.join("module.json");
-    if !manifest_path.is_file() {
-        return None;
-    }
-    let raw = std::fs::read_to_string(&manifest_path).ok()?;
-    let manifest = ModuleManifest::parse(&raw).ok()?;
-    let rel_assets = manifest.normalized_assets()?;
-    let canon_root = dir.canonicalize().ok()?;
-    let canon_assets = dir.join(rel_assets).canonicalize().ok()?;
-    if canon_assets.starts_with(&canon_root) && canon_assets.is_dir() {
-        return Some((true, canon_assets));
-    }
-    Some((true, PathBuf::new()))
-}
-
-/// Whether a direct `ride-mod://` request for this module package must be refused
-/// on the host record alone (`state.json` says disabled or lacks approvals).
-fn module_ui_blocked(paths: &RidePaths, storage_key: &str) -> bool {
-    let dirs = BundleDirs::from_dir_name(paths, storage_key);
-    let Ok(Some(state)) = ride_kernel::bundle::BundleState::load(&dirs.state()) else {
-        return false;
-    };
-    if state.disabled {
-        return true;
-    }
-    let Ok(raw) = std::fs::read_to_string(dirs.code().join("module.json")) else {
-        return false;
-    };
-    let Ok(manifest) = ModuleManifest::parse(&raw) else {
-        return false;
-    };
-    !ride_kernel::bundle::module_effectively_enabled(&manifest, &state)
-}
-
 fn resolve_module_ui_root(
     paths: &RidePaths,
     modules: &[SyncedModule],
     storage_key: &str,
 ) -> Option<PathBuf> {
-    if let Some(entry) = modules.iter().find(|m| m.storage_key == storage_key) {
-        if let Some(dir) = entry.assets_dir.as_ref()
-            && dir.is_dir()
-        {
-            return Some(dir.clone());
+    let entry = modules.iter().find(|m| m.storage_key == storage_key)?;
+    if let Some(dir) = entry.assets_dir.as_ref()
+        && dir.is_dir()
+    {
+        return Some(dir.clone());
+    }
+    if let Some(sha) = entry.assets_sha256.as_deref()
+        && ride_kernel::bundle::is_valid_sha256_hex(sha)
+    {
+        let cached = paths.client_ui_cache().join(sha);
+        if cached.join(".assets-ready").is_file() {
+            return Some(cached);
         }
-        if let Some(sha) = entry.assets_sha256.as_deref()
-            && ride_kernel::bundle::is_valid_sha256_hex(sha)
-        {
-            let cached = paths.client_ui_cache().join(sha);
-            if cached.join(".assets-ready").is_file() {
-                return Some(cached);
-            }
-        }
     }
-    if module_ui_blocked(paths, storage_key) {
-        return None;
-    }
-    let code_dir = BundleDirs::from_dir_name(paths, storage_key).code();
-    if let Some((_, dir)) = manifest_ui_assets(&code_dir) {
-        return dir.is_dir().then_some(dir);
-    }
-    let installed = code_dir.join("ui");
-    installed.is_dir().then_some(installed)
-}
-
-#[cfg(test)]
-pub fn handle_mod_request(paths: &RidePaths, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
-    handle_mod_request_with_modules(paths, &[], request)
+    None
 }
 
 pub fn handle_mod_request_with_modules(
@@ -156,6 +105,7 @@ pub fn serve_mod_from_root(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ride_kernel::bundle::BundleDirs;
     use tauri::http::StatusCode;
 
     fn request(
@@ -169,10 +119,7 @@ mod tests {
             builder = builder.header("Origin", origin);
         }
         let req = builder.body(Vec::new()).unwrap();
-        match synced {
-            Some(synced) => handle_mod_request_with_modules(paths, synced, &req),
-            None => handle_mod_request(paths, &req),
-        }
+        handle_mod_request_with_modules(paths, synced.unwrap_or(&[]), &req)
     }
 
     fn get(paths: &RidePaths, uri: &str, origin: Option<&str>) -> Response<Vec<u8>> {
@@ -251,11 +198,14 @@ mod tests {
 
     #[test]
     fn mod_scheme_serves_esm_and_html_csp_and_blocks_traversal() {
-        let (_home, paths) = test_paths();
+        let (home, paths) = test_paths();
         let dk = demo_key();
+        let ui_dir = home.0.join(format!("modules/{dk}/code/ui"));
+        let synced = vec![synced_module("local/demo", &"c".repeat(64), ui_dir)];
 
-        let esm_res = get(
+        let esm_res = get_synced(
             &paths,
+            &synced,
             &format!("ride-mod://{dk}/assets/entry.js"),
             Some("tauri://localhost"),
         );
@@ -269,8 +219,9 @@ mod tests {
             "tauri://localhost"
         );
 
-        let html_res = get(
+        let html_res = get_synced(
             &paths,
+            &synced,
             &format!("https://ride-mod.localhost/{dk}/index.html"),
             Some("https://tauri.localhost"),
         );
@@ -287,7 +238,7 @@ mod tests {
             "https://ride-mod.localhost/../secret.txt".to_string(),
         ] {
             assert_eq!(
-                get(&paths, &evil, None).status(),
+                get_synced(&paths, &synced, &evil, None).status(),
                 StatusCode::FORBIDDEN,
                 "uri={evil}"
             );
@@ -302,7 +253,14 @@ mod tests {
         let escape_link = home.0.join(format!("modules/{dk}/code/ui/escape.txt"));
         std::os::unix::fs::symlink(home.0.join("secret.txt"), &escape_link).unwrap();
 
-        let res = get(&paths, &format!("ride-mod://{dk}/escape.txt"), None);
+        let ui_dir = home.0.join(format!("modules/{dk}/code/ui"));
+        let synced = vec![synced_module("local/demo", &"d".repeat(64), ui_dir)];
+        let res = get_synced(
+            &paths,
+            &synced,
+            &format!("ride-mod://{dk}/escape.txt"),
+            None,
+        );
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
@@ -375,8 +333,21 @@ mod tests {
         assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
         assert!(!String::from_utf8_lossy(blocked.body()).contains("notes"));
 
-        // Its sibling module package is untouched by the switch.
-        let allowed = get(&paths, &format!("ride-mod://{other_sk}/entry.js"), None);
+        // Even when files exist on disk, unmanaged/unsynced modules are never served (no disk shadow fallback).
+        let unmounted = get(&paths, &format!("ride-mod://{other_sk}/entry.js"), None);
+        assert_eq!(unmounted.status(), StatusCode::NOT_FOUND);
+        // Serving succeeds solely when present in `SyncedModule`.
+        let synced = vec![synced_module(
+            "local/other",
+            &"e".repeat(64),
+            other_dirs.code().join("ui"),
+        )];
+        let allowed = get_synced(
+            &paths,
+            &synced,
+            &format!("ride-mod://{other_sk}/entry.js"),
+            None,
+        );
         assert_eq!(allowed.status(), StatusCode::OK);
         assert!(String::from_utf8_lossy(allowed.body()).contains("other"));
 
@@ -447,15 +418,17 @@ mod tests {
     fn mod_scheme_serves_wry_reverted_localhost_form() {
         // Wry on Android/Windows reverts http(s)://ride-mod.localhost/<storage_key>/...
         // to ride-mod://localhost/<storage_key>/... before invoking the handler.
-        let (_home, paths) = test_paths();
+        let (home, paths) = test_paths();
         let dk = demo_key();
+        let ui_dir = home.0.join(format!("modules/{dk}/code/ui"));
+        let synced = vec![synced_module("local/demo", &"f".repeat(64), ui_dir)];
 
         for uri in [
             format!("ride-mod://localhost/{dk}/index.html"),
             format!("ride-mod://localhost/{dk}/assets/entry.js"),
             format!("http://ride-mod.localhost/{dk}/index.html"),
         ] {
-            let res = get(&paths, &uri, Some("http://tauri.localhost"));
+            let res = get_synced(&paths, &synced, &uri, Some("http://tauri.localhost"));
             assert_eq!(res.status(), StatusCode::OK, "uri={uri}");
             assert_eq!(
                 header(&res, "access-control-allow-origin"),
@@ -464,8 +437,9 @@ mod tests {
             );
         }
 
-        let opaque_res = get(
+        let opaque_res = get_synced(
             &paths,
+            &synced,
             &format!("ride-mod://localhost/{dk}/assets/entry.js"),
             Some("null"),
         );
@@ -478,7 +452,7 @@ mod tests {
             format!("ride-mod://localhost/{dk}/../../secret.txt"),
         ] {
             assert_eq!(
-                get(&paths, &uri, None).status(),
+                get_synced(&paths, &synced, &uri, None).status(),
                 StatusCode::FORBIDDEN,
                 "uri={uri}"
             );

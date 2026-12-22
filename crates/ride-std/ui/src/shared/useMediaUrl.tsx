@@ -5,42 +5,34 @@ export function useMediaUrl(
   scope: string | null | undefined,
   handleOrUrl: string | null | undefined,
 ): string {
-  const initial = (() => {
-    if (!handleOrUrl) return '';
-    if (!scope || isDirectMediaUrl(handleOrUrl)) return handleOrUrl;
-    return peekMediaAssetUrl(scope, handleOrUrl);
-  })();
-  const [url, setUrl] = useState<string>(initial);
+  const syncUrl = !handleOrUrl
+    ? ''
+    : !scope || isDirectMediaUrl(handleOrUrl)
+      ? handleOrUrl
+      : peekMediaAssetUrl(scope, handleOrUrl);
+
+  const cacheKey = scope && handleOrUrl ? `${scope}\0${handleOrUrl}` : '';
+  const [resolved, setResolved] = useState<{ key: string; url: string } | null>(null);
 
   useEffect(() => {
-    if (!handleOrUrl) {
-      setUrl('');
-      return;
-    }
-    if (!scope || isDirectMediaUrl(handleOrUrl)) {
-      setUrl(handleOrUrl);
-      return;
-    }
-    const peeked = peekMediaAssetUrl(scope, handleOrUrl);
-    if (peeked) {
-      setUrl(peeked);
+    if (syncUrl || !scope || !handleOrUrl) {
       return;
     }
     let cancelled = false;
-    setUrl('');
     void resolveMediaAssetUrl(scope, handleOrUrl)
-      .then((resolved) => {
-        if (!cancelled) setUrl(resolved);
+      .then((nextUrl) => {
+        if (!cancelled) setResolved({ key: cacheKey, url: nextUrl });
       })
       .catch(() => {
-        if (!cancelled) setUrl('');
+        if (!cancelled) setResolved({ key: cacheKey, url: '' });
       });
     return () => {
       cancelled = true;
     };
-  }, [scope, handleOrUrl]);
+  }, [syncUrl, scope, handleOrUrl, cacheKey]);
 
-  return url;
+  if (syncUrl) return syncUrl;
+  return resolved && resolved.key === cacheKey ? resolved.url : '';
 }
 
 export function ResolvedMediaImg({

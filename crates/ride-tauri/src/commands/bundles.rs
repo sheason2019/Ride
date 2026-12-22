@@ -11,15 +11,13 @@ use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
 
 use super::HostState;
 
-const DEFAULT_CATALOG_JSON: &str = include_str!("../../../../config/bundle-catalog.default.json");
-
 #[tauri::command]
 pub fn bundle_catalog(state: State<'_, HostState>) -> BundleCatalogConfig {
     let paths = state
         .optional_client()
         .map(|c| c.paths().clone())
         .unwrap_or_default();
-    load_catalog(&paths, Some(DEFAULT_CATALOG_JSON))
+    load_catalog(&paths, None)
 }
 
 #[tauri::command]

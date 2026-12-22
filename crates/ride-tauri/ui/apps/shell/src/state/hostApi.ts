@@ -1,4 +1,5 @@
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   customSchemeUrlBase,
   detectPlatform,
@@ -126,6 +127,15 @@ export const hostApi = {
   ) => invoke<boolean>('window_action', { action }),
   windowSetTheme: (theme: 'system' | 'light' | 'dark') =>
     invoke<void>('window_set_theme', { theme }),
+  subscribeWindowState: (onState: (state: { fullscreen: boolean; maximized: boolean }) => void) =>
+    listen<{ fullscreen: boolean; maximized: boolean }>('ride://window-state', (ev) => {
+      if (ev.payload) {
+        onState({
+          fullscreen: Boolean(ev.payload.fullscreen),
+          maximized: Boolean(ev.payload.maximized),
+        });
+      }
+    }),
   getSystemInsets: () => invoke<SystemInsets>('get_system_insets'),
 
   daemonList: () => invoke<DaemonPrefsSnapshot['daemons']>('daemon_list'),

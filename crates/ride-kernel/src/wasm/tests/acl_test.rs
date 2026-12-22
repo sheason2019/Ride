@@ -212,7 +212,9 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
         "ride-acl-installing-caps-{}.json",
         uuid::Uuid::new_v4()
     ));
-    let orch = Orchestrator::new().with_shared_config(
+    let orch = Orchestrator::new();
+    crate::shared_config::mount_shared_config(
+        &orch,
         crate::shared_config::SharedConfigStore::new(tmp_cfg.clone()),
     );
     let bus = orch.bus();

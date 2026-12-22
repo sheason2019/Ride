@@ -1,7 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "noEmit": true
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@ride/tokens": ["../tokens/src/index.ts"],
+      "@ride/sdk": ["../sdk/src/index.ts"]
+    }
   },
   "include": ["src"]
 }

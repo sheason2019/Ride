@@ -4,19 +4,18 @@
 
 pub mod center;
 pub mod client;
-pub mod locator;
+pub use crate::locator;
 pub mod peer;
 pub mod protocol;
-pub mod wire;
 
-pub use center::ZenohCenter;
-pub use client::{ZenohRpcClient, login, open_oneshot_client, probe};
-pub use locator::{
+pub use crate::locator::{
     allocate_bind_addr, local_locator, locator_is_loopback, normalize_locator,
     socket_addr_to_locator,
 };
+pub use crate::zenoh_proto::{ProbeReply, format_peer_uid, fresh_connect_id};
+pub use center::ZenohCenter;
+pub use client::{ZenohRpcClient, login, open_oneshot_client, probe};
 pub use peer::ZenohPeer;
-pub use protocol::{ProbeReply, format_peer_uid, fresh_connect_id};
 
 #[cfg(test)]
 mod tests {
@@ -143,7 +142,7 @@ mod tests {
         let token = login(center.locator(), "s3cr3t").await.unwrap();
         let ok = probe(center.locator(), Some(&token)).await.unwrap();
         assert!(ok.authenticated);
-        assert_eq!(ok.protocol, crate::PROTOCOL_VERSION);
+        assert_eq!(ok.protocol, crate::foundation::PROTOCOL_VERSION);
 
         center.shutdown().await;
     }

@@ -4,20 +4,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::locator::{local_locator, locator_is_loopback, normalize_locator};
-use super::protocol::{
-    CENTER_NODE_SEG, KEY_INFO, ProbeReply, RemoteQuery, build_client_config,
-    classify_zenoh_connect_error, fetch_verified_blob, node_query_key, query_once,
-    query_remote_unary,
-};
 use crate::auth::{ClientCredential, derive_remote_token};
-use crate::bundle::channel::BundleRpcExt;
-use crate::host::{DEFAULT_PORT, RidePaths};
-use crate::wasm::{KernelError, ModuleKey, RequestOptions, ZenohGuard};
+use crate::foundation::{DEFAULT_PORT, KernelError, ModuleKey};
+use crate::host::RidePaths;
+use crate::host::lock::running_daemon_url;
+use crate::locator::{local_locator, normalize_locator};
+use crate::zenoh_proto::{
+    CENTER_NODE_SEG, KEY_INFO, ProbeReply, RemoteQuery, RequestOptions, ZenohGuard,
+    build_client_config, classify_zenoh_connect_error, fetch_verified_blob, node_query_key,
+    query_once, query_remote_unary,
+};
 
 const ONESHOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
-const RPC_TIMEOUT: Duration = Duration::from_secs(180);
+pub const RPC_TIMEOUT: Duration = Duration::from_secs(180);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub async fn open_oneshot_client(
@@ -49,26 +49,7 @@ pub async fn probe(locator: &str, token: Option<&str>) -> Result<ProbeReply, Ker
         None => ClientCredential::key(&default_paths)
             .map_err(|err| KernelError::Unauthorized(err.to_string()))?,
     };
-    let (session, _) =
-        match open_oneshot_client(&target, &credential, ONESHOT_CONNECT_TIMEOUT).await {
-            Ok(pair) => pair,
-            Err(KernelError::Transport(err)) if token.is_none() && locator_is_loopback(&target) => {
-                let owns_port = target == local_locator(DEFAULT_PORT)
-                    || crate::runtime::KernelRuntime::last_daemon_port(&default_paths)
-                        .is_some_and(|p| target.ends_with(&format!(":{p}")));
-                if owns_port
-                    && let Ok(resolved) =
-                        crate::runtime::KernelRuntime::ensure_embedded_in(&default_paths).await
-                {
-                    let refreshed = ClientCredential::key(&default_paths)
-                        .map_err(|e| KernelError::Unauthorized(e.to_string()))?;
-                    open_oneshot_client(&resolved, &refreshed, ONESHOT_CONNECT_TIMEOUT).await?
-                } else {
-                    return Err(KernelError::Transport(err));
-                }
-            }
-            Err(err) => return Err(err),
-        };
+    let (session, _) = open_oneshot_client(&target, &credential, ONESHOT_CONNECT_TIMEOUT).await?;
     let result = query_once(&session, KEY_INFO, None, None, AUTH_TIMEOUT).await;
     let _ = session.close().await;
     let bytes = result?;
@@ -88,16 +69,6 @@ pub struct ZenohRpcClient {
     session: tokio::sync::Mutex<Option<ZenohGuard<zenoh::Session>>>,
 }
 
-impl BundleRpcExt for ZenohRpcClient {
-    async fn call_bundle_raw(
-        &self,
-        channel: &str,
-        payload: Vec<u8>,
-    ) -> Result<Vec<u8>, KernelError> {
-        self.request(channel, payload, RPC_TIMEOUT).await
-    }
-}
-
 impl ZenohRpcClient {
     pub fn new(locator: impl Into<String>, credential: ClientCredential) -> Self {
         Self {
@@ -110,8 +81,7 @@ impl ZenohRpcClient {
     pub fn for_home(locator: Option<String>, paths: &RidePaths) -> Result<Self, KernelError> {
         let resolved = match locator {
             Some(typed) => normalize_locator(&typed).map_err(KernelError::Invalid)?,
-            None => crate::runtime::KernelRuntime::running_daemon_url(paths)
-                .unwrap_or_else(|| local_locator(DEFAULT_PORT)),
+            None => running_daemon_url(paths).unwrap_or_else(|| local_locator(DEFAULT_PORT)),
         };
         let credential = ClientCredential::key(paths)
             .map_err(|err| KernelError::Unauthorized(err.to_string()))?;

@@ -18,7 +18,7 @@ use crate::wasm::{
     Bus, DangerousPermission, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard,
     run_zenoh_sync,
 };
-use crate::zenoh_net::protocol::bus_pub_key;
+use crate::zenoh_proto::bus_pub_key;
 
 pub const BUNDLES_CHANNEL: &str = "host/kernel#bundles";
 pub const BUNDLES_INSTALL_CHANNEL: &str = "host/kernel#bundles/install";
@@ -406,7 +406,7 @@ async fn notify_if_advanced(
     id_hint: Option<String>,
     data: &Value,
 ) {
-    let new_gen = bus.loader().map_or(0, |loader| loader.generation());
+    let new_gen = super::bus_loader(bus).map_or(0, |loader| loader.generation());
     if new_gen > old_gen {
         let mut changed_bundles = Vec::new();
         if let Some(mod_id) =
@@ -429,7 +429,7 @@ pub(crate) async fn handle_bundle_rpc(
         serde_json::from_slice(payload).map_err(|err| format!("bundle request: {err}"))?;
     let mutates = op.mutates();
     let id_hint = op.module_id_hint();
-    let old_gen = bus.loader().map_or(0, |loader| loader.generation());
+    let old_gen = super::bus_loader(bus).map_or(0, |loader| loader.generation());
     let data = answer(bus, op).await?;
     if mutates {
         notify_if_advanced(bus, old_gen, id_hint, &data).await;
@@ -441,7 +441,7 @@ pub(crate) async fn handle_bundle_install(
     bus: &crate::wasm::Bus,
     payload: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let Some(loader) = bus.loader() else {
+    let Some(loader) = super::bus_loader(bus) else {
         return Err(NO_LOADER.to_string());
     };
     let (approve, archive) = decode_install_frame(payload)?;
@@ -454,16 +454,16 @@ pub(crate) async fn handle_bundle_install(
 }
 
 async fn answer(bus: &crate::wasm::Bus, op: BundleOp) -> Result<Value, String> {
-    let Some(loader) = bus.loader() else {
+    let Some(loader) = super::bus_loader(bus) else {
         return Err(NO_LOADER.to_string());
     };
     match op {
         BundleOp::List => Ok(json!(loader.list_views()?)),
         BundleOp::Version => Ok(json!({
-            "version": crate::BUILD_INFO.version,
-            "git_sha": crate::BUILD_INFO.git_sha,
-            "build_time": crate::BUILD_INFO.build_time,
-            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "version": crate::build_info::BUILD_INFO.version,
+            "git_sha": crate::build_info::BUILD_INFO.git_sha,
+            "build_time": crate::build_info::BUILD_INFO.build_time,
+            "protocol": crate::foundation::PROTOCOL_VERSION,
             "mounted": bus.mounted_modules(),
             "bundles": loader.list_views()?,
         })),
@@ -521,7 +521,7 @@ fn parse_permission_list(raw: &[String]) -> Result<Vec<DangerousPermission>, Str
 }
 
 async fn broadcast_changed(bus: &crate::wasm::Bus, generation: u64, changed_bundles: Vec<String>) {
-    let Some(loader) = bus.loader() else {
+    let Some(loader) = super::bus_loader(bus) else {
         return;
     };
     let Ok(bundles) = loader.list_views() else {
@@ -550,7 +550,7 @@ async fn broadcast_changed(bus: &crate::wasm::Bus, generation: u64, changed_bund
 }
 
 pub fn notify_bundles_changed(bus: &crate::wasm::Bus, changed_bundles: Vec<String>) {
-    let Some(loader) = bus.loader() else {
+    let Some(loader) = super::bus_loader(bus) else {
         return;
     };
     let generation = loader.generation();
@@ -642,6 +642,17 @@ impl crate::wasm::BusModule for BundleControlModule {
             };
             res.map_err(KernelError::Refused)
         })
+    }
+}
+
+impl BundleRpcExt for crate::zenoh_net::ZenohRpcClient {
+    async fn call_bundle_raw(
+        &self,
+        channel: &str,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, KernelError> {
+        self.request(channel, payload, crate::zenoh_net::client::RPC_TIMEOUT)
+            .await
     }
 }
 

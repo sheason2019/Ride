@@ -55,68 +55,7 @@ pub struct WasmModule {
     pub(super) actor: std::sync::Mutex<Option<ActorHandle>>,
 }
 
-pub(crate) fn drop_zenoh_safe<T: Send + 'static>(val: T) {
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread)
-    {
-        wasm_executor().spawn_blocking(move || drop(val));
-    } else {
-        drop(val);
-    }
-}
-
-/// Drops any Zenoh RAII handle safely on `RuntimeFlavor::CurrentThread`.
-pub(crate) struct ZenohGuard<T: Send + 'static>(Option<T>);
-
-impl<T: Send + 'static> ZenohGuard<T> {
-    pub(crate) fn new(val: T) -> Self {
-        Self(Some(val))
-    }
-}
-
-impl<T: Send + 'static> std::ops::Deref for ZenohGuard<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref().expect("zenoh guard active")
-    }
-}
-
-impl<T: Send + 'static> Drop for ZenohGuard<T> {
-    fn drop(&mut self) {
-        if let Some(val) = self.0.take() {
-            drop_zenoh_safe(val);
-        }
-    }
-}
-
-/// Runs a Zenoh async operation on `wasm_executor()` and awaits its result synchronously
-/// without panicking on `current_thread` Tokio runtimes.
-pub(crate) fn run_zenoh_sync<T: Send + 'static>(
-    fut: impl std::future::Future<Output = T> + Send + 'static,
-) -> T {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    wasm_executor().spawn(async move {
-        let _ = tx.send(fut.await);
-    });
-    match tokio::runtime::Handle::try_current() {
-        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| rx.recv().expect("zenoh sync task completed"))
-        }
-        _ => rx.recv().expect("zenoh sync task completed"),
-    }
-}
-
-pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
-    static EXEC: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8)))
-            .enable_all()
-            .build()
-            .expect("wasm executor runtime builds")
-    });
-    &EXEC
-}
+pub(crate) use crate::zenoh_proto::{drop_zenoh_safe, wasm_executor};
 
 type SpawnActorOutcome = (
     UnboundedSender<WasmCommand>,

@@ -14,8 +14,6 @@ use crate::ui::{
     rpc_json, span, state_get_active_agent, text,
 };
 
-const DEFAULT_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
 #[derive(Default)]
 pub struct ModelsModalState {
     models: Vec<ModelView>,
@@ -114,12 +112,22 @@ impl MountedDom {
 pub async fn run_surface(surface: Surface) {
     let mut state = ModelsModalState::default();
     let mut dom: Option<MountedDom> = None;
-    let mux = SurfaceMux::open(&surface, false, true).await;
+    let mux = SurfaceMux::open(&surface, true, true).await;
     loop {
         let wake = mux.next(None).await;
         let (handled, focus_list, is_ev) = match wake {
             SurfaceWake::Closed => break,
-            SurfaceWake::PendingModel | SurfaceWake::ClientStream(_) => continue,
+            SurfaceWake::PendingModel => continue,
+            SurfaceWake::ClientStream(json) => {
+                if let Ok(ev) = serde_json::from_str::<crate::model::ClientStreamEvent>(&json)
+                    && matches!(ev, crate::model::ClientStreamEvent::Models)
+                {
+                    state.load_all().await;
+                    (true, false, false)
+                } else {
+                    continue;
+                }
+            }
             SurfaceWake::StateChanged(bytes) => {
                 if let Some(next) = parse_state_changed_active_agent(&bytes) {
                     state.active_agent_id = next;
@@ -224,10 +232,7 @@ impl ModelsModalState {
             .iter()
             .map(|m| {
                 let is_active = active_model == Some(m.name.as_str());
-                let ctx_len = m
-                    .context_length
-                    .map(|c| format!("{}k", c / 1000))
-                    .unwrap_or_else(|| "-".to_string());
+                let ctx_len = m.context_label.as_deref().unwrap_or("-");
                 let eff = if m.effort.is_empty() {
                     String::new()
                 } else {
@@ -345,12 +350,19 @@ impl ModelsModalState {
             surface.toast(LogLevel::Warn, "当前没有激活的会话，无法设置推理强度");
             return;
         };
-        let efforts: Vec<&str> = self
-            .models
-            .get(self.selected)
-            .filter(|m| !m.effort.is_empty())
+        let active_model = self
+            .agent_info
+            .as_ref()
+            .and_then(|a| a.model.as_deref())
+            .or(self.pending_model.as_deref());
+        let efforts: Vec<&str> = active_model
+            .and_then(|name| self.models.iter().find(|m| m.name == name))
             .map(|m| m.effort.iter().map(String::as_str).collect())
-            .unwrap_or_else(|| DEFAULT_EFFORTS.to_vec());
+            .unwrap_or_default();
+        if efforts.is_empty() {
+            surface.toast(LogLevel::Warn, "当前模型不支持推理强度调节");
+            return;
+        }
         let cur = self
             .agent_info
             .as_ref()

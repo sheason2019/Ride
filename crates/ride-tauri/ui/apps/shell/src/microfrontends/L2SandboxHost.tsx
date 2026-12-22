@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   detectPlatform,
   fallbackMediaAssetUrl,
   normalizeGuestSubPath,
-  normalizeSystemInsets,
   type RideModuleContext,
   type RideThemeSnapshot,
   type SandboxRpcRequest,
   type SystemInsets,
 } from '@ride/sdk';
-import { cn } from '@ride/ui';
-import { ViewLayer } from '../components/ViewLayer';
+import { ViewLayer, cn } from '@ride/ui';
 import { hostApi, isTauriEnvironment, type SyncedUiModule } from '../state/hostApi';
+import {
+  getKeyboardAnimatingSnapshot,
+  getViewportInsetsSnapshot,
+  subscribeViewportInsets,
+} from '../state/useViewportInsets';
 import { attachSandboxChannel } from './sandboxChannel';
 import {
   SandboxPoolManager,
@@ -19,23 +22,6 @@ import {
   type L2HostAdapter,
   type SandboxSlot,
 } from './SandboxPoolManager';
-
-/** Raw window insets as the shell itself last applied them to :root
- *  (--safe-area-* / --keyboard-height inline styles). */
-function readShellRawInsets(): SystemInsets {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return normalizeSystemInsets(undefined);
-  }
-  const style = getComputedStyle(document.documentElement);
-  const px = (name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
-  return normalizeSystemInsets({
-    top: px('--safe-area-top'),
-    right: px('--safe-area-right'),
-    bottom: px('--safe-area-bottom'),
-    left: px('--safe-area-left'),
-    ime: px('--keyboard-height'),
-  });
-}
 
 export interface L2SandboxHostProps {
   mod: SyncedUiModule | null;
@@ -85,7 +71,6 @@ export function L2SandboxHost({
     if (!poolRuntime && localManagerRef.current) {
       return () => {
         localManagerRef.current?.dispose();
-        localManagerRef.current = null;
       };
     }
     return undefined;
@@ -102,95 +87,53 @@ export function L2SandboxHost({
   // instead of showing the fresh empty shell at full opacity.
   const [loadedFrames, setLoadedFrames] = useState<ReadonlySet<string>>(new Set());
 
-  const rawInsetsRef = useRef<SystemInsets>(readShellRawInsets());
-  const keyboardAnimatingRef = useRef(false);
   const iframeRefs = useRef(new Map<string, HTMLIFrameElement>());
   const lastPushedInsetsRef = useRef(new Map<string, string>());
   const effectiveWindowChromeTop = windowChromeTopPx ?? manager.getEnvironment().windowChromeTop;
   const windowChromeTopRef = useRef(effectiveWindowChromeTop);
   windowChromeTopRef.current = effectiveWindowChromeTop;
 
-  const commitSlotInsets = (
-    slot: SandboxSlot,
-    insets: SystemInsets,
-    windowChromeTop: number | undefined,
-    animating: boolean,
-    push: boolean,
-  ): void => {
-    slot.lastInsets = insets;
-    slot.lastWindowChromeTop = windowChromeTop;
-    const fingerprint = JSON.stringify({
-      insets,
-      windowChromeTop,
-      keyboardAnimating: animating,
-    });
-    if (lastPushedInsetsRef.current.get(slot.key) === fingerprint) return;
-    lastPushedInsetsRef.current.set(slot.key, fingerprint);
-    if (push) {
-      slot.channel?.pushInsets(insets, animating, windowChromeTop);
-    }
-  };
+  const commitSlotInsets = useCallback(
+    (
+      slot: SandboxSlot,
+      insets: SystemInsets,
+      windowChromeTop: number | undefined,
+      animating: boolean,
+      push: boolean,
+    ): void => {
+      slot.lastInsets = insets;
+      slot.lastWindowChromeTop = windowChromeTop;
+      const fingerprint = JSON.stringify({
+        insets,
+        windowChromeTop,
+        keyboardAnimating: animating,
+      });
+      if (lastPushedInsetsRef.current.get(slot.key) === fingerprint) return;
+      lastPushedInsetsRef.current.set(slot.key, fingerprint);
+      if (push) {
+        slot.channel?.pushInsets(insets, animating, windowChromeTop);
+      }
+    },
+    [],
+  );
 
-  const pushAllSlotInsets = (): void => {
+  const pushAllSlotInsets = useCallback((): void => {
+    const insets = getViewportInsetsSnapshot();
+    const animating = getKeyboardAnimatingSnapshot();
     for (const slot of manager.getSlots()) {
       if (!slot.channel) continue;
-      commitSlotInsets(
-        slot,
-        rawInsetsRef.current,
-        windowChromeTopRef.current,
-        keyboardAnimatingRef.current,
-        true,
-      );
+      commitSlotInsets(slot, insets, windowChromeTopRef.current, animating, true);
     }
-  };
+  }, [manager, commitSlotInsets]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onNativeInsets = (ev: Event) => {
-      rawInsetsRef.current = normalizeSystemInsets(
-        (ev as CustomEvent<Partial<SystemInsets>>).detail,
-      );
-      keyboardAnimatingRef.current = document.documentElement.hasAttribute(
-        'data-keyboard-animating',
-      );
-      pushAllSlotInsets();
-    };
-    window.addEventListener('ride:insets', onNativeInsets);
-    return () => {
-      window.removeEventListener('ride:insets', onNativeInsets);
-    };
-    // pushAllSlotInsets reads refs + manager only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [manager]);
-
-  // Per-frame IME forwarding: native WindowInsetsAnimation pushes only
-  // the host :root --keyboard-height (plus the animating marker), with no
-  // ride:insets event until settle. Observe the root style and forward each
-  // frame so guests track the keyboard 1:1 without React re-renders.
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => {
-      const ime = Number.parseFloat(root.style.getPropertyValue('--keyboard-height')) || 0;
-      const animating = root.hasAttribute('data-keyboard-animating');
-      if (ime === rawInsetsRef.current.ime && animating === keyboardAnimatingRef.current) return;
-      keyboardAnimatingRef.current = animating;
-      rawInsetsRef.current = { ...rawInsetsRef.current, ime };
-      pushAllSlotInsets();
-    });
-    observer.observe(root, {
-      attributes: true,
-      attributeFilter: ['style', 'data-keyboard-animating'],
-    });
-    return () => observer.disconnect();
-    // pushAllSlotInsets reads refs + manager only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [manager]);
+  useEffect(
+    () => subscribeViewportInsets(pushAllSlotInsets, true),
+    [pushAllSlotInsets],
+  );
 
   useEffect(() => {
     pushAllSlotInsets();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveWindowChromeTop, mod]);
+  }, [effectiveWindowChromeTop, mod, pushAllSlotInsets]);
 
   const activeKey = mod?.id ?? null;
 
@@ -304,7 +247,8 @@ export function L2SandboxHost({
   const attachSlotChannel = (slot: SandboxSlot, iframe: HTMLIFrameElement) => {
     slot.channel?.dispose();
     const env = manager.getEnvironment();
-    const initialInsets = rawInsetsRef.current;
+    const initialInsets = getViewportInsetsSnapshot();
+    const initialAnimating = getKeyboardAnimatingSnapshot();
     const initialWindowChromeTop = windowChromeTopRef.current;
     slot.channel = attachSandboxChannel({
       iframe,
@@ -319,7 +263,7 @@ export function L2SandboxHost({
       sharedState: env.sharedState,
       insets: initialInsets,
       windowChromeTop: initialWindowChromeTop,
-      keyboardAnimating: keyboardAnimatingRef.current,
+      keyboardAnimating: initialAnimating,
       onStreamSubscribe: async (req, onEvent) => {
         const adapter = hostRef.current;
         const target = !req.target || req.target === 'self' ? slot.mod.id : req.target;
@@ -349,10 +293,12 @@ export function L2SandboxHost({
       slot,
       initialInsets,
       initialWindowChromeTop,
-      keyboardAnimatingRef.current,
+      initialAnimating,
       false,
     );
   };
+  const attachSlotChannelRef = useRef(attachSlotChannel);
+  attachSlotChannelRef.current = attachSlotChannel;
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -363,15 +309,13 @@ export function L2SandboxHost({
       for (const slot of manager.getSlots()) {
         const iframe = iframeRefs.current.get(slot.key);
         if (iframe && event.source === iframe.contentWindow) {
-          attachSlotChannel(slot, iframe);
+          attachSlotChannelRef.current(slot, iframe);
           break;
         }
       }
     };
     window.addEventListener('message', onRequestInit);
     return () => window.removeEventListener('message', onRequestInit);
-    // attachSlotChannel reads refs + manager only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [manager]);
 
   if (slots.length === 0 && !mod) {

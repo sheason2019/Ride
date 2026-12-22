@@ -259,7 +259,8 @@ function analyzeDiff(worktreeRoot, mergeBase, diffFiles) {
       filePath.endsWith(".wit") ||
       (path.basename(filePath) === "module.json" &&
         [...df.added, ...df.removed].some((l) => /"protocol"/.test(l.text))) ||
-      (filePath === "crates/ride-kernel/src/wasm/mod.rs" &&
+      ((filePath === "crates/ride-kernel/src/foundation.rs" ||
+        filePath === "crates/ride-kernel/src/wasm/mod.rs") &&
         [...df.added, ...df.removed].some((l) => /PROTOCOL_VERSION/.test(l.text)))
     ) {
       protocolChanged = true;
@@ -364,17 +365,34 @@ function runMechanicalGates(worktreeRoot, changedPaths, versionScript, failures)
   if (!verCheck.ok) failures.push(`version.mjs check failed: ${verCheck.stderr.trim() || verCheck.stdout.trim()}`);
   else gates.push("version.mjs check");
 
-  if (changedPaths.includes("scripts/review-worktree.mjs") || changedPaths.includes("scripts/review-worktree.test.mjs")) {
-    const testFile = path.join(worktreeRoot, "scripts/review-worktree.test.mjs");
-    if (fs.existsSync(testFile)) {
+  const touchedScriptsOrHooks = changedPaths.some(
+    (p) => p.startsWith("scripts/") || p.startsWith(".githooks/"),
+  );
+  if (touchedScriptsOrHooks) {
+    const scriptsDir = path.join(worktreeRoot, "scripts");
+    const testFiles = fs.existsSync(scriptsDir)
+      ? fs
+          .readdirSync(scriptsDir)
+          .filter((f) => f.endsWith(".test.mjs"))
+          .sort()
+          .map((f) => path.join(scriptsDir, f))
+      : [];
+    for (const testFile of testFiles) {
+      const relTest = path.relative(worktreeRoot, testFile).split(path.sep).join("/");
       const tRes = run("node", ["--test", testFile], { cwd: worktreeRoot, allowFail: true });
-      if (!tRes.ok) failures.push(`node --test scripts/review-worktree.test.mjs failed:\n${(tRes.stderr || tRes.stdout).slice(-1200)}`);
-      else gates.push("node --test scripts/review-worktree.test.mjs");
+      if (!tRes.ok) {
+        failures.push(`node --test ${relTest} failed:\n${(tRes.stderr || tRes.stdout).slice(-1200)}`);
+      } else {
+        gates.push(`node --test ${relTest}`);
+      }
     }
   }
 
   const hasCodeOrManifestChanges = changedPaths.some(
-    (p) => !isDocOrMeta(p) && p !== "scripts/review-worktree.mjs" && p !== "scripts/review-worktree.test.mjs"
+    (p) =>
+      !isDocOrMeta(p) &&
+      p !== "scripts/review-worktree.mjs" &&
+      p !== "scripts/review-worktree.test.mjs",
   );
   if (!hasCodeOrManifestChanges) {
     gates.push("docs/meta-only scope (Rust/UI build & pre-commit skipped)");
@@ -387,7 +405,7 @@ function runMechanicalGates(worktreeRoot, changedPaths, versionScript, failures)
     }
   }
   const touchedUi = changedPaths.some(
-    (p) => p.startsWith("crates/ride-tauri/ui/") || p.startsWith("crates/ride-std/ui/")
+    (p) => p.startsWith("crates/ride-tauri/ui/") || p.startsWith("crates/ride-std/ui/"),
   );
   if (touchedUi) {
     if (!run("which", ["pnpm"], { cwd: worktreeRoot, allowFail: true }).ok) {
@@ -395,7 +413,7 @@ function runMechanicalGates(worktreeRoot, changedPaths, versionScript, failures)
     }
     if (!fs.existsSync(path.join(worktreeRoot, "crates/ride-tauri/ui/node_modules"))) {
       failures.push(
-        "Missing crates/ride-tauri/ui/node_modules in worktree; run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile --prefer-offline"
+        "Missing crates/ride-tauri/ui/node_modules in worktree; run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile --prefer-offline",
       );
     }
   }
@@ -407,6 +425,18 @@ function runMechanicalGates(worktreeRoot, changedPaths, versionScript, failures)
     else gates.push("cargo fmt --check");
   }
 
+  const archScript = path.join(worktreeRoot, "scripts/check-architecture.mjs");
+  if (!fs.existsSync(archScript)) {
+    failures.push(`Missing worktree architecture script: ${archScript}`);
+  } else {
+    const archRes = run("node", [archScript], { cwd: worktreeRoot, allowFail: true });
+    if (!archRes.ok) {
+      failures.push(`check-architecture.mjs failed:\n${(archRes.stderr || archRes.stdout).slice(0, 2000)}`);
+    } else {
+      gates.push("node scripts/check-architecture.mjs");
+    }
+  }
+
   const hookPath = path.join(worktreeRoot, ".githooks/pre-commit");
   if (!fs.existsSync(hookPath)) {
     failures.push(`Missing worktree hook: ${hookPath}`);
@@ -415,33 +445,58 @@ function runMechanicalGates(worktreeRoot, changedPaths, versionScript, failures)
     if (!hookRes.ok) {
       failures.push(`Worktree .githooks/pre-commit failed:\n${[hookRes.stderr.trim(), hookRes.stdout.trim()].filter(Boolean).join("\n").slice(0, 2000)}`);
     } else {
-      gates.push(".githooks/pre-commit (7 gates)");
+      gates.push(".githooks/pre-commit (all gates)");
     }
   }
 
-  if (changedPaths.some((p) => p.startsWith("crates/ride-std/ui/"))) {
+  if (touchedUi) {
+    const shellBuild = run(
+      "pnpm",
+      ["--dir", "crates/ride-tauri/ui", "--filter", "@ride/shell", "build"],
+      { cwd: worktreeRoot, allowFail: true },
+    );
+    if (!shellBuild.ok) {
+      failures.push(`@ride/shell UI build failed:\n${(shellBuild.stderr || shellBuild.stdout).slice(0, 1200)}`);
+    } else {
+      gates.push("pnpm --dir crates/ride-tauri/ui --filter @ride/shell build");
+    }
     const uiBuild = run("node", ["crates/ride-std/ui/build.mjs"], { cwd: worktreeRoot, allowFail: true });
-    if (!uiBuild.ok) failures.push(`ride-std UI build failed:\n${(uiBuild.stderr || uiBuild.stdout).slice(0, 1200)}`);
-    else gates.push("node crates/ride-std/ui/build.mjs");
+    if (!uiBuild.ok) {
+      failures.push(`ride-std UI build failed:\n${(uiBuild.stderr || uiBuild.stdout).slice(0, 1200)}`);
+    } else {
+      gates.push("node crates/ride-std/ui/build.mjs");
+    }
   }
 
   const members = parseWorkspaceMembers(path.join(worktreeRoot, "Cargo.toml"));
   const touchedCrates = members.filter((m) =>
     changedPaths.some((p) => p.startsWith(`${m}/`) && (p.endsWith(".rs") || p.endsWith(".wit") || path.basename(p) === "Cargo.toml"))
   );
+  const libPkgs = [];
+  const binPkgs = [];
   for (const crateRel of touchedCrates) {
     const crateDir = path.join(worktreeRoot, crateRel);
     const pkg = readPackageName(crateDir);
     if (!pkg) continue;
-    const mode = fs.existsSync(path.join(crateDir, "src/lib.rs"))
-      ? "--lib"
-      : fs.existsSync(path.join(crateDir, "src/main.rs"))
-        ? "--bins"
-        : null;
-    if (!mode) continue;
-    const tRes = run("cargo", ["test", "-p", pkg, mode], { cwd: worktreeRoot, allowFail: true });
-    if (!tRes.ok) failures.push(`cargo test -p ${pkg} ${mode} failed:\n${(tRes.stdout || tRes.stderr).slice(-1500)}`);
-    else gates.push(`cargo test -p ${pkg} ${mode} (${parsePassedCount(tRes.stdout)} passed)`);
+    if (fs.existsSync(path.join(crateDir, "src/lib.rs"))) {
+      libPkgs.push(pkg);
+    } else if (fs.existsSync(path.join(crateDir, "src/main.rs"))) {
+      binPkgs.push(pkg);
+    }
+  }
+  const testBatches = [
+    { mode: "--lib", pkgs: libPkgs },
+    { mode: "--bins", pkgs: binPkgs },
+  ];
+  for (const { mode, pkgs } of testBatches) {
+    if (pkgs.length === 0) continue;
+    const args = ["test", ...pkgs.flatMap((p) => ["-p", p]), mode];
+    const tRes = run("cargo", args, { cwd: worktreeRoot, allowFail: true });
+    if (!tRes.ok) {
+      failures.push(`cargo ${args.join(" ")} failed:\n${(tRes.stdout || tRes.stderr).slice(-1500)}`);
+    } else {
+      gates.push(`cargo test ${mode} [${pkgs.join(", ")}] (${parsePassedCount(tRes.stdout)} passed)`);
+    }
   }
   return gates;
 }

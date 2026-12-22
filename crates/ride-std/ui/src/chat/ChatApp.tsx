@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -17,21 +17,10 @@ import {
 } from '@ride/ui';
 import { peekMediaAssetUrl, resolveMediaAssetUrl, type RideModuleSdk } from '@ride/sdk';
 import {
-  CLIENT_RPC_TARGET,
-  CLIENT_STREAM_CHANNEL,
-  EMPTY_LIVE_STATE,
   chromeSlotText,
   uint8ArrayToBase64,
   type AgentView,
-  type ChromeSlotItem,
-  type ClientSnapshot,
-  type ClientStreamPayload,
-  type ConversationMove,
-  type LiveState,
-  type ModelView,
-  type PromptView,
   type SlashAnswer,
-  type SlashCommand,
 } from '../shared/types';
 import { AgentActivityFooter, deriveAgentActivityPhase } from './AgentActivityFooter';
 import { AgentDrawer } from './AgentDrawer';
@@ -41,6 +30,7 @@ import { Composer, type ComposerAttachment } from './Composer';
 import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ModuleConfigView } from '../config/ModuleConfigView';
+import { useChatSession } from './useChatSession';
 import {
   REATTACH_THRESHOLD,
   useChatScrollAnchor,
@@ -48,32 +38,42 @@ import {
 } from './useChatScrollAnchor';
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
+const EMPTY_OPEN_ACTIVITY: Record<string, boolean> = {};
 
 export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const virtualizerRef = useRef<ScrollAnchorVirtualizer | null>(null);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
+  const sendBaseRowCountRef = useRef<number | null>(null);
   const [isPinned, setIsPinned] = useState(true);
 
-  const [agents, setAgents] = useState<AgentView[]>([]);
-  const [models, setModels] = useState<ModelView[]>([]);
-  const [commands, setCommands] = useState<SlashCommand[]>([]);
-  const [chromeSlots, setChromeSlots] = useState<ChromeSlotItem[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
-  const [liveState, setLiveState] = useState<LiveState>(EMPTY_LIVE_STATE);
-  const [tick, setTick] = useState<{ seq: number; step: ConversationMove }>({
-    seq: 0,
-    step: 'Whole',
-  });
+  const {
+    rpc,
+    agents,
+    models,
+    commands,
+    chromeSlots,
+    selectedAgentId,
+    selectedAgentRef,
+    selectedAgent,
+    liveState,
+    tick,
+    rowCount,
+    rowSlots,
+    trailingSlotRev,
+    selectAgent: selectSessionAgent,
+    deleteAgent,
+    syncRowsForTick,
+    ensureVisibleRowsLoaded,
+  } = useChatSession(sdk, showToast);
 
-  const [rowCount, setRowCount] = useState(0);
-  const [rowSlots, setRowSlots] = useState<Record<number, PromptView | null>>({});
-  const [trailingSlotRev, setTrailingSlotRev] = useState(0);
-  const inFlightRef = useRef<Set<number>>(new Set());
-  const queuedRef = useRef<Set<number>>(new Set());
-
-  const [openActivity, setOpenActivity] = useState<Record<string, boolean>>({});
+  const [activityCache, setActivityCache] = useState<{
+    agentId: string | null;
+    open: Record<string, boolean>;
+  }>({ agentId: null, open: EMPTY_OPEN_ACTIVITY });
   const [composerText, setComposerText] = useState('');
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -93,148 +93,34 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const [screenDragging, setScreenDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
-  const selectedAgentRef = useRef<string | null>(null);
-  selectedAgentRef.current = selectedAgentId;
+  const openActivity =
+    activityCache.agentId === selectedAgentId ? activityCache.open : EMPTY_OPEN_ACTIVITY;
 
-  const rpc = useCallback(
-    <T = unknown,>(request: unknown) =>
-      sdk.rpc.call<T>({ ...CLIENT_RPC_TARGET, request }),
-    [sdk],
-  );
+  const revokeAttachmentUrl = useCallback((url: string) => {
+    if (objectUrlsRef.current.delete(url)) {
+      URL.revokeObjectURL(url);
+    }
+  }, []);
+
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
 
   const selectAgent = useCallback(
     async (agentId: string | null) => {
+      await selectSessionAgent(agentId);
       if (agentId === null) {
-        await rpc({ op: 'unselect' });
-        setSelectedAgentId(null);
         setSending(false);
-        setLiveState(EMPTY_LIVE_STATE);
-        setRowCount(0);
-        setRowSlots({});
-        inFlightRef.current.clear();
-        queuedRef.current.clear();
-        setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
-        return;
-      }
-      await rpc({ op: 'select', agent_id: agentId });
-      setSelectedAgentId(agentId);
-      const live = await rpc<LiveState>({ op: 'live_state' }).catch(() => EMPTY_LIVE_STATE);
-      setLiveState(live);
-      setRowCount(live.row_count);
-      setRowSlots({});
-      inFlightRef.current.clear();
-      queuedRef.current.clear();
-      setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
-    },
-    [rpc],
-  );
-
-  const deleteAgent = useCallback(
-    async (agent: AgentView) => {
-      try {
-        const removed = await rpc<string>({ op: 'delete_agent', id: agent.id });
-        const currentId = selectedAgentRef.current;
-        if (currentId && (currentId === agent.id || currentId === removed)) {
-          await selectAgent(null);
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), 'error');
-        throw err;
+        sendBaseRowCountRef.current = null;
       }
     },
-    [rpc, selectAgent, showToast],
-  );
-
-  useEffect(() => {
-    let alive = true;
-    void rpc<ClientSnapshot>({ op: 'snapshot' })
-      .then((snap) => {
-        if (!alive || !snap) return;
-        setAgents(snap.agents ?? []);
-        setModels(snap.models ?? []);
-        setCommands(snap.commands ?? []);
-        setChromeSlots(snap.chrome_slots ?? []);
-        setSelectedAgentId(snap.selected ?? null);
-        setLiveState(snap.live_state ?? EMPTY_LIVE_STATE);
-        setRowCount(snap.live_state?.row_count ?? 0);
-      })
-      .catch((err) => {
-        if (alive) showToast(err instanceof Error ? err.message : String(err), 'error');
-      });
-
-    let activeStreamSubId: string | null = null;
-    let reselectingId: string | null = null;
-    const unsubStream = sdk.stream?.subscribe<ClientStreamPayload>(
-      { ...CLIENT_RPC_TARGET, channel: CLIENT_STREAM_CHANNEL },
-      (ev) => {
-        if (!alive || !ev.payload) return;
-        if (ev.subscription_id) {
-          if (activeStreamSubId !== null && ev.subscription_id !== activeStreamSubId) {
-            activeStreamSubId = ev.subscription_id;
-            const heldId = selectedAgentRef.current;
-            if (heldId) {
-              reselectingId = heldId;
-              void selectAgent(heldId)
-                .catch(async () => {
-                  await new Promise((r) => setTimeout(r, 150));
-                  if (alive && selectedAgentRef.current === heldId) {
-                    await selectAgent(heldId);
-                  }
-                })
-                .catch(() => {
-                  if (alive && selectedAgentRef.current === heldId) {
-                    setSelectedAgentId(null);
-                    setLiveState(EMPTY_LIVE_STATE);
-                    setRowCount(0);
-                    setRowSlots({});
-                  }
-                })
-                .finally(() => {
-                  if (reselectingId === heldId) {
-                    reselectingId = null;
-                  }
-                });
-            }
-          } else if (activeStreamSubId === null) {
-            activeStreamSubId = ev.subscription_id;
-          }
-        }
-        const msg = ev.payload;
-        if (msg.type === 'agents') {
-          const nextAgents = msg.data ?? [];
-          setAgents(nextAgents);
-          const cur = selectedAgentRef.current;
-          if (cur && !nextAgents.some((a) => a.id === cur)) {
-            void selectAgent(null);
-          }
-        } else if (msg.type === 'models') {
-          setModels(msg.data ?? []);
-        } else if (msg.type === 'commands') {
-          setCommands(msg.data ?? []);
-        } else if (msg.type === 'chrome') {
-          setChromeSlots(msg.data ?? []);
-        } else if (msg.type === 'conversation_step') {
-          if (!msg.selected && reselectingId !== null) {
-            return;
-          }
-          setSelectedAgentId(msg.selected ?? null);
-          setLiveState(msg.live ?? EMPTY_LIVE_STATE);
-          setTick((prev) => ({ seq: prev.seq + 1, step: msg.step ?? 'Whole' }));
-        } else if (msg.type === 'error' && msg.error?.message) {
-          showToast(msg.error.message, 'error');
-        }
-      },
-    );
-
-    return () => {
-      alive = false;
-      unsubStream?.();
-    };
-  }, [rpc, sdk, selectAgent, showToast]);
-
-  const selectedAgent = useMemo(
-    () => agents.find((a) => a.id === selectedAgentId) ?? null,
-    [agents, selectedAgentId],
+    [selectSessionAgent],
   );
 
   const topBarTitle = selectedAgent ? selectedAgent.name : t('newAgent');
@@ -277,57 +163,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   }, [pendingModelChange, selectedAgent]);
 
-  const fetchRow: (targetAgent: string, idx: number) => void = useCallback(
-    (targetAgent, idx) => {
-      if (idx < 0) return;
-      if (inFlightRef.current.has(idx)) {
-        queuedRef.current.add(idx);
-        return;
-      }
-      inFlightRef.current.add(idx);
-      void rpc<PromptView | null>({ op: 'prompt_at', agent_id: targetAgent, index: idx })
-        .then((row) => {
-          inFlightRef.current.delete(idx);
-          if (selectedAgentRef.current !== targetAgent) {
-            queuedRef.current.delete(idx);
-            return;
-          }
-          setRowSlots((prev) => ({ ...prev, [idx]: row ?? null }));
-          setTrailingSlotRev((prev) => prev + 1);
-          if (queuedRef.current.delete(idx)) {
-            fetchRow(targetAgent, idx);
-          }
-        })
-        .catch(() => {
-          inFlightRef.current.delete(idx);
-          if (selectedAgentRef.current !== targetAgent) {
-            queuedRef.current.delete(idx);
-            return;
-          }
-          if (queuedRef.current.delete(idx)) {
-            fetchRow(targetAgent, idx);
-          }
-        });
-    },
-    [rpc],
-  );
-
   useEffect(() => {
     setPendingModelChange(null);
-    setRowSlots({});
-    inFlightRef.current.clear();
-    queuedRef.current.clear();
-    setOpenActivity({});
-    if (selectedAgentId) {
-      void rpc<number>({ op: 'row_count', agent_id: selectedAgentId })
-        .then((count) => {
-          if (typeof count === 'number') setRowCount(count);
-        })
-        .catch(() => {});
-    } else {
-      setRowCount(0);
-    }
-  }, [selectedAgentId, rpc]);
+  }, [selectedAgentId]);
 
   const trailingRow = rowCount > 0 ? rowSlots[rowCount - 1] : undefined;
   const activityPhase = deriveAgentActivityPhase(
@@ -386,94 +224,57 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   });
 
   useEffect(() => {
-    if (!selectedAgentId) return;
-    const step = tick.step;
-    const isMoved = typeof step === 'object' && 'Rows' in step;
-    const nextCount =
-      isMoved && typeof step.Rows.listing === 'number'
-        ? step.Rows.listing
-        : liveState.row_count;
-    setRowCount(nextCount);
-    setRowSlots((prev) => {
-      let pruned = false;
-      const next: Record<number, PromptView | null> = {};
-      for (const [k, v] of Object.entries(prev)) {
-        const idx = Number(k);
-        if (idx < nextCount) {
-          next[idx] = v;
-        } else {
-          pruned = true;
-        }
-      }
-      return pruned ? next : prev;
-    });
-    if (nextCount <= 0) return;
-
-    if (step === 'Whole') {
-      const toRefresh = new Set<number>([nextCount - 1]);
-      for (const item of virtualItemsRef.current) {
-        if (item.index < nextCount) {
-          toRefresh.add(item.index);
-        }
-      }
-      for (const idx of toRefresh) {
-        fetchRow(selectedAgentId, idx);
-      }
-      return;
-    }
-    if (isMoved) {
-      for (const idx of step.Rows.changed) {
-        if (idx >= 0 && idx < nextCount) {
-          fetchRow(selectedAgentId, idx);
-        }
-      }
-      return;
-    }
-    if (step === 'Live') {
-      fetchRow(selectedAgentId, nextCount - 1);
-    }
-  }, [tick, liveState.row_count, selectedAgentId, fetchRow]);
+    syncRowsForTick(virtualItemsRef.current.map((item) => item.index));
+  }, [tick, syncRowsForTick]);
 
   useEffect(() => {
-    if (!selectedAgentId || rowCount <= 0) return;
-    const indicesToFetch = new Set<number>();
-    for (const item of virtualItems) {
-      indicesToFetch.add(item.index);
-    }
-    indicesToFetch.add(rowCount - 1);
-
-    for (const idx of indicesToFetch) {
-      if (idx in rowSlots || inFlightRef.current.has(idx)) continue;
-      fetchRow(selectedAgentId, idx);
-    }
-  }, [selectedAgentId, rowCount, virtualItems, rowSlots, fetchRow]);
+    ensureVisibleRowsLoaded(virtualItems.map((item) => item.index));
+  }, [virtualItems, ensureVisibleRowsLoaded]);
 
   useEffect(() => {
     if (!sending) return;
-    if (liveState.busy || selectedAgent?.busy) {
+    const base = sendBaseRowCountRef.current;
+    if (liveState.busy || selectedAgent?.busy || (base !== null && rowCount > base)) {
+      sendBaseRowCountRef.current = null;
       setSending(false);
-      return;
     }
-    const timer = setTimeout(() => setSending(false), 1500);
-    return () => clearTimeout(timer);
-  }, [sending, liveState.busy, selectedAgent?.busy]);
+  }, [sending, liveState.busy, selectedAgent?.busy, rowCount]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !agentDrawerOpen) {
-        if (liveState.busy && selectedAgentRef.current) {
-          e.preventDefault();
-          void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current });
-        }
+      if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        navDrawerOpen ||
+        agentDrawerOpen ||
+        lightboxImage !== null
+      ) {
+        return;
+      }
+      if (document.querySelector('[data-open], [role="dialog"], [role="listbox"], [role="menu"]')) {
+        return;
+      }
+      if (liveState.busy && selectedAgentRef.current) {
+        e.preventDefault();
+        void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [agentDrawerOpen, liveState.busy, rpc]);
+  }, [navDrawerOpen, agentDrawerOpen, lightboxImage, liveState.busy, rpc]);
 
-  const handleToggleActivity = useCallback((key: string) => {
-    setOpenActivity((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+  const handleToggleActivity = useCallback(
+    (key: string) => {
+      setActivityCache((prev) => {
+        const base = prev.agentId === selectedAgentId ? prev.open : EMPTY_OPEN_ACTIVITY;
+        return {
+          agentId: selectedAgentId,
+          open: { ...base, [key]: !base[key] },
+        };
+      });
+    },
+    [selectedAgentId],
+  );
 
   const handleAttachFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -490,6 +291,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         });
         if (reply?.handle) {
           const previewUrl = URL.createObjectURL(file);
+          objectUrlsRef.current.add(previewUrl);
           setAttachments((prev) => [
             ...prev,
             {
@@ -510,10 +312,15 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const handleSend = async () => {
     const text = composerText.trim();
-    const mediaHandles = attachments.map((a) => a.handle);
+    const sentAttachments = attachments;
+    const mediaHandles = sentAttachments.map((a) => a.handle);
     if (!text && mediaHandles.length === 0) return;
     setComposerText('');
     setAttachments([]);
+    for (const att of sentAttachments) {
+      revokeAttachmentUrl(att.previewUrl);
+    }
+    sendBaseRowCountRef.current = selectedAgentId ? rowCount : 0;
     setSending(true);
     try {
       if (!selectedAgentId) {
@@ -538,27 +345,24 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       }
       pinToBottom(true, true);
     } catch (err) {
+      sendBaseRowCountRef.current = null;
       setSending(false);
       showToast(err instanceof Error ? err.message : String(err), 'error');
       setComposerText(text);
     }
   };
 
-  const handleWithdraw = async (itemId?: string | null, index?: number) => {
+  const handleWithdraw = async (itemId?: string | null) => {
     if (!selectedAgentId || liveState.inbox.length === 0) return;
     try {
-      const fallbackItem =
-        index !== undefined
-          ? liveState.inbox[index]
-          : liveState.inbox[liveState.inbox.length - 1];
       const res = await rpc<{ text?: string; media?: string[] } | null>({
         op: 'withdraw',
         agent_id: selectedAgentId,
         ...(itemId ? { item_id: itemId } : {}),
       });
-      if (!res && !fallbackItem) return;
-      const nextText = (res?.text ?? fallbackItem?.text ?? '').trim();
-      const nextMedia = res?.media ?? fallbackItem?.media ?? [];
+      if (!res) return;
+      const nextText = (res.text ?? '').trim();
+      const nextMedia = res.media ?? [];
       if (nextText) {
         setComposerText((prev) => (prev.trim() ? `${nextText}\n${prev}` : nextText));
       }
@@ -576,7 +380,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setAttachments((prev) => [...restored, ...prev]);
       }
       requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]');
+        const el = composerInputRef.current;
         if (el) {
           el.focus();
           el.setSelectionRange(el.value.length, el.value.length);
@@ -636,15 +440,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     setAgentDrawerOpen(false);
   }, []);
 
-  const refreshModels = useCallback(async () => {
-    try {
-      const snap = await rpc<ClientSnapshot>({ op: 'snapshot' });
-      if (snap?.models) setModels(snap.models);
-    } catch {
-      // Ignore transient refresh failures; live stream will reconcile.
-    }
-  }, [rpc]);
-
   if (activeView === 'config') {
     return (
       <ModuleConfigView
@@ -652,12 +447,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         initialSection={configSection}
         onBack={() => {
           setActiveView('chat');
-          void refreshModels();
-        }}
-        onSaved={(section) => {
-          if (section === 'providers') {
-            void refreshModels();
-          }
         }}
       />
     );
@@ -833,7 +622,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           agentId={selectedAgentId}
           items={liveState.inbox}
           onSendNow={(item) => handleSendQueuedNow(item)}
-          onEdit={(item, idx) => handleWithdraw(item.id, idx)}
+          onEdit={(item) => handleWithdraw(item.id)}
           onDelete={(item) => handleDeleteQueued(item)}
           onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
         />
@@ -842,10 +631,15 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           agentId={selectedAgentId}
           value={composerText}
           onChange={setComposerText}
+          inputRef={composerInputRef}
           attachments={attachments}
           onAttachFiles={handleAttachFiles}
           onRemoveAttachment={(id) =>
-            setAttachments((prev) => prev.filter((item) => item.id !== id))
+            setAttachments((prev) => {
+              const removed = prev.find((item) => item.id === id);
+              if (removed) revokeAttachmentUrl(removed.previewUrl);
+              return prev.filter((item) => item.id !== id);
+            })
           }
           onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
           onSend={handleSend}
@@ -857,13 +651,63 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           onWithdraw={() => handleWithdraw()}
           onRunSlash={async (line) => {
             const trimmed = line.trim();
-            if (trimmed === '/config' || trimmed.startsWith('/config ')) {
-              const sec = trimmed.slice('/config'.length).trim().split(/\s+/)[0] || undefined;
-              openModuleConfig(sec);
-              return;
+            const ans = await rpc<SlashAnswer | null>({
+              op: 'resolve_slash',
+              line: trimmed,
+              selected: 0,
+            }).catch(() => null);
+            if (ans) {
+              const args = ans.args.trim();
+              if (ans.action === 'Config') {
+                const sec = args.split(/\s+/)[0] || undefined;
+                openModuleConfig(sec);
+                return;
+              }
+              if (ans.action === 'NewAgent') {
+                if (!args) {
+                  await selectAgent(null);
+                  return;
+                }
+                const created = await rpc<AgentView>({
+                  op: 'create_agent',
+                  name: args,
+                  model: effectiveModel || null,
+                  effort: effectiveEffort,
+                });
+                if (created?.id) {
+                  await selectAgent(created.id);
+                }
+                return;
+              }
+              if (ans.action === 'Models') {
+                if (!args) {
+                  openModuleConfig('providers');
+                  return;
+                }
+                if (!selectedAgentId) {
+                  setDraftModel(args);
+                  return;
+                }
+              }
+              if (ans.action === 'Bundles') {
+                void sdk.navigation.navigateApp('/daemon/detail');
+                return;
+              }
+              if (ans.action === 'Reload') {
+                try {
+                  const res = await rpc<{ summary?: string }>({ op: 'reload_config' });
+                  showToast(res?.summary || t('reloadedModuleConfig'), 'success');
+                } catch (err) {
+                  showToast(
+                    t('reloadFailed', { error: err instanceof Error ? err.message : String(err) }),
+                    'error',
+                  );
+                }
+                return;
+              }
             }
             if (selectedAgentId) {
-              await rpc({ op: 'run_slash', agent_id: selectedAgentId, line });
+              await rpc({ op: 'run_slash', agent_id: selectedAgentId, line: ans?.line ?? trimmed });
             }
           }}
           onResolveSlash={async (line, selected) => {

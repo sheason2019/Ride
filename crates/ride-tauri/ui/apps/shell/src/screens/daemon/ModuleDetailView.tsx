@@ -20,7 +20,7 @@ import {
   bundleApprovedPermissions,
   hasPendingApprovals,
   type BundleManagerState,
-} from '../../modules/settings/useBundleManager';
+} from '../../state/useBundleManager';
 
 const moduleDrillVariants = {
   initial: (dir: number) => ({ opacity: 0, x: dir >= 0 ? 16 : -16 }),

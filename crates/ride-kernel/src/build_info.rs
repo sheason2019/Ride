@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::wasm::PROTOCOL_VERSION;
+use crate::foundation::PROTOCOL_VERSION;
 
 /// Build provenance shared by the daemon, CLI, client, and GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

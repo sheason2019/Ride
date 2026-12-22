@@ -10,8 +10,9 @@
 use super::cancel::CancelReason;
 pub(crate) use super::compact_policy::is_summary;
 use super::compact_policy::{
-    Budget, DEFAULT_WINDOW, TailSplit, estimate_text_tokens, fits_fast_path, group_prompts, pack,
-    prune_tool_results, split_tail, strip_heavy, total_tokens,
+    Budget, DEFAULT_WINDOW, TailSplit, estimate_text_tokens, fits_fast_path, group_prompts,
+    is_context_overflow, pack, prune_tool_results, split_tail, strip_heavy, total_tokens,
+    wrap_summary,
 };
 use crate::ride::std_provider::types::{
     ContentBlock, Effort, FinishReason, Prompt, PromptDelta, Role, ToolSpec, Usage,
@@ -102,23 +103,6 @@ fn append_text(summary: &mut Vec<ContentBlock>, text: &str) {
         }
         _ => summary.push(ContentBlock::Text(text.to_string())),
     }
-}
-
-pub(crate) const COMPACTION_WRAP_HEAD: &str = "以下是此前对话的上下文压缩交接记录（并非用户刚刚发出的新指令）。后续消息为紧接其后的原始对话或新输入；请在此基础上无缝延续当前工作，不要重复执行已完成事项。\n\n<compaction_summary>\n";
-pub(crate) const COMPACTION_WRAP_TAIL: &str = "\n</compaction_summary>";
-
-/// Wraps clean compaction summary blocks for provider consumption while
-/// preserving `extra["kind"] == "compaction"` for repeat compaction checks.
-pub(crate) fn wrap_summary(content: &[ContentBlock]) -> Prompt {
-    let mut wrapped = Vec::with_capacity(content.len() + 2);
-    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_HEAD.to_string()));
-    wrapped.extend(content.iter().cloned());
-    wrapped.push(ContentBlock::Text(COMPACTION_WRAP_TAIL.to_string()));
-    let mut prompt = Prompt::new(Role::User, wrapped);
-    let mut extra = prompt.extra();
-    extra.insert("kind".into(), Value::String("compaction".into()));
-    prompt.set_extra(&extra);
-    prompt
 }
 
 /// Why a compaction stopped before it had a summary: a person's stop, this
@@ -231,7 +215,7 @@ async fn fold(
         // one-pass fold that reports an overflow falls back to the folded path
         // instead of failing the whole turn.
         if let Err(Stopped::Failed(ref error)) = outcome
-            && super::runner::is_context_overflow(error)
+            && is_context_overflow(error)
         {
             return overflow_path(
                 &request,
@@ -301,7 +285,7 @@ async fn overflow_path(
         let pieces = pack(group_prompts(history), single_budget);
         let outcome = fold_pieces(request, &system, pieces, instructions, split, cancel).await;
         let overflow = matches!(&outcome, Err(Stopped::Failed(error))
-            if super::runner::is_context_overflow(error));
+            if is_context_overflow(error));
         if !overflow || attempt + 1 == MAX_OVERFLOW_ATTEMPTS || single_budget <= 1024 {
             return outcome;
         }
@@ -469,7 +453,7 @@ fn compacted(text: String, usage: Usage, kept_from: Option<usize>) -> Fold {
 }
 
 fn failed(message: &str) -> Stopped {
-    if crate::is_retiring() {
+    if crate::foundation::is_retiring() {
         return Stopped::Detached;
     }
     Stopped::Failed(message.to_string())

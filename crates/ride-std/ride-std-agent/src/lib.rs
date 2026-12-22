@@ -7,6 +7,8 @@ mod cancel;
 mod compact;
 mod compact_policy;
 mod entities;
+mod foundation;
+mod media;
 mod model_cache;
 mod runner;
 mod runtime;
@@ -28,101 +30,10 @@ use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::events::{AgentEvent, ToolOutputEvent};
 use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent as ExtToolOutput};
-use crate::ride::std_provider::types::{ContentBlock, Prompt, PromptDelta, Role, Usage};
-use serde_json::Value;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use wit_bindgen::rt::async_support::spawn_local;
 
 const API_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
-
-static RETIRING: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn is_retiring() -> bool {
-    RETIRING.load(Ordering::Acquire)
-}
-
-pub(crate) fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-pub(crate) async fn sleep(dur: std::time::Duration) {
-    let nanos = u64::try_from(dur.as_nanos()).unwrap_or(u64::MAX);
-    if nanos > 0 {
-        crate::wasi::clocks::monotonic_clock::wait_for(nanos).await;
-    }
-}
-
-pub(crate) type Extra = BTreeMap<String, Value>;
-
-impl Usage {
-    pub const ZERO: Self = Self {
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-    };
-
-    pub fn counted(&self) -> bool {
-        *self != Self::ZERO
-    }
-
-    pub fn merge(&mut self, newer: Usage) {
-        fn take(total: &mut Option<u32>, newer: Option<u32>) {
-            if let Some(count) = newer.filter(|count| *count > 0) {
-                *total = Some(count);
-            }
-        }
-        take(&mut self.input_tokens, newer.input_tokens);
-        take(&mut self.output_tokens, newer.output_tokens);
-        self.cache_read_tokens = newer.cache_read_tokens.or(self.cache_read_tokens);
-        self.cache_write_tokens = newer.cache_write_tokens.or(self.cache_write_tokens);
-    }
-}
-
-impl Prompt {
-    pub fn new(role: Role, content: Vec<ContentBlock>) -> Self {
-        Self {
-            role,
-            content,
-            extra_json: None,
-        }
-    }
-
-    pub fn extra(&self) -> Extra {
-        self.extra_json
-            .as_deref()
-            .and_then(|text| serde_json::from_str(text).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn set_extra(&mut self, extra: &Extra) {
-        self.extra_json = (!extra.is_empty()).then(|| serde_json::to_string(extra).unwrap());
-    }
-}
-
-impl PromptDelta {
-    pub fn fold_into(self, answer: &mut Vec<ContentBlock>) {
-        match self {
-            Self::Text(more) => match answer.last_mut() {
-                Some(ContentBlock::Text(text)) => text.push_str(&more),
-                _ => answer.push(ContentBlock::Text(more)),
-            },
-            Self::Thinking(more) => match answer.last_mut() {
-                Some(ContentBlock::Thinking(kept)) => {
-                    kept.text.push_str(&more.text);
-                    if kept.signature.is_none() {
-                        kept.signature = more.signature;
-                    }
-                }
-                _ => answer.push(ContentBlock::Thinking(more)),
-            },
-            Self::ToolCallStop(call) => answer.push(ContentBlock::ToolCall(call)),
-            Self::ToolCallStart(_) | Self::Usage(_) | Self::Finish(_) => {}
-        }
-    }
-}
 
 pub struct AgentComponent;
 
@@ -131,6 +42,7 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         if ctx.node_info().role != NodeRole::Center {
             return Ok(());
         }
+        foundation::set_retiring(false);
         entities::init()?;
 
         let channels: &[&str] = &[
@@ -176,7 +88,7 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
         entities::recover_on_boot().await;
         ctx.wait_teardown().await;
 
-        RETIRING.store(true, Ordering::Release);
+        foundation::set_retiring(true);
         runtime::teardown().await;
         storage::teardown().await;
         entities::teardown();

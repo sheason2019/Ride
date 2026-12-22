@@ -95,8 +95,7 @@ impl TuiAppHost {
                 false
             }
             DaemonAction::AddDaemon { url, secret } => {
-                let _ =
-                    ride_kernel::auth::remember_daemon(self.paths.root(), &url, secret.as_deref());
+                let _ = ride_kernel::auth::remember_daemon(self.paths.root(), &url, None);
                 self.daemon_screen
                     .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
                 let paths = self.paths.clone();
@@ -280,6 +279,7 @@ impl TuiAppHost {
     }
 
     fn replace_client(&mut self, new_client: KernelRuntime, new_registry: Arc<TuiRouteRegistry>) {
+        self.client.shutdown();
         self.client = new_client.clone();
         self.conn_rx = new_client.connection_state();
         self.sync_rx = new_client.sync_state();
@@ -388,7 +388,12 @@ async fn connect_daemon_job(
         return match login(&url, &sec).await {
             Ok(token) => {
                 let _ = ride_kernel::auth::remember_token(paths.root(), &url, &token);
-                let cfg = KernelConfig::peer(url.clone()).with_token(token);
+                let _ = ride_kernel::auth::set_current_daemon(paths.root(), &url);
+                let connect_id = ride_kernel::auth::client_connect_id(paths.root());
+                let cfg = KernelConfig::peer(url.clone())
+                    .with_paths(paths)
+                    .with_connect_id(connect_id)
+                    .with_token(token);
                 connect_runtime(cfg, url, is_local).await
             }
             Err(err) => DaemonJobResult::Connected {
@@ -405,7 +410,12 @@ async fn connect_daemon_job(
             if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
                 && probe(&url, Some(&tok)).await.is_ok()
             {
-                let cfg = KernelConfig::peer(url.clone()).with_token(tok);
+                let _ = ride_kernel::auth::set_current_daemon(paths.root(), &url);
+                let connect_id = ride_kernel::auth::client_connect_id(paths.root());
+                let cfg = KernelConfig::peer(url.clone())
+                    .with_paths(paths)
+                    .with_connect_id(connect_id)
+                    .with_token(tok);
                 return connect_runtime(cfg, url, is_local).await;
             }
             DaemonJobResult::Connected {
@@ -419,7 +429,13 @@ async fn connect_daemon_job(
             if remember_on_success {
                 let _ = ride_kernel::auth::remember_daemon(paths.root(), &url, None);
             }
-            let cfg = KernelConfig::peer(url.clone()).with_paths(paths);
+            if !is_local {
+                let _ = ride_kernel::auth::set_current_daemon(paths.root(), &url);
+            }
+            let connect_id = ride_kernel::auth::client_connect_id(paths.root());
+            let cfg = KernelConfig::peer(url.clone())
+                .with_paths(paths)
+                .with_connect_id(connect_id);
             connect_runtime(cfg, url, is_local).await
         }
         Err(err) => DaemonJobResult::Connected {

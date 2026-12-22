@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
+pub(crate) const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
 const SECTION: &str = "providers";
 

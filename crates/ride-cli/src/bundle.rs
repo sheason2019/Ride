@@ -26,8 +26,6 @@ use ride_kernel::{
 };
 use serde_json::Value;
 
-const DEFAULT_CATALOG_JSON: &str = include_str!("../../../config/bundle-catalog.default.json");
-
 #[derive(Debug, Args)]
 pub struct BundleArgs {
     /// Daemon to talk to [default: this machine's, or 127.0.0.1:17433]
@@ -185,8 +183,17 @@ fn flatten_approvals(specs: Vec<Vec<String>>) -> Vec<String> {
     out
 }
 
+/// Watch parameters returned by `ride bundle dev` after initial install so
+/// `cli.rs` can launch `live::dev_push_loop` without a `bundle <-> live` cycle.
+pub struct DevWatch {
+    pub client: ZenohRpcClient,
+    pub source: String,
+    pub approve: Vec<String>,
+    pub interval_ms: u64,
+}
+
 impl BundleArgs {
-    pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn run(self) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
         // A session is signed with the key of the home the client was built
         // for, and the daemon verifies it with its own: pointing at a daemon
         // under another `--home` therefore means naming that home too.
@@ -203,7 +210,7 @@ impl BundleArgs {
                 };
                 oci_auth::login(&paths, registry, username.as_deref(), &secret)?;
                 println!("logged in to {registry}");
-                return Ok(());
+                return Ok(None);
             }
             BundleCommand::Logout { registry } => {
                 if oci_auth::logout(&paths, registry)? {
@@ -211,40 +218,41 @@ impl BundleArgs {
                 } else {
                     println!("no saved credentials for {registry}");
                 }
-                return Ok(());
+                return Ok(None);
             }
             BundleCommand::Mirror { action } => {
                 run_mirror(&paths, action)?;
-                return Ok(());
+                return Ok(None);
             }
             // Packing is a pure local filesystem operation: no daemon, no
             // session, so it runs before the client is built.
             BundleCommand::Pack { dir, output } => {
-                return run_pack(dir, output.as_deref());
+                run_pack(dir, output.as_deref())?;
+                return Ok(None);
             }
             _ => {}
         }
-        let catalog = load_catalog(&paths, Some(DEFAULT_CATALOG_JSON));
+        let catalog = load_catalog(&paths, None);
         let client = ride_kernel::ZenohRpcClient::for_home(self.url, &paths)?;
-        run_daemon_command(self.command, &client, &catalog).await
+        run_daemon_command(self.command, client, &catalog).await
     }
 }
 
 async fn run_daemon_command(
     command: BundleCommand,
-    client: &ZenohRpcClient,
+    client: ZenohRpcClient,
     catalog: &BundleCatalogConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
     match command {
         BundleCommand::List => {
             print_bundles(&client.list().await?);
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Info { spec } => {
             let resolved = resolve_bundle_alias(&spec, catalog);
             let preview = client.inspect_remote(&resolved).await?;
             print_preview(&preview);
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Install {
             source,
@@ -253,14 +261,15 @@ async fn run_daemon_command(
             no_mount,
         } => {
             install(
-                client,
+                &client,
                 catalog,
                 &source,
                 flatten_approvals(approve),
                 yes,
                 no_mount,
             )
-            .await
+            .await?;
+            Ok(None)
         }
         BundleCommand::Dev {
             source,
@@ -268,22 +277,26 @@ async fn run_daemon_command(
             yes,
             interval_ms,
         } => {
-            dev(
+            let flat = flatten_approvals(approve);
+            let source_path = std::path::Path::new(&source);
+            if !source_path.exists() {
+                return Err(format!("`{source}` does not exist on disk").into());
+            }
+            install(&client, catalog, &source, flat.clone(), yes, false).await?;
+            Ok(Some(DevWatch {
                 client,
-                catalog,
-                &source,
-                flatten_approvals(approve),
-                yes,
+                source,
+                approve: flat,
                 interval_ms,
-            )
-            .await
+            }))
         }
         BundleCommand::Upgrade { id, approve, yes } => {
-            upgrade(client, &id, flatten_approvals(approve), yes).await
+            upgrade(&client, &id, flatten_approvals(approve), yes).await?;
+            Ok(None)
         }
         BundleCommand::Rollback { id } => {
             print_report(&client.rollback(&id).await?);
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Gc => {
             let gc = client.gc().await?;
@@ -291,16 +304,16 @@ async fn run_daemon_command(
                 "gc complete: removed {} blobs ({} bytes freed), kept {} blobs",
                 gc.removed_blobs, gc.freed_bytes, gc.kept_blobs
             );
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Enable { id, approve } => {
             let flat = flatten_approvals(approve);
             print_report(&client.set_enabled(&id, true, &flat).await?);
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Disable { id } => {
             print_report(&client.set_enabled(&id, false, &[]).await?);
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Remove { id, purge } => {
             let value = client.remove(&id, purge).await?;
@@ -313,7 +326,7 @@ async fn run_daemon_command(
                     ", its data kept"
                 }
             );
-            Ok(())
+            Ok(None)
         }
         BundleCommand::Login { .. }
         | BundleCommand::Logout { .. }
@@ -461,22 +474,6 @@ async fn install(
         );
     };
     finish_approval(client, report, interactive, ask_or_auto, yes).await
-}
-
-async fn dev(
-    client: &ZenohRpcClient,
-    catalog: &BundleCatalogConfig,
-    source: &str,
-    approve: Vec<String>,
-    yes: bool,
-    interval_ms: u64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let source_path = std::path::Path::new(source);
-    if !source_path.exists() {
-        return Err(format!("`{source}` does not exist on disk").into());
-    }
-    install(client, catalog, source, approve.clone(), yes, false).await?;
-    crate::live::dev_push_loop(client, source, &approve, interval_ms).await
 }
 
 async fn upgrade(

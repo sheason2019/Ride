@@ -1,19 +1,10 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { resolveLocale, resolveSystemLocale, type LocalePreference } from '@ride/sdk';
 import en from './en.json';
 import zh from './zh.json';
 
-export type LocalePreference = 'system' | 'en' | 'zh';
-
-export function resolveSystemLocale(): 'en' | 'zh' {
-  if (typeof navigator === 'undefined') return 'en';
-  const lang = navigator.language.toLowerCase();
-  return lang.startsWith('zh') ? 'zh' : 'en';
-}
-
-export function resolveLocale(pref: LocalePreference): 'en' | 'zh' {
-  return pref === 'system' ? resolveSystemLocale() : pref;
-}
+export { resolveLocale, resolveSystemLocale, type LocalePreference };
 
 if (!i18n.isInitialized) {
   void i18n.use(initReactI18next).init({

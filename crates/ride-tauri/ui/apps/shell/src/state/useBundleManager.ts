@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
-import type { BundleView } from '../../state/hostTypes';
-import { asHostFailure, type HostBridge } from '../../state/hostBridge';
+import type { BundleView } from './hostTypes';
+import { asHostFailure, type HostBridge } from './hostBridge';
 
 export interface ApprovalRequest {
   id: string;

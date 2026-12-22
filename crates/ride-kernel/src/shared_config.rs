@@ -12,8 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::wasm::{Bus, ModuleKey};
 
-pub const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
-pub const KERNEL_CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
+pub use crate::foundation::{KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_CHANNEL};
 
 pub const RESERVED_CONFIG_SECTIONS: &[&str] = &[
     "remote_secret",
@@ -149,9 +148,12 @@ fn diff_non_reserved_sections(old: &Map<String, Value>, fresh: &Map<String, Valu
         .collect()
 }
 
+type ReloadHook = Arc<dyn Fn(&Map<String, Value>) + Send + Sync>;
+
 pub struct SharedConfigStore {
     path: PathBuf,
     cache: Mutex<Option<Map<String, Value>>>,
+    on_reload: Mutex<Option<ReloadHook>>,
 }
 
 impl SharedConfigStore {
@@ -159,7 +161,12 @@ impl SharedConfigStore {
         Arc::new(Self {
             path,
             cache: Mutex::new(None),
+            on_reload: Mutex::new(None),
         })
+    }
+
+    pub fn set_on_reload(&self, hook: impl Fn(&Map<String, Value>) + Send + Sync + 'static) {
+        *self.on_reload.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
     }
 
     pub fn path(&self) -> &Path {
@@ -199,12 +206,23 @@ impl SharedConfigStore {
     }
 
     fn reload_disk(&self) -> Result<Vec<String>, String> {
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = read_disk_object(&self.path)?;
-        let empty = Map::new();
-        let prev = guard.as_ref().unwrap_or(&empty);
-        let changed_sections = diff_non_reserved_sections(prev, &fresh);
-        *guard = Some(fresh);
+        let changed_sections = {
+            let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let empty = Map::new();
+            let prev = guard.as_ref().unwrap_or(&empty);
+            let changed = diff_non_reserved_sections(prev, &fresh);
+            *guard = Some(fresh.clone());
+            changed
+        };
+        let hook = self
+            .on_reload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook(&fresh);
+        }
         Ok(changed_sections)
     }
 
@@ -265,6 +283,12 @@ impl SharedConfigStore {
             }
         };
         serde_json::to_vec(&reply).map_err(|err| err.to_string())
+    }
+}
+
+pub fn mount_shared_config(orch: &crate::wasm::Orchestrator, config: Arc<SharedConfigStore>) {
+    if !orch.is_mounted("host/config") {
+        let _ = orch.mount_local(Arc::new(SharedConfigModule(config)));
     }
 }
 
@@ -332,7 +356,8 @@ mod tests {
         .unwrap();
 
         let store = SharedConfigStore::new(path.clone());
-        let orch = Orchestrator::new().with_shared_config(Arc::clone(&store));
+        let orch = Orchestrator::new();
+        mount_shared_config(&orch, Arc::clone(&store));
         let prov = mount_stub(&orch, "local/provider", &["config:providers"]);
         let src = mount_stub(&orch, "local/mcp", &["config:mcp"]);
         let wildcard = mount_stub(&orch, "local/admin", &["config:*"]);

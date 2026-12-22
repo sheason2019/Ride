@@ -7,7 +7,7 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
-import { looksLikeOciSpec } from '../modules/settings/useBundleManager';
+import { looksLikeOciSpec } from '../state/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type { BundleView, HostEventFrame, SyncedUiModule } from '../state/hostTypes';
 
@@ -193,7 +193,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(listView.className).not.toContain('py-12');
 
     const listTitle = screen.getByTestId('daemon-list-title');
-    expect(listTitle).toHaveTextContent('Select Server');
+    await waitFor(() => {
+      expect(listTitle).toHaveTextContent('Select Server');
+    });
     expect(listTitle.className).toContain('text-center');
 
     const serverCard = screen.getByTestId('daemon-server-card');

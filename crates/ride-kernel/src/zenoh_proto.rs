@@ -1,22 +1,215 @@
-//! Zenoh session configuration builders, QoS helpers, unified remote query/stream
-//! transport, inbound node queryable handler, and liveliness streams.
+//! Layer-2 Zenoh wire protocol helpers: key expressions, attachment envelopes,
+//! QoS mappings, session config builders, query/stream RPC helpers, and the
+//! [`NetworkLink`] abstraction implemented by `zenoh_net::{ZenohCenter, ZenohPeer}`.
 
 use std::time::Duration;
 
-use serde::Serialize;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use zenoh::query::{ConsolidationMode, Query};
+use zenoh::sample::SampleKind;
 
-use super::protocol::{
-    WireQueryMeta, WireReplyError, blob_key, decode_channel_tail, decode_guest_liveliness_key,
-    guest_liveliness_sub_key,
-};
 use crate::auth::{ClientTlsAuth, RouterTlsAuth};
-use crate::wasm::{
-    Bus, BusCongestion, BusPriority, DeliveryStream, KernelError, ModuleKey, NodeRole, RequestNode,
-    RequestOptions,
+use crate::foundation::{
+    KernelError, ModuleKey, ensure_rustls_provider, is_valid_sha256_hex, sha256_hex,
 };
+use crate::host::host_machine_code;
+use crate::identity::{decode_channel_tail, decode_seg, encode_channel_tail, encode_seg};
 
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub const CENTER_NODE_SEG: &str = "center";
+pub const KEY_INFO: &str = "ride/v1/info";
+pub const KEY_BUS_PUB_PREFIX: &str = "ride/v1/bus/pub/";
+pub const KEY_BLOBS_SUB: &str = "ride/v1/blobs/*";
+pub const KEY_LIVELINESS_PREFIX: &str = "ride/v1/liveliness/";
+
+/// Stream of reply chunks yielded by `request-stream` / `deliver_stream`.
+pub type DeliveryStream = BoxStream<'static, Result<Vec<u8>, String>>;
+
+/// Zenoh congestion-control policy matching `ride:kernel/bus.congestion-control`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusCongestion {
+    #[default]
+    Drop,
+    Block,
+}
+
+/// Zenoh priority class matching `ride:kernel/bus.priority`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusPriority {
+    RealTime,
+    InteractiveHigh,
+    InteractiveLow,
+    DataHigh,
+    #[default]
+    Data,
+    DataLow,
+    Background,
+}
+
+/// Node routing target for `Bus::request_from` / `Bus::request_stream_from`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RequestNode {
+    #[default]
+    Auto,
+    Local,
+    Center,
+    Peer(String),
+}
+
+/// Host options for `Bus::request_from` matching `ride:kernel/bus.request-options`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestOptions {
+    pub node: RequestNode,
+    pub allow_draining: bool,
+    pub target: Option<ModuleKey>,
+    pub timeout_ms: Option<u64>,
+}
+
+/// Destination scope for `Bus::publish_from` matching `ride:kernel/bus.publish-target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PublishTarget {
+    #[default]
+    Broadcast,
+    Local,
+    Center,
+    Peer(String),
+}
+
+/// Presence event yielded by guest liveliness subscriptions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivelinessEventData {
+    pub channel: String,
+    pub caller: ModuleKey,
+    pub peer: Option<String>,
+    pub alive: bool,
+}
+
+/// Abstract link implemented by `ZenohCenter` and `ZenohPeer` so `wasm::Bus`
+/// never imports concrete `zenoh_net` types or creates strong `Arc` cycles.
+pub(crate) trait NetworkLink: Send + Sync {
+    fn is_center(&self) -> bool;
+    fn peer_uid(&self) -> Option<&str>;
+    fn is_linked(&self) -> bool;
+    fn linked_watch(&self) -> Option<watch::Receiver<bool>>;
+    fn session(&self) -> Option<zenoh::Session>;
+    fn wait_linked(
+        &self,
+        timeout: Duration,
+    ) -> futures::future::BoxFuture<'_, Result<(), KernelError>>;
+}
+
+pub fn fresh_connect_id() -> String {
+    uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect()
+}
+
+pub fn format_peer_uid(connect_id: &str) -> String {
+    format!("{}@{connect_id}", host_machine_code())
+}
+
+pub fn peer_node_seg(peer_uid: &str) -> String {
+    encode_seg(peer_uid)
+}
+
+pub fn node_query_prefix(node_seg: &str) -> String {
+    format!("ride/v1/q/{node_seg}/")
+}
+
+pub fn node_query_sub(node_seg: &str) -> String {
+    format!("ride/v1/q/{node_seg}/**")
+}
+
+pub fn node_query_key(node_seg: &str, channel: &str) -> Result<String, String> {
+    Ok(format!(
+        "{}{}",
+        node_query_prefix(node_seg),
+        encode_channel_tail(channel)?
+    ))
+}
+
+pub fn bus_pub_key(channel: &str) -> Result<String, String> {
+    Ok(format!(
+        "{KEY_BUS_PUB_PREFIX}{}",
+        encode_channel_tail(channel)?
+    ))
+}
+
+pub fn node_pub_prefix(node_seg: &str) -> String {
+    format!("ride/v1/pub/node/{node_seg}/")
+}
+
+pub fn node_pub_key(node_seg: &str, channel: &str) -> Result<String, String> {
+    Ok(format!(
+        "{}{}",
+        node_pub_prefix(node_seg),
+        encode_channel_tail(channel)?
+    ))
+}
+
+pub fn gather_decl_key(node_seg: &str, module_id: &str, pattern: &str) -> Result<String, String> {
+    Ok(format!(
+        "ride/v1/g/{node_seg}/{}/{}",
+        encode_seg(module_id),
+        encode_channel_tail(pattern)?
+    ))
+}
+
+pub fn gather_selector(node_seg: &str, channel: &str) -> Result<String, String> {
+    Ok(format!(
+        "ride/v1/g/{node_seg}/*/{}",
+        encode_channel_tail(channel)?
+    ))
+}
+
+pub fn guest_liveliness_key(node_id: &str, caller: &str, channel: &str) -> Result<String, String> {
+    Ok(format!(
+        "{KEY_LIVELINESS_PREFIX}{}/{}/{}",
+        encode_seg(node_id),
+        encode_seg(caller),
+        encode_channel_tail(channel)?
+    ))
+}
+
+pub fn guest_liveliness_sub_key(pattern: &str) -> Result<String, String> {
+    Ok(format!(
+        "{KEY_LIVELINESS_PREFIX}*/*/{}",
+        encode_channel_tail(pattern)?
+    ))
+}
+
+pub fn decode_guest_liveliness_key(key_expr: &str) -> Result<(String, String, String), String> {
+    let rest = key_expr
+        .strip_prefix(KEY_LIVELINESS_PREFIX)
+        .ok_or_else(|| format!("invalid liveliness key `{key_expr}`"))?;
+    let mut parts = rest.splitn(4, '/');
+    let node_seg = parts.next().ok_or("missing node segment")?;
+    let caller_seg = parts.next().ok_or("missing caller segment")?;
+    let origin_seg = parts.next().ok_or("missing origin segment")?;
+    let path = parts.next().ok_or("missing channel path")?;
+    let node_id = decode_seg(node_seg)?;
+    let caller = decode_seg(caller_seg)?;
+    let origin = decode_seg(origin_seg)?;
+    let channel = crate::identity::canonicalize_channel(&format!("{origin}#{path}"))?;
+    Ok((node_id, caller, channel))
+}
+
+pub fn blob_key(sha256: &str) -> String {
+    format!("ride/v1/blobs/{sha256}")
+}
+
+pub fn trailing_segment(key_expr: &str) -> Option<&str> {
+    key_expr.rsplit('/').next().filter(|seg| !seg.is_empty())
+}
 
 pub fn map_congestion(c: BusCongestion) -> zenoh::qos::CongestionControl {
     match c {
@@ -47,6 +240,137 @@ pub fn sanitize_remote_caller(raw: Option<String>) -> ModuleKey {
             ModuleKey::new(id)
         }
         _ => ModuleKey::new("remote/peer"),
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WireQueryMeta {
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub allow_draining: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireReplyError {
+    pub code: String,
+    pub message: String,
+}
+
+impl WireReplyError {
+    pub fn from_kernel(err: &KernelError) -> Self {
+        Self {
+            code: err.code().to_string(),
+            message: err.reason(),
+        }
+    }
+
+    pub fn from_message(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+        }
+    }
+
+    pub fn into_kernel(self) -> KernelError {
+        match self.code.as_str() {
+            "unauthorized" => KernelError::Unauthorized(self.message),
+            "not_found" => KernelError::NotFound(self.message),
+            "invalid_request" => KernelError::Invalid(self.message),
+            "unavailable" => KernelError::Unavailable(self.message),
+            "transport" => KernelError::Transport(self.message),
+            "timeout" => KernelError::Timeout(self.message),
+            "forbidden" => KernelError::Forbidden(self.message),
+            "refused" => KernelError::Refused(self.message),
+            _ => KernelError::Internal(self.message),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProbeReply {
+    pub protocol: String,
+    pub version: String,
+    pub authenticated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WirePubMeta {
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+}
+
+pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
+    static EXEC: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8)))
+            .enable_all()
+            .build()
+            .expect("wasm executor runtime builds")
+    });
+    &EXEC
+}
+
+pub(crate) fn drop_zenoh_safe<T: Send + 'static>(val: T) {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread)
+    {
+        wasm_executor().spawn_blocking(move || drop(val));
+    } else {
+        drop(val);
+    }
+}
+
+/// Drops any Zenoh RAII handle safely on `RuntimeFlavor::CurrentThread`.
+pub(crate) struct ZenohGuard<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> ZenohGuard<T> {
+    pub(crate) fn new(val: T) -> Self {
+        Self(Some(val))
+    }
+}
+
+impl<T: Send + 'static> std::ops::Deref for ZenohGuard<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("zenoh guard active")
+    }
+}
+
+impl<T: Send + 'static> Drop for ZenohGuard<T> {
+    fn drop(&mut self) {
+        if let Some(val) = self.0.take() {
+            drop_zenoh_safe(val);
+        }
+    }
+}
+
+pub(crate) fn run_zenoh_sync<T: Send + 'static>(
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    wasm_executor().spawn(async move {
+        let _ = tx.send(fut.await);
+    });
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| rx.recv().expect("zenoh sync task completed"))
+        }
+        _ => rx.recv().expect("zenoh sync task completed"),
     }
 }
 
@@ -102,11 +426,11 @@ pub async fn fetch_verified_blob(
     sha256: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, KernelError> {
-    if !crate::bundle::is_valid_sha256_hex(sha256) {
+    if !is_valid_sha256_hex(sha256) {
         return Err(KernelError::invalid("invalid sha256 digest"));
     }
     let bytes = query_once(session, &blob_key(sha256), None, None, timeout).await?;
-    if crate::bundle::sha256_hex(&bytes) != sha256 {
+    if sha256_hex(&bytes) != sha256 {
         return Err(KernelError::Internal(format!(
             "bundle blob {sha256} failed sha256 verification"
         )));
@@ -171,76 +495,13 @@ pub(crate) async fn query_remote_stream(
     .await
 }
 
-/// Unified inbound handler for every node's `ride/v1/q/<node_seg>/**` queryable.
-pub(crate) async fn handle_inbound_node_query(bus: Bus, prefix: String, query: Query) {
-    let att = read_attachment(&query);
-    let (caller, peer_uid, unary_node) = match bus.role() {
-        NodeRole::Center => (
-            sanitize_remote_caller(att.caller.clone()),
-            att.peer_uid.clone(),
-            RequestNode::Auto,
-        ),
-        NodeRole::Peer => (
-            ModuleKey::new(att.caller.clone().unwrap_or_else(|| "host/host".into())),
-            None,
-            RequestNode::Local,
-        ),
-    };
-    let key_expr = query.key_expr().as_str();
-    let channel = match decode_channel_tail(&prefix, key_expr) {
-        Ok(ch) => ch,
-        Err(err) => {
-            reply_kernel_err(&query, &KernelError::invalid(err)).await;
-            return;
-        }
-    };
-    let payload = query
-        .payload()
-        .map(|p| p.to_bytes().into_owned())
-        .unwrap_or_default();
-    let opts = RequestOptions {
-        node: if att.stream {
-            RequestNode::Local
-        } else {
-            unary_node
-        },
-        allow_draining: att.allow_draining,
-        target: att.target.map(ModuleKey::new),
-        timeout_ms: att.timeout_ms,
-    };
-    if att.stream {
-        match bus
-            .request_stream_typed(caller, peer_uid, &channel, payload, opts, true)
-            .await
-        {
-            Ok((responder, stream)) => {
-                serve_delivery_stream(&query, &responder, stream).await;
-            }
-            Err(err) => reply_kernel_err(&query, &err).await,
-        }
-    } else {
-        match bus
-            .request_typed(caller, peer_uid, &channel, payload, opts, true)
-            .await
-        {
-            Ok(bytes) => reply_ok_bytes(&query, bytes).await,
-            Err(err) => reply_kernel_err(&query, &err).await,
-        }
-    }
-}
-
-/// Opens a Zenoh guest-liveliness subscriber stream directly backed by the
-/// session's liveliness token table; dropping the returned stream drops the
-/// Zenoh subscriber immediately.
 pub async fn subscribe_guest_liveliness_stream(
     session: &zenoh::Session,
     pattern: &str,
     history: bool,
-) -> Result<futures::stream::BoxStream<'static, crate::wasm::LivelinessEventData>, String> {
-    use futures::StreamExt;
-    use zenoh::sample::SampleKind;
+) -> Result<BoxStream<'static, LivelinessEventData>, String> {
     let key_expr = guest_liveliness_sub_key(pattern)?;
-    let sub = crate::wasm::ZenohGuard::new(
+    let sub = ZenohGuard::new(
         session
             .liveliness()
             .declare_subscriber(&key_expr)
@@ -258,7 +519,7 @@ pub async fn subscribe_guest_liveliness_stream(
             let peer = (node_id != "center").then_some(node_id);
             let alive = sample.kind() != SampleKind::Delete;
             return Some((
-                crate::wasm::LivelinessEventData {
+                LivelinessEventData {
                     channel,
                     caller: ModuleKey::new(caller),
                     peer,
@@ -271,8 +532,6 @@ pub async fn subscribe_guest_liveliness_stream(
     .boxed())
 }
 
-/// Declares a complete Zenoh queryable and spawns a task invoking `handler` for
-/// each incoming query.
 pub async fn spawn_queryable<F, Fut>(
     session: &zenoh::Session,
     key_expr: &str,
@@ -295,8 +554,11 @@ where
     .abort_handle())
 }
 
-async fn serve_delivery_stream(query: &Query, responder: &ModuleKey, mut stream: DeliveryStream) {
-    use futures::StreamExt;
+pub async fn serve_delivery_stream(
+    query: &Query,
+    responder: &ModuleKey,
+    mut stream: DeliveryStream,
+) {
     let key = query.key_expr().clone();
     if query
         .reply(key.clone(), Vec::<u8>::new())
@@ -341,7 +603,7 @@ pub fn build_router_config(
     listen_locator: &str,
     tls: &RouterTlsAuth,
 ) -> Result<zenoh::Config, String> {
-    crate::ensure_rustls_provider();
+    ensure_rustls_provider();
     let mut cfg = base_peer_config()?;
     insert_json(&mut cfg, "mode", &serde_json::json!("router"))?;
     insert_json(
@@ -382,7 +644,7 @@ pub fn build_client_config(
     retry_init_ms: u64,
     retry_max_ms: u64,
 ) -> Result<zenoh::Config, String> {
-    crate::ensure_rustls_provider();
+    ensure_rustls_provider();
     let mut cfg = base_peer_config()?;
     insert_json(&mut cfg, "mode", &serde_json::json!("client"))?;
     insert_json(
@@ -479,18 +741,17 @@ pub fn decode_reply_err(bytes: &[u8]) -> KernelError {
         .unwrap_or_else(|_| KernelError::Transport(String::from_utf8_lossy(bytes).into_owned()))
 }
 
-async fn open_reply_stream(
+async fn send_query_get(
     session: &zenoh::Session,
     key_expr: &str,
     payload: Option<Vec<u8>>,
     attachment: Option<&WireQueryMeta>,
-    open_timeout: Duration,
-) -> Result<(ModuleKey, DeliveryStream), KernelError> {
-    use futures::StreamExt;
+    timeout: Duration,
+) -> Result<zenoh::handlers::FifoChannelHandler<zenoh::query::Reply>, KernelError> {
     let mut builder = session
         .get(key_expr)
         .consolidation(ConsolidationMode::None)
-        .timeout(open_timeout);
+        .timeout(timeout);
     if let Some(bytes) = payload {
         builder = builder.payload(bytes);
     }
@@ -499,9 +760,19 @@ async fn open_reply_stream(
             serde_json::to_vec(att).map_err(|err| KernelError::internal(err.to_string()))?;
         builder = builder.attachment(encoded);
     }
-    let replies = builder
+    builder
         .await
-        .map_err(|err| KernelError::Transport(err.to_string()))?;
+        .map_err(|err| KernelError::Transport(err.to_string()))
+}
+
+async fn open_reply_stream(
+    session: &zenoh::Session,
+    key_expr: &str,
+    payload: Option<Vec<u8>>,
+    attachment: Option<&WireQueryMeta>,
+    open_timeout: Duration,
+) -> Result<(ModuleKey, DeliveryStream), KernelError> {
+    let replies = send_query_get(session, key_expr, payload, attachment, open_timeout).await?;
     let first = replies
         .recv_async()
         .await
@@ -541,21 +812,7 @@ pub async fn query_once(
     attachment: Option<&WireQueryMeta>,
     timeout: Duration,
 ) -> Result<Vec<u8>, KernelError> {
-    let mut builder = session
-        .get(key_expr)
-        .consolidation(ConsolidationMode::None)
-        .timeout(timeout);
-    if let Some(bytes) = payload {
-        builder = builder.payload(bytes);
-    }
-    if let Some(att) = attachment {
-        let encoded =
-            serde_json::to_vec(att).map_err(|err| KernelError::internal(err.to_string()))?;
-        builder = builder.attachment(encoded);
-    }
-    let replies = builder
-        .await
-        .map_err(|err| KernelError::Transport(err.to_string()))?;
+    let replies = send_query_get(session, key_expr, payload, attachment, timeout).await?;
     let reply = replies
         .recv_async()
         .await
@@ -563,5 +820,29 @@ pub async fn query_once(
     match reply.result() {
         Ok(sample) => Ok(sample.payload().to_bytes().into_owned()),
         Err(err) => Err(decode_reply_err(&err.payload().to_bytes())),
+    }
+}
+
+pub fn decode_pub_channel(prefix: &str, key_expr: &str) -> Result<String, String> {
+    decode_channel_tail(prefix, key_expr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_and_forbidden_refusals_keep_codes_and_statuses_on_the_wire() {
+        let auth = WireReplyError::from_kernel(&KernelError::Unauthorized("no token".into()));
+        assert_eq!(auth.code, "unauthorized");
+        assert_eq!(auth.message, "no token");
+        assert_eq!(
+            auth.into_kernel(),
+            KernelError::Unauthorized("no token".into())
+        );
+
+        let denied = WireReplyError::from_kernel(&KernelError::Forbidden("nope".into()));
+        assert_eq!(denied.code, "forbidden");
+        assert_eq!(denied.into_kernel(), KernelError::Forbidden("nope".into()));
     }
 }

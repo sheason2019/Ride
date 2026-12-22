@@ -9,13 +9,18 @@ use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 use zenoh::sample::SampleKind;
 
-use super::locator::{locator_is_loopback, normalize_locator};
-use super::protocol::{build_client_config, classify_zenoh_connect_error, fetch_verified_blob};
+use futures::future::BoxFuture;
+
 use crate::auth::ClientCredential;
-use crate::host::RidePaths;
-use crate::wasm::{
-    Bus, KernelError, LINK_UP_CHANNEL, ModuleKey, PublishOptions, PublishTarget, ZenohGuard,
+use crate::foundation::{KernelError, LINK_UP_CHANNEL, ModuleKey};
+use crate::locator::{locator_is_loopback, normalize_locator};
+use crate::wasm::{Bus, PublishOptions};
+use crate::zenoh_proto::{
+    NetworkLink, PublishTarget, ZenohGuard, build_client_config, classify_zenoh_connect_error,
+    fetch_verified_blob,
 };
+
+pub(crate) type TakeoverHook = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>;
 
 const LINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(180);
@@ -44,7 +49,7 @@ pub struct ZenohPeer {
     session: Option<ZenohGuard<zenoh::Session>>,
     locator: String,
     peer_uid: String,
-    takeover_paths: Option<RidePaths>,
+    takeover: Option<TakeoverHook>,
     linked_tx: watch::Sender<bool>,
     error_tx: watch::Sender<Option<KernelError>>,
     reconnect_notify: Arc<Notify>,
@@ -106,7 +111,7 @@ impl ZenohPeer {
         bus: Bus,
         opened: OpenedPeerSession,
         peer_uid: String,
-        takeover_paths: Option<RidePaths>,
+        takeover: Option<TakeoverHook>,
     ) -> Arc<Self> {
         let initial_err = opened.initial_err;
         let (linked_tx, _) = watch::channel(false);
@@ -115,7 +120,7 @@ impl ZenohPeer {
             session: opened.session.map(ZenohGuard::new),
             locator: opened.locator,
             peer_uid,
-            takeover_paths,
+            takeover,
             linked_tx,
             error_tx,
             reconnect_notify: Arc::new(Notify::new()),
@@ -123,7 +128,8 @@ impl ZenohPeer {
                 handles: Vec::new(),
             }),
         });
-        bus.attach_peer(&peer);
+        let link: Arc<dyn NetworkLink> = peer.clone();
+        bus.attach_link(Arc::downgrade(&link));
         let sup = spawn_supervisor(Arc::clone(&peer), bus, initial_err);
         peer.tasks
             .lock()
@@ -325,22 +331,38 @@ fn spawn_supervisor(
     .abort_handle()
 }
 
+impl NetworkLink for ZenohPeer {
+    fn is_center(&self) -> bool {
+        false
+    }
+
+    fn peer_uid(&self) -> Option<&str> {
+        Some(&self.peer_uid)
+    }
+
+    fn is_linked(&self) -> bool {
+        self.is_linked()
+    }
+
+    fn linked_watch(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.linked_watch())
+    }
+
+    fn session(&self) -> Option<zenoh::Session> {
+        self.current_session()
+    }
+
+    fn wait_linked(&self, timeout: Duration) -> BoxFuture<'_, Result<(), KernelError>> {
+        Box::pin(self.wait_linked(timeout))
+    }
+}
+
 async fn maybe_takeover_embedded(peer: &ZenohPeer) {
     if !locator_is_loopback(&peer.locator) {
         return;
     }
-    let Some(paths) = &peer.takeover_paths else {
+    let Some(hook) = &peer.takeover else {
         return;
     };
-    if crate::runtime::KernelRuntime::running_daemon_url(paths).is_some() {
-        return;
-    }
-    if crate::runtime::KernelRuntime::last_daemon_port(paths)
-        .is_some_and(|p| !peer.locator.ends_with(&format!(":{p}")))
-    {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
-    if !peer.has_router().await {
-        let _ = crate::runtime::KernelRuntime::ensure_embedded_in(paths).await;
-    }
+    hook(peer.locator.clone()).await;
 }

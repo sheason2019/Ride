@@ -1,4 +1,4 @@
-import type { ModuleConfigEntry } from '../../../../../../../ride-std/ui/src/config/schemaTypes';
+import type { ModuleConfigEntry } from '../../config/schemaTypes';
 
 export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
   module_id: 'ghcr.io/sheason2019/ride-std-provider',

@@ -1,8 +1,7 @@
 //! Secret-free model catalog cache inside `ride-std-agent`, populated from
 //! `ride-std::provider::catalog` and kept fresh by `ride-std::provider::models/live`.
 
-use crate::entities::error::AgentError;
-use crate::entities::store::AgentRecord;
+use crate::foundation::AgentError;
 use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
 use crate::ride::std_provider::types::Effort;
@@ -119,9 +118,14 @@ pub(crate) fn check_model_effort(
     Ok(Some(parsed))
 }
 
-pub(crate) fn resolve_run_config(row: &AgentRecord) -> Result<RunConfig, AgentError> {
-    let model_name = row.model.clone().ok_or_else(|| {
-        AgentError::agent("no_model", format!("agent `{}` has no model", row.id), 400)
+pub(crate) fn resolve_run_config(
+    agent_id: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    group: Option<&str>,
+) -> Result<RunConfig, AgentError> {
+    let model_name = model.map(str::to_string).ok_or_else(|| {
+        AgentError::agent("no_model", format!("agent `{agent_id}` has no model"), 400)
     })?;
     let entry = model_entry(&model_name).ok_or_else(|| {
         AgentError::agent(
@@ -130,9 +134,7 @@ pub(crate) fn resolve_run_config(row: &AgentRecord) -> Result<RunConfig, AgentEr
             400,
         )
     })?;
-    let effort = row
-        .effort
-        .as_deref()
+    let effort = effort
         .and_then(effort_from_name)
         .filter(|e| entry.efforts.contains(e));
     Ok(RunConfig {
@@ -146,7 +148,7 @@ pub(crate) fn resolve_run_config(row: &AgentRecord) -> Result<RunConfig, AgentEr
         compact_effort: entry.compact_effort,
         context_window: entry.context_length,
         vision: entry.vision,
-        group: row.group.clone(),
+        group: group.map(str::to_string),
     })
 }
 

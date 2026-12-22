@@ -10,8 +10,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-pub(crate) const DEDUP_CAP: usize = 2048;
-const MAX_LINE: usize = 16 * 1024 * 1024;
 const PENDING_MAX: usize = 8192;
 const FINISHED_CAP: usize = 128;
 
@@ -23,7 +21,6 @@ static FINISHED: LazyLock<Mutex<VecDeque<(String, Status)>>> =
 struct PendingReply {
     item_id: String,
     agent_id: String,
-    #[serde(alias = "source")]
     server: String,
     conversation: String,
     from: String,
@@ -144,20 +141,6 @@ pub(crate) fn parse_inbound_content(value: &Value) -> Result<Vec<ContentBlock>, 
         .collect()
 }
 
-pub(crate) fn record_dedup(dedup: &mut VecDeque<String>, params: &Value) -> bool {
-    let Some(key) = params.get("dedup").and_then(Value::as_str) else {
-        return true;
-    };
-    if dedup.iter().any(|seen| seen == key) {
-        return false;
-    }
-    dedup.push_back(key.to_string());
-    if dedup.len() > DEDUP_CAP {
-        dedup.pop_front();
-    }
-    true
-}
-
 pub(crate) async fn deliver_inbound(
     server_name: &str,
     subscribers: &[String],
@@ -212,14 +195,14 @@ pub(crate) async fn deliver_inbound(
     content.insert(0, ContentBlock::Info(tags.join(" ")));
     let extra_json = serde_json::to_string(&extra).ok();
     for subscriber in subscribers {
-        let resolved_id = match crate::resolve_agent_id(subscriber).await {
+        let resolved_id = match crate::agent_client::resolve_agent_id(subscriber).await {
             Ok(id) => id,
             Err(err) => {
                 eprintln!("mcp `{server_name}`: cannot resolve subscriber `{subscriber}`: {err}");
                 continue;
             }
         };
-        let item = match crate::post_to_agent(PostRequest {
+        let item = match crate::agent_client::post_to_agent(PostRequest {
             id: resolved_id.clone(),
             content: content.clone(),
             extra_json: extra_json.clone(),
@@ -334,7 +317,7 @@ async fn send_reply(
         Status::Idle => (
             "ok",
             None,
-            crate::history_last_answer(agent_id)
+            crate::agent_client::history_last_answer(agent_id)
                 .await
                 .unwrap_or_default(),
         ),
@@ -360,43 +343,6 @@ async fn send_reply(
     let payload = json!({ "jsonrpc": "2.0", "method": "inbox/reply", "params": params });
     if let Err(err) = crate::supervisor::send_notification(server, payload).await {
         eprintln!("mcp `{server}`: failed to send inbox/reply: {err}");
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct LineBuffer {
-    pending: String,
-    ready: VecDeque<String>,
-}
-
-impl LineBuffer {
-    pub(crate) fn push(&mut self, chunk: &str) {
-        self.pending.push_str(chunk);
-        let mut start = 0;
-        while let Some(pos) = self.pending[start..].find('\n') {
-            let line = self.pending[start..start + pos].trim_end_matches('\r');
-            if !line.trim().is_empty() {
-                self.ready.push_back(line.to_string());
-            }
-            start += pos + 1;
-        }
-        if start > 0 {
-            self.pending.drain(..start);
-        }
-        if self.pending.len() > MAX_LINE {
-            self.pending.clear();
-        }
-    }
-
-    pub(crate) fn next(&mut self) -> Option<String> {
-        self.ready.pop_front()
-    }
-
-    pub(crate) fn finish(&mut self) -> Option<String> {
-        let trimmed = self.pending.trim_end_matches('\r');
-        let last = (!trimmed.trim().is_empty()).then(|| trimmed.to_string());
-        self.pending.clear();
-        last
     }
 }
 
@@ -433,55 +379,5 @@ mod tests {
         assert!(parse_inbound_content(&json!([{ "type": "unknown" }])).is_err());
         assert!(parse_inbound_content(&json!([{ "type": "image" }])).is_err());
         assert!(parse_inbound_content(&json!("raw string")).is_err());
-    }
-
-    #[test]
-    fn pending_table_persists_and_reads_legacy_source_alias() {
-        let path = std::env::temp_dir().join(format!(
-            "ride-mcp-pending-{}.json",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&json!([{
-                "item_id": "item-legacy",
-                "agent_id": "agent-a",
-                "source": "lark",
-                "conversation": "oc_1",
-                "from": "ou_1"
-            }]))
-            .unwrap(),
-        )
-        .unwrap();
-        let mut reloaded = PendingTable::open(&path);
-        assert_eq!(reloaded.entries.len(), 1);
-        assert_eq!(reloaded.remove("item-legacy").unwrap().server, "lark");
-
-        reloaded.insert(PendingReply {
-            item_id: "item-2".into(),
-            agent_id: "agent-b".into(),
-            server: "dingtalk".into(),
-            conversation: "cid_2".into(),
-            from: "u_2".into(),
-        });
-        reloaded.retain_other_agents("agent-b");
-        assert!(PendingTable::open(&path).entries.is_empty());
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn line_buffer_handles_chunk_boundaries_and_crlf() {
-        let mut buf = LineBuffer::default();
-        buf.push("{\"a\":1");
-        assert!(buf.next().is_none());
-        buf.push("}\r\n\n{\"b\":2}\n");
-        assert_eq!(buf.next().as_deref(), Some("{\"a\":1}"));
-        assert_eq!(buf.next().as_deref(), Some("{\"b\":2}"));
-        assert!(buf.next().is_none());
-        buf.push("tail");
-        assert_eq!(buf.finish().as_deref(), Some("tail"));
     }
 }

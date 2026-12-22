@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import { detectPlatform } from '@ride/sdk';
 import { cn } from '@ride/ui';
@@ -114,14 +113,8 @@ export function useDesktopWindowChrome() {
       .windowAction('is_fullscreen')
       .then((fullscreen) => setWindowState((prev) => ({ ...prev, fullscreen })))
       .catch(() => {});
-    void listen<DesktopWindowState>('ride://window-state', (ev) => {
-      if (ev.payload) {
-        setWindowState({
-          fullscreen: Boolean(ev.payload.fullscreen),
-          maximized: Boolean(ev.payload.maximized),
-        });
-      }
-    })
+    void hostApi
+      .subscribeWindowState((next) => setWindowState(next))
       .then((fn) => {
         unlisten = fn;
       })
@@ -133,14 +126,20 @@ export function useDesktopWindowChrome() {
     };
   }, [isDesktopTauri]);
 
+  const windowChromeTopPx =
+    isCustomChrome || (isMacOverlay && !windowState.fullscreen) ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
+
   return {
     platform,
     isDesktopTauri,
     isMacOverlay,
     isCustomChrome,
     windowState,
+    windowChromeTopPx,
   };
 }
+
+export type DesktopWindowChromeState = ReturnType<typeof useDesktopWindowChrome>;
 
 const CAPTION_BUTTON_BASE_CLASS =
   'inline-flex h-full w-[46px] shrink-0 cursor-default items-center justify-center rounded-none border-0 bg-transparent p-0 transition-colors duration-100 select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring';
@@ -223,11 +222,15 @@ export function MacTrafficLightSpacer({
   );
 }
 
-export function DesktopWindowChromeOverlay({ fallbackTestId }: { fallbackTestId?: string }) {
-  const { platform, isMacOverlay, isCustomChrome, windowState } = useDesktopWindowChrome();
+function DesktopWindowChromeOverlayInner({
+  chrome,
+  fallbackTestId,
+}: {
+  chrome: DesktopWindowChromeState;
+  fallbackTestId?: string;
+}) {
+  const { platform, isMacOverlay, isCustomChrome, windowState, windowChromeTopPx } = chrome;
   const isMobile = platform === 'ios' || platform === 'android';
-  const windowChromeTopPx =
-    isCustomChrome || (isMacOverlay && !windowState.fullscreen) ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
 
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
@@ -256,4 +259,22 @@ export function DesktopWindowChromeOverlay({ fallbackTestId }: { fallbackTestId?
     );
   }
   return null;
+}
+
+function DesktopWindowChromeOverlayWithHook({ fallbackTestId }: { fallbackTestId?: string }) {
+  const chrome = useDesktopWindowChrome();
+  return <DesktopWindowChromeOverlayInner chrome={chrome} fallbackTestId={fallbackTestId} />;
+}
+
+export function DesktopWindowChromeOverlay({
+  chrome,
+  fallbackTestId,
+}: {
+  chrome?: DesktopWindowChromeState;
+  fallbackTestId?: string;
+}) {
+  if (chrome) {
+    return <DesktopWindowChromeOverlayInner chrome={chrome} fallbackTestId={fallbackTestId} />;
+  }
+  return <DesktopWindowChromeOverlayWithHook fallbackTestId={fallbackTestId} />;
 }

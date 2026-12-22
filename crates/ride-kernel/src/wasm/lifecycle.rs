@@ -180,7 +180,8 @@ fn finish_swap(
     let old = replace_entry(bus, key, module, busy);
     let bus_retire = bus.clone();
     let module_name = key.to_string();
-    super::host::wasm_executor().spawn(async move { retire(bus_retire, module_name, old).await });
+    crate::zenoh_proto::wasm_executor()
+        .spawn(async move { retire(bus_retire, module_name, old).await });
     Ok(())
 }
 

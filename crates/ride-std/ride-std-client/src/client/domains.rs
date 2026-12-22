@@ -1,8 +1,8 @@
 //! Client-side domain dialers: agents, bundles, media, and health.
 
-use crate::client::api_error::ApiError;
 use crate::client::cache::Cache;
 use crate::client::session::Session;
+use crate::protocol::ApiError;
 use crate::protocol::wire::content_path;
 use crate::ride::std_agent::api::{
     ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, PostRequest, PutRequest,

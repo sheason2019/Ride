@@ -1,44 +1,26 @@
-//! Live in-memory agent tracking inside `ride-std-agent`.
+//! Transient mid-turn in-memory agent tracking inside `ride-std-agent`.
+//!
+//! Durable conversation state (`is_open`, `status`, `spent`, `last_active_at`,
+//! `inbox`) lives strictly in `crate::storage` (`ConversationStore`); this
+//! struct keeps only mid-turn ephemeral counters and recovery generation.
 
 use super::agents::Agents;
-use super::store::{AGENT, AgentRecord};
-use crate::ride::std_agent::events::{AgentEvent, InboxEntry, Spent, Status};
+use super::store::AGENT;
+use super::store::AgentRecord;
+use crate::ride::std_agent::events::{AgentEvent, Spent};
 use crate::ride::std_provider::types::{PromptDelta, Usage};
 use crate::storage::types::{event_agent_id, status_is_busy};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct LiveAgent {
-    pub status: Option<Status>,
-    pub is_open: bool,
     pub context: Option<Usage>,
     pub writing: Option<Usage>,
-    pub spent: Spent,
-    pub last_active_at: Option<String>,
-    pub pending_inbox: Vec<InboxEntry>,
     pub active_item: Option<String>,
     pub recovery_generation: u64,
 }
 
-impl LiveAgent {
-    pub(super) fn spent_with_writing(&self) -> Spent {
-        let mut total = self.spent;
-        if let Some(writing) = self.writing {
-            add_usage(&mut total, writing);
-        }
-        total
-    }
-}
-
 impl Agents {
-    pub(super) fn live_status(&self, id: &str) -> Option<Status> {
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .and_then(|l| l.status.clone())
-    }
-
     pub(crate) async fn apply_event(self: &Arc<Self>, event: &AgentEvent) {
         if let AgentEvent::TurnDetached(id) = event {
             let agents = self.clone();
@@ -68,20 +50,12 @@ impl Agents {
         match event {
             AgentEvent::UserPrompt(ev) => {
                 let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
-                e.status = Some(Status::Answering);
-                e.last_active_at = Some(ev.created_at.clone());
                 e.writing = None;
                 e.active_item = ev.inbox_id.clone();
-                if let Some(inbox_id) = &ev.inbox_id {
-                    e.pending_inbox.retain(|item| item.id != *inbox_id);
-                }
             }
             AgentEvent::AssistantStarted(ev) => {
                 let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
                 e.writing = None;
-                e.last_active_at = Some(ev.created_at.clone());
             }
             AgentEvent::DraftDelta(ev) => {
                 if let PromptDelta::Usage(count) = ev.delta {
@@ -92,57 +66,23 @@ impl Agents {
             }
             AgentEvent::AssistantFinished(ev) => {
                 let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
                 e.writing = None;
                 e.context = ev.usage;
-                if let Some(usage) = ev.usage {
-                    add_usage(&mut e.spent, usage);
-                }
                 remember = Some(ev.agent_id.clone());
             }
-            AgentEvent::ToolStarted(ev) => {
-                let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
-                e.last_active_at = Some(ev.created_at.clone());
-            }
             AgentEvent::ToolFinished(ev) => {
-                let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
-                e.last_active_at = Some(ev.ended_at.clone());
                 remember = Some(ev.agent_id.clone());
             }
             AgentEvent::Compacted(ev) => {
                 let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
                 e.context = None;
-                e.last_active_at = Some(ev.created_at.clone());
-                if let Some(usage) = ev.usage {
-                    add_usage(&mut e.spent, usage);
-                }
                 remember = Some(ev.agent_id.clone());
             }
-            AgentEvent::NoticeAppended(ev) => {
-                let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
-                e.last_active_at = Some(ev.created_at.clone());
-            }
             AgentEvent::StatusChanged(ev) => {
-                let e = live.entry(ev.agent_id.clone()).or_default();
-                e.is_open = true;
-                e.status = Some(ev.status.clone());
-                if !status_is_busy(&ev.status) {
+                if !status_is_busy(&ev.status)
+                    && let Some(e) = live.get_mut(&ev.agent_id)
+                {
                     e.active_item = None;
-                }
-            }
-            AgentEvent::InboxQueued(ev) => {
-                let e = live.entry(ev.agent_id.clone()).or_default();
-                if !e.pending_inbox.iter().any(|item| item.id == ev.entry.id) {
-                    e.pending_inbox.push(ev.entry.clone());
-                }
-            }
-            AgentEvent::InboxRemoved(ev) => {
-                if let Some(e) = live.get_mut(&ev.agent_id) {
-                    e.pending_inbox.retain(|item| item.id != ev.id);
                 }
             }
             _ => {}
@@ -151,12 +91,7 @@ impl Agents {
     }
 
     async fn remember_summary(&self, agent_id: &str) {
-        let summary = {
-            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.get(agent_id)
-                .map(|e| (e.spent, e.last_active_at.clone()))
-        };
-        let Some((spent, last_active_at)) = summary else {
+        let Some((_, spent, last_active_at)) = crate::storage::live_summary(agent_id) else {
             return;
         };
         let Some(home) = self.store.agent_home(agent_id) else {

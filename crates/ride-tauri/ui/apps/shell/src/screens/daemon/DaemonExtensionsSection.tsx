@@ -17,7 +17,7 @@ import { getBundleStatus } from '../../components/BundleManagement';
 import {
   hasPendingApprovals,
   type BundleManagerState,
-} from '../../modules/settings/useBundleManager';
+} from '../../state/useBundleManager';
 import { useBackHandler } from '../../state/backStack';
 import { findPendingDependencies } from './ModuleDetailView';
 

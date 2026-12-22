@@ -25,14 +25,7 @@ pub fn format_inbox_lines(items: &[MessageDraft]) -> Vec<InboxLine> {
     }
     for (i, item) in items.iter().enumerate().skip(earlier) {
         let is_last = i + 1 == items.len();
-        let text = item.text.trim();
-        let body = if text.is_empty() && !item.media.is_empty() {
-            format!("◆ [{} 张图片]", item.media.len())
-        } else if item.media.is_empty() {
-            format!("◆ {text}")
-        } else {
-            format!("◆ {text} [{} 张图片]", item.media.len())
-        };
+        let body = format!("◆ {}", item.display_text);
         lines.push(InboxLine::Item {
             body,
             show_hint: is_last,

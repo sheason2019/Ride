@@ -2,59 +2,19 @@
 
 use serde_json::{Value, json};
 
-use crate::composer::{ComposerAction, ComposerState};
+use crate::composer::ComposerAction;
 use crate::dom::ChatDom;
-use crate::help_card::HelpCard;
-use crate::history::HistoryState;
-use crate::model::{
-    AgentView, CHAT_EXT_PASTE, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent,
-    LiveState, ROUTE_AGENTS, ROUTE_MODELS, SlashCommand, chrome_slot_text, empty_live_state,
-};
-use crate::panel_slot::{BottomPanelSlot, PanelAction};
+use crate::model::{CHAT_EXT_PASTE, CLIENT_TARGET, ClientStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
+use crate::panel_slot::PanelAction;
 use crate::pending_model;
 use crate::ride::kernel::bus;
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::host;
-use crate::ride::ratatui::types::{KeyEvent, LogLevel, Tone, UiEvent};
+use crate::ride::ratatui::types::{KeyEvent, LogLevel, UiEvent};
+use crate::state::ChatView;
 use crate::ui;
 
 const MOD_CTRL: u8 = 1 << 1;
-
-pub struct ChatView {
-    pub(crate) agents: Vec<AgentView>,
-    pub(crate) commands: Vec<SlashCommand>,
-    pub(crate) active_agent_id: Option<String>,
-    pub(crate) pending_model: Option<String>,
-    pub(crate) chrome_slots: Vec<ChromeSlotItem>,
-    pub(crate) live_state: LiveState,
-    pub(crate) history: HistoryState,
-    pub(crate) composer: ComposerState,
-    pub(crate) bottom_panel: BottomPanelSlot,
-    pub(crate) optimistic_busy: bool,
-    pub(crate) esc_armed: bool,
-    pub(crate) show_help: bool,
-    pub(crate) last_error: Option<String>,
-}
-
-impl Default for ChatView {
-    fn default() -> Self {
-        Self {
-            agents: Vec::new(),
-            commands: Vec::new(),
-            active_agent_id: None,
-            pending_model: None,
-            chrome_slots: Vec::new(),
-            live_state: empty_live_state(),
-            history: HistoryState::default(),
-            composer: ComposerState::default(),
-            bottom_panel: BottomPanelSlot::default(),
-            optimistic_busy: false,
-            esc_armed: false,
-            show_help: false,
-            last_error: None,
-        }
-    }
-}
 
 pub async fn run_surface(surface: Surface) {
     let mut view = ChatView::default();
@@ -231,17 +191,6 @@ impl ChatView {
     }
 
     async fn init_session(&mut self, surface: &Surface, dom: &mut ChatDom) {
-        if let Ok(snap) =
-            ui::rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" })).await
-        {
-            self.agents = snap.agents;
-            self.commands = snap.commands;
-            self.chrome_slots = snap.chrome_slots;
-            self.bottom_panel.sync(snap.panel_rows);
-            self.active_agent_id = snap.selected;
-            self.live_state = snap.live_state;
-            self.reset_history_with_list(surface, dom).await;
-        }
         self.sync_topics(surface, dom).await;
     }
 
@@ -270,10 +219,6 @@ impl ChatView {
             && Some(&id) != self.active_agent_id.as_ref()
         {
             self.switch_selected_agent(surface, dom, Some(id)).await;
-            return;
-        }
-        if let Some(id) = self.active_agent_id.as_deref() {
-            ui::state_set_active_agent(Some(id)).await;
         }
     }
 
@@ -302,22 +247,13 @@ impl ChatView {
         self.active_agent_id = next.clone();
         self.show_help = false;
         self.last_error = None;
-        self.optimistic_busy = false;
+        self.live_state = crate::model::empty_live_state();
         let req = match next {
             Some(id) => json!({ "op": "select", "agent_id": id }),
             None => json!({ "op": "unselect" }),
         };
         let _ = ui::rpc_json::<_, Value>(CLIENT_TARGET, &req).await;
-        self.refresh_live_state().await;
         self.reset_history_with_list(surface, dom).await;
-    }
-
-    pub(super) async fn refresh_live_state(&mut self) {
-        if let Ok(live) =
-            ui::rpc_json::<_, LiveState>(CLIENT_TARGET, &json!({ "op": "live_state" })).await
-        {
-            self.live_state = live;
-        }
     }
 
     async fn apply_stream_payload(
@@ -356,15 +292,13 @@ impl ChatView {
                 step,
                 live,
             } => {
-                self.optimistic_busy = false;
                 if live.row_count > 0 {
                     self.show_help = false;
                 }
                 let prev_live = std::mem::replace(&mut self.live_state, live);
                 let live_changed = prev_live != self.live_state;
                 if selected != self.active_agent_id {
-                    self.active_agent_id = selected.clone();
-                    ui::state_set_active_agent(selected.as_deref()).await;
+                    self.active_agent_id = selected;
                     self.reset_history_with_list(surface, dom).await;
                     self.sync_all(surface, dom).await;
                     return true;
@@ -408,10 +342,6 @@ impl ChatView {
                 false
             }
         }
-    }
-
-    fn is_busy(&self) -> bool {
-        self.live_state.busy || self.optimistic_busy
     }
 
     async fn on_paste(&mut self, _surface: &Surface, dom: &ChatDom, text: &str) -> bool {
@@ -691,68 +621,5 @@ impl ChatView {
         } else {
             surface.toast(LogLevel::Info, "已中断运行");
         }
-    }
-
-    pub(crate) fn help_card_data(&self) -> HelpCard {
-        let active = self.active_agent();
-        let (agent_name, agent_model) = match active {
-            Some(a) => (
-                a.name.clone(),
-                a.model.clone().unwrap_or_else(|| "默认".into()),
-            ),
-            None => (
-                "新会话".into(),
-                self.pending_model.clone().unwrap_or_else(|| "默认".into()),
-            ),
-        };
-        HelpCard {
-            welcome_meta: chrome_slot_text(&self.chrome_slots, "welcome_meta"),
-            agent_name,
-            agent_model,
-            commands: self
-                .commands
-                .iter()
-                .map(|c| (c.usage.clone(), c.description.clone()))
-                .collect(),
-        }
-    }
-
-    pub(crate) fn active_agent(&self) -> Option<&AgentView> {
-        self.active_agent_id
-            .as_deref()
-            .and_then(|id| self.agents.iter().find(|a| a.id == id))
-    }
-
-    pub(crate) fn composer_top_meta(&self) -> Option<(&str, Tone)> {
-        if self.esc_armed {
-            return Some(("再次按 Esc 清空草稿", Tone::Warning));
-        }
-        if self.is_busy() {
-            let label = match self.live_state.state_label.as_deref() {
-                Some("compacting") => "正在压缩上下文…",
-                _ => "正在回复…",
-            };
-            return Some((label, Tone::Accent));
-        }
-        if !self.composer.focused && !self.bottom_panel.is_focused() {
-            return Some(("历史浏览 · 按 i 或 Esc 返回输入", Tone::Muted));
-        }
-        None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn help_card_data_and_composer_meta_reflect_session_state() {
-        let mut view = ChatView::default();
-        assert_eq!(view.help_card_data().agent_name, "新会话");
-        view.esc_armed = true;
-        assert_eq!(
-            view.composer_top_meta(),
-            Some(("再次按 Esc 清空草稿", Tone::Warning))
-        );
     }
 }

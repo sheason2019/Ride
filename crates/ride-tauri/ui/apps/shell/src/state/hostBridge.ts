@@ -4,20 +4,19 @@ import {
   type ModuleStreamEvent,
   type SharedStateMap,
 } from '@ride/sdk';
-import {
-  hostApi,
-  isTauriEnvironment,
-  type BootStatus,
-  type BundleCatalogConfig,
-  type BundleReport,
-  type BundleSyncState,
-  type BundleView,
-  type DaemonPrefsSnapshot,
-  type HostEventFrame,
-  type HostFailure,
-  type RemoteBundlePreview,
-  type SyncedUiModule,
-} from './hostApi';
+import { hostApi, isTauriEnvironment } from './hostApi';
+import type {
+  BootStatus,
+  BundleCatalogConfig,
+  BundleReport,
+  BundleSyncState,
+  BundleView,
+  DaemonPrefsSnapshot,
+  HostEventFrame,
+  HostFailure,
+  RemoteBundlePreview,
+  SyncedUiModule,
+} from './hostTypes';
 
 export interface HostBridge {
   stateLoad(): Promise<SharedStateMap>;

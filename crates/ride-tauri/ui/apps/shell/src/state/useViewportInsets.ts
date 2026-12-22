@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
 import type { SystemInsets } from '@ride/sdk';
 import { hostApi, isTauriEnvironment } from './hostApi';
 
@@ -72,96 +72,206 @@ function applyCssInsets(insets: SystemInsets) {
   root.removeAttribute('data-keyboard-animating');
 }
 
+// Shared store so L2SandboxHost forwards settled & per-frame insets without
+// scraping getComputedStyle or installing a second MutationObserver.
+let currentInsets: SystemInsets = readAndroidBridgeInsets() ?? ZERO_INSETS;
+let currentAnimating = false;
+const storeListeners = new Set<() => void>();
+const frameListeners = new Set<() => void>();
+let stopObservers: (() => void) | null = null;
+
+function notifyStore(settledChanged: boolean, frameChanged: boolean): void {
+  if (settledChanged) {
+    for (const cb of storeListeners) cb();
+  }
+  if (frameChanged) {
+    for (const cb of frameListeners) cb();
+  }
+}
+
+function publishInsets(next: SystemInsets, animating: boolean, applyDom: boolean): void {
+  const insetsChanged = !sameInsets(currentInsets, next);
+  const animatingChanged = currentAnimating !== animating;
+  if (applyDom) {
+    applyCssInsets(next);
+  }
+  if (!insetsChanged && !animatingChanged) return;
+  currentInsets = next;
+  currentAnimating = animating;
+  notifyStore(insetsChanged && !animating, true);
+}
+
+function startObservingViewportInsets(): void {
+  if (stopObservers || typeof window === 'undefined') return;
+  let nativeDriven = hasAnyAndroidBridge();
+  let active = true;
+  currentAnimating =
+    typeof document !== 'undefined' &&
+    document.documentElement.hasAttribute('data-keyboard-animating');
+
+  const bridgeInsets = readAndroidBridgeInsets();
+  if (bridgeInsets) {
+    nativeDriven = true;
+    if (!sameInsets(currentInsets, bridgeInsets)) {
+      currentInsets = bridgeInsets;
+    }
+    applyCssInsets(bridgeInsets);
+    currentAnimating = false;
+  } else {
+    currentInsets = ZERO_INSETS;
+  }
+
+  const updateFromVisualViewport = (notify = true) => {
+    if (nativeDriven) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const keyboard = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    document.documentElement.style.setProperty('--keyboard-height', `${keyboard}px`);
+    if (currentInsets.ime !== keyboard || currentAnimating) {
+      currentInsets = { ...currentInsets, ime: keyboard };
+      currentAnimating = false;
+      if (notify) {
+        notifyStore(true, true);
+      }
+    }
+  };
+  const onVisualViewportChange = () => updateFromVisualViewport(true);
+
+  const vv = window.visualViewport;
+  if (vv) {
+    if (!nativeDriven) {
+      updateFromVisualViewport(false);
+    }
+    vv.addEventListener('resize', onVisualViewportChange);
+    vv.addEventListener('scroll', onVisualViewportChange);
+  }
+
+  const onNativeInsets = (ev: Event) => {
+    const next = normalizeInsets((ev as CustomEvent<Partial<SystemInsets>>).detail);
+    if (!next) return;
+    nativeDriven = true;
+    // A `ride:insets` event always represents a settled native snapshot;
+    // applyCssInsets writes the final --keyboard-height and clears data-keyboard-animating.
+    publishInsets(next, false, true);
+  };
+  window.addEventListener('ride:insets', onNativeInsets);
+
+  // Per-frame IME forwarding: native WindowInsetsAnimation updates only the
+  // host :root --keyboard-height and data-keyboard-animating attributes until
+  // settle. Bridge those updates into the shared store once.
+  let observer: MutationObserver | null = null;
+  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    const root = document.documentElement;
+    observer = new MutationObserver(() => {
+      const ime = Number.parseFloat(root.style.getPropertyValue('--keyboard-height')) || 0;
+      const animating = root.hasAttribute('data-keyboard-animating');
+      if (ime === currentInsets.ime && animating === currentAnimating) return;
+      currentInsets = { ...currentInsets, ime };
+      currentAnimating = animating;
+      notifyStore(!animating, true);
+    });
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['style', 'data-keyboard-animating'],
+    });
+  }
+
+  if (isTauriEnvironment()) {
+    void hostApi
+      .getSystemInsets()
+      .then((nativeInsets) => {
+        if (!active) return;
+        const normalized = normalizeInsets(nativeInsets);
+        if (
+          normalized &&
+          (normalized.top > 0 ||
+            normalized.bottom > 0 ||
+            normalized.left > 0 ||
+            normalized.right > 0 ||
+            normalized.ime > 0)
+        ) {
+          nativeDriven = true;
+          publishInsets(normalized, false, true);
+        }
+      })
+      .catch(() => {});
+  }
+
+  stopObservers = () => {
+    active = false;
+    observer?.disconnect();
+    if (vv) {
+      vv.removeEventListener('resize', onVisualViewportChange);
+      vv.removeEventListener('scroll', onVisualViewportChange);
+    }
+    window.removeEventListener('ride:insets', onNativeInsets);
+    if (typeof document !== 'undefined') {
+      document.documentElement.removeAttribute('data-keyboard-animating');
+    }
+    currentAnimating = false;
+    currentInsets = ZERO_INSETS;
+  };
+}
+
+export function getViewportInsetsSnapshot(): SystemInsets {
+  if (!stopObservers) {
+    const bridge = readAndroidBridgeInsets();
+    if (bridge) {
+      if (!sameInsets(currentInsets, bridge)) {
+        currentInsets = bridge;
+      }
+      return currentInsets;
+    }
+  }
+  return currentInsets;
+}
+
+export function getKeyboardAnimatingSnapshot(): boolean {
+  return currentAnimating;
+}
+
+export function subscribeViewportInsets(cb: () => void, includeFrames = false): () => void {
+  const wasEmpty = storeListeners.size + frameListeners.size === 0;
+  const target = includeFrames ? frameListeners : storeListeners;
+  target.add(cb);
+  if (wasEmpty) {
+    startObservingViewportInsets();
+  }
+  return () => {
+    target.delete(cb);
+    if (storeListeners.size + frameListeners.size === 0 && stopObservers) {
+      const stop = stopObservers;
+      stopObservers = null;
+      stop();
+    }
+  };
+}
+
+function subscribeSettledViewportInsets(cb: () => void): () => void {
+  return subscribeViewportInsets(cb, false);
+}
+
+function getServerInsetsSnapshot(): SystemInsets {
+  return ZERO_INSETS;
+}
+
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export function useViewportInsets(): SystemInsets {
-  const [insets, setInsets] = useState<SystemInsets>(
-    () => readAndroidBridgeInsets() ?? ZERO_INSETS,
+  const insets = useSyncExternalStore(
+    subscribeSettledViewportInsets,
+    getViewportInsetsSnapshot,
+    getServerInsetsSnapshot,
   );
-  const nativeDrivenRef = useRef<boolean>(hasAnyAndroidBridge());
 
   useIsoLayoutEffect(() => {
     const bridgeInsets = readAndroidBridgeInsets();
     if (bridgeInsets) {
-      nativeDrivenRef.current = true;
       applyCssInsets(bridgeInsets);
-      setInsets((prev) => (sameInsets(prev, bridgeInsets) ? prev : bridgeInsets));
-    } else if (hasAnyAndroidBridge()) {
-      nativeDrivenRef.current = true;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const bridgeInsets = readAndroidBridgeInsets();
-    if (bridgeInsets) {
-      nativeDrivenRef.current = true;
-      applyCssInsets(bridgeInsets);
-      setInsets((prev) => (sameInsets(prev, bridgeInsets) ? prev : bridgeInsets));
-    } else if (hasAnyAndroidBridge()) {
-      nativeDrivenRef.current = true;
-    }
-
-    const updateFromVisualViewport = () => {
-      if (nativeDrivenRef.current) return;
-      const vv = window.visualViewport;
-      if (!vv) return;
-      const keyboard = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
-      const root = document.documentElement;
-      root.style.setProperty('--keyboard-height', `${keyboard}px`);
-      setInsets((prev) => (prev.ime === keyboard ? prev : { ...prev, ime: keyboard }));
-    };
-
-    const vv = window.visualViewport;
-    if (vv) {
-      if (!nativeDrivenRef.current) {
-        updateFromVisualViewport();
+      if (!sameInsets(currentInsets, bridgeInsets)) {
+        currentInsets = bridgeInsets;
       }
-      vv.addEventListener('resize', updateFromVisualViewport);
-      vv.addEventListener('scroll', updateFromVisualViewport);
     }
-
-    const onNativeInsets = (ev: Event) => {
-      const next = normalizeInsets((ev as CustomEvent<Partial<SystemInsets>>).detail);
-      if (!next) return;
-      nativeDrivenRef.current = true;
-      applyCssInsets(next);
-      setInsets((prev) => (sameInsets(prev, next) ? prev : next));
-    };
-    window.addEventListener('ride:insets', onNativeInsets);
-
-    if (isTauriEnvironment()) {
-      void hostApi
-        .getSystemInsets()
-        .then((nativeInsets) => {
-          const normalized = normalizeInsets(nativeInsets);
-          if (
-            normalized &&
-            (normalized.top > 0 ||
-              normalized.bottom > 0 ||
-              normalized.left > 0 ||
-              normalized.right > 0 ||
-              normalized.ime > 0)
-          ) {
-            nativeDrivenRef.current = true;
-            applyCssInsets(normalized);
-            setInsets((prev) => (sameInsets(prev, normalized) ? prev : normalized));
-          }
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      if (vv) {
-        vv.removeEventListener('resize', updateFromVisualViewport);
-        vv.removeEventListener('scroll', updateFromVisualViewport);
-      }
-      window.removeEventListener('ride:insets', onNativeInsets);
-      if (typeof document !== 'undefined') {
-        document.documentElement.removeAttribute('data-keyboard-animating');
-      }
-    };
   }, []);
 
   return insets;

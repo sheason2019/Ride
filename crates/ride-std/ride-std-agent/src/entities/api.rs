@@ -1,9 +1,9 @@
 //! Unified `ride-std::agent::api` and coalesced `#agents/live` publisher for `ride-std-agent`.
 
 use super::agents::{self, Agents, CreateAgent};
-use super::error::{AgentError, failure_with_status};
-use super::media;
 use super::store::{AgentRecord, AgentView};
+use crate::foundation::{AgentError, failure_with_status};
+use crate::media;
 use crate::model_cache;
 use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
 use crate::ride::std_agent::api::{
@@ -160,7 +160,7 @@ fn throttled(
                         pending.insert(id);
                     }
                 }
-                _ = crate::sleep(
+                _ = crate::foundation::sleep(
                     due.unwrap_or_else(Instant::now)
                         .saturating_duration_since(Instant::now()),
                 ), if due.is_some() => {
@@ -286,15 +286,10 @@ fn decode_media_write_frame(payload: &[u8]) -> Result<(MediaTarget, &[u8]), Fail
 }
 
 pub(crate) async fn handle_media_write(payload: &[u8]) -> Vec<u8> {
-    let res: Result<(), Failure> = async {
+    let res: Result<(), Failure> = (|| {
         let (target, bytes) = decode_media_write_frame(payload)?;
-        let reg = agents::get().map_err(|e| e.failure())?;
-        reg.media()
-            .write(&target.owner, &target.relative, bytes)
-            .await
-            .map_err(|e| e.failure())
-    }
-    .await;
+        media::write(&target.owner, &target.relative, bytes).map_err(|e| e.failure())
+    })();
     serde_json::to_vec(&res).unwrap_or_default()
 }
 
@@ -307,19 +302,14 @@ fn encode_media_read_err(failure: &Failure) -> Vec<u8> {
 }
 
 pub(crate) async fn handle_media_read(payload: &[u8]) -> Vec<u8> {
-    let res: Result<Vec<u8>, Failure> = async {
+    let res: Result<Vec<u8>, Failure> = (|| {
         let target: MediaTarget = serde_json::from_slice(payload).map_err(|err| {
             failure_with_status("usage", format!("invalid media read request: {err}"), 400)
         })?;
-        let reg = agents::get().map_err(|e| e.failure())?;
         let relative = target.relative.trim_start_matches('/');
         media::check_relative(relative)
             .map_err(|reason| failure_with_status("usage", reason, 400))?;
-        let path = reg
-            .media()
-            .path(&target.owner, relative)
-            .await
-            .map_err(|e| e.failure())?;
+        let path = media::path(&target.owner, relative).map_err(|e| e.failure())?;
         let meta = std::fs::metadata(&path).map_err(|err| media_io_failure(&err))?;
         if meta.len() > media::MAX_VIDEO_BYTES as u64 {
             return Err(failure_with_status(
@@ -329,8 +319,7 @@ pub(crate) async fn handle_media_read(payload: &[u8]) -> Vec<u8> {
             ));
         }
         std::fs::read(&path).map_err(|err| media_io_failure(&err))
-    }
-    .await;
+    })();
     match res {
         Ok(bytes) => {
             let mut out = Vec::with_capacity(1 + bytes.len());
@@ -375,7 +364,7 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
     let extra_json_patch = field_patch(req.extra_json);
     let avatar = match avatar_patch {
         Some(Some(handle)) if handle.starts_with("asset:") => {
-            check_asset(reg, &id, &handle).await?;
+            check_asset(&id, &handle)?;
             Some(Some(handle))
         }
         other => other,
@@ -469,18 +458,14 @@ async fn config_change(
     Ok(Some((next_model, next_effort)))
 }
 
-async fn check_asset(reg: &Agents, id: &str, handle: &str) -> Result<(), Failure> {
-    reg.media()
-        .read_handle(id, handle)
-        .await
-        .map(|_| ())
-        .map_err(|err| {
-            failure_with_status(
-                "usage",
-                format!("avatar asset `{handle}` is not readable: {err}"),
-                400,
-            )
-        })
+fn check_asset(id: &str, handle: &str) -> Result<(), Failure> {
+    media::read_handle(id, handle).map(|_| ()).map_err(|err| {
+        failure_with_status(
+            "usage",
+            format!("avatar asset `{handle}` is not readable: {err}"),
+            400,
+        )
+    })
 }
 
 #[cfg(test)]

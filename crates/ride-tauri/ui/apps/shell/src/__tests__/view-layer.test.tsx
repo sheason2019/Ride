@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import { ViewLayer } from '../components/ViewLayer';
+import { ViewLayer } from '@ride/ui';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

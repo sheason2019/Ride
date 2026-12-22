@@ -1,9 +1,6 @@
-//! Streaming remote execution wire contract (`#execute`) and local tool
-//! output emission.
+//! Streaming remote execution wire contract (`#execute`).
 
-use crate::ride::kernel::bus::{
-    self, CongestionControl, Delivery, Priority, PublishOptions, PublishTarget,
-};
+use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 use serde::{Deserialize, Serialize};
 
@@ -23,25 +20,6 @@ pub struct RemoteExecuteRequest {
 pub enum RemoteExecuteChunk {
     Output { event: ToolOutputEvent },
     Done { response: ToolExecuteResponse },
-}
-
-/// Emits one streamed `ToolOutputEvent` onto a local `tool-output` sink.
-pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
-    let Ok(bytes) = serde_json::to_vec(event) else {
-        return;
-    };
-    let _ = bus::publish(
-        sink.to_string(),
-        bytes,
-        PublishOptions {
-            target: PublishTarget::Local,
-            ordering_key: Some(event.agent_id.clone()),
-            congestion: CongestionControl::Block,
-            priority: Priority::InteractiveHigh,
-            express: true,
-        },
-    )
-    .await;
 }
 
 /// Peer-side handler for `EXECUTE_CHANNEL`: runs the tool locally, streams

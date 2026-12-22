@@ -441,4 +441,30 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     expect(result.current.error).toBeNull();
     expect(result.current.uiModules).toEqual([sampleModule]);
   });
+
+  it('keeps sharedState, theme, and locale at the authoritative snapshot when statePatch rejects', async () => {
+    const bridge = makeBridge({
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en', custom: 'ok' }),
+      statePatch: vi.fn().mockRejectedValue(new Error('forbidden key')),
+    });
+
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
+
+    await waitFor(() => {
+      expect(result.current.booting).toBe(false);
+    });
+    expect(result.current.sharedState).toEqual({ theme: 'light', locale: 'en', custom: 'ok' });
+    expect(result.current.theme).toBe('light');
+    expect(result.current.locale).toBe('en');
+
+    await act(async () => {
+      await expect(
+        result.current.patchSharedState({ theme: 'dark', locale: 'zh', custom: 'mutated' }),
+      ).rejects.toThrow('forbidden key');
+    });
+
+    expect(result.current.sharedState).toEqual({ theme: 'light', locale: 'en', custom: 'ok' });
+    expect(result.current.theme).toBe('light');
+    expect(result.current.locale).toBe('en');
+  });
 });

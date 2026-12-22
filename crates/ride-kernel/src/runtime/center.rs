@@ -3,26 +3,19 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
-
-use serde::{Deserialize, Serialize};
 
 use super::{
     BootSession, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner, RuntimeMode,
     boot_orchestrator,
 };
 use crate::auth::AuthGate;
-use crate::host::lock::{acquire_exclusive_lock, is_file_locked};
+use crate::host::lock::{acquire_exclusive_lock, read_holder, record_holder};
+pub(crate) use crate::host::lock::{last_daemon_port, running_daemon_url};
 use crate::host::{DEFAULT_PORT, RidePaths};
+use crate::shared_config::write_disk_object_atomic;
 use crate::wasm::{ModuleKey, NodeRole, Orchestrator, WasmRuntime};
 use crate::zenoh_net::ZenohCenter;
-
-#[derive(Serialize, Deserialize)]
-struct Holder {
-    pid: u32,
-    url: Option<String>,
-}
 
 static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 
@@ -51,7 +44,9 @@ pub(crate) async fn init_boot_modules(
     persist_errors: bool,
 ) -> Result<(), String> {
     let bus = orchestrator.bus();
-    let loader = persist_errors.then(|| bus.loader()).flatten();
+    let loader = persist_errors
+        .then(|| crate::bundle::bus_loader(&bus))
+        .flatten();
     let mut failed_bundles: HashSet<String> = HashSet::new();
     let mut ok_bundles: HashSet<String> = HashSet::new();
 
@@ -121,11 +116,10 @@ pub(crate) async fn start_center(
                     serde_json::Value::String(secret.clone()),
                 );
             }
-            std::fs::write(
-                &config_file,
-                serde_json::to_string_pretty(&value)
-                    .map_err(|err| KernelBootError::Wasm(err.to_string()))?,
-            )?;
+            let obj = value.as_object().ok_or_else(|| {
+                KernelBootError::Wasm("initial_config must be a JSON object".into())
+            })?;
+            write_disk_object_atomic(&config_file, obj).map_err(KernelBootError::Wasm)?;
         }
     }
 
@@ -157,16 +151,23 @@ pub(crate) async fn start_center(
         },
         config.extensions,
         config.shared_state.clone(),
+        Some(auth.clone()),
     )
     .await
     .map_err(KernelBootError::Wasm)?;
 
-    let center = ZenohCenter::attach(orchestrator.clone(), opened)
-        .await
-        .map_err(|message| KernelBootError::Bind {
-            addr: config.bind,
-            message,
-        })?;
+    let blob_orch = orchestrator.clone();
+    let center = ZenohCenter::attach_with_blobs(orchestrator.clone(), opened, move |sha| {
+        let Some(loader) = crate::bundle::bus_loader(&blob_orch.bus()) else {
+            return Err("bundle loader unavailable".into());
+        };
+        loader.peer_blob(sha)
+    })
+    .await
+    .map_err(|message| KernelBootError::Bind {
+        addr: config.bind,
+        message,
+    })?;
     if config.exclusive_lock {
         record_holder(&config.paths.daemon_holder(), Some(&url));
     }
@@ -186,19 +187,6 @@ pub(crate) async fn start_center(
             }),
         }),
     })
-}
-
-pub(crate) fn running_daemon_url(paths: &RidePaths) -> Option<String> {
-    if is_file_locked(&paths.daemon_lock()) {
-        read_holder(&paths.daemon_holder())?.url
-    } else {
-        None
-    }
-}
-
-pub(crate) fn last_daemon_port(paths: &RidePaths) -> Option<u16> {
-    let url = read_holder(&paths.daemon_holder())?.url?;
-    url.rsplit_once(':')?.1.parse().ok()
 }
 
 pub(crate) fn embedded_orchestrator() -> Option<Orchestrator> {
@@ -274,20 +262,6 @@ fn acquire_claim(paths: &RidePaths) -> Result<File, KernelBootError> {
     }
 }
 
-fn record_holder(path: &Path, url: Option<&str>) {
-    let holder = Holder {
-        pid: std::process::id(),
-        url: url.map(str::to_string),
-    };
-    if let Ok(body) = serde_json::to_string(&holder) {
-        let _ = std::fs::write(path, body);
-    }
-}
-
-fn read_holder(path: &Path) -> Option<Holder> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,7 +280,7 @@ mod tests {
         .await
         .expect("empty daemon starts");
         assert!(
-            server.orchestrator().bus().zenoh_center().is_some(),
+            server.orchestrator().bus().center_link().is_some(),
             "daemon Zenoh router must be open even with zero bundles installed"
         );
         let peer = KernelRuntime::start(
@@ -558,7 +532,8 @@ mod tests {
         let loader = Arc::new(crate::bundle::ModuleLoader::new(
             crate::bundle::LoaderContext::new(wasm, paths.clone(), NodeRole::Center),
         ));
-        let orchestrator = Orchestrator::new().with_loader(loader);
+        let orchestrator = Orchestrator::new();
+        crate::bundle::mount_bundle_loader(&orchestrator, loader);
         let bus = orchestrator.bus();
 
         bus.mount_local(Arc::new(MockInitModule {
@@ -625,7 +600,7 @@ mod tests {
             Ok(&b"caller=host/host;seed=cold-boot"[..])
         );
 
-        if let Some(zpeer) = h.peer.bus().zenoh_peer() {
+        if let Some(zpeer) = h.peer.peer_zpeer() {
             zpeer
                 .wait_linked(std::time::Duration::from_secs(5))
                 .await

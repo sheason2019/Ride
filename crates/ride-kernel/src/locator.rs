@@ -2,7 +2,7 @@
 
 use std::net::{SocketAddr, TcpListener};
 
-use crate::host::DEFAULT_PORT;
+use crate::foundation::DEFAULT_PORT;
 
 const NETWORK_PREFIXES: &[&str] = &["tcp/", "tls/", "quic/", "ws/"];
 const UNIX_PREFIX: &str = "unixsock-stream/";
@@ -111,4 +111,19 @@ fn extract_host(authority: &str) -> &str {
     authority
         .rsplit_once(':')
         .map_or(authority, |(host, _)| host)
+}
+
+pub fn local_url(port: u16) -> String {
+    local_locator(port)
+}
+
+pub fn daemon_url(typed: &str) -> Result<String, String> {
+    normalize_locator(typed)
+}
+
+pub fn is_loopback(typed: &str) -> bool {
+    normalize_locator(typed).map_or_else(
+        |_| locator_is_loopback(typed),
+        |loc| locator_is_loopback(&loc),
+    )
 }

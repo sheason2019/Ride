@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { argbFromHex, Contrast, DynamicScheme, Hct, hexFromArgb, MaterialDynamicColors, Variant } from '@material/material-color-utilities';
 
-const SEED_HEX = '#2563EB';
+import { SEED_COLOR } from '../src/seed';
+
+const SEED_HEX = SEED_COLOR;
 const source = Hct.fromInt(argbFromHex(SEED_HEX));
 
 function assertContrast(name: string, fgHex: string, bgHex: string, minRatio: number) {
@@ -432,6 +434,8 @@ const STATIC_VARS: Array<[string, string]> = [
   ['--ride-top-bar-gap', '8px'],
   ['--ride-top-bar-pad', '12px'],
   ['--ride-chrome-top', 'calc(var(--ride-top-bar-pad) * 2 + var(--ride-top-fab-size))'],
+  ['--ride-window-chrome-top', '0px'],
+  ['--ride-top-bar-offset', '0px'],
 ];
 
 const lightMap = Object.fromEntries(LIGHT_VARS);
@@ -523,6 +527,18 @@ body {
 `;
 
 const srcDir = path.resolve(import.meta.dirname, '../src');
-fs.mkdirSync(srcDir, { recursive: true });
-fs.writeFileSync(path.join(srcDir, 'tokens.css'), css, 'utf8');
-console.log(`Generated ${path.relative(process.cwd(), path.join(srcDir, 'tokens.css'))} (${LIGHT_VARS.length} themed, ${STATIC_VARS.length} static vars).`);
+const tokensPath = path.join(srcDir, 'tokens.css');
+if (process.argv.includes('--check')) {
+  const existing = fs.existsSync(tokensPath) ? fs.readFileSync(tokensPath, 'utf8') : null;
+  if (existing !== css) {
+    console.error(
+      `tokens.css is out of date with scripts/generate-tokens.ts. Run: pnpm --dir crates/ride-tauri/ui --filter @ride/tokens generate`,
+    );
+    process.exit(1);
+  }
+  console.log(`tokens.css ok (${LIGHT_VARS.length} themed, ${STATIC_VARS.length} static vars).`);
+} else {
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(tokensPath, css, 'utf8');
+  console.log(`Generated ${path.relative(process.cwd(), tokensPath)} (${LIGHT_VARS.length} themed, ${STATIC_VARS.length} static vars).`);
+}

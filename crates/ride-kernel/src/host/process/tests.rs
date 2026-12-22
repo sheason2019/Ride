@@ -2,7 +2,7 @@
 //! unframed, and a finished process ends its stream.
 
 use super::*;
-use crate::wasm::process::{ProcessEvent, SpawnRequest};
+use super::{HostProcessEvent as ProcessEvent, HostSpawnRequest as SpawnRequest};
 
 fn request(command: &str, args: &[&str]) -> SpawnRequest {
     SpawnRequest {

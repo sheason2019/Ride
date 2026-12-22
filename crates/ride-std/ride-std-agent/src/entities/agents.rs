@@ -1,10 +1,11 @@
-//! Agent entity registry (`agent.json`), media, inbox/recovery orchestration,
-//! and live status tracking inside `ride-std-agent`.
+//! Agent entity registry (`agent.json`), inbox/recovery orchestration, and
+//! views backed strictly by `crate::storage` (`ConversationStore`) when open.
 
-use super::error::AgentError;
 use super::live::LiveAgent;
-use super::media::{self, Media};
-use super::store::{AGENT, AgentRecord, AgentView, Store, new_record, record_at, unknown_agent};
+use super::live::add_usage;
+use super::store::{AGENT, AgentRecord, AgentView, Store, new_record, record_at};
+use crate::foundation::{AgentError, is_retiring, now_rfc3339, sleep, unknown_agent};
+use crate::media;
 use crate::model_cache::{self, RunConfig};
 use crate::ride::std_agent::events::{
     AgentEvent, InboxEntry, InboxQueuedEvent, InboxRemovedEvent, Status, StatusChangedEvent,
@@ -34,7 +35,6 @@ pub(crate) struct CreateAgent<'a> {
 
 pub(crate) struct Agents {
     pub(super) store: Store,
-    media: Media,
     pub(super) changes: broadcast::Sender<String>,
     pub(super) live: StdMutex<HashMap<String, LiveAgent>>,
     openings: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -62,10 +62,8 @@ pub(crate) fn get() -> Result<Arc<Agents>, AgentError> {
 impl Agents {
     pub(crate) fn new(root: PathBuf) -> Arc<Self> {
         let store = Store::new(root);
-        let media = Media::new(store.clone());
         Arc::new(Self {
             store,
-            media,
             changes: broadcast::channel(CHANGES).0,
             live: StdMutex::new(HashMap::new()),
             openings: Mutex::new(HashMap::new()),
@@ -74,10 +72,6 @@ impl Agents {
 
     pub(crate) fn store(&self) -> &Store {
         &self.store
-    }
-
-    pub(crate) fn media(&self) -> &Media {
-        &self.media
     }
 
     pub(crate) fn changes(&self) -> &broadcast::Sender<String> {
@@ -199,42 +193,26 @@ impl Agents {
         id: &str,
         settle: bool,
     ) -> Result<(), AgentError> {
-        let already_open = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .is_some_and(|l| l.is_open);
-        if already_open {
+        if crate::storage::is_open(id) {
             return Ok(());
         }
         let _one = self.one_at_a_time(id).await;
-        let already_open = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .is_some_and(|l| l.is_open);
-        if already_open {
+        if crate::storage::is_open(id) {
             return Ok(());
         }
         let _ = self.record(id).await?;
-        let boot =
-            crate::storage::bootstrap(id, Utc::now().timestamp(), &crate::now_rfc3339(), !settle)
-                .await
-                .map_err(|f| AgentError::agent(f.code, f.message, f.status.unwrap_or(500)))?;
-        let status = boot
-            .status
-            .filter(|s| settle || !status_is_busy(s))
-            .unwrap_or(Status::Idle);
+        let boot = crate::storage::bootstrap(id, Utc::now().timestamp(), &now_rfc3339(), !settle)
+            .await
+            .map_err(|f| AgentError::agent(f.code, f.message, f.status.unwrap_or(500)))?;
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let entry = live.entry(id.to_string()).or_default();
-            entry.is_open = true;
-            entry.status = Some(status);
-            entry.spent = boot.spent;
-            entry.last_active_at = boot.last_active_at;
-            entry.pending_inbox = boot.inbox;
+            if entry.context.is_none() {
+                entry.context = boot.context;
+            }
+        }
+        for ev in &boot.events {
+            crate::bus::notify_event_projected(ev).await;
         }
         self.schedule_recovery(id, boot.action);
         if settle {
@@ -274,14 +252,14 @@ impl Agents {
         let agents = self.clone();
         let agent_id = id.to_string();
         drop(wit_bindgen::rt::async_support::spawn_local(async move {
-            crate::sleep(std::time::Duration::from_millis(RECOVERY_DELAY_MS)).await;
-            let cancelled_or_interrupted = {
+            sleep(std::time::Duration::from_millis(RECOVERY_DELAY_MS)).await;
+            let gen_mismatch = {
                 let live = agents.live.lock().unwrap_or_else(|e| e.into_inner());
-                live.get(&agent_id).is_none_or(|e| {
-                    e.recovery_generation != generation || e.status == Some(Status::Interrupted)
-                })
+                live.get(&agent_id)
+                    .is_none_or(|e| e.recovery_generation != generation)
             };
-            if cancelled_or_interrupted || crate::is_retiring() {
+            let interrupted = crate::storage::live_status(&agent_id) == Some(Status::Interrupted);
+            if gen_mismatch || interrupted || is_retiring() {
                 return;
             }
             let config = match agents.resolve_run_config(&agent_id).await {
@@ -304,23 +282,20 @@ impl Agents {
     }
 
     pub(crate) async fn recover_agent(self: &Arc<Self>, id: &str) {
-        if crate::is_retiring() || self.store.agent_home(id).is_none() {
+        if is_retiring() || self.store.agent_home(id).is_none() {
             return;
         }
-        match crate::storage::bootstrap(id, Utc::now().timestamp(), &crate::now_rfc3339(), false)
-            .await
-        {
+        match crate::storage::bootstrap(id, Utc::now().timestamp(), &now_rfc3339(), false).await {
             Ok(boot) => {
                 {
                     let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
                     let entry = live.entry(id.to_string()).or_default();
-                    entry.is_open = true;
-                    if let Some(status) = boot.status {
-                        entry.status = Some(status);
+                    if entry.context.is_none() {
+                        entry.context = boot.context;
                     }
-                    entry.spent = boot.spent;
-                    entry.last_active_at = boot.last_active_at;
-                    entry.pending_inbox = boot.inbox;
+                }
+                for ev in &boot.events {
+                    crate::bus::notify_event_projected(ev).await;
                 }
                 self.schedule_recovery(id, boot.action);
             }
@@ -339,32 +314,17 @@ impl Agents {
             self.open_agent(id, false).await?;
         }
         let meta = self.record(id).await?;
-        let is_open = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .is_some_and(|l| l.is_open);
-        if !is_open {
+        if !crate::storage::is_open(id) {
             return Ok(cold_view_of(meta));
         }
         Ok(self.open_view(meta))
     }
 
     pub(crate) async fn views(self: &Arc<Self>) -> Result<Vec<AgentView>, AgentError> {
-        let open_ids: std::collections::HashSet<String> = {
-            self.live
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .filter(|(_, l)| l.is_open)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
         let rows = self.rows().await?;
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
-            if open_ids.contains(&row.id) {
+            if crate::storage::is_open(&row.id) {
                 views.push(self.open_view(row));
             } else {
                 views.push(cold_view_of(row));
@@ -374,18 +334,17 @@ impl Agents {
     }
 
     fn open_view(&self, meta: AgentRecord) -> AgentView {
-        let (live_status, context, spent, seen_at) = {
+        let (storage_status, mut spent, seen_at) =
+            crate::storage::live_summary(&meta.id).unwrap_or((None, meta.cached_spent, None));
+        let (context, writing) = {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let entry = live.get(&meta.id);
-            let live_status = entry.and_then(|e| e.status.clone());
-            let context = entry.and_then(|e| e.context);
-            let spent = entry
-                .map(LiveAgent::spent_with_writing)
-                .unwrap_or(meta.cached_spent);
-            let last_at = entry.and_then(|e| e.last_active_at.clone());
-            (live_status, context, spent, last_at)
+            (entry.and_then(|e| e.context), entry.and_then(|e| e.writing))
         };
-        let status = live_status.unwrap_or(Status::Idle);
+        if let Some(writing) = writing {
+            add_usage(&mut spent, writing);
+        }
+        let status = storage_status.unwrap_or(Status::Idle);
         let active_str = seen_at.or_else(|| meta.last_active_at.clone());
         let seen = active_str
             .as_deref()
@@ -404,11 +363,16 @@ impl Agents {
 
     pub(crate) async fn resolve_run_config(&self, id: &str) -> Result<RunConfig, AgentError> {
         let row = self.record(id).await?;
-        model_cache::resolve_run_config(&row)
+        model_cache::resolve_run_config(
+            &row.id,
+            row.model.as_deref(),
+            row.effort.as_deref(),
+            row.group.as_deref(),
+        )
     }
 
     fn current_status(&self, id: &str) -> Status {
-        self.live_status(id).unwrap_or(Status::Idle)
+        crate::storage::live_status(id).unwrap_or(Status::Idle)
     }
 
     pub(crate) async fn post(
@@ -420,7 +384,7 @@ impl Agents {
     ) -> Result<Uuid, AgentError> {
         let decoded = media::check_images(&content).map_err(|usage| AgentError::Usage { usage })?;
         self.open_agent(id, false).await?;
-        let content = self.media.externalize_decoded(id, content, decoded).await;
+        let content = media::externalize_decoded(id, content, decoded);
         let extra_json = (!extra.is_empty())
             .then(|| serde_json::to_string(&extra).ok())
             .flatten();
@@ -445,12 +409,6 @@ impl Agents {
         let run_cfg = match self.resolve_run_config(id).await {
             Ok(cfg) => cfg,
             Err(AgentError::Agent { code, .. }) if code == "no_model" => {
-                let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-                let l = live.entry(id.to_string()).or_default();
-                if !l.pending_inbox.iter().any(|held| held.id == item_str) {
-                    l.pending_inbox.push(entry);
-                }
-                drop(live);
                 let _ = self.changes.send(id.to_string());
                 return Ok(item_id);
             }
@@ -467,7 +425,7 @@ impl Agents {
             }
             true
         } else {
-            current != Status::Interrupted
+            !matches!(current, Status::Interrupted | Status::Failed(_))
         };
         if wake {
             if !notification && !status_is_busy(&current) {
@@ -482,7 +440,7 @@ impl Agents {
                 agent_id: id.to_string(),
                 item_id: item_str,
                 prompt,
-                created_at: crate::now_rfc3339(),
+                created_at: now_rfc3339(),
                 notification,
                 config: run_cfg,
             });
@@ -502,7 +460,7 @@ impl Agents {
                 agent_id: id.to_string(),
                 item_id: entry.id,
                 prompt,
-                created_at: crate::now_rfc3339(),
+                created_at: now_rfc3339(),
                 notification: entry.notification,
                 config: config.clone(),
             });
@@ -510,30 +468,18 @@ impl Agents {
     }
 
     fn enqueue_pending_before(&self, id: &str, exclude_id: &str, config: &RunConfig) {
-        let entries: Vec<InboxEntry> = self
-            .live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .map(|l| {
-                l.pending_inbox
-                    .iter()
-                    .filter(|e| e.id != exclude_id)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let entries: Vec<InboxEntry> = crate::storage::inbox_of(id)
+            .into_iter()
+            .filter(|e| e.id != exclude_id)
+            .collect();
         self.enqueue_entries(id, entries, config);
     }
 
     pub(crate) async fn resume_inbox(self: &Arc<Self>, id: &str) {
-        let (entries, active) = {
+        let entries = crate::storage::inbox_of(id);
+        let active = {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = live.get(id);
-            (
-                entry.map(|l| l.pending_inbox.clone()).unwrap_or_default(),
-                entry.and_then(|l| l.active_item.clone()),
-            )
+            live.get(id).and_then(|l| l.active_item.clone())
         };
         if entries.is_empty() {
             return;
@@ -558,8 +504,12 @@ impl Agents {
         self.open_agent(id, false).await?;
         self.cancel_recovery(id);
         runtime::interrupt(id).await;
-        let _ = crate::storage::interrupt(id, &crate::now_rfc3339()).await;
-        if self.live_status(id) != Some(Status::Interrupted) {
+        if let Ok(events) = crate::storage::interrupt(id, &now_rfc3339()).await {
+            for ev in &events {
+                crate::bus::notify_event_projected(ev).await;
+            }
+        }
+        if crate::storage::live_status(id) != Some(Status::Interrupted) {
             emit_status(id, Status::Interrupted).await;
         }
         let _ = self.changes.send(id.to_string());
@@ -583,24 +533,19 @@ impl Agents {
     ) -> Result<Option<InboxEntry>, AgentError> {
         self.open_agent(id, false).await?;
         let withdrawn_id = runtime::withdraw(id, item_id);
-        let entry = {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = live.entry(id.to_string()).or_default();
-            let active = entry.active_item.as_deref();
-            match withdrawn_id.as_deref().or(item_id) {
-                Some(target) => entry
-                    .pending_inbox
-                    .iter()
-                    .position(|e| {
-                        !e.notification && Some(e.id.as_str()) != active && e.id == target
-                    })
-                    .map(|pos| entry.pending_inbox.remove(pos)),
-                None => entry
-                    .pending_inbox
-                    .iter()
-                    .rposition(|e| !e.notification && Some(e.id.as_str()) != active)
-                    .map(|pos| entry.pending_inbox.remove(pos)),
-            }
+        let active = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.get(id).and_then(|l| l.active_item.clone())
+        };
+        let inbox = crate::storage::inbox_of(id);
+        let entry = match withdrawn_id.as_deref().or(item_id) {
+            Some(target) => inbox.into_iter().find(|e| {
+                !e.notification && active.as_deref() != Some(e.id.as_str()) && e.id == target
+            }),
+            None => inbox
+                .into_iter()
+                .rev()
+                .find(|e| !e.notification && active.as_deref() != Some(e.id.as_str())),
         };
         if let Some(ref removed) = entry {
             emit_inbox_removed(id, &removed.id).await;
@@ -615,13 +560,12 @@ impl Agents {
         item_id: &str,
     ) -> Result<(), AgentError> {
         self.open_agent(id, false).await?;
-        let exists = {
+        let active = {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.get(id).is_some_and(|l| {
-                l.active_item.as_deref() != Some(item_id)
-                    && l.pending_inbox.iter().any(|e| e.id == item_id)
-            })
+            live.get(id).and_then(|l| l.active_item.clone())
         };
+        let mut entries = crate::storage::inbox_of(id);
+        let exists = active.as_deref() != Some(item_id) && entries.iter().any(|e| e.id == item_id);
         if !exists {
             return Ok(());
         }
@@ -629,18 +573,15 @@ impl Agents {
         self.cancel_recovery(id);
         let was_busy = status_is_busy(&self.current_status(id));
         runtime::interrupt(id).await;
-        if was_busy {
-            let _ = crate::storage::interrupt(id, &crate::now_rfc3339()).await;
-        }
-        let entries = {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let l = live.entry(id.to_string()).or_default();
-            if let Some(pos) = l.pending_inbox.iter().position(|e| e.id == item_id) {
-                let chosen = l.pending_inbox.remove(pos);
-                l.pending_inbox.insert(0, chosen);
+        if was_busy && let Ok(events) = crate::storage::interrupt(id, &now_rfc3339()).await {
+            for ev in &events {
+                crate::bus::notify_event_projected(ev).await;
             }
-            l.pending_inbox.clone()
-        };
+        }
+        if let Some(pos) = entries.iter().position(|e| e.id == item_id) {
+            let chosen = entries.remove(pos);
+            entries.insert(0, chosen);
+        }
         if !entries.is_empty() {
             emit_status(id, Status::Answering).await;
             self.enqueue_entries(id, entries, &config);
