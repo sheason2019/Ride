@@ -60,49 +60,9 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
         let channels: &[&str] = match role {
             NodeRole::Center => {
                 machines::init();
-                let mut live =
+                let live =
                     bus::subscribe_liveliness(machines::PRESENCE_CHANNEL.to_string(), true).await?;
-                let peer_gens: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
-                let mut next_gen: u64 = 0;
-                spawn_local(async move {
-                    while let Some(ev) = live.next().await {
-                        let Some(peer) = ev
-                            .peer
-                            .as_deref()
-                            .filter(|p| !p.is_empty())
-                            .map(str::to_string)
-                        else {
-                            continue;
-                        };
-                        if ev.alive {
-                            next_gen = next_gen.wrapping_add(1);
-                            let expected_gen = next_gen;
-                            peer_gens.borrow_mut().insert(peer.clone(), expected_gen);
-                            let gens = Rc::clone(&peer_gens);
-                            spawn_local(async move {
-                                let res = bus::request(
-                                    wire::IDENTITY_CHANNEL.to_string(),
-                                    Vec::new(),
-                                    RequestOptions {
-                                        node: RequestNode::Peer(peer.clone()),
-                                        allow_draining: false,
-                                        target: None,
-                                        timeout_ms: Some(10_000),
-                                    },
-                                )
-                                .await;
-                                if let Ok(frame) = res
-                                    && gens.borrow().get(&peer).copied() == Some(expected_gen)
-                                {
-                                    machines::joined(&peer, &frame);
-                                }
-                            });
-                        } else {
-                            peer_gens.borrow_mut().remove(&peer);
-                            machines::left(&peer);
-                        }
-                    }
-                });
+                spawn_center_presence(live);
                 &[
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
@@ -137,13 +97,13 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 }
             }));
         }
+        ctx.ready();
         let presence =
             if role == NodeRole::Peer && !machines::own().identity.machine_code.trim().is_empty() {
                 Some(bus::declare_liveliness(machines::PRESENCE_CHANNEL.to_string()).await?)
             } else {
                 None
             };
-        ctx.ready();
         if role == NodeRole::Peer {
             let _ = bus::publish(
                 CHAT_EXT_CHANGED.to_string(),
@@ -177,6 +137,105 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
         }
         Ok(())
     }
+}
+
+fn spawn_center_presence(
+    mut live: wit_bindgen::rt::async_support::StreamReader<bus::LivelinessEvent>,
+) {
+    let peer_gens: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
+    let mut next_gen: u64 = 0;
+    spawn_local(async move {
+        while let Some(ev) = live.next().await {
+            let Some(peer) = ev
+                .peer
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if !ev.alive {
+                peer_gens.borrow_mut().remove(&peer);
+                machines::left(&peer);
+                continue;
+            }
+            next_gen = next_gen.wrapping_add(1);
+            let expected_gen = next_gen;
+            peer_gens.borrow_mut().insert(peer.clone(), expected_gen);
+            let gens = Rc::clone(&peer_gens);
+            spawn_local(async move {
+                let res = fetch_peer_identity(
+                    &peer,
+                    expected_gen,
+                    &gens,
+                    request_peer_identity,
+                    sleep_millis,
+                )
+                .await;
+                if let Err(err) = res {
+                    eprintln!(
+                        "ride-std-ext-dispatch: failed to fetch identity from peer `{peer}`: {err}"
+                    );
+                }
+            });
+        }
+    });
+}
+
+async fn request_peer_identity(peer: String) -> Result<Vec<u8>, String> {
+    bus::request(
+        wire::IDENTITY_CHANNEL.to_string(),
+        Vec::new(),
+        RequestOptions {
+            node: RequestNode::Peer(peer),
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(10_000),
+        },
+    )
+    .await
+}
+
+async fn sleep_millis(delay_ms: u64) {
+    crate::wasi::clocks::monotonic_clock::wait_for(delay_ms.saturating_mul(1_000_000)).await;
+}
+
+async fn fetch_peer_identity<Req, ReqFut, Sleep, SleepFut>(
+    peer: &str,
+    expected_gen: u64,
+    peer_gens: &RefCell<HashMap<String, u64>>,
+    mut request: Req,
+    mut sleep_ms: Sleep,
+) -> Result<(), String>
+where
+    Req: FnMut(String) -> ReqFut,
+    ReqFut: std::future::Future<Output = Result<Vec<u8>, String>>,
+    Sleep: FnMut(u64) -> SleepFut,
+    SleepFut: std::future::Future<Output = ()>,
+{
+    const BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
+    let is_current = || peer_gens.borrow().get(peer).copied() == Some(expected_gen);
+    let mut last_err = String::new();
+    for attempt in 0..=BACKOFF_MS.len() {
+        if !is_current() {
+            return Ok(());
+        }
+        match request(peer.to_string()).await {
+            Ok(frame) => {
+                if is_current() {
+                    machines::joined(peer, &frame);
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                last_err = err;
+                if let Some(&delay) = BACKOFF_MS.get(attempt) {
+                    sleep_ms(delay).await;
+                }
+            }
+        }
+    }
+    if is_current() { Err(last_err) } else { Ok(()) }
 }
 
 async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
@@ -389,5 +448,82 @@ mod tests {
         let other = display_for("machines");
         assert_eq!(other.label.as_deref(), Some("machines"));
         assert!(other.summary_key.is_none());
+    }
+
+    fn poll_ready<F: std::future::Future>(fut: F) -> F::Output {
+        let mut fut = std::pin::pin!(fut);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        match fut.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(out) => out,
+            std::task::Poll::Pending => panic!("unexpected pending future in sync test"),
+        }
+    }
+
+    #[test]
+    fn fetch_peer_identity_retries_transient_errors_then_joins() {
+        let peer = "retry-peer@conn1";
+        let gens = RefCell::new(HashMap::from([(peer.to_string(), 1u64)]));
+        let mut calls = 0usize;
+        let frame = serde_json::to_vec(&machines::Identity {
+            machine_code: "retry-peer".into(),
+            cwd: "/work".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+        })
+        .unwrap();
+        let res = poll_ready(fetch_peer_identity(
+            peer,
+            1,
+            &gens,
+            |_| {
+                calls += 1;
+                let out = if calls < 3 {
+                    Err("not_found: identity not mounted yet".into())
+                } else {
+                    Ok(frame.clone())
+                };
+                std::future::ready(out)
+            },
+            |_| std::future::ready(()),
+        ));
+        assert!(res.is_ok());
+        assert_eq!(calls, 3);
+        assert!(
+            machines::list()
+                .iter()
+                .any(|e| e["machine"] == serde_json::json!("retry-peer:/work"))
+        );
+        machines::left(peer);
+    }
+
+    #[test]
+    fn fetch_peer_identity_drops_stale_generation_without_ghost_join() {
+        let peer = "stale-peer@conn1";
+        let gens = RefCell::new(HashMap::from([(peer.to_string(), 1u64)]));
+        let frame = serde_json::to_vec(&machines::Identity {
+            machine_code: "stale-peer".into(),
+            cwd: "/ghost".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+        })
+        .unwrap();
+        // Peer disconnects (or reconnects with gen 2) before the in-flight response arrives.
+        let res = poll_ready(fetch_peer_identity(
+            peer,
+            1,
+            &gens,
+            |_| {
+                gens.borrow_mut().remove(peer);
+                std::future::ready(Ok(frame.clone()))
+            },
+            |_| std::future::ready(()),
+        ));
+        assert!(res.is_ok());
+        assert!(
+            machines::list()
+                .iter()
+                .all(|e| e["machine"] != serde_json::json!("stale-peer:/ghost"))
+        );
     }
 }
