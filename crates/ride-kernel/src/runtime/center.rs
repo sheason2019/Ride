@@ -69,6 +69,7 @@ pub(crate) async fn init_boot_modules(
     for (key, res) in results {
         match res {
             Ok(()) => {
+                bus.sync_module_subscriptions(&key);
                 if !key.is_host() && !failed_bundles.contains(key.as_str()) {
                     ok_bundles.insert(key.as_str().to_string());
                 }
@@ -589,5 +590,64 @@ mod tests {
         let recorded = broken_after.last_error.expect("broken last_error recorded");
         assert!(recorded.contains("local/broken-bundle"), "{recorded}");
         assert!(recorded.contains("acl denied"), "{recorded}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cold_booted_wasm_bundle_registers_gather_and_pubsub_subscriptions() {
+        let wasm_bytes = crate::bundle::test_network_listener_wasm();
+        let manifest = serde_json::json!({
+            "id": "local/demo-ui",
+            "version": "0.4.0",
+            "protocol": "0.1.2",
+            "wasm": "demo_ui.wasm",
+            "listens": [],
+        });
+        let h =
+            start_bundle_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
+                .await;
+
+        let local_items = h
+            ._server
+            .bus()
+            .gather_from(
+                ModuleKey::host("host"),
+                None,
+                "local/test#probe",
+                b"cold-boot".to_vec(),
+                Some(2_000),
+            )
+            .await
+            .expect("local gather succeeds");
+        assert_eq!(local_items.len(), 1);
+        assert_eq!(local_items[0].source.as_str(), "local/demo-ui");
+        assert_eq!(
+            local_items[0].outcome.as_deref(),
+            Ok(&b"caller=host/host;seed=cold-boot"[..])
+        );
+
+        if let Some(zpeer) = h.peer.bus().zenoh_peer() {
+            zpeer
+                .wait_linked(std::time::Duration::from_secs(5))
+                .await
+                .expect("peer linked");
+        }
+        let remote_items = h
+            .peer
+            .bus()
+            .gather_from(
+                ModuleKey::host("host"),
+                None,
+                "local/test#probe",
+                b"from-peer".to_vec(),
+                Some(2_000),
+            )
+            .await
+            .expect("remote peer gather succeeds");
+        assert_eq!(remote_items.len(), 1);
+        assert_eq!(remote_items[0].source.as_str(), "local/demo-ui");
+        assert_eq!(
+            remote_items[0].outcome.as_deref(),
+            Ok(&b"caller=host/host;seed=from-peer"[..])
+        );
     }
 }

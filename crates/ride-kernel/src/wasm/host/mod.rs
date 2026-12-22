@@ -554,32 +554,36 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
     }
 
     fn ready(&mut self, self_: Resource<HostModuleContext>) {
-        let Ok(ctx) = self.table.get(&self_) else {
-            return;
-        };
-        {
-            let mut staged = ctx
-                .channels
-                .staged_subs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut active = ctx
-                .channels
-                .active_subs
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            for (ch, entries) in staged.drain() {
-                active.entry(ch).or_default().extend(entries);
+        let caller = self.caller_key();
+        let bus = self.bus.clone();
+        let startup_tx = {
+            let Ok(ctx) = self.table.get(&self_) else {
+                return;
+            };
+            {
+                let mut staged = ctx
+                    .channels
+                    .staged_subs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut active = ctx
+                    .channels
+                    .active_subs
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (ch, entries) in staged.drain() {
+                    active.entry(ch).or_default().extend(entries);
+                }
+                ctx.channels.ready_done.store(true, Ordering::Release);
             }
-            ctx.channels.ready_done.store(true, Ordering::Release);
-        }
-        if let Some(tx) = ctx
-            .channels
-            .startup_tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+            ctx.channels
+                .startup_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+        };
+        bus.sync_module_subscriptions(&caller);
+        if let Some(tx) = startup_tx {
             let _ = tx.send(Ok(()));
         }
     }

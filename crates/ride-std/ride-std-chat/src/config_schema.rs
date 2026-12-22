@@ -245,6 +245,11 @@ fn clean_object(fields: &[ConfigField], value: &Value) -> Value {
     let empty = Map::new();
     let src = value.as_object().unwrap_or(&empty);
     let mut out = Map::new();
+    for (k, v) in src {
+        if !fields.iter().any(|f| f.key == *k) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
     for field in fields {
         if !is_field_visible(field, src, fields) {
             continue;
@@ -278,14 +283,25 @@ async fn gather_modules() -> Result<Vec<ModuleConfigEntry>, String> {
     .await?;
     let mut entries = Vec::new();
     for c in contributions {
-        let Ok(raw) = c.outcome else {
-            continue;
+        let raw = match c.outcome {
+            Ok(raw) => raw,
+            Err(err) => {
+                eprintln!(
+                    "chat: config-schema contributor `{}` failed: {err}",
+                    c.source
+                );
+                continue;
+            }
         };
         if raw.is_empty() {
             continue;
         }
-        let Ok(contribution) = serde_json::from_slice::<ModuleConfigContribution>(&raw) else {
-            continue;
+        let contribution = match serde_json::from_slice::<ModuleConfigContribution>(&raw) {
+            Ok(contribution) => contribution,
+            Err(err) => {
+                eprintln!("chat: invalid config-schema from `{}`: {err}", c.source);
+                continue;
+            }
         };
         entries.push(ModuleConfigEntry {
             module_id: c.source,
@@ -455,13 +471,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_hidden_fields_omits_inactive_conditional_keys() {
+    fn strip_hidden_fields_omits_inactive_conditional_keys_and_preserves_unknown_keys() {
         let node = sample_mcp_node();
         let dirty = json!({
             "fs": {
                 "type": "stdio",
                 "command": "npx",
-                "url": "https://stale.example/mcp"
+                "url": "https://stale.example/mcp",
+                "pricing": { "input": 0.075, "output": 0.25 }
             },
             "remote": {
                 "type": "http",
@@ -473,7 +490,11 @@ mod tests {
         assert_eq!(
             cleaned,
             json!({
-                "fs": { "type": "stdio", "command": "npx" },
+                "fs": {
+                    "type": "stdio",
+                    "command": "npx",
+                    "pricing": { "input": 0.075, "output": 0.25 }
+                },
                 "remote": { "type": "http", "url": "https://ok.example/mcp" }
             })
         );

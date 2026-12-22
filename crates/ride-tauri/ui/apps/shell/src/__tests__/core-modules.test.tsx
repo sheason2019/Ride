@@ -18,7 +18,11 @@ import {
 import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
 import { ModuleConfigView } from '../../../../../../ride-std/ui/src/config/ModuleConfigView';
-import { collectDraftIssues } from '../../../../../../ride-std/ui/src/config/schemaTypes';
+import {
+  collectDraftIssues,
+  draftToValue,
+  fieldValueToDraft,
+} from '../../../../../../ride-std/ui/src/config/schemaTypes';
 import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 import type {
   AgentView,
@@ -1880,6 +1884,47 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     ]);
     expect(issues.some((s) => s.includes('duplicate key `openai`'))).toBe(true);
     expect(issues.some((s) => s.includes('empty'))).toBe(true);
+  });
+
+  it('preserves undeclared pass-through config keys while stripping hidden conditional fields', () => {
+    const providersWithPricing = {
+      glm: {
+        apiType: 'anthropic_messages',
+        base_url: 'https://open.bigmodel.cn/api/anthropic',
+        models: {
+          'glm-5': {
+            id: 'glm-5',
+            context_length: 1000000,
+            pricing: { input: 0.075, output: 0.25 },
+          },
+        },
+      },
+    };
+    const providersDraft = fieldValueToDraft(SAMPLE_PROVIDERS_ENTRY.root, providersWithPricing);
+    const providersRoundTrip = draftToValue(SAMPLE_PROVIDERS_ENTRY.root, providersDraft) as Record<
+      string,
+      { models: Record<string, { pricing?: unknown }> }
+    >;
+    expect(providersRoundTrip.glm.models['glm-5'].pricing).toEqual({
+      input: 0.075,
+      output: 0.25,
+    });
+
+    const mcpDirty = {
+      fs: {
+        enabled: true,
+        type: 'stdio',
+        command: 'npx',
+        url: 'https://stale.example/mcp',
+      },
+    };
+    const mcpDraft = fieldValueToDraft(SAMPLE_MCP_ENTRY.root, mcpDirty);
+    const mcpRoundTrip = draftToValue(SAMPLE_MCP_ENTRY.root, mcpDraft) as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(mcpRoundTrip.fs.command).toBe('npx');
+    expect('url' in mcpRoundTrip.fs).toBe(false);
   });
 
   it('opens ModuleConfigView when typing /config with no active agent', async () => {

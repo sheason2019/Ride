@@ -182,7 +182,13 @@ export function objectValueToDraft(
     rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)
       ? (rawValue as Record<string, unknown>)
       : {};
+  const declared = new Set(fields.map((f) => f.key));
   const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (!declared.has(k)) {
+      out[k] = v;
+    }
+  }
   for (const field of fields) {
     out[field.key] = fieldValueToDraft(field.schema, src[field.key]);
   }
@@ -296,7 +302,13 @@ export function draftObjectToJson(
   fields: ConfigField[],
   draftObj: Record<string, unknown>,
 ): Record<string, unknown> {
+  const declared = new Set(fields.map((f) => f.key));
   const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(draftObj)) {
+    if (!declared.has(k)) {
+      out[k] = v;
+    }
+  }
   for (const field of fields) {
     if (!isFieldVisible(field, draftObj, fields)) continue;
     const rawDraft = draftObj[field.key];
