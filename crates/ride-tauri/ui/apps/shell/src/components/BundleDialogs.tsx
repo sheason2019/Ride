@@ -141,7 +141,7 @@ export function BundleDialogs({ manager }: { manager: BundleManagerState }) {
           </>
         }
       >
-        <label className="flex items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5 cursor-pointer">
+        <label className="flex items-center justify-between gap-3 rounded-lg border border-glass-lead-line-subtle px-3 py-2.5 cursor-pointer">
           <span className="text-sm text-foreground">{t('bundlePurgeData')}</span>
           <Switch checked={purgeData} onCheckedChange={setPurgeData} />
         </label>

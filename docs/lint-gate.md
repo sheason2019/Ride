@@ -452,3 +452,20 @@ node scripts/package-ride-std.mjs --bundle all --stage-only
 - 大面积 `#![allow(...)]`（必须先有 `reason`，单点，且理由要经得起 review）。
 - 把阈值调到刚好放过当前代码（例如 `too-many-lines-threshold = 400`）。
 - 顺手 `--update-baseline` 把新增重复收进基线。
+
+## UI 视觉一致性反模式门禁（`docs/ui-guidelines.md`）
+
+为防止 Agent 在编写或修改 React 页面时退回通用 Tailwind 塑料感写法（虚线空状态、裸 `<hr>`、外挂灰按钮、语义失配的 `border-border` 等），仓库在两处执行完全一致的静态拦截：
+
+1. **增量门禁**：`scripts/review-worktree.mjs` 中的 `scanAddedUiAntiPattern`（对新增生产 `.tsx` 行硬拦截，并输出 `[SIGNAL: UI_SURFACE_CHANGED]` 触发独立 Reviewer Subagent 必查 `D7` 维度）。
+2. **存量全仓守卫**：`crates/ride-tauri/ui/apps/shell/src/__tests__/glass-shadcn.test.tsx` 扫描 `crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/apps/shell/src` 下全部生产 `.tsx`（跳过 `__tests__`）。
+
+| 拦截模式（Regex） | 为什么拦 | 替代方案 |
+| --- | --- | --- |
+| `\bborder-(?:dashed\|dotted)\b` | 虚线占位框与 *Cathedral Stained Glass* 实心铅线玻璃风格冲突 | `<GlassSectionEmpty>`（唯一豁免：文件拖拽浮层行标注 `// ui-guideline-allow: dropzone`） |
+| `<hr[\s/>]` | 裸横线割裂背景画布 | `GlassSection` 卡片间距或 `divide-glass-lead-line-subtle` |
+| `\b(?:border\|divide)-border(?:\b\|\/)` | 通用灰边在透明/vibrancy 玻璃层上显得生硬 | `border-glass-lead-line-subtle` / `divide-glass-lead-line-subtle` |
+| `(?<![:\-])bg-foreground\/\[0\.0[1-9]\]` | 静止态手搓低透明灰块破坏嵌套容器一致性（`hover:`/`active:` 等交互态放行） | `<GlassSection variant="inset">` |
+| `\bvariant=["']outline(?:d)?["']` | 描边按钮不符合主站视觉语言（仅 `@ride/ui` 内部定义兼容键，业务 `.tsx` 禁传） | `variant="cobalt"` / `variant="tonal"` / `variant="ghost"` |
+
+`crates/ride-tauri/ui/packages/ui/` 下的基础原语定义本身豁免 `scanAddedUiAntiPattern`（例如 `button.tsx` 仍保留 CVA 的 `outline` 兼容变体键），但业务与模块 UI 一律严格受检。

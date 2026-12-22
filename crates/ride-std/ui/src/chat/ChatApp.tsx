@@ -685,7 +685,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       {screenDragging && (
         <div
           data-testid="chat-drop-overlay"
-          className="glass-pane-cobalt pointer-events-none absolute inset-x-3 bottom-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary"
+          className="glass-pane-cobalt pointer-events-none absolute inset-x-3 bottom-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary text-sm font-medium text-primary" /* ui-guideline-allow: dropzone */
           style={{ top: 'calc(0.75rem + max(var(--ride-window-chrome-top, 0px), var(--inset-top, 0px)))' }}
         >
           {t('dropFilesHere')}

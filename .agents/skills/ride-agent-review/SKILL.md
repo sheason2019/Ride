@@ -45,7 +45,7 @@ Every handoff plan MUST include four blocks:
 
 ---
 
-## Phase 3: Six-Dimension Ride Adversarial Rubric
+## Phase 3: Seven-Dimension Ride Adversarial Rubric
 
 The Reviewer Subagent MUST treat the diff as guilty until proven innocent by reading the actual files on disk, verifying every dimension with `file:line` evidence:
 
@@ -61,6 +61,8 @@ The Reviewer Subagent MUST treat the diff as guilty until proven innocent by rea
   Inspect every production `unwrap_or_default`, `unwrap_or(`, `unwrap_or_else(`, `.ok()`, `let _ =`, `Err(_) => {}`, and empty `.catch()` hotspot. Config, protocol, and RPC inputs must use `TryFrom` or return `Err(...)` / structured validation issues—never silently degrade to defaults.
 - **D6. 热路径复杂度 $O(1)$ / $O(\text{viewport})$**
   Inspect any modified hot-path files (`view/row.rs`, `row_render.rs`, `virtual_list`, `history.rs`, `stream.rs`, `ChatApp.tsx`, `runner.rs`) for `0..total` loops, full-history clones per token/frame, or self-triggering `AgentEvent` writeback storms.
+- **D7. 视觉与交互一致性 (Cathedral Glass UI Parity — `docs/ui-guidelines.md`)**
+  Mandatory whenever `[SIGNAL: UI_SURFACE_CHANGED]` appears (`N/A` only when zero `.tsx`/`.css`/UI files changed). Verify against `docs/ui-guidelines.md` and `DaemonExtensionsSection.tsx`: top-level groupings use `GlassSection` (`glass-pane-card` + `divide-glass-lead-line-subtle`) with integrated `GlassSectionHeader` (`variant="cobalt"` actions) and in-card `GlassSectionEmpty`; no naked canvas headers/`<hr>`, no `border-dashed`/`border-dotted` boxes (outside annotated dropzones), no dangling bottom `+` buttons, no `border-border`/`bg-foreground/[0.02]`, no nested `glass-pane-*` double blur, frameless `GlassOutlineNav` for in-page TOCs, calm collapsed rows, `font-mono` for technical identifiers/URLs/counts, and CJK-Latin spacing via `formatCjkSpacing`.
 
 ---
 
@@ -68,7 +70,7 @@ The Reviewer Subagent MUST treat the diff as guilty until proven innocent by rea
 
 ### Reviewer Subagent Output Contract
 1. **Line 1** MUST be exactly `VERDICT: APPROVE` or `VERDICT: REJECT` (never soft-approve with blockers).
-2. **6-Row Evidence Matrix** (`D1`–`D6`): `PASS | FAIL | N/A`, citing exact `file:line` pairs actually read.
+2. **7-Row Evidence Matrix** (`D1`–`D7`): `PASS | FAIL | N/A`, citing exact `file:line` pairs actually read.
 3. **Blockers (if `REJECT`)**, batching all instances of the same root cause in one round:
    - **Location**: `producer.rs:L` ↔ `consumer.ts:L`
    - **Actual vs. Expected**: concrete JSON/data/behavior example
@@ -83,6 +85,6 @@ The Reviewer Subagent MUST treat the diff as guilty until proven innocent by rea
 Keep it under 25 lines with clickable `file://` links:
 1. **分支 / Commit / 净代码量**：`<branch>` (`<sha>`) | 生产代码 `+X / -Y (net)` | 测试与文档 `+A / -B`
 2. **机械门禁 (`review-worktree.mjs`)**：7 道 pre-commit + 变更 crate 单测 + UI 构建通过情况
-3. **独立 Reviewer 6 维裁决 (`VERDICT: APPROVE`)**：实测抽检的关键契约对账、删减证据与（若有）自动返工轮次
+3. **独立 Reviewer 7 维裁决 (`VERDICT: APPROVE`)**：实测抽检的关键契约对账、视觉一致性（若含 UI）、删减证据与（若有）自动返工轮次
 4. **远端版本锚定 (`version.mjs status`)**：本地版本 vs 远端 Tag 及建议（保持现值 / 候选 bump）
 5. **合入状态**：默认停下等待用户一句“合入”；仅当用户本轮明确授权“审过直接合”且无 `"protocol"` 变更与版本分歧时直接合入并汇报结果。

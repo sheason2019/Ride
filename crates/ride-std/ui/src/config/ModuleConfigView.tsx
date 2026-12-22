@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw, Save } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  GlassOutlineNav,
+  GlassSection,
+  GlassSectionEmpty,
+  GlassSectionHeader,
   ProgressRing,
   SafeArea,
   TopFab,
@@ -15,6 +19,7 @@ import {
   collectDraftIssues,
   draftToValue,
   fieldValueToDraft,
+  formatCjkSpacing,
   pickSchemaText,
   type ConfigApplyResponse,
   type ModuleConfigEntry,
@@ -39,7 +44,7 @@ function IssueBanner({ issues }: { issues: string[] }) {
     <div
       role="alert"
       data-testid="config-issues-banner"
-      className="glass-mosaic-rose flex flex-col gap-1 rounded-2xl px-4 py-3 text-xs text-destructive"
+      className="glass-mosaic-rose flex flex-col gap-1 rounded-xl px-3.5 py-2.5 text-xs text-destructive"
     >
       {issues.map((issue, idx) => (
         <div key={idx} className="flex items-start gap-2">
@@ -71,6 +76,7 @@ export function ModuleConfigView({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const pendingJumpKeyRef = useRef<string | null>(null);
+  const manualJumpUntilRef = useRef(0);
 
   const hydrate = useCallback(
     (list: ModuleConfigEntry[], preferredSection?: string | null) => {
@@ -139,6 +145,7 @@ export function ModuleConfigView({
   }, [loading, modules]);
 
   const jumpToSection = useCallback((key: string) => {
+    manualJumpUntilRef.current = Date.now() + 450;
     setActiveKey(key);
     const el = sectionRefs.current[key];
     if (el && typeof el.scrollIntoView === 'function') {
@@ -147,16 +154,26 @@ export function ModuleConfigView({
   }, []);
 
   const handleScroll = useCallback(() => {
+    if (Date.now() < manualJumpUntilRef.current) return;
     const container = scrollContainerRef.current;
     if (!container || modules.length === 0) return;
-    const threshold = container.getBoundingClientRect().top + 112;
     let current = entryKey(modules[0]);
-    for (const mod of modules) {
-      const key = entryKey(mod);
-      const el = sectionRefs.current[key];
-      if (!el) continue;
-      if (el.getBoundingClientRect().top <= threshold) {
-        current = key;
+    if (container.scrollTop <= 8) {
+      current = entryKey(modules[0]);
+    } else if (
+      container.scrollHeight > container.clientHeight + 8 &&
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 8
+    ) {
+      current = entryKey(modules[modules.length - 1]);
+    } else {
+      const threshold = container.getBoundingClientRect().top + 112;
+      for (const mod of modules) {
+        const key = entryKey(mod);
+        const el = sectionRefs.current[key];
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= threshold) {
+          current = key;
+        }
       }
     }
     setActiveKey((prev) => (prev === current ? prev : current));
@@ -242,7 +259,9 @@ export function ModuleConfigView({
           const freshDraft = fieldValueToDraft(mod.root, savedVal);
           nextDraftUpdates[key] = freshDraft;
           nextSnapUpdates[key] = JSON.stringify(draftToValue(mod.root, freshDraft));
-          savedTitles.push(pickSchemaText(mod.title, mod.title_i18n, i18n.language));
+          savedTitles.push(
+            formatCjkSpacing(pickSchemaText(mod.title, mod.title_i18n, i18n.language)),
+          );
           onSaved?.(mod.section);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -259,7 +278,10 @@ export function ModuleConfigView({
       if (firstFailedKey) {
         jumpToSection(firstFailedKey);
       } else if (savedTitles.length > 0) {
-        showToast(t('savedModuleConfig', { name: savedTitles.join(' · ') }), 'success');
+        showToast(
+          formatCjkSpacing(t('savedModuleConfig', { name: savedTitles.join(' · ') })),
+          'success',
+        );
       }
     } finally {
       setSaving(false);
@@ -310,7 +332,9 @@ export function ModuleConfigView({
 
   const topTitle =
     modules.length === 1
-      ? pickSchemaText(modules[0].title, modules[0].title_i18n, i18n.language)
+      ? formatCjkSpacing(
+          pickSchemaText(modules[0].title, modules[0].title_i18n, i18n.language),
+        )
       : t('moduleConfigTitle');
 
   const topAction = isDirty ? (
@@ -338,6 +362,24 @@ export function ModuleConfigView({
     </TopFab>
   );
 
+  const outlineItems = useMemo(
+    () =>
+      modules.map((mod) => {
+        const key = entryKey(mod);
+        return {
+          key,
+          label: formatCjkSpacing(pickSchemaText(mod.title, mod.title_i18n, i18n.language)),
+          active: (activeKey ?? (modules[0] ? entryKey(modules[0]) : null)) === key,
+          dirty: dirtyKeys.has(key),
+          dirtyLabel: t('unsavedChanges'),
+          testId: `config-toc-${mod.section}`,
+          dirtyTestId: `config-dirty-${mod.section}`,
+          onSelect: () => jumpToSection(key),
+        };
+      }),
+    [activeKey, dirtyKeys, i18n.language, jumpToSection, modules, t],
+  );
+
   return (
     <div
       data-testid="module-config-screen"
@@ -361,51 +403,22 @@ export function ModuleConfigView({
           <div
             className={cn(
               'mx-auto flex w-full flex-col gap-6 pt-2',
-              modules.length > 1 ? 'max-w-4xl md:flex-row md:items-start md:gap-8' : 'max-w-2xl',
+              modules.length > 1
+                ? 'max-w-4xl md:flex-row md:items-start md:gap-8'
+                : 'max-w-2xl',
             )}
           >
             {!loading && modules.length > 1 && (
-              <nav
-                aria-label={t('moduleConfigTitle')}
-                data-testid="config-toc"
-                className="glass-pane-mosaic flex flex-col gap-1 rounded-2xl p-2 md:sticky md:w-52 md:shrink-0"
-                style={{ top: `calc(${CHROME_TOP_EXPR} + 8px)` }}
-              >
-                {modules.map((mod) => {
-                  const key = entryKey(mod);
-                  const active = (activeKey ?? entryKey(modules[0])) === key;
-                  const dirty = dirtyKeys.has(key);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      data-testid={`config-toc-${mod.section}`}
-                      aria-current={active ? 'location' : undefined}
-                      onClick={() => jumpToSection(key)}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors',
-                        active
-                          ? 'bg-primary/12 font-medium text-primary'
-                          : 'text-muted-foreground hover:bg-foreground/5 hover:text-foreground',
-                      )}
-                    >
-                      <span className="min-w-0 truncate">
-                        {pickSchemaText(mod.title, mod.title_i18n, i18n.language)}
-                      </span>
-                      {dirty && (
-                        <span
-                          data-testid={`config-dirty-${mod.section}`}
-                          aria-label={t('unsavedChanges')}
-                          className="h-2 w-2 shrink-0 rounded-full bg-primary"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
+              <GlassOutlineNav
+                ariaLabel={t('moduleConfigTitle')}
+                testId="config-toc"
+                stickyTop={`calc(${CHROME_TOP_EXPR} + 8px)`}
+                className="md:sticky md:w-44 md:shrink-0"
+                items={outlineItems}
+              />
             )}
 
-            <div className="flex min-w-0 flex-1 flex-col gap-8">
+            <div className="flex min-w-0 flex-1 flex-col gap-5">
               <IssueBanner issues={globalIssues} />
 
               {loading ? (
@@ -414,72 +427,86 @@ export function ModuleConfigView({
                   <span>{t('loadingModuleConfig')}</span>
                 </div>
               ) : modules.length === 0 ? (
-                <div className="glass-pane-mosaic rounded-2xl px-6 py-10 text-center text-sm text-muted-foreground">
-                  {t('noConfigurableModules')}
-                </div>
+                <GlassSection>
+                  <GlassSectionEmpty>{t('noConfigurableModules')}</GlassSectionEmpty>
+                </GlassSection>
               ) : (
-                modules.map((mod, index) => {
+                modules.map((mod) => {
                   const key = entryKey(mod);
                   const dirty = dirtyKeys.has(key);
                   const modIssues = sectionIssues[key] ?? [];
-                  return (
-                    <section
-                      key={key}
-                      ref={(el) => {
-                        sectionRefs.current[key] = el;
-                      }}
-                      data-testid={`config-section-${mod.section}`}
-                      style={{ scrollMarginTop: `calc(${CHROME_TOP_EXPR} + 12px)` }}
-                      className={cn(
-                        'flex flex-col gap-3.5',
-                        index > 0 && 'border-t border-glass-lead-line-subtle pt-6',
-                      )}
-                    >
-                      {(modules.length > 1 || dirty || mod.description) && (
-                        <div className="flex flex-col gap-1 px-1">
-                          {(modules.length > 1 || dirty) && (
-                            <div className="flex items-center gap-2">
-                              {modules.length > 1 && (
-                                <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
-                                  {pickSchemaText(mod.title, mod.title_i18n, i18n.language)}
-                                </h2>
-                              )}
-                              {dirty && (
-                                <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary">
-                                  {t('unsavedChanges')}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          {mod.description && (
-                            <p className="m-0 text-sm text-muted-foreground">
-                              {pickSchemaText(
-                                mod.description,
-                                mod.description_i18n,
-                                i18n.language,
-                              )}
-                            </p>
-                          )}
-                        </div>
-                      )}
+                  const title = formatCjkSpacing(
+                    pickSchemaText(mod.title, mod.title_i18n, i18n.language),
+                  );
+                  const description = mod.description
+                    ? formatCjkSpacing(
+                        pickSchemaText(mod.description, mod.description_i18n, i18n.language),
+                      )
+                    : undefined;
+                  const dirtyBadge = dirty ? (
+                    <span className="rounded-full bg-primary/12 px-2 py-0.5 text-[11px] font-medium text-primary">
+                      {t('unsavedChanges')}
+                    </span>
+                  ) : undefined;
+                  const banner =
+                    modIssues.length > 0 ? <IssueBanner issues={modIssues} /> : undefined;
+                  const scrollMarginTop = `calc(${CHROME_TOP_EXPR} + 12px)`;
+                  const onChangeDraft = (nextDraft: unknown) => {
+                    setDrafts((prev) => ({ ...prev, [key]: nextDraft }));
+                    setSectionIssues((prev) => {
+                      if (!(key in prev)) return prev;
+                      const next = { ...prev };
+                      delete next[key];
+                      return next;
+                    });
+                  };
+                  const setSectionRef = (el: HTMLElement | null) => {
+                    sectionRefs.current[key] = el;
+                  };
 
-                      <IssueBanner issues={modIssues} />
-
+                  if (mod.root.kind === 'named_map') {
+                    return (
                       <ConfigSchemaForm
+                        key={key}
                         node={mod.root}
                         value={drafts[key]}
-                        onChange={(nextDraft) => {
-                          setDrafts((prev) => ({ ...prev, [key]: nextDraft }));
-                          setSectionIssues((prev) => {
-                            if (!(key in prev)) return prev;
-                            const next = { ...prev };
-                            delete next[key];
-                            return next;
-                          });
-                        }}
+                        onChange={onChangeDraft}
                         language={i18n.language}
+                        sectionMeta={{
+                          title,
+                          description,
+                          badge: dirtyBadge,
+                          banner,
+                          testId: `config-section-${mod.section}`,
+                          sectionRef: setSectionRef,
+                          scrollMarginTop,
+                        }}
                       />
-                    </section>
+                    );
+                  }
+
+                  return (
+                    <GlassSection
+                      key={key}
+                      ref={setSectionRef}
+                      data-testid={`config-section-${mod.section}`}
+                      style={{ scrollMarginTop }}
+                    >
+                      <GlassSectionHeader
+                        title={title}
+                        badge={dirtyBadge}
+                        description={description}
+                      />
+                      {banner && <div className="px-4 py-3">{banner}</div>}
+                      <div className="px-4 py-4">
+                        <ConfigSchemaForm
+                          node={mod.root}
+                          value={drafts[key]}
+                          onChange={onChangeDraft}
+                          language={i18n.language}
+                        />
+                      </div>
+                    </GlassSection>
                   );
                 })
               )}

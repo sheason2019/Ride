@@ -20,6 +20,10 @@ export const HOT_PATH_RE =
   /(view\/row\.rs|row_render\.rs|virtual_list(?:\.(?:rs|ts|tsx)|\/mod\.rs)|history\.rs|stream\.rs|ChatApp\.tsx|runner\.rs)$/;
 export const RUST_ALLOW_RE = /#!?\[\s*(?:allow\s*\(|cfg_attr\([^)]*allow\s*\()/;
 export const TS_SUPPRESS_RE = /@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable/;
+export const UI_SURFACE_RE =
+  /^(?:crates\/ride-std\/ui\/src\/|crates\/ride-tauri\/ui\/(?:apps|packages)\/|crates\/ride-ratatui\/src\/|crates\/ride-std\/ride-std-chat\/src\/(?:config_modal|view|row_render|ui|status_bar|composer|models_modal|agents_modal))/;
+export const UI_ANTIPATTERN_RE =
+  /\bborder-(?:dashed|dotted)\b|<hr[\s/>]|\b(?:border|divide)-border(?:\b|\/)|(?<![:\-])bg-foreground\/\[0\.0[1-9]\]|\bvariant=["']outline(?:d)?["']/;
 export const ERROR_SWALLOW_RE =
   /\.unwrap_or_default\(|\.unwrap_or\(|\.unwrap_or_else\(|\.ok\(\)|^\s*let\s+_\s*=|Err\([^)]*\)\s*=>\s*(?:\{\s*\}|\(\s*\))|if\s+let\s+Err\(|catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\)\s*=>\s*(?:\{\s*\}|undefined|null)\s*\)/;
 export const BOUNDARY_RE =
@@ -169,6 +173,13 @@ export function scanAddedLineSuppression(filePath, text) {
   return false;
 }
 
+export function scanAddedUiAntiPattern(filePath, text) {
+  if (!filePath.endsWith(".tsx") || isTestFile(filePath)) return false;
+  if (filePath.startsWith("crates/ride-tauri/ui/packages/ui/")) return false;
+  if (/ui-guideline-allow:\s*dropzone/.test(text)) return false;
+  return UI_ANTIPATTERN_RE.test(text);
+}
+
 export function parseVersionStatusJson(rawStdout) {
   const parsed = JSON.parse(rawStdout);
   if (!parsed || typeof parsed !== "object" || !parsed.localVersion || !parsed.protocol) {
@@ -218,9 +229,11 @@ function analyzeDiff(worktreeRoot, mergeBase, diffFiles) {
   const testDocStats = { added: 0, removed: 0 };
   const byArea = new Map();
   const allowHits = [];
+  const uiAntiPatternHits = [];
   const boundaryHotspots = [];
   const swallowHotspots = [];
   const hotPathFiles = [];
+  const uiFiles = [];
   let protocolChanged = false;
 
   const getCut = (cache, rev, relPath) => {
@@ -234,6 +247,7 @@ function analyzeDiff(worktreeRoot, mergeBase, diffFiles) {
     if (HOT_PATH_RE.test(filePath)) hotPathFiles.push(filePath);
 
     const docOrTestWhole = isDocOrMeta(filePath) || isTestFile(filePath);
+    if (UI_SURFACE_RE.test(filePath) && !docOrTestWhole) uiFiles.push(filePath);
     const isRs = filePath.endsWith(".rs") && !isTestFile(filePath);
     const isTs = /\.(ts|tsx)$/.test(filePath);
     const isWitOrManifest = filePath.endsWith(".wit") || path.basename(filePath) === "module.json";
@@ -278,6 +292,9 @@ function analyzeDiff(worktreeRoot, mergeBase, diffFiles) {
       if (!isSelfScript && scanAddedLineSuppression(filePath, a.text)) {
         allowHits.push(`${filePath}:${a.lineNo}: ${a.text.trim()}`);
       }
+      if (!isSelfScript && scanAddedUiAntiPattern(filePath, a.text)) {
+        uiAntiPatternHits.push(`${filePath}:${a.lineNo}: ${a.text.trim()}`);
+      }
     }
 
     if (isWitOrManifest && df.added.length === 0 && df.removed.length > 0) {
@@ -306,9 +323,11 @@ function analyzeDiff(worktreeRoot, mergeBase, diffFiles) {
     testDocStats,
     byArea,
     allowHits,
+    uiAntiPatternHits,
     boundaryHotspots,
     swallowHotspots,
     hotPathFiles: [...new Set(hotPathFiles)].sort(),
+    uiFiles: [...new Set(uiFiles)].sort(),
     protocolChanged,
   };
 }
@@ -480,6 +499,9 @@ function main() {
     if (analysis.allowHits.length > 0) {
       failures.push(`New lint/type suppression(s) added:\n${analysis.allowHits.map((h) => `    ${h}`).join("\n")}`);
     }
+    if (analysis.uiAntiPatternHits.length > 0) {
+      failures.push(`UI guideline anti-pattern(s) added (see docs/ui-guidelines.md):\n${analysis.uiAntiPatternHits.map((h) => `    ${h}`).join("\n")}`);
+    }
     if (changedPaths.includes(".jscpd-baseline.json") && !values["allow-baseline-refresh"]) {
       const baseText = git(worktreeRoot, ["show", `${mergeBase}:.jscpd-baseline.json`], { allowFail: true }).stdout;
       const headText = git(worktreeRoot, ["show", "HEAD:.jscpd-baseline.json"], { allowFail: true }).stdout;
@@ -514,6 +536,7 @@ function main() {
     const signals = [];
     if (commits.some((c) => REFACTOR_INTENT_RE.test(c.subject)) && prodNet > 0) signals.push("REFACTOR_NET_GROWTH");
     if (analysis.protocolChanged) signals.push("PROTOCOL_CHANGED");
+    if (analysis.uiFiles.length > 0) signals.push("UI_SURFACE_CHANGED");
 
     analysis.boundaryHotspots.sort((a, b) => Number(b.high) - Number(a.high) || a.file.localeCompare(b.file) || a.line - b.line);
     const displayedBoundary = analysis.boundaryHotspots.slice(0, MAX_BOUNDARY_DISPLAY);
@@ -536,6 +559,7 @@ function main() {
       boundaryHotspots: { total: analysis.boundaryHotspots.length, displayed: displayedBoundary },
       swallowHotspots: analysis.swallowHotspots,
       hotPathFiles: analysis.hotPathFiles,
+      uiFiles: analysis.uiFiles,
       versionStatus,
     };
 
@@ -563,6 +587,9 @@ function main() {
     if (signals.includes("PROTOCOL_CHANGED")) {
       console.log(`\n[SIGNAL: PROTOCOL_CHANGED] WIT / module.json "protocol" / PROTOCOL_VERSION changed — auto-merge is blocked pending user decision.`);
     }
+    if (signals.includes("UI_SURFACE_CHANGED")) {
+      console.log(`\n[SIGNAL: UI_SURFACE_CHANGED] ${analysis.uiFiles.length} UI file(s) changed — Reviewer MUST evaluate D7 against docs/ui-guidelines.md.`);
+    }
     console.log(`\nCross-Boundary & Routing Hotspots (${displayedBoundary.length}/${analysis.boundaryHotspots.length}):`);
     if (displayedBoundary.length === 0) console.log("  (none)");
     for (const h of displayedBoundary) console.log(`  - ${h.file}:${h.line}: ${h.snippet}`);
@@ -572,6 +599,10 @@ function main() {
     console.log(`\nHot-Path Files Modified (${analysis.hotPathFiles.length}):`);
     if (analysis.hotPathFiles.length === 0) console.log("  (none)");
     for (const f of analysis.hotPathFiles) console.log(`  - ${f}`);
+    if (analysis.uiFiles.length > 0) {
+      console.log(`\nUI Files Modified (${analysis.uiFiles.length}):`);
+      for (const f of analysis.uiFiles) console.log(`  - ${f}`);
+    }
     console.log(`\nVersion Gate Status:`);
     console.log(`  localVersion: ${versionStatus.localVersion} | protocol: ${versionStatus.protocol} | tagSource: ${versionStatus.tagSource}`);
     console.log(`  latestStableTag: ${versionStatus.latestStableTag ?? "none"} | latestPrereleaseTag: ${versionStatus.latestPrereleaseTag ?? "none"} | originMainVersion: ${versionStatus.originMainVersion ?? "unknown"}`);

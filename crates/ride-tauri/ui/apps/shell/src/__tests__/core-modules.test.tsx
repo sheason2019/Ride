@@ -22,6 +22,7 @@ import {
   collectDraftIssues,
   draftToValue,
   fieldValueToDraft,
+  formatCjkSpacing,
 } from '../../../../../../ride-std/ui/src/config/schemaTypes';
 import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 import type {
@@ -1081,8 +1082,15 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       });
 
       expect(screen.queryByRole('tablist')).toBeNull();
+      const tocNav = screen.getByTestId('config-toc');
+      expect(tocNav).toHaveAttribute('data-slot', 'glass-outline-nav');
+      expect(tocNav.className).not.toContain('glass-pane-mosaic');
       const providersSection = screen.getByTestId('config-section-providers');
       const mcpSection = screen.getByTestId('config-section-mcp');
+      expect(providersSection).toHaveAttribute('data-slot', 'glass-section');
+      expect(mcpSection).toHaveAttribute('data-slot', 'glass-section');
+      expect(formatCjkSpacing('添加MCP 服务')).toBe('添加 MCP 服务');
+      expect(formatCjkSpacing('添加供应商')).toBe('添加供应商');
       expect(
         Boolean(providersSection.compareDocumentPosition(mcpSection) & Node.DOCUMENT_POSITION_FOLLOWING),
       ).toBe(true);

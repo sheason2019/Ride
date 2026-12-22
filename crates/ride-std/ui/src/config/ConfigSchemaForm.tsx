@@ -1,9 +1,12 @@
-import { useState } from 'react';
-import { ChevronDown, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
   Chip,
+  GlassSection,
+  GlassSectionEmpty,
+  GlassSectionHeader,
   IconButton,
   Select,
   SelectContent,
@@ -16,6 +19,7 @@ import {
 } from '@ride/ui';
 import {
   createEmptyNamedEntry,
+  formatCjkSpacing,
   isFieldVisible,
   nextDraftId,
   pickSchemaText,
@@ -28,12 +32,23 @@ import {
 
 const EMPTY_SELECT_SENTINEL = '__ride_empty_option__';
 
+export interface ConfigSectionMeta {
+  title: ReactNode;
+  description?: ReactNode;
+  badge?: ReactNode;
+  banner?: ReactNode;
+  testId?: string;
+  sectionRef?: (el: HTMLElement | null) => void;
+  scrollMarginTop?: string;
+}
+
 export interface ConfigSchemaFormProps {
   node: ConfigNode;
   value: unknown;
   onChange: (next: unknown) => void;
   language: string;
   depth?: number;
+  sectionMeta?: ConfigSectionMeta;
 }
 
 export function ConfigSchemaForm({
@@ -42,6 +57,7 @@ export function ConfigSchemaForm({
   onChange,
   language,
   depth = 0,
+  sectionMeta,
 }: ConfigSchemaFormProps) {
   switch (node.kind) {
     case 'object': {
@@ -68,6 +84,7 @@ export function ConfigSchemaForm({
           onChange={onChange}
           language={language}
           depth={depth}
+          sectionMeta={sectionMeta}
         />
       );
     }
@@ -211,12 +228,35 @@ function ConfigFieldsGrid({
   return (
     <div className="flex flex-col gap-3.5">
       {visible.map((field) => {
-        const label = pickSchemaText(field.label, field.label_i18n, language);
-        const description = pickSchemaText(
-          field.description,
-          field.description_i18n,
-          language,
+        const label = formatCjkSpacing(
+          pickSchemaText(field.label, field.label_i18n, language),
         );
+        const description = formatCjkSpacing(
+          pickSchemaText(field.description, field.description_i18n, language),
+        );
+        if (field.schema.kind === 'named_map') {
+          return (
+            <ConfigSchemaForm
+              key={field.key}
+              node={field.schema}
+              value={obj[field.key]}
+              onChange={(nextVal) => onChange({ ...obj, [field.key]: nextVal })}
+              language={language}
+              depth={depth + 1}
+              sectionMeta={{
+                title: field.required ? (
+                  <>
+                    {label}
+                    <span className="ml-0.5 text-destructive">*</span>
+                  </>
+                ) : (
+                  label
+                ),
+                description: description || undefined,
+              }}
+            />
+          );
+        }
         const isInlineSwitch = field.schema.kind === 'boolean';
         return (
           <div key={field.key} className="flex flex-col gap-1.5">
@@ -269,22 +309,29 @@ function NamedMapEditor({
   onChange,
   language,
   depth,
+  sectionMeta,
 }: {
   node: Extract<ConfigNode, { kind: 'named_map' }>;
   entries: NamedEntryDraft[];
   onChange: (next: NamedEntryDraft[]) => void;
   language: string;
   depth: number;
+  sectionMeta?: ConfigSectionMeta;
 }) {
   const { t } = useTranslation();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const itemLabel = pickSchemaText(node.item_label, node.item_label_i18n, language);
-  const keyLabel = pickSchemaText(node.key_label, node.key_label_i18n, language);
+  const itemLabel = formatCjkSpacing(
+    pickSchemaText(node.item_label, node.item_label_i18n, language),
+  );
+  const keyLabel = formatCjkSpacing(
+    pickSchemaText(node.key_label, node.key_label_i18n, language),
+  );
   const keyPlaceholder = pickSchemaText(
     node.key_placeholder,
     node.key_placeholder_i18n,
     language,
   );
+  const isTopLevel = depth === 0;
 
   const toggle = (idKey: string) =>
     setExpandedIds((prev) => ({ ...prev, [idKey]: !prev[idKey] }));
@@ -296,121 +343,139 @@ function NamedMapEditor({
   };
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <GlassSection
+      ref={sectionMeta?.sectionRef}
+      variant={isTopLevel ? 'card' : 'inset'}
+      data-testid={sectionMeta?.testId}
+      style={
+        sectionMeta?.scrollMarginTop
+          ? { scrollMarginTop: sectionMeta.scrollMarginTop }
+          : undefined
+      }
+    >
+      <GlassSectionHeader
+        headingAs={isTopLevel ? 'h2' : 'h3'}
+        compact={!isTopLevel}
+        title={sectionMeta?.title ?? itemLabel}
+        count={entries.length}
+        badge={sectionMeta?.badge}
+        description={sectionMeta?.description}
+        actions={
+          <Button
+            type="button"
+            variant="cobalt"
+            size={isTopLevel ? 'sm' : 'xs'}
+            onClick={addEntry}
+            data-testid={`add-entry-btn-${depth}`}
+          >
+            <Plus size={13} />
+            <span>{formatCjkSpacing(t('addItem', { item: itemLabel }))}</span>
+          </Button>
+        }
+      />
+
+      {sectionMeta?.banner && (
+        <div className="px-4 py-3">{sectionMeta.banner}</div>
+      )}
+
       {entries.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-glass-lead-line-subtle px-4 py-4 text-center text-xs text-muted-foreground">
-          {t('noEntriesConfigured', { item: itemLabel })}
-        </div>
+        <GlassSectionEmpty compact={!isTopLevel}>
+          {formatCjkSpacing(t('noEntriesConfigured', { item: itemLabel }))}
+        </GlassSectionEmpty>
       ) : (
-        <div
-          className={cn(
-            'overflow-hidden rounded-2xl',
-            depth === 0
-              ? 'glass-pane-mosaic'
-              : 'border border-glass-lead-line-subtle bg-foreground/[0.02]',
-          )}
-        >
-          {entries.map((entry, idx) => {
-            const isOpen = Boolean(expandedIds[entry.idKey]);
-            const displayName =
-              entry.key.trim() || t('untitledEntry', { item: itemLabel });
-            const summary = summarizeNamedEntry(entry, node.summary_fields);
-            return (
+        entries.map((entry) => {
+          const isOpen = Boolean(expandedIds[entry.idKey]);
+          const displayName = formatCjkSpacing(
+            entry.key.trim() || t('untitledEntry', { item: itemLabel }),
+          );
+          const summary = summarizeNamedEntry(entry, node.summary_fields);
+          return (
+            <div key={entry.idKey} className="flex flex-col">
               <div
-                key={entry.idKey}
                 className={cn(
-                  depth === 0 && 'glass-mosaic-card',
-                  idx > 0 && 'border-t border-glass-lead-line-subtle',
+                  'ride-pressable-row relative flex min-w-0 items-center justify-between gap-3',
+                  isTopLevel ? 'min-h-[52px] px-4 py-2.5' : 'min-h-11 px-3.5 py-2',
                 )}
               >
-                <div className="flex items-center gap-2 px-3.5 py-2.5">
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    aria-label={
-                      isOpen
-                        ? t('collapseEntry', { item: itemLabel, name: displayName })
-                        : t('expandEntry', { item: itemLabel, name: displayName })
-                    }
-                    onClick={() => toggle(entry.idKey)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded-lg py-0.5"
-                  >
-                    <ChevronDown
-                      size={15}
-                      className={cn(
-                        'shrink-0 text-muted-foreground transition-transform duration-150',
-                        !isOpen && '-rotate-90',
-                      )}
-                    />
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {displayName}
-                    </span>
-                    {!isOpen && summary && (
-                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        {summary}
-                      </span>
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-label={formatCjkSpacing(
+                    isOpen
+                      ? t('collapseEntry', { item: itemLabel, name: displayName })
+                      : t('expandEntry', { item: itemLabel, name: displayName }),
+                  )}
+                  onClick={() => toggle(entry.idKey)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                >
+                  <ChevronRight
+                    size={14}
+                    className={cn(
+                      'shrink-0 text-muted-foreground transition-transform duration-150',
+                      isOpen && 'rotate-90',
                     )}
-                  </button>
-                  <IconButton
+                  />
+                  <span className="truncate text-sm font-medium text-foreground">
+                    {displayName}
+                  </span>
+                  {!isOpen && summary && (
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                      {summary}
+                    </span>
+                  )}
+                </button>
+                {isOpen && (
+                  <Button
+                    type="button"
                     variant="destructive"
                     size="xs"
-                    label={t('removeItem')}
+                    className="relative z-10 shrink-0"
+                    aria-label={t('removeItem')}
                     onClick={() => onChange(entries.filter((e) => e.idKey !== entry.idKey))}
                   >
-                    <Trash2 size={14} />
-                  </IconButton>
-                </div>
-                {isOpen && (
-                  <div className="flex flex-col gap-3.5 border-t border-glass-lead-line-subtle px-4 py-3.5">
-                    <TextField
-                      label={keyLabel}
-                      placeholder={keyPlaceholder || undefined}
-                      value={entry.key}
-                      onChange={(e) =>
-                        onChange(
-                          entries.map((item) =>
-                            item.idKey === entry.idKey
-                              ? { ...item, key: e.target.value }
-                              : item,
-                          ),
-                        )
-                      }
-                    />
-                    <ConfigFieldsGrid
-                      fields={node.fields}
-                      obj={entry.fields}
-                      onChange={(nextFields) =>
-                        onChange(
-                          entries.map((item) =>
-                            item.idKey === entry.idKey
-                              ? { ...item, fields: nextFields }
-                              : item,
-                          ),
-                        )
-                      }
-                      language={language}
-                      depth={depth + 1}
-                    />
-                  </div>
+                    <Trash2 size={13} />
+                    <span>{t('removeItem')}</span>
+                  </Button>
                 )}
               </div>
-            );
-          })}
-        </div>
+              {isOpen && (
+                <div className="flex flex-col gap-3.5 border-t border-glass-lead-line-subtle px-4 py-3.5">
+                  <TextField
+                    label={keyLabel}
+                    placeholder={keyPlaceholder || undefined}
+                    value={entry.key}
+                    onChange={(e) =>
+                      onChange(
+                        entries.map((item) =>
+                          item.idKey === entry.idKey
+                            ? { ...item, key: e.target.value }
+                            : item,
+                        ),
+                      )
+                    }
+                  />
+                  <ConfigFieldsGrid
+                    fields={node.fields}
+                    obj={entry.fields}
+                    onChange={(nextFields) =>
+                      onChange(
+                        entries.map((item) =>
+                          item.idKey === entry.idKey
+                            ? { ...item, fields: nextFields }
+                            : item,
+                        ),
+                      )
+                    }
+                    language={language}
+                    depth={depth + 1}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })
       )}
-      <div className="flex justify-start">
-        <Button
-          type="button"
-          variant="tonal"
-          size="sm"
-          onClick={addEntry}
-          data-testid={`add-entry-btn-${depth}`}
-        >
-          <Plus size={14} />
-          {t('addItem', { item: itemLabel })}
-        </Button>
-      </div>
-    </div>
+    </GlassSection>
   );
 }
 
@@ -501,9 +566,10 @@ function StringListEditor({
             />
           </div>
           <IconButton
-            variant="destructive"
+            variant="ghost"
             size="xs"
             label={t('removeItem')}
+            className="text-muted-foreground hover:text-destructive"
             onClick={() => onChange(items.filter((_, i) => i !== idx))}
           >
             <Trash2 size={14} />
@@ -513,12 +579,12 @@ function StringListEditor({
       <div>
         <Button
           type="button"
-          variant="ghost"
-          size="sm"
+          variant="cobalt"
+          size="xs"
           onClick={() => onChange([...items, ''])}
         >
-          <Plus size={14} />
-          {t('addItem', { item: '' }).trim()}
+          <Plus size={13} />
+          <span>{formatCjkSpacing(t('addItem', { item: '' }).trim())}</span>
         </Button>
       </div>
     </div>
@@ -591,9 +657,10 @@ function KvMapEditor({
               />
             </div>
             <IconButton
-              variant="destructive"
+              variant="ghost"
               size="xs"
               label={t('removeItem')}
+              className="text-muted-foreground hover:text-destructive"
               onClick={() => onChange(pairs.filter((p) => p.idKey !== pair.idKey))}
             >
               <Trash2 size={14} />
@@ -604,14 +671,14 @@ function KvMapEditor({
       <div>
         <Button
           type="button"
-          variant="ghost"
-          size="sm"
+          variant="cobalt"
+          size="xs"
           onClick={() =>
             onChange([...pairs, { idKey: nextDraftId('kv'), key: '', value: '' }])
           }
         >
-          <Plus size={14} />
-          {t('addPair')}
+          <Plus size={13} />
+          <span>{t('addPair')}</span>
         </Button>
       </div>
     </div>

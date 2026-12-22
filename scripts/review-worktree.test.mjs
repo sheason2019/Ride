@@ -4,11 +4,13 @@ import {
   BOUNDARY_RE,
   ERROR_SWALLOW_RE,
   HOT_PATH_RE,
+  UI_SURFACE_RE,
   compareJscpdBaselineJson,
   isDocOrMeta,
   parseUnifiedDiff,
   parseVersionStatusJson,
   scanAddedLineSuppression,
+  scanAddedUiAntiPattern,
 } from "./review-worktree.mjs";
 
 test("HOT_PATH_RE matches all seven hot-path files including virtual_list.rs", () => {
@@ -117,4 +119,35 @@ test("parseVersionStatusJson rejects malformed or incomplete payloads", () => {
     JSON.stringify({ localVersion: "0.1.2-dev.3", protocol: "0.1.2", verdict: "AHEAD_OF_REMOTE" })
   );
   assert.equal(ok.localVersion, "0.1.2-dev.3");
+});
+
+test("scanAddedUiAntiPattern and UI_SURFACE_RE enforce Cathedral Glass UI guidelines", () => {
+  const f = "crates/ride-std/ui/src/config/ConfigSchemaForm.tsx";
+  assert.equal(UI_SURFACE_RE.test(f), true);
+  assert.equal(UI_SURFACE_RE.test("crates/ride-tauri/ui/packages/ui/src/components/GlassSection.tsx"), true);
+  assert.equal(UI_SURFACE_RE.test("crates/ride-std/ride-std-chat/src/config_modal.rs"), true);
+  assert.equal(UI_SURFACE_RE.test("crates/ride-kernel/src/wasm/bus.rs"), false);
+
+  for (const bad of [
+    '<div className="border border-dashed" />',
+    '<div className="border border-dotted" />',
+    "<hr className=\"my-4\" />",
+    '<div className="border-t border-border/70" />',
+    '<div className="divide-y divide-border" />',
+    '<div className="bg-foreground/[0.02]" />',
+    '<Button variant="outline">Add</Button>',
+  ]) {
+    assert.equal(scanAddedUiAntiPattern(f, bad), true, bad);
+  }
+  assert.equal(scanAddedUiAntiPattern(f, '<div className="divide-y divide-glass-lead-line-subtle" />'), false);
+  assert.equal(scanAddedUiAntiPattern(f, '<button className="hover:bg-foreground/[0.04]" />'), false);
+  assert.equal(
+    scanAddedUiAntiPattern(
+      "crates/ride-std/ui/src/chat/ChatApp.tsx",
+      'className="border-dashed" /* ui-guideline-allow: dropzone */'
+    ),
+    false
+  );
+  assert.equal(scanAddedUiAntiPattern("crates/ride-tauri/ui/apps/shell/src/__tests__/a.test.tsx", "border-dashed"), false);
+  assert.equal(scanAddedUiAntiPattern("crates/ride-tauri/ui/packages/ui/src/components/button.tsx", 'variant="outline"'), false);
 });

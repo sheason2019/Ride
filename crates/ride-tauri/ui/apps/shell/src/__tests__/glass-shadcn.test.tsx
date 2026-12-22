@@ -728,12 +728,46 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(src).not.toContain('variant="outline"');
       expect(src).not.toContain('glass-pane-amethyst');
       expect(src).not.toContain('<Card');
+      expect(src).not.toContain('border-dashed');
+      expect(src).not.toContain('bg-foreground/[0.02]');
+      expect(src).toContain('GlassSection');
     }
+    expect(configView).toContain('GlassOutlineNav');
+    expect(configView).not.toContain('glass-pane-mosaic');
     expect(configView).toContain('glass-mosaic-rose');
     expect(configView).toContain('bottomInset="keyboard"');
-    expect(configForm).toContain('glass-pane-mosaic');
-    expect(configForm).toContain('glass-mosaic-card');
     expect(configForm).toContain('border-glass-lead-line-subtle');
+
+    // Repo-wide UI guideline anti-pattern guard across all production TSX files.
+    const bannedUiPattern =
+      /\bborder-(?:dashed|dotted)\b|<hr[\s/>]|\b(?:border|divide)-border(?:\b|\/)|(?<![:\-])bg-foreground\/\[0\.0[1-9]\]|\bvariant=["']outline(?:d)?["']/;
+    const scanRoots = [
+      path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src'),
+      path.resolve(import.meta.dirname, '..'),
+    ];
+    const walkTsx = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkTsx(full));
+        else if (entry.name.endsWith('.tsx')) out.push(full);
+      }
+      return out;
+    };
+    const uiViolations: string[] = [];
+    for (const root of scanRoots) {
+      for (const file of walkTsx(root)) {
+        const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+        lines.forEach((line, idx) => {
+          if (/ui-guideline-allow:\s*dropzone/.test(line)) return;
+          if (bannedUiPattern.test(line)) {
+            uiViolations.push(`${path.relative(scanRoots[0], file)}:${idx + 1}: ${line.trim()}`);
+          }
+        });
+      }
+    }
+    expect(uiViolations).toEqual([]);
 
     for (const mode of ['light', 'dark'] as const) {
       expect(getThemeTokenSnapshot(mode)['--glass-lead-line-subtle']).toBeTruthy();

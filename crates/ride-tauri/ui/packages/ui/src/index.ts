@@ -55,6 +55,18 @@ export {
   type CardProps,
   type CardVariant,
 } from './components/card';
+export {
+  GlassSection,
+  GlassSectionHeader,
+  GlassSectionEmpty,
+  GlassOutlineNav,
+  type GlassSectionProps,
+  type GlassSectionVariant,
+  type GlassSectionHeaderProps,
+  type GlassSectionEmptyProps,
+  type GlassOutlineItem,
+  type GlassOutlineNavProps,
+} from './components/GlassSection';
 export { TextField, type TextFieldProps } from './components/TextField';
 export { Textarea, type TextareaProps } from './components/textarea';
 export {

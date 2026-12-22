@@ -188,7 +188,7 @@ export function ContextIndicator({
         </div>
 
         {hasSessionUsage && (
-          <div className="mt-3 flex flex-col gap-1.5 border-t border-border/70 pt-2.5 text-xs">
+          <div className="mt-3 flex flex-col gap-1.5 border-t border-glass-lead-line-subtle pt-2.5 text-xs">
             <div className="font-medium text-muted-foreground">{t('sessionUsage')}</div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-foreground/80">{t('contextInput')}</span>
@@ -217,7 +217,7 @@ export function ContextIndicator({
         )}
 
         {onCompact && contextTokens > 0 && (
-          <div className="mt-3 border-t border-border/70 pt-2.5">
+          <div className="mt-3 border-t border-glass-lead-line-subtle pt-2.5">
             <Button
               variant="tonal"
               size="xs"

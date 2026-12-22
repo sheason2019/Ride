@@ -67,11 +67,11 @@
   ```
   `scripts/review-worktree.mjs` 会硬拦隔离/卫生/抑制符/基线红线，执行分支本地 7 道 pre-commit、UI 构建与变更 crate 单测，并输出生产 vs 测试净行数、跨边界契约热点、吞错热点、热路径告警与 `version.mjs status`。
 - **阶段 B — 独立只读 Subagent 对抗评审（详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
-  - **严禁写代码的 Agent 自己审自己放行！** `review-worktree.mjs` exit 0 后，必须拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD` 与 `review-worktree.mjs` 原始输出（严禁传入作者自辩摘要），按 D1–D6 六维红线给出二元裁决 `VERDICT: APPROVE | REJECT`。
+  - **严禁写代码的 Agent 自己审自己放行！** `review-worktree.mjs` exit 0 后，必须拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD` 与 `review-worktree.mjs` 原始输出（严禁传入作者自辩摘要），按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
   - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交 → 重跑 `node scripts/review-worktree.mjs` → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
 - **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与合入 `main` 权限边界**：
   - 核对 `review-worktree.mjs` 输出的 `version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
-  - **默认模式（免人工读代码，一键确认合入）**：向用户展示精简《Agent 评审裁决单》（分支/净代码量、门禁状态、6 维裁决证据、版本结论），停下来等待用户回复一句“合入”。
+  - **默认模式（免人工读代码，一键确认合入）**：向用户展示精简《Agent 评审裁决单》（分支/净代码量、门禁状态、7 维裁决证据、版本结论），停下来等待用户回复一句“合入”。
   - **预授权自动合入模式**：仅当用户在本轮指令或 `/goal` 中**明确事先授权**（如“审过直接合”/“通过后自动合入 main”），且同时满足 ① `review-worktree.mjs` exit 0、② 独立 Reviewer Subagent `VERDICT: APPROVE`、③ 无宿主 `"protocol"` 变更且本地版本已领先远端 Tag 无需 bump 时，才允许直接执行合入命令并汇报裁决单：
   ```bash
   # 仅在获准合入（一键确认或满足上述预授权三条件）后执行：
@@ -133,6 +133,7 @@
 | **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量读取、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
+| **UI 视图与视觉一致性** | 手搓 `border-dashed` 虚线空状态、裸 `<hr>`、`border-border`、卡片外孤立灰色 `+` 按钮、双层嵌套 `glass-pane-*` 或厚重阴影悬浮目录卡片 | 动笔前先读 `docs/ui-guidelines.md`，复用 `@ride/ui` 的 `GlassSection`（`variant="card"` / `"inset"`）、`GlassSectionHeader`（`variant="cobalt"` 主操作收入 Header 右侧）、`GlassSectionEmpty` 与无框 `GlassOutlineNav`；技术标识用 `font-mono`，中英文混排用 `formatCjkSpacing` |
 | **版本号维护与分支合入** | 凭上下文印象猜测已发版本、手改部分 `module.json` / `package.json`、误把 `"protocol"` 改成 `-dev.x`，或在未推送打 Tag 期间每次合入都递增版本号导致版本膨胀 | 合入 `main` 前必跑 `node scripts/version.mjs status` 对比远端 Tag 并向用户汇报询问；已超前远端未发版时默认不重复 bump；确需改版时统一用 `node scripts/version.mjs set <semver>` |
 
 ---

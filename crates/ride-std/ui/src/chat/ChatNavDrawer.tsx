@@ -237,14 +237,14 @@ export function ChatNavDrawer({
         {settingsRoutes.length > 0 && (
           <>
             {sidebarRoutes.length > 0 && (
-              <div aria-hidden="true" className="mx-1 my-0.5 shrink-0 border-t border-border/70" />
+              <div aria-hidden="true" className="mx-1 my-0.5 shrink-0 border-t border-glass-lead-line-subtle" />
             )}
             {settingsRoutes.map(renderRouteButton)}
           </>
         )}
       </nav>
 
-      <div aria-hidden="true" className="mx-1 shrink-0 border-t border-border/70" />
+      <div aria-hidden="true" className="mx-1 shrink-0 border-t border-glass-lead-line-subtle" />
 
       <div className="flex shrink-0 items-center gap-1">
         <button
