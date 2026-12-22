@@ -760,8 +760,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       for (const file of walkTsx(root)) {
         const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
         lines.forEach((line, idx) => {
-          if (/ui-guideline-allow:\s*dropzone/.test(line)) return;
-          if (bannedUiPattern.test(line)) {
+          const candidate = /ui-guideline-allow:\s*dropzone/.test(line)
+            ? line.replace(/\bborder-(?:dashed|dotted)\b/g, '')
+            : line;
+          if (bannedUiPattern.test(candidate)) {
             uiViolations.push(`${path.relative(scanRoots[0], file)}:${idx + 1}: ${line.trim()}`);
           }
         });

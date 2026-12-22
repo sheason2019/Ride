@@ -176,8 +176,10 @@ export function scanAddedLineSuppression(filePath, text) {
 export function scanAddedUiAntiPattern(filePath, text) {
   if (!filePath.endsWith(".tsx") || isTestFile(filePath)) return false;
   if (filePath.startsWith("crates/ride-tauri/ui/packages/ui/")) return false;
-  if (/ui-guideline-allow:\s*dropzone/.test(text)) return false;
-  return UI_ANTIPATTERN_RE.test(text);
+  const candidate = /ui-guideline-allow:\s*dropzone/.test(text)
+    ? text.replace(/\bborder-(?:dashed|dotted)\b/g, "")
+    : text;
+  return UI_ANTIPATTERN_RE.test(candidate);
 }
 
 export function parseVersionStatusJson(rawStdout) {

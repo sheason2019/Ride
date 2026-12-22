@@ -1094,14 +1094,32 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       expect(
         Boolean(providersSection.compareDocumentPosition(mcpSection) & Node.DOCUMENT_POSITION_FOLLOWING),
       ).toBe(true);
+      // Short/unscrolled page: active marker stays on the section actually at the top reading line,
+      // even when clicking a lower TOC item whose scrollIntoView cannot move scrollTop.
+      expect(screen.getByTestId('config-toc-providers')).toHaveAttribute('aria-current', 'location');
+      expect(screen.getByTestId('config-toc-mcp')).not.toHaveAttribute('aria-current');
+
+      scrollIntoViewMock.mockClear();
+      await user.click(screen.getByTestId('config-toc-mcp'));
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+      expect(screen.getByTestId('config-toc-providers')).toHaveAttribute('aria-current', 'location');
+      expect(screen.getByTestId('config-toc-mcp')).not.toHaveAttribute('aria-current');
+
+      // When the viewport genuinely scrolls so MCP reaches the reading line, active moves to MCP.
+      const viewport = screen.getByTestId('config-scroll-viewport');
+      viewport.getBoundingClientRect = () => ({ top: 0 } as DOMRect);
+      providersSection.getBoundingClientRect = () => ({ top: -220 } as DOMRect);
+      mcpSection.getBoundingClientRect = () => ({ top: 84 } as DOMRect);
+      Object.defineProperty(viewport, 'scrollTop', { value: 360, configurable: true });
+      fireEvent.scroll(viewport);
       expect(screen.getByTestId('config-toc-mcp')).toHaveAttribute('aria-current', 'location');
       expect(screen.getByTestId('config-toc-providers')).not.toHaveAttribute('aria-current');
 
-      // Clicking a TOC entry scrolls and updates the active marker.
-      scrollIntoViewMock.mockClear();
-      await user.click(screen.getByTestId('config-toc-providers'));
-      expect(scrollIntoViewMock).toHaveBeenCalled();
+      // Scrolling back to top returns active strictly to the first section.
+      Object.defineProperty(viewport, 'scrollTop', { value: 0, configurable: true });
+      fireEvent.scroll(viewport);
       expect(screen.getByTestId('config-toc-providers')).toHaveAttribute('aria-current', 'location');
+      expect(screen.getByTestId('config-toc-mcp')).not.toHaveAttribute('aria-current');
 
       // Expand existing stdio MCP entry `fs` and verify conditional `command` is visible while `url` is hidden.
       await user.click(screen.getByRole('button', { name: /expand mcp server fs/i }));

@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
   Switch,
+  Textarea,
   TextField,
   cn,
 } from '@ride/ui';
@@ -493,12 +494,12 @@ function StringEditor({
   const placeholder = pickSchemaText(node.placeholder, node.placeholder_i18n, language);
   if (node.multiline) {
     return (
-      <textarea
+      <Textarea
         rows={3}
         placeholder={placeholder || undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full resize-y rounded-xl border border-glass-field-border bg-glass-field px-3 py-2 text-sm text-foreground outline-none transition-[color,background-color,box-shadow,border-color] placeholder:text-muted-foreground hover:bg-glass-field-hover focus:border-ring focus:bg-glass-field-focus focus:ring-[3px] focus:ring-ring/35"
+        className="resize-y"
       />
     );
   }

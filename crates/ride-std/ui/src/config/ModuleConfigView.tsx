@@ -34,6 +34,28 @@ export interface ModuleConfigViewProps {
 
 const CHROME_TOP_EXPR = 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))';
 
+export function computeActiveSectionKey(
+  container: HTMLElement | null,
+  orderedKeys: string[],
+  sectionElements: Record<string, HTMLElement | null>,
+  readingOffsetPx = 112,
+): string | null {
+  if (orderedKeys.length === 0) return null;
+  if (!container || container.scrollTop <= 0) {
+    return orderedKeys[0];
+  }
+  const threshold = container.getBoundingClientRect().top + readingOffsetPx;
+  let current = orderedKeys[0];
+  for (const key of orderedKeys) {
+    const el = sectionElements[key];
+    if (!el) continue;
+    if (el.getBoundingClientRect().top <= threshold) {
+      current = key;
+    }
+  }
+  return current;
+}
+
 function entryKey(mod: ModuleConfigEntry): string {
   return `${mod.module_id}:${mod.section}`;
 }
@@ -76,7 +98,10 @@ export function ModuleConfigView({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
   const pendingJumpKeyRef = useRef<string | null>(null);
-  const manualJumpUntilRef = useRef(0);
+  const tRef = useRef(t);
+  const showToastRef = useRef(showToast);
+  tRef.current = t;
+  showToastRef.current = showToast;
 
   const hydrate = useCallback(
     (list: ModuleConfigEntry[], preferredSection?: string | null) => {
@@ -96,16 +121,8 @@ export function ModuleConfigView({
       const preferred = preferredSection
         ? list.find((m) => m.section === preferredSection)
         : undefined;
-      if (preferred) {
-        const key = entryKey(preferred);
-        setActiveKey(key);
-        pendingJumpKeyRef.current = key;
-      } else {
-        setActiveKey((prev) => {
-          if (prev && list.some((m) => entryKey(m) === prev)) return prev;
-          return list[0] ? entryKey(list[0]) : null;
-        });
-      }
+      pendingJumpKeyRef.current = preferred ? entryKey(preferred) : null;
+      setActiveKey(list[0] ? entryKey(list[0]) : null);
     },
     [],
   );
@@ -124,60 +141,67 @@ export function ModuleConfigView({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setGlobalIssues([msg]);
-      showToast(t('loadFailed', { error: msg }), 'error');
+      showToastRef.current(tRef.current('loadFailed', { error: msg }), 'error');
     } finally {
       setLoading(false);
     }
-  }, [hydrate, initialSection, sdk, showToast, t]);
+  }, [hydrate, initialSection, sdk]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
+  const syncActiveFromScroll = useCallback(() => {
+    const keys = modules.map(entryKey);
+    const next = computeActiveSectionKey(
+      scrollContainerRef.current,
+      keys,
+      sectionRefs.current,
+    );
+    setActiveKey((prev) => (prev === next ? prev : next));
+  }, [modules]);
+
   useEffect(() => {
-    if (loading || modules.length === 0 || !pendingJumpKeyRef.current) return;
-    const key = pendingJumpKeyRef.current;
-    pendingJumpKeyRef.current = null;
-    const el = sectionRefs.current[key];
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ block: 'start' });
-    }
-  }, [loading, modules]);
-
-  const jumpToSection = useCallback((key: string) => {
-    manualJumpUntilRef.current = Date.now() + 450;
-    setActiveKey(key);
-    const el = sectionRefs.current[key];
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }, []);
-
-  const handleScroll = useCallback(() => {
-    if (Date.now() < manualJumpUntilRef.current) return;
-    const container = scrollContainerRef.current;
-    if (!container || modules.length === 0) return;
-    let current = entryKey(modules[0]);
-    if (container.scrollTop <= 8) {
-      current = entryKey(modules[0]);
-    } else if (
-      container.scrollHeight > container.clientHeight + 8 &&
-      container.scrollTop + container.clientHeight >= container.scrollHeight - 8
-    ) {
-      current = entryKey(modules[modules.length - 1]);
-    } else {
-      const threshold = container.getBoundingClientRect().top + 112;
-      for (const mod of modules) {
-        const key = entryKey(mod);
-        const el = sectionRefs.current[key];
-        if (!el) continue;
-        if (el.getBoundingClientRect().top <= threshold) {
-          current = key;
-        }
+    if (loading || modules.length === 0) return;
+    if (pendingJumpKeyRef.current) {
+      const key = pendingJumpKeyRef.current;
+      pendingJumpKeyRef.current = null;
+      const el = sectionRefs.current[key];
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'start' });
       }
     }
-    setActiveKey((prev) => (prev === current ? prev : current));
-  }, [modules]);
+    syncActiveFromScroll();
+  }, [loading, modules, syncActiveFromScroll]);
+
+  useEffect(() => {
+    if (loading || modules.length === 0) return;
+    window.addEventListener('resize', syncActiveFromScroll);
+    const container = scrollContainerRef.current;
+    let observer: ResizeObserver | undefined;
+    if (container && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(syncActiveFromScroll);
+      observer.observe(container);
+      if (container.firstElementChild) {
+        observer.observe(container.firstElementChild);
+      }
+    }
+    return () => {
+      window.removeEventListener('resize', syncActiveFromScroll);
+      observer?.disconnect();
+    };
+  }, [loading, modules, syncActiveFromScroll]);
+
+  const jumpToSection = useCallback(
+    (key: string) => {
+      const el = sectionRefs.current[key];
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      syncActiveFromScroll();
+    },
+    [syncActiveFromScroll],
+  );
 
   const currentValues = useMemo(() => {
     const map: Record<string, unknown> = {};
@@ -387,7 +411,7 @@ export function ModuleConfigView({
     >
       <div
         ref={scrollContainerRef}
-        onScroll={handleScroll}
+        onScroll={syncActiveFromScroll}
         data-testid="config-scroll-viewport"
         className="flex-1 overflow-y-auto"
       >

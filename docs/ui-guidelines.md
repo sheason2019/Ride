@@ -39,7 +39,7 @@
   - 无背景卡片、无阴影、无模糊；仅一条 `1px` 左侧铅线 `border-l border-glass-lead-line-subtle`。
   - 激活项通过 `-ml-px border-l-2 border-primary font-medium text-foreground` 指示，未保存变更仅使用一颗极简 `size-1.5 rounded-full bg-primary` 圆点提示。
   - 与右侧首个 `GlassSection` 顶部对齐（桌面端 `sticky`，窄屏折叠在顶部）。
-- 滚动联动必须保护用户主动点击跳转窗口（避免平滑滚动途中被 scroll-spy 抢回高亮），并在顶部 / 底部边界分别精确落到首项 / 末项。
+- 目录激活态（`active`）必须严格由滚动容器与分区的真实几何位置单一派生（`computeActiveSectionKey`）：点击目录项仅触发 `scrollIntoView` 滚动请求，**严禁在 `onClick` 或初始化时乐观/强制 `setActiveKey`**，也严禁在页面高度不足以将目标分区滚至阅读线时强行把 `active` 切到目标项或末项。
 
 ---
 

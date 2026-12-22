@@ -148,6 +148,13 @@ test("scanAddedUiAntiPattern and UI_SURFACE_RE enforce Cathedral Glass UI guidel
     ),
     false
   );
+  assert.equal(
+    scanAddedUiAntiPattern(
+      "crates/ride-std/ui/src/chat/ChatApp.tsx",
+      'className="border-dashed border-border" /* ui-guideline-allow: dropzone */'
+    ),
+    true
+  );
   assert.equal(scanAddedUiAntiPattern("crates/ride-tauri/ui/apps/shell/src/__tests__/a.test.tsx", "border-dashed"), false);
   assert.equal(scanAddedUiAntiPattern("crates/ride-tauri/ui/packages/ui/src/components/button.tsx", 'variant="outline"'), false);
 });
