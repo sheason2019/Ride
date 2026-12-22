@@ -9,25 +9,6 @@ use crate::wasm::KernelError;
 
 pub use super::wire::*;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MachineIdentity {
-    pub machine_code: String,
-    pub cwd: String,
-    pub os: String,
-    pub arch: String,
-}
-
-impl MachineIdentity {
-    pub fn local() -> Self {
-        Self {
-            machine_code: crate::host::host_machine_code(),
-            cwd: crate::host::host_working_dir(),
-            os: std::env::consts::OS.into(),
-            arch: std::env::consts::ARCH.into(),
-        }
-    }
-}
-
 pub fn fresh_connect_id() -> String {
     uuid::Uuid::new_v4()
         .simple()
@@ -167,11 +148,7 @@ pub fn decode_guest_liveliness_key(key_expr: &str) -> Result<(String, String, St
     let node_id = decode_seg(node_seg)?;
     let caller = decode_seg(caller_seg)?;
     let origin = decode_seg(origin_seg)?;
-    let channel = if origin == crate::bundle::KERNEL_ORIGIN && path.starts_with("machines/") {
-        format!("{origin}#{path}")
-    } else {
-        crate::bundle::canonicalize_channel(&format!("{origin}#{path}"))?
-    };
+    let channel = crate::bundle::canonicalize_channel(&format!("{origin}#{path}"))?;
     Ok((node_id, caller, channel))
 }
 

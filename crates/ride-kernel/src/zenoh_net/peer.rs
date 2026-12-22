@@ -1,5 +1,5 @@
 //! Peer-side Zenoh client managing TLS 1.3 + `auth_usrpwd` link monitoring,
-//! machine liveliness token, automatic reconnect, and CAS blob fetches.
+//! automatic reconnect, and CAS blob fetches.
 //! `Bus` owns the single `zenoh::Session` for RPC, gather, pub/sub, and liveliness.
 
 use std::sync::{Arc, Mutex};
@@ -7,14 +7,10 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
-use zenoh::liveliness::LivelinessToken;
 use zenoh::sample::SampleKind;
 
 use super::locator::{locator_is_loopback, normalize_locator};
-use super::protocol::{
-    MachineIdentity, build_client_config, classify_zenoh_connect_error, encode_seg,
-    fetch_verified_blob, guest_liveliness_key,
-};
+use super::protocol::{build_client_config, classify_zenoh_connect_error, fetch_verified_blob};
 use crate::auth::ClientCredential;
 use crate::host::RidePaths;
 use crate::wasm::{
@@ -49,7 +45,6 @@ pub struct ZenohPeer {
     locator: String,
     peer_uid: String,
     takeover_paths: Option<RidePaths>,
-    token: Mutex<Option<ZenohGuard<LivelinessToken>>>,
     linked_tx: watch::Sender<bool>,
     error_tx: watch::Sender<Option<KernelError>>,
     reconnect_notify: Arc<Notify>,
@@ -111,7 +106,6 @@ impl ZenohPeer {
         bus: Bus,
         opened: OpenedPeerSession,
         peer_uid: String,
-        machine: Option<MachineIdentity>,
         takeover_paths: Option<RidePaths>,
     ) -> Arc<Self> {
         let initial_err = opened.initial_err;
@@ -122,7 +116,6 @@ impl ZenohPeer {
             locator: opened.locator,
             peer_uid,
             takeover_paths,
-            token: Mutex::new(None),
             linked_tx,
             error_tx,
             reconnect_notify: Arc::new(Notify::new()),
@@ -131,7 +124,7 @@ impl ZenohPeer {
             }),
         });
         bus.attach_peer(&peer);
-        let sup = spawn_supervisor(Arc::clone(&peer), bus, machine, initial_err);
+        let sup = spawn_supervisor(Arc::clone(&peer), bus, initial_err);
         peer.tasks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -239,7 +232,6 @@ impl ZenohPeer {
         for handle in handles {
             handle.abort();
         }
-        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.linked_tx.send_replace(false);
         if let Some(guard) = &self.session {
             let _ = guard.close().await;
@@ -273,43 +265,14 @@ impl ZenohPeer {
         self.error_tx.send_replace(Some(err));
     }
 
-    async fn mark_connected(
-        &self,
-        bus: &Bus,
-        machine: Option<&MachineIdentity>,
-    ) -> Result<(), KernelError> {
-        let session = self
-            .current_session()
-            .ok_or_else(|| KernelError::Unavailable("peer link is offline".into()))?;
-        let token = if let Some(identity) = machine {
-            let encoded = serde_json::to_string(identity)
-                .map_err(|err| KernelError::internal(err.to_string()))?;
-            let key = guest_liveliness_key(
-                &self.peer_uid,
-                "host/peer",
-                &format!("host/kernel#machines/{}", encode_seg(&encoded)),
-            )
-            .map_err(KernelError::invalid)?;
-            Some(ZenohGuard::new(
-                session
-                    .liveliness()
-                    .declare_token(key)
-                    .await
-                    .map_err(|err| KernelError::Transport(err.to_string()))?,
-            ))
-        } else {
-            None
-        };
-        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = token;
+    async fn mark_connected(&self, bus: &Bus) {
         self.error_tx.send_replace(None);
         self.linked_tx.send_replace(true);
         self.publish_link_event(bus, LINK_UP_CHANNEL, Vec::new())
             .await;
-        Ok(())
     }
 
     fn mark_disconnected(&self) -> bool {
-        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.linked_tx.send_replace(false)
     }
 }
@@ -317,7 +280,6 @@ impl ZenohPeer {
 fn spawn_supervisor(
     peer: Arc<ZenohPeer>,
     bus: Bus,
-    machine: Option<MachineIdentity>,
     initial_err: Option<KernelError>,
 ) -> AbortHandle {
     tokio::spawn(async move {
@@ -342,14 +304,7 @@ fn spawn_supervisor(
         };
         loop {
             if peer.has_router().await && !peer.is_linked() {
-                if let Err(err) = peer.mark_connected(&bus, machine.as_ref()).await {
-                    peer.report_error(err);
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-                        _ = peer.reconnect_notify.notified() => {}
-                    }
-                    continue;
-                }
+                peer.mark_connected(&bus).await;
             } else if !peer.has_router().await && peer.mark_disconnected() {
                 maybe_takeover_embedded(&peer).await;
             }

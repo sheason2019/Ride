@@ -16,7 +16,7 @@ pub use locator::{
     socket_addr_to_locator,
 };
 pub use peer::ZenohPeer;
-pub use protocol::{MachineIdentity, ProbeReply, format_peer_uid, fresh_connect_id};
+pub use protocol::{ProbeReply, format_peer_uid, fresh_connect_id};
 
 #[cfg(test)]
 mod tests {
@@ -219,9 +219,9 @@ mod tests {
             .await
             .unwrap();
 
-        let mut machines_live = center_orch
+        let mut guest_live = center_orch
             .bus()
-            .subscribe_liveliness("host/kernel#machines/*", true)
+            .subscribe_liveliness("local/peer#*", true)
             .await
             .unwrap();
 
@@ -250,29 +250,27 @@ mod tests {
             }))
             .unwrap();
 
-        let peer = ZenohPeer::attach(
-            peer_orch.bus(),
-            opened_peer,
-            "node-1@abc12345".into(),
-            Some(MachineIdentity {
-                machine_code: "node-1".into(),
-                cwd: "/tmp".into(),
-                os: "macos".into(),
-                arch: "aarch64".into(),
-            }),
-            None,
-        )
-        .await;
+        let peer =
+            ZenohPeer::attach(peer_orch.bus(), opened_peer, "node-1@abc12345".into(), None).await;
 
         peer.wait_linked(Duration::from_secs(5)).await.unwrap();
 
-        let joined = tokio::time::timeout(Duration::from_secs(3), machines_live.next())
+        let online_token = peer_orch
+            .bus()
+            .declare_liveliness(
+                &crate::wasm::ModuleManifest::new("local/peer"),
+                &ModuleKey::new("local/peer"),
+                "local/peer#online",
+            )
+            .await
+            .unwrap();
+        let joined = tokio::time::timeout(Duration::from_secs(3), guest_live.next())
             .await
             .unwrap()
             .unwrap();
         assert!(joined.alive);
         assert_eq!(joined.peer.as_deref(), Some("node-1@abc12345"));
-        assert!(joined.channel.starts_with("host/kernel#machines/"));
+        assert_eq!(joined.channel, "local/peer#online");
 
         let req_reply = peer_orch
             .bus()
@@ -407,7 +405,6 @@ mod tests {
             opened_peer_b,
             "node-2@def67890".into(),
             None,
-            None,
         )
         .await;
         peer_b.wait_linked(Duration::from_secs(5)).await.unwrap();
@@ -470,14 +467,15 @@ mod tests {
         );
         peer_b.shutdown().await;
 
+        drop(online_token);
         peer.shutdown().await;
-        let left = tokio::time::timeout(Duration::from_secs(5), machines_live.next())
+        let left = tokio::time::timeout(Duration::from_secs(5), guest_live.next())
             .await
             .unwrap()
             .unwrap();
         assert!(!left.alive);
         assert_eq!(left.peer.as_deref(), Some("node-1@abc12345"));
-        drop(machines_live);
+        drop(guest_live);
 
         center.shutdown().await;
     }

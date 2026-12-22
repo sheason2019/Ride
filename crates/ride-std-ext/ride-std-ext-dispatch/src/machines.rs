@@ -1,7 +1,7 @@
-//! The machines this instance can name — itself, and every peer the kernel
-//! announced on `ride-kernel::machine::join` and has not taken back on
-//! `ride-kernel::machine::leave` — and what is said of them: the `machine`
-//! parameter every tool here takes, and the `machines` listing.
+//! The machines this instance can name — itself, and every peer whose
+//! `ride-std-ext-dispatch` module declared `PRESENCE_CHANNEL` liveliness and
+//! has not gone offline — and what is said of them: the `machine` parameter
+//! every tool here takes, and the `machines` listing.
 
 use crate::ride::kernel::sys;
 use crate::ride::std_provider::types::{I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
@@ -13,16 +13,9 @@ use std::sync::{LazyLock, Mutex};
 
 /// The input field that names where a call runs.
 pub const TARGET_FIELD: &str = "machine";
-/// Zenoh liveliness pattern announcing connected machines.
-pub const LIVELINESS_PATTERN: &str = "host/kernel#machines/*";
-
-pub fn decode_liveliness_channel(channel: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    let seg = channel.strip_prefix("host/kernel#machines/")?;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(seg)
-        .ok()
-}
+/// Guest liveliness channel declared by each Peer instance of `ride-std-ext-dispatch`
+/// that holds an active `machine_code` (`host_env` approved).
+pub const PRESENCE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#online";
 
 /// What a machine says of itself: the frame of `machine::join`, and what
 /// `sys::env` says of this one.
@@ -95,7 +88,7 @@ pub fn init() {
     lock().insert(own.uid.clone(), own);
 }
 
-/// `ride-kernel::machine::join`: `peer` arrived, saying `frame` of itself.
+/// A live peer replied to `wire::IDENTITY_CHANNEL` with `frame`.
 pub fn joined(peer: &str, frame: &[u8]) {
     if let Ok(identity) = serde_json::from_slice::<Identity>(frame)
         && !identity.machine_code.trim().is_empty()
@@ -111,7 +104,7 @@ pub fn joined(peer: &str, frame: &[u8]) {
     }
 }
 
-/// `ride-kernel::machine::leave`: `peer` is gone from the listing.
+/// The peer's presence token dropped; remove it from the listing.
 pub fn left(peer: &str) {
     let is_own = OWN_UID.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(peer);
     if !is_own {

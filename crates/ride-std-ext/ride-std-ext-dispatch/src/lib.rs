@@ -27,12 +27,16 @@ mod wire;
 
 use crate::ride::kernel::bus::{
     self, CongestionControl, Delivery, ModuleContext, Priority, PublishOptions, PublishTarget,
+    RequestNode, RequestOptions,
 };
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
 use crate::ride::std_provider::types::{
     ContentBlock, I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use wit_bindgen::rt::async_support::spawn_local;
 
 const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/chat#ext/chrome";
@@ -57,19 +61,45 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             NodeRole::Center => {
                 machines::init();
                 let mut live =
-                    bus::subscribe_liveliness(machines::LIVELINESS_PATTERN.to_string(), true)
-                        .await?;
+                    bus::subscribe_liveliness(machines::PRESENCE_CHANNEL.to_string(), true).await?;
+                let peer_gens: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
+                let mut next_gen: u64 = 0;
                 spawn_local(async move {
                     while let Some(ev) = live.next().await {
-                        let Some(peer) = ev.peer.as_deref().filter(|p| !p.is_empty()) else {
+                        let Some(peer) = ev
+                            .peer
+                            .as_deref()
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_string)
+                        else {
                             continue;
                         };
                         if ev.alive {
-                            if let Some(frame) = machines::decode_liveliness_channel(&ev.channel) {
-                                machines::joined(peer, &frame);
-                            }
+                            next_gen = next_gen.wrapping_add(1);
+                            let expected_gen = next_gen;
+                            peer_gens.borrow_mut().insert(peer.clone(), expected_gen);
+                            let gens = Rc::clone(&peer_gens);
+                            spawn_local(async move {
+                                let res = bus::request(
+                                    wire::IDENTITY_CHANNEL.to_string(),
+                                    Vec::new(),
+                                    RequestOptions {
+                                        node: RequestNode::Peer(peer.clone()),
+                                        allow_draining: false,
+                                        target: None,
+                                        timeout_ms: Some(10_000),
+                                    },
+                                )
+                                .await;
+                                if let Ok(frame) = res
+                                    && gens.borrow().get(&peer).copied() == Some(expected_gen)
+                                {
+                                    machines::joined(&peer, &frame);
+                                }
+                            });
                         } else {
-                            machines::left(peer);
+                            peer_gens.borrow_mut().remove(&peer);
+                            machines::left(&peer);
                         }
                     }
                 });
@@ -86,6 +116,7 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 CHAT_EXT_PASTE,
                 CHAT_EXT_DECORATE_ROW,
                 wire::EXECUTE_CHANNEL,
+                wire::IDENTITY_CHANNEL,
             ],
         };
         let mut tasks = Vec::with_capacity(channels.len());
@@ -106,6 +137,12 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 }
             }));
         }
+        let presence =
+            if role == NodeRole::Peer && !machines::own().identity.machine_code.trim().is_empty() {
+                Some(bus::declare_liveliness(machines::PRESENCE_CHANNEL.to_string()).await?)
+            } else {
+                None
+            };
         ctx.ready();
         if role == NodeRole::Peer {
             let _ = bus::publish(
@@ -122,6 +159,7 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             .await;
         }
         ctx.wait_teardown().await;
+        drop(presence);
         drop(tasks);
         if role == NodeRole::Peer {
             let _ = bus::publish(
@@ -151,6 +189,9 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),
+        wire::IDENTITY_CHANNEL => {
+            serde_json::to_vec(&machines::own().identity).map_err(|err| err.to_string())
+        }
         other => Err(format!(
             "ride-std-ext-dispatch does not listen on `{other}`"
         )),

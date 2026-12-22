@@ -211,7 +211,6 @@ pub(crate) async fn start_peer(
         bus.clone(),
         opened,
         peer_uid,
-        Some(crate::zenoh_net::MachineIdentity::local()),
         config.allow_takeover.then(|| config.paths.clone()),
     )
     .await;

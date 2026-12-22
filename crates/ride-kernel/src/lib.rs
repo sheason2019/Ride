@@ -38,8 +38,7 @@ pub use module_channel::{
 };
 
 pub use zenoh_net::{
-    MachineIdentity, ProbeReply, ZenohRpcClient, local_locator, locator_is_loopback, login,
-    normalize_locator, probe,
+    ProbeReply, ZenohRpcClient, local_locator, locator_is_loopback, login, normalize_locator, probe,
 };
 
 pub use runtime::{

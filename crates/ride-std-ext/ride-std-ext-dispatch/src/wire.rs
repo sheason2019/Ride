@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 /// Streaming RPC channel carrying `Center -> Peer` tool executions.
 pub const EXECUTE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#execute";
+/// Unary RPC channel queried by Center to read a live Peer's `machines::Identity`.
+pub const IDENTITY_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#identity";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteExecuteRequest {
