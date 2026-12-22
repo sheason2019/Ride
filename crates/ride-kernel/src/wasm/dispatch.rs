@@ -480,7 +480,7 @@ impl Bus {
                 self.call_center_unary(&caller, channel, &payload, &opts)
                     .await
             }
-            DispatchTarget::Local((_key, module, subscription, _retired)) => {
+            DispatchTarget::Local((key, module, subscription, _retired)) => {
                 let delivery = Delivery {
                     meta: DeliveryMeta {
                         channel: channel.to_string(),
@@ -490,7 +490,12 @@ impl Bus {
                     subscription,
                     payload,
                 };
-                let call = module.deliver_kernel(self, delivery);
+                let target_bus = if key.is_host() {
+                    self.clone()
+                } else {
+                    self.scoped_for_module(&key, &module.manifest().capabilities)
+                };
+                let call = module.deliver_kernel(&target_bus, delivery);
                 match opts.timeout_ms.map(Duration::from_millis) {
                     Some(dur) => tokio::time::timeout(dur, call).await.map_err(|_| {
                         KernelError::Timeout(format!(
@@ -543,7 +548,12 @@ impl Bus {
                     subscription,
                     payload,
                 };
-                let open = module.deliver_stream(self, delivery);
+                let target_bus = if key.is_host() {
+                    self.clone()
+                } else {
+                    self.scoped_for_module(&key, &module.manifest().capabilities)
+                };
+                let open = module.deliver_stream(&target_bus, delivery);
                 let stream = match opts.timeout_ms.map(Duration::from_millis) {
                     Some(dur) => tokio::time::timeout(dur, open)
                         .await

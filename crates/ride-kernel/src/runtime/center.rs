@@ -59,7 +59,8 @@ pub(crate) async fn init_boot_modules(
     let results = futures::future::join_all(to_start.into_iter().map(|(key, module)| {
         let bus_ref = &bus;
         async move {
-            let res = module.start(bus_ref).await;
+            let scoped = bus_ref.scoped_for_module(&key, &module.manifest().capabilities);
+            let res = module.start(&scoped).await;
             (key, res)
         }
     }))

@@ -168,7 +168,7 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
             (state.bus.clone(), resolved)
         });
         let resolved = resolved?;
-        if !super::manifest::is_allowed_guest_subscribe(&resolved) {
+        if !super::manifest::is_allowed_guest_liveliness(&resolved) {
             return Err(format!(
                 "module is not allowed to subscribe to liveliness `{resolved}`"
             ));

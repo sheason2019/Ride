@@ -44,9 +44,9 @@ pub(crate) struct ModuleEntry {
     pub(super) pub_tx: mpsc::UnboundedSender<Delivery>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lifecycle {
-    Installing(Vec<String>),
+    Installing,
     Draining,
 }
 
@@ -80,7 +80,10 @@ pub(crate) struct BusInner {
 }
 
 #[derive(Clone)]
-pub struct Bus(pub(super) Arc<BusInner>);
+pub struct Bus(
+    pub(super) Arc<BusInner>,
+    pub(super) Option<(ModuleKey, Arc<[String]>)>,
+);
 
 #[derive(Clone)]
 pub struct Orchestrator {
@@ -115,7 +118,11 @@ pub(super) fn spawn_observer_queue(
     module: Arc<dyn BusModule>,
 ) -> mpsc::UnboundedSender<Delivery> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Delivery>();
-    let bus_w = bus.clone();
+    let bus_w = if key.is_host() {
+        bus.clone()
+    } else {
+        bus.scoped_for_module(&key, &module.manifest().capabilities)
+    };
     let in_flight = Arc::clone(&bus.0.observers_in_flight);
     let drained = Arc::clone(&bus.0.observers_drained);
     wasm_executor().spawn(async move {
@@ -167,7 +174,7 @@ impl Orchestrator {
             observers_in_flight: Arc::new(AtomicUsize::new(0)),
             observers_drained: Arc::new(Notify::new()),
         });
-        let bus = Bus(inner);
+        let bus = Bus(inner, None);
         if network_attached && let Some(q) = declare_node_queryable(&bus) {
             let _ = bus.0._node_queryable.set(q);
         }
@@ -234,6 +241,13 @@ impl Orchestrator {
 }
 
 impl Bus {
+    pub(crate) fn scoped_for_module(&self, key: &ModuleKey, capabilities: &[String]) -> Self {
+        Self(
+            Arc::clone(&self.0),
+            Some((key.clone(), Arc::from(capabilities))),
+        )
+    }
+
     pub(crate) fn attach_peer(&self, peer: &Arc<crate::zenoh_net::ZenohPeer>) {
         let _ = self.0.link.set(ZenohLink::Peer(Arc::clone(peer)));
     }
@@ -467,19 +481,22 @@ impl Bus {
     }
 
     pub fn module_capabilities(&self, key: &ModuleKey) -> Option<Vec<String>> {
+        if let Some((inst_key, inst_caps)) = &self.1
+            && inst_key == key
         {
-            let table = self.0.table.read().expect("orchestrator lock");
-            if let Some(Lifecycle::Installing(caps)) = table.lifecycle.get(key) {
-                return Some(caps.clone());
-            }
-            if let Some(caps) = table
-                .modules
-                .iter()
-                .find(|entry| entry.key == *key)
-                .map(|entry| entry.manifest.capabilities.clone())
-            {
-                return Some(caps);
-            }
+            return Some(inst_caps.to_vec());
+        }
+        if let Some(caps) = self
+            .0
+            .table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|entry| entry.key == *key)
+            .map(|entry| entry.manifest.capabilities.clone())
+        {
+            return Some(caps);
         }
         self.0
             .draining
@@ -782,7 +799,11 @@ fn declare_patterns(
                 } else {
                     Locality::SessionLocal
                 };
-                let bus_g = bus.clone();
+                let bus_g = if key.is_host() {
+                    bus.clone()
+                } else {
+                    bus.scoped_for_module(&key, &module.manifest().capabilities)
+                };
                 let key_g = key.clone();
                 let mod_g = Arc::clone(&module);
                 let pat_g = pat.clone();

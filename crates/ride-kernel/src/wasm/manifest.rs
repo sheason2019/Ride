@@ -238,6 +238,13 @@ pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
         || (!is_wildcard_channel(channel) && path.starts_with("link/"))
 }
 
+/// Whether a guest WASM module may observe Zenoh liveliness tokens matching `pattern`.
+/// Permits read-only peer presence discovery (`host/kernel#machines/*`) without
+/// opening control-plane RPC/pub subscriptions.
+pub(crate) fn is_allowed_guest_liveliness(pattern: &str) -> bool {
+    pattern == format!("{KERNEL_ORIGIN}#machines/*") || is_allowed_guest_subscribe(pattern)
+}
+
 fn is_safe_manifest_rel(raw: &str) -> bool {
     let trimmed = raw.trim().replace('\\', "/");
     let trimmed = trimmed.trim_end_matches('/');
@@ -421,5 +428,8 @@ mod tests {
                 "expected denied: {denied}"
             );
         }
+        assert!(is_allowed_guest_liveliness("host/kernel#machines/*"));
+        assert!(!is_allowed_guest_subscribe("host/kernel#machines/*"));
+        assert!(!is_allowed_guest_liveliness("host/kernel#*"));
     }
 }

@@ -131,50 +131,82 @@ async fn targeted_request_routes_only_to_addressed_module() {
     assert!(err.contains("local/missing"), "{err}");
 }
 
+async fn get_config_section(bus: &Bus, caller: &str, section: &str) -> Result<Vec<u8>, String> {
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "op": "get",
+        "section": section,
+    }))
+    .expect("encode config request");
+    bus.request_from(
+        ModuleKey::new(caller),
+        None,
+        crate::shared_config::KERNEL_CONFIG_CHANNEL,
+        payload,
+        RequestOptions::default(),
+    )
+    .await
+}
+
+struct ConfigStartStub {
+    id: &'static str,
+    capabilities: Vec<String>,
+    check_allow: Option<&'static str>,
+    check_deny: Option<&'static str>,
+    captured_bus: Option<Arc<Mutex<Option<Bus>>>>,
+    entered: Option<Arc<tokio::sync::Notify>>,
+    resume: Option<Arc<tokio::sync::Notify>>,
+    fail_after_read: bool,
+}
+
+impl BusModule for ConfigStartStub {
+    fn manifest(&self) -> ModuleManifest {
+        let mut m = ModuleManifest::new(self.id);
+        m.capabilities = self.capabilities.clone();
+        m
+    }
+
+    fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
+        let bus = bus.clone();
+        let id = self.id;
+        let check_allow = self.check_allow;
+        let check_deny = self.check_deny;
+        let captured_bus = self.captured_bus.clone();
+        let entered = self.entered.clone();
+        let resume = self.resume.clone();
+        let fail_after_read = self.fail_after_read;
+        Box::pin(async move {
+            if let Some(slot) = captured_bus {
+                *slot.lock().unwrap() = Some(bus.clone());
+            }
+            if let Some(sec) = check_allow {
+                get_config_section(&bus, id, sec).await?;
+            }
+            if let Some(sec) = check_deny {
+                let err = get_config_section(&bus, id, sec)
+                    .await
+                    .expect_err("denied section must fail");
+                assert!(
+                    err.contains(&format!("lacks `config:{sec}` capability")),
+                    "{err}"
+                );
+            }
+            if let Some(n) = entered {
+                n.notify_one();
+            }
+            if let Some(r) = resume {
+                r.notified().await;
+            }
+            if fail_after_read {
+                return Err("intentional start failure".into());
+            }
+            Ok(())
+        })
+    }
+}
+
 #[tokio::test]
 async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
-    struct ConfigStartStub {
-        id: &'static str,
-        capabilities: Vec<String>,
-        read_on_start: bool,
-        fail_after_read: bool,
-    }
-
-    impl BusModule for ConfigStartStub {
-        fn manifest(&self) -> ModuleManifest {
-            let mut m = ModuleManifest::new(self.id);
-            m.capabilities = self.capabilities.clone();
-            m
-        }
-
-        fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
-            let bus = bus.clone();
-            let id = self.id;
-            let read_on_start = self.read_on_start;
-            let fail_after_read = self.fail_after_read;
-            Box::pin(async move {
-                if read_on_start {
-                    let payload = serde_json::to_vec(&serde_json::json!({
-                        "op": "get",
-                        "section": "providers",
-                    }))
-                    .expect("encode config request");
-                    bus.request_from(
-                        ModuleKey::new(id),
-                        None,
-                        crate::shared_config::KERNEL_CONFIG_CHANNEL,
-                        payload,
-                        RequestOptions::default(),
-                    )
-                    .await?;
-                }
-                if fail_after_read {
-                    return Err("intentional start failure".into());
-                }
-                Ok(())
-            })
-        }
-    }
+    use tokio::sync::Notify;
 
     let tmp_cfg = std::env::temp_dir().join(format!(
         "ride-acl-installing-caps-{}.json",
@@ -185,25 +217,39 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
     );
     let bus = orch.bus();
 
-    // 1. Fresh probe & mount succeed when the candidate declares `config:providers`.
+    // 1. probe -> ctx.ready() gap -> mount_probed keeps candidate capabilities alive.
+    let probed_bus = Arc::new(Mutex::new(None));
     let with_cap: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/provider-stub",
         capabilities: vec!["config:providers".into()],
-        read_on_start: true,
+        check_allow: Some("providers"),
+        check_deny: None,
+        captured_bus: Some(Arc::clone(&probed_bus)),
+        entered: None,
+        resume: None,
         fail_after_read: false,
     });
     bus.probe(&with_cap)
         .await
         .expect("probe with declared capability succeeds");
-    bus.mount(with_cap)
+    // Gap after probe() dropped Busy and before mount_probed() inserts into table.modules.
+    let gap_bus = probed_bus.lock().unwrap().clone().expect("captured bus");
+    get_config_section(&gap_bus, "local/provider-stub", "providers")
         .await
-        .expect("mount with declared capability succeeds");
+        .expect("post-probe pre-mount_probed background task retains capabilities");
+    bus.mount_probed(with_cap)
+        .await
+        .expect("mount_probed succeeds");
 
     // 2. Candidate missing `config:providers` is still denied during probe.
     let without_cap: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/no-cap-stub",
         capabilities: Vec::new(),
-        read_on_start: true,
+        check_allow: Some("providers"),
+        check_deny: None,
+        captured_bus: None,
+        entered: None,
+        resume: None,
         fail_after_read: false,
     });
     let err = bus
@@ -212,36 +258,70 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
         .expect_err("probe without capability must fail");
     assert!(err.contains("lacks `config:providers` capability"), "{err}");
 
-    // 3. Hot-swap upgrade granting a new capability succeeds during start().
+    // 3. Concurrent swap isolation: v1 (`config:mcp`) vs mid-flight v2 (`config:providers`).
+    let v1_bus_slot = Arc::new(Mutex::new(None));
     let v1: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/upgradable",
-        capabilities: Vec::new(),
-        read_on_start: false,
+        capabilities: vec!["config:mcp".into()],
+        check_allow: Some("mcp"),
+        check_deny: Some("providers"),
+        captured_bus: Some(Arc::clone(&v1_bus_slot)),
+        entered: None,
+        resume: None,
         fail_after_read: false,
     });
     bus.mount(v1).await.expect("mount v1 succeeds");
-    let v2: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+    let v1_bus = v1_bus_slot.lock().unwrap().clone().expect("v1 bus");
+
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let v2_fail: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/upgradable",
         capabilities: vec!["config:providers".into()],
-        read_on_start: true,
-        fail_after_read: false,
-    });
-    bus.swap("local/upgradable", v2)
-        .await
-        .expect("swap granting config:providers succeeds");
-
-    // 4. Failed swap never leaks candidate capabilities into the active module entry.
-    let v3: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
-        id: "local/upgradable",
-        capabilities: vec!["config:providers".into(), "config:mcp".into()],
-        read_on_start: true,
+        check_allow: Some("providers"),
+        check_deny: Some("mcp"),
+        captured_bus: None,
+        entered: Some(Arc::clone(&entered)),
+        resume: Some(Arc::clone(&resume)),
         fail_after_read: true,
     });
-    let err = bus
-        .swap("local/upgradable", v3)
-        .await
-        .expect_err("v3 start failure aborts swap");
+
+    let (swap_res, ()) = tokio::join!(bus.swap("local/upgradable", v2_fail), async {
+        entered.notified().await;
+        // While v2_fail.start() is suspended: v1 keeps `mcp` and does NOT gain `providers`.
+        get_config_section(&v1_bus, "local/upgradable", "mcp")
+            .await
+            .expect("v1 retains mcp during concurrent v2 start");
+        let err = get_config_section(&v1_bus, "local/upgradable", "providers")
+            .await
+            .expect_err("v1 must not inherit v2 providers capability");
+        assert!(err.contains("lacks `config:providers` capability"), "{err}");
+        resume.notify_one();
+    });
+    let err = swap_res.expect_err("v2_fail start failure aborts swap");
     assert!(err.contains("intentional start failure"), "{err}");
+    assert_eq!(
+        bus.module_capabilities(&ModuleKey::new("local/upgradable")),
+        Some(vec!["config:mcp".to_string()])
+    );
+
+    // 4. After successful swap to v2 (`config:providers`), draining v1 keeps its own `mcp` scope.
+    let v2_ok: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+        id: "local/upgradable",
+        capabilities: vec!["config:providers".into()],
+        check_allow: Some("providers"),
+        check_deny: Some("mcp"),
+        captured_bus: None,
+        entered: None,
+        resume: None,
+        fail_after_read: false,
+    });
+    bus.swap("local/upgradable", v2_ok)
+        .await
+        .expect("swap to v2_ok succeeds");
+    get_config_section(&v1_bus, "local/upgradable", "mcp")
+        .await
+        .expect("draining v1 retains its instance-scoped mcp capability");
     assert_eq!(
         bus.module_capabilities(&ModuleKey::new("local/upgradable")),
         Some(vec!["config:providers".to_string()])
