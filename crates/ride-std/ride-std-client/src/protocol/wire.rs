@@ -43,49 +43,26 @@ pub fn decode_bytes(text: &str) -> Result<Vec<u8>, Failure> {
         .map_err(|err| Failure::new("conversation", format!("conversation: {err}")))
 }
 
+fn infer_media(bytes: &[u8]) -> Option<infer::Type> {
+    infer::get(bytes).filter(|t| {
+        matches!(
+            t.matcher_type(),
+            infer::MatcherType::Image | infer::MatcherType::Video
+        )
+    })
+}
+
 pub fn content_path(bytes: &[u8]) -> String {
     let hex: String = Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let ext = match media_type(bytes) {
-        Some("image/png") => "png",
-        Some("image/jpeg") => "jpg",
-        Some("image/webp") => "webp",
-        Some("image/gif") => "gif",
-        Some("video/mp4") => "mp4",
-        Some("video/quicktime") => "mov",
-        Some("video/webm") => "webm",
-        Some("video/x-matroska") => "mkv",
-        _ => "bin",
-    };
+    let ext = infer_media(bytes).map_or("bin", |t| t.extension());
     format!("images/{hex}.{ext}")
 }
 
 pub fn media_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        Some(if &bytes[8..12] == b"qt  " {
-            "video/quicktime"
-        } else {
-            "video/mp4"
-        })
-    } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        Some(if bytes.windows(4).any(|w| w == b"webm") {
-            "video/webm"
-        } else {
-            "video/x-matroska"
-        })
-    } else {
-        None
-    }
+    infer_media(bytes).map(|t| t.mime_type())
 }
 
 pub fn is_safe_relative(relative: &str) -> bool {

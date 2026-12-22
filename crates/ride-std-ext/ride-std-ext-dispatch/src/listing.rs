@@ -7,7 +7,7 @@ use crate::ride::std_agent::ext::{InstructionResponse, InstructionSection};
 use crate::ride::std_provider::types::{ToolResult, ToolResultBlock};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::HashMap;
 
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
@@ -77,39 +77,19 @@ fn resolve_git_branch(
     None
 }
 
-fn is_image_magic(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
-        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-}
-
-fn read_host_image(raw_path: &str, map_host: impl Fn(&str) -> String) -> (u16, Value) {
+fn read_host_image(raw_path: &str, map_host: impl Fn(&str) -> String) -> Option<String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
-        return (400, json!({ "error": "empty path" }));
+        return None;
     }
     let mapped = std::path::PathBuf::from(map_host(trimmed));
-    let Ok(meta) = std::fs::metadata(&mapped) else {
-        return (404, json!({ "error": "image file not found" }));
-    };
-    if !meta.is_file() {
-        return (400, json!({ "error": "not a file" }));
+    let meta = std::fs::metadata(&mapped).ok()?;
+    if !meta.is_file() || meta.len() as usize > MAX_IMAGE_BYTES {
+        return None;
     }
-    if meta.len() as usize > MAX_IMAGE_BYTES {
-        return (413, json!({ "error": "image exceeds 20MB limit" }));
-    }
-    let Ok(bytes) = std::fs::read(&mapped) else {
-        return (500, json!({ "error": "failed to read image file" }));
-    };
-    if !is_image_magic(&bytes) {
-        return (415, json!({ "error": "unsupported image format" }));
-    }
-    (
-        200,
-        json!({ "bytes_base64": base64::engine::general_purpose::STANDARD.encode(&bytes) }),
-    )
+    let bytes = std::fs::read(&mapped).ok()?;
+    crate::tools::vision_image_mime(&bytes)?;
+    Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
 }
 
 fn detect_image_path(text: &str) -> Option<String> {
@@ -176,11 +156,7 @@ pub(crate) fn chat_paste(d: &Delivery) -> Result<Vec<u8>, String> {
     let Some(path) = detect_image_path(&req.text) else {
         return Ok(Vec::new());
     };
-    let (status, val) = read_host_image(&path, crate::ride::kernel::sys::host_fs_path);
-    if status != 200 {
-        return Ok(Vec::new());
-    }
-    let Some(b64) = val["bytes_base64"].as_str() else {
+    let Some(b64) = read_host_image(&path, crate::ride::kernel::sys::host_fs_path) else {
         return Ok(Vec::new());
     };
     serde_json::to_vec(&json!({ "attachments_base64": [b64] })).map_err(|err| err.to_string())
@@ -358,12 +334,9 @@ mod tests {
         std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2]).unwrap();
         std::fs::write(&txt, b"plain text").unwrap();
 
-        let (status, val) = read_host_image(png.to_str().unwrap(), |p| p.to_string());
-        assert_eq!(status, 200);
-        assert!(val["bytes_base64"].as_str().is_some_and(|s| !s.is_empty()));
-
-        let (bad_status, _) = read_host_image(txt.to_str().unwrap(), |p| p.to_string());
-        assert_eq!(bad_status, 415);
+        let b64 = read_host_image(png.to_str().unwrap(), |p| p.to_string());
+        assert!(b64.is_some_and(|s| !s.is_empty()));
+        assert!(read_host_image(txt.to_str().unwrap(), |p| p.to_string()).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

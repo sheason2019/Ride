@@ -39,7 +39,7 @@ pub struct HostState {
     boot_error: RwLock<Option<Failure>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
-    module_streams: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    module_streams: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
 }
 
@@ -69,7 +69,7 @@ impl HostState {
             boot_error: RwLock::new(None),
             stream_stop: Mutex::new(None),
             stream_handles: Mutex::new(Vec::new()),
-            module_streams: Arc::new(Mutex::new(HashMap::new())),
+            module_streams: Mutex::new(HashMap::new()),
             last_window_state: Mutex::new(None),
         }
     }
@@ -89,7 +89,6 @@ impl HostState {
             .ok_or_else(|| Failure {
                 code: "client_uninitialized".into(),
                 message: "daemon client is not connected".into(),
-                status: None,
                 detail: None,
             })
     }
@@ -226,29 +225,32 @@ impl HostState {
             .unwrap_or_else(|e| e.into_inner()) = handles;
     }
 
-    pub fn insert_module_stream(&self, stream_id: String, stop: watch::Sender<bool>) {
-        if let Some(old) = self
+    pub fn spawn_module_stream(
+        &self,
+        stream_id: String,
+        fut: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> tauri::async_runtime::JoinHandle<()> {
+        let mut guard = self
             .module_streams
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(stream_id, stop)
-        {
-            let _ = old.send(true);
+            .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, h| !h.is_finished());
+        if let Some(old) = guard.remove(&stream_id) {
+            old.abort();
         }
-    }
-
-    pub fn module_streams_handle(&self) -> Arc<Mutex<HashMap<String, watch::Sender<bool>>>> {
-        Arc::clone(&self.module_streams)
+        let handle = tauri::async_runtime::spawn(fut);
+        guard.insert(stream_id, handle.inner().abort_handle());
+        handle
     }
 
     pub fn stop_module_stream(&self, stream_id: &str) -> bool {
-        if let Some(stop) = self
+        if let Some(handle) = self
             .module_streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(stream_id)
         {
-            let _ = stop.send(true);
+            handle.abort();
             true
         } else {
             false
@@ -260,8 +262,8 @@ impl HostState {
             .module_streams
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        for (_, stop) in guard.drain() {
-            let _ = stop.send(true);
+        for (_, handle) in guard.drain() {
+            handle.abort();
         }
     }
 
@@ -335,23 +337,31 @@ mod tests {
         );
     }
 
-    #[test]
-    fn host_state_window_state_and_module_streams_work_without_client() {
+    #[tokio::test]
+    async fn host_state_window_state_and_module_streams_work_without_client() {
         let state = HostState::default();
         assert!(state.record_window_state(false, true));
         assert!(!state.record_window_state(false, true));
         assert!(state.record_window_state(true, true));
 
-        let (tx, rx) = watch::channel(false);
-        state.insert_module_stream("sub-1".into(), tx);
+        let task = state.spawn_module_stream("sub-1".into(), std::future::pending());
         let (ev_stop_tx, _ev_stop_rx) = watch::channel(false);
         state.set_event_stream(ev_stop_tx, Vec::new());
         assert!(
-            !*rx.borrow(),
+            !task.inner().is_finished(),
             "re-binding host event stream must not stop active module streams"
         );
         assert!(state.stop_module_stream("sub-1"));
-        assert!(*rx.borrow());
+        assert!(task.await.is_err(), "aborted module stream exits cleanly");
         assert!(!state.stop_module_stream("sub-1"));
+
+        let short = state.spawn_module_stream("sub-2".into(), async {});
+        short.await.expect("natural exit joins cleanly");
+        let _reaped = state.spawn_module_stream("sub-3".into(), std::future::pending());
+        assert!(
+            !state.stop_module_stream("sub-2"),
+            "spawning a new stream reaps finished handles"
+        );
+        assert!(state.stop_module_stream("sub-3"));
     }
 }

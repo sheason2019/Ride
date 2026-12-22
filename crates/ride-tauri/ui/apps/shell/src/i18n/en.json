@@ -95,7 +95,6 @@
   "enterServerNoRoutes": "This server has no available routes. Install a module first.",
   "errorDetailsCopied": "Copied",
   "expandSidebar": "Expand navigation",
-  "failureApi": "The daemon refused the request (HTTP {{status}}).",
   "failureBind": "The daemon could not bind its port.",
   "failureConfigIo": "config.json could not be read or written.",
   "failureConfigParse": "config.json could not be parsed.",

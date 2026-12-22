@@ -317,7 +317,7 @@ mod tests {
         )
         .unwrap();
 
-        let id = "ghcr.io/sheason2019/ride-std-persona";
+        let id = "ghcr.io/sheason2019/ride-std-notes";
         let sk = ride_kernel::bundle::storage_key(id);
         let synced = vec![synced_module(id, &sha, cache_dir)];
 
@@ -342,11 +342,11 @@ mod tests {
     #[test]
     fn mod_scheme_refuses_a_disabled_module_even_when_its_files_are_on_disk() {
         let (_home, paths) = test_paths();
-        let persona_dirs = BundleDirs::new(&paths, "local/persona");
+        let notes_dirs = BundleDirs::new(&paths, "local/notes");
         let other_dirs = BundleDirs::new(&paths, "local/other");
-        let persona_sk = ride_kernel::bundle::storage_key("local/persona");
+        let notes_sk = ride_kernel::bundle::storage_key("local/notes");
         let other_sk = ride_kernel::bundle::storage_key("local/other");
-        for (dirs, part) in [(&persona_dirs, "persona"), (&other_dirs, "other")] {
+        for (dirs, part) in [(&notes_dirs, "notes"), (&other_dirs, "other")] {
             std::fs::create_dir_all(dirs.code().join("ui")).unwrap();
             std::fs::write(
                 dirs.code().join("ui/entry.js"),
@@ -362,18 +362,18 @@ mod tests {
             });
             std::fs::write(dirs.code().join("module.json"), manifest.to_string()).unwrap();
         }
-        let mut state = ride_kernel::bundle::BundleState::new("local/persona", "0.2.0");
+        let mut state = ride_kernel::bundle::BundleState::new("local/notes", "0.2.0");
         state.disabled = true;
-        state.save(&persona_dirs.state()).unwrap();
+        state.save(&notes_dirs.state()).unwrap();
         ride_kernel::bundle::BundleState::new("local/other", "0.2.0")
             .save(&other_dirs.state())
             .unwrap();
 
         // No synced entry: only the disk fallback could serve this, and the
         // host record says the module is off.
-        let blocked = get(&paths, &format!("ride-mod://{persona_sk}/entry.js"), None);
+        let blocked = get(&paths, &format!("ride-mod://{notes_sk}/entry.js"), None);
         assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
-        assert!(!String::from_utf8_lossy(blocked.body()).contains("persona"));
+        assert!(!String::from_utf8_lossy(blocked.body()).contains("notes"));
 
         // Its sibling module package is untouched by the switch.
         let allowed = get(&paths, &format!("ride-mod://{other_sk}/entry.js"), None);

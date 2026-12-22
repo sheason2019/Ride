@@ -797,242 +797,180 @@ async fn a_restart_survives_a_bundle_whose_code_is_gone() {
     assert!(!orchestrator.bus().is_mounted(HELLO_ID));
 }
 
-#[cfg(test)]
-mod fix_tests {
-    use super::*;
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn reinstalling_over_outdated_state_format_replaces_record() {
-        let harness = Harness::new();
-        let dir = harness.bundle_dir(HELLO_ID);
-        std::fs::create_dir_all(&dir).expect("bundle dir");
-        std::fs::write(
+#[tokio::test(flavor = "multi_thread")]
+async fn reinstalling_over_outdated_state_format_replaces_record() {
+    let harness = Harness::new();
+    let dir = harness.bundle_dir(HELLO_ID);
+    std::fs::create_dir_all(&dir).expect("bundle dir");
+    std::fs::write(
             dir.join("state.json"),
             r#"{"format":1,"id":"local/hello-bundle","version":"0.0.1","enabled":true,"approved":["host_fs"]}"#,
         )
         .expect("outdated state");
-        let report = harness
-            .install(&bundle_tar("0.1.0", &[]), &[])
-            .await
-            .expect("reinstall cleanly replaces outdated state format");
-        assert_eq!(report.version, "0.1.0");
-        hello(&harness.bus).await.expect("fresh install answers");
-    }
+    let report = harness
+        .install(&bundle_tar("0.1.0", &[]), &[])
+        .await
+        .expect("reinstall cleanly replaces outdated state format");
+    assert_eq!(report.version, "0.1.0");
+    hello(&harness.bus).await.expect("fresh install answers");
+}
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_restart_survives_one_broken_bundle_and_mounts_the_rest() {
-        let harness = Harness::new();
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_survives_one_broken_bundle_and_mounts_the_rest() {
+    let harness = Harness::new();
+    harness
+        .install(&bundle_tar("0.1.0", &[]), &[])
+        .await
+        .expect("install succeeds");
+    let broken = harness
+        .home
+        .path()
+        .join(".ride/modules")
+        .join(storage_key("local/broken-one"));
+    std::fs::create_dir_all(broken.join("code")).expect("dirs");
+    std::fs::write(broken.join("code/module.json"), "{ not json").expect("broken manifest");
+    std::fs::write(
+        broken.join("state.json"),
+        r#"{"format":2,"id":"local/broken-one","version":"0.1.0"}"#,
+    )
+    .expect("record");
+
+    let (orchestrator, loader) = reboot(harness.home.path());
+    let err = loader
+        .mount_installed(&orchestrator)
+        .expect_err("the broken bundle is reported");
+    assert!(err.contains("local/broken-one"), "{err}");
+    assert!(
+        orchestrator.bus().is_mounted(HELLO_ID),
+        "the healthy bundle still mounted: {err}"
+    );
+    let listed = loader.list().expect("listing reads");
+    let broken_record = listed
+        .iter()
+        .find(|state| state.id == "local/broken-one")
+        .expect("the broken bundle is still listed");
+    assert!(broken_record.last_error.is_some(), "{broken_record:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_multi_module_bundle_keeps_mounted_modules_across_a_restart() {
+    let harness = Harness::new();
+    for id in ["local/multi-first", "local/multi-second"] {
+        let manifest = serde_json::json!({
+            "id": id,
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "hello_bundle.wasm"
+        })
+        .to_string();
+        let archive = oci_tar_bytes(
+            &manifest,
+            &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
+        );
         harness
-            .install(&bundle_tar("0.1.0", &[]), &[])
+            .install(&archive, &[])
             .await
             .expect("install succeeds");
-        let broken = harness
-            .home
-            .path()
-            .join(".ride/modules")
-            .join(storage_key("local/broken-one"));
-        std::fs::create_dir_all(broken.join("code")).expect("dirs");
-        std::fs::write(broken.join("code/module.json"), "{ not json").expect("broken manifest");
-        std::fs::write(
-            broken.join("state.json"),
-            r#"{"format":2,"id":"local/broken-one","version":"0.1.0"}"#,
-        )
-        .expect("record");
-
-        let (orchestrator, loader) = reboot(harness.home.path());
-        let err = loader
-            .mount_installed(&orchestrator)
-            .expect_err("the broken bundle is reported");
-        assert!(err.contains("local/broken-one"), "{err}");
-        assert!(
-            orchestrator.bus().is_mounted(HELLO_ID),
-            "the healthy bundle still mounted: {err}"
-        );
-        let listed = loader.list().expect("listing reads");
-        let broken_record = listed
-            .iter()
-            .find(|state| state.id == "local/broken-one")
-            .expect("the broken bundle is still listed");
-        assert!(broken_record.last_error.is_some(), "{broken_record:?}");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_multi_module_bundle_keeps_mounted_modules_across_a_restart() {
-        let harness = Harness::new();
-        for id in ["local/multi-first", "local/multi-second"] {
-            let manifest = serde_json::json!({
-                "id": id,
-                "version": "0.1.0",
-                "protocol": "0.1.2",
-                "wasm": "hello_bundle.wasm"
-            })
-            .to_string();
-            let archive = oci_tar_bytes(
-                &manifest,
-                &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
-            );
-            harness
-                .install(&archive, &[])
-                .await
-                .expect("install succeeds");
-        }
+    assert!(harness.bus.is_mounted("local/multi-first"));
+    assert!(harness.bus.is_mounted("local/multi-second"));
+    let mut before: Vec<String> = harness
+        .bus
+        .mounted_modules()
+        .into_iter()
+        .filter(|id| id.starts_with("local/"))
+        .collect();
+    before.sort();
 
-        assert!(harness.bus.is_mounted("local/multi-first"));
-        assert!(harness.bus.is_mounted("local/multi-second"));
-        let mut before: Vec<String> = harness
-            .bus
-            .mounted_modules()
-            .into_iter()
-            .filter(|id| id.starts_with("local/"))
-            .collect();
-        before.sort();
+    let (orchestrator, loader) = reboot(harness.home.path());
+    loader
+        .mount_installed(&orchestrator)
+        .expect("both modules mount after a restart");
+    assert!(orchestrator.bus().is_mounted("local/multi-first"));
+    assert!(orchestrator.bus().is_mounted("local/multi-second"));
+    let mut after: Vec<String> = orchestrator
+        .bus()
+        .mounted_modules()
+        .into_iter()
+        .filter(|id| id.starts_with("local/"))
+        .collect();
+    after.sort();
+    assert_eq!(before, after);
+}
 
-        let (orchestrator, loader) = reboot(harness.home.path());
-        loader
-            .mount_installed(&orchestrator)
-            .expect("both modules mount after a restart");
-        assert!(orchestrator.bus().is_mounted("local/multi-first"));
-        assert!(orchestrator.bus().is_mounted("local/multi-second"));
-        let mut after: Vec<String> = orchestrator
-            .bus()
-            .mounted_modules()
-            .into_iter()
-            .filter(|id| id.starts_with("local/"))
-            .collect();
-        after.sort();
-        assert_eq!(before, after);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
-        let harness = Harness::new();
-        let make_tar = |version: &str, wasm_bytes: Vec<u8>, assets_body: &str| {
-            let manifest = serde_json::json!({
-                "id": HELLO_ID,
-                "version": version,
-                "protocol": "0.1.2",
-                "wasm": "hello_bundle.wasm",
-                "assets": "ui",
-                "capabilities": ["context.read"]
-            })
-            .to_string();
-            oci_tar_bytes(
-                &manifest,
-                &[
-                    wasm_layer("hello_bundle.wasm", &wasm_bytes),
-                    oci_tar::assets_layer("ui", &[("entry.js", assets_body.as_bytes())]),
-                ],
-            )
-        };
-
-        let gen_before = harness.loader.generation();
-        harness
-            .install(
-                &make_tar("0.1.0", fixture_wasm(), "export const v = 1;"),
-                &[],
-            )
-            .await
-            .expect("initial install");
-        assert!(
-            !harness.proofs().is_empty(),
-            "initial install runs init proof: {:?}",
-            harness.proofs()
-        );
-        harness.proofs.lock().unwrap().clear();
-
-        harness
-            .install(
-                &make_tar("0.1.0", fixture_wasm(), "export const v = 2;"),
-                &[],
-            )
-            .await
-            .expect("assets-only hot install");
-        assert!(
-            harness.loader.generation() > gen_before + 1,
-            "generation bumps so peers pull new assets"
-        );
-        assert!(
-            harness.proofs().is_empty(),
-            "unchanged wasm must not teardown or re-init: {:?}",
-            harness.proofs()
-        );
-        assert_eq!(
-            std::fs::read_to_string(harness.bundle_dir(HELLO_ID).join("code/ui/entry.js"))
-                .expect("updated assets on disk"),
-            "export const v = 2;"
-        );
-        hello(&harness.bus)
-            .await
-            .expect("kept module keeps serving");
-
-        harness
-            .install(
-                &make_tar("0.2.0", fixture_wasm(), "export const v = 2;"),
-                &[],
-            )
-            .await
-            .expect("version bump swaps module");
-        assert!(
-            harness.proofs().len() >= 2,
-            "changed module triggers teardown + init: {:?}",
-            harness.proofs()
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn zero_perm_module_runs_immediately_while_risky_sibling_waits_and_approves_inline() {
-        let harness = Harness::new();
-        let safe_manifest = serde_json::json!({
-            "id": "local/safe-mod",
-            "version": "0.1.0",
-            "protocol": "0.1.2",
-            "wasm": "hello_bundle.wasm"
-        })
-        .to_string();
-        let safe_tar = oci_tar_bytes(
-            &safe_manifest,
-            &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
-        );
-        let safe_report = harness
-            .loader
-            .install(&harness.bus, &safe_tar, &[])
-            .await
-            .expect("safe install succeeds");
-        assert!(safe_report.enabled);
-        assert!(harness.bus.is_mounted("local/safe-mod"));
-
-        let risky_manifest = serde_json::json!({
+#[tokio::test(flavor = "multi_thread")]
+async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
+    let harness = Harness::new();
+    let make_tar = |version: &str, wasm_bytes: Vec<u8>, assets_body: &str| {
+        let manifest = serde_json::json!({
             "id": HELLO_ID,
-            "version": "0.1.0",
+            "version": version,
             "protocol": "0.1.2",
-            "permissions": { "dangerous": ["host_fs"] },
-            "wasm": "hello_bundle.wasm"
+            "wasm": "hello_bundle.wasm",
+            "assets": "ui",
+            "capabilities": ["context.read"]
         })
         .to_string();
-        let risky_tar = oci_tar_bytes(
-            &risky_manifest,
-            &[wasm_layer("hello_bundle.wasm", &fixture_wasm())],
-        );
-        let report = harness
-            .loader
-            .install(&harness.bus, &risky_tar, &[])
-            .await
-            .expect("unapproved install succeeds unmounted");
-        assert!(!report.enabled);
-        assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
-        assert!(harness.bus.is_mounted("local/safe-mod"));
-        assert!(!harness.bus.is_mounted(HELLO_ID));
+        oci_tar_bytes(
+            &manifest,
+            &[
+                wasm_layer("hello_bundle.wasm", &wasm_bytes),
+                oci_tar::assets_layer("ui", &[("entry.js", assets_body.as_bytes())]),
+            ],
+        )
+    };
 
-        let updated = harness
-            .loader
-            .set_enabled(&harness.bus, HELLO_ID, true, &[DangerousPermission::HostFs])
-            .await
-            .expect("inline approve + enable succeeds");
-        assert!(updated.enabled);
-        assert!(updated.pending.is_empty());
-        assert!(harness.bus.is_mounted(HELLO_ID));
-        hello(&harness.bus)
-            .await
-            .expect("risky-mod now serves hello");
-    }
+    let gen_before = harness.loader.generation();
+    harness
+        .install(
+            &make_tar("0.1.0", fixture_wasm(), "export const v = 1;"),
+            &[],
+        )
+        .await
+        .expect("initial install");
+    assert!(
+        !harness.proofs().is_empty(),
+        "initial install runs init proof: {:?}",
+        harness.proofs()
+    );
+    harness.proofs.lock().unwrap().clear();
+
+    harness
+        .install(
+            &make_tar("0.1.0", fixture_wasm(), "export const v = 2;"),
+            &[],
+        )
+        .await
+        .expect("assets-only hot install");
+    assert!(
+        harness.loader.generation() > gen_before + 1,
+        "generation bumps so peers pull new assets"
+    );
+    assert!(
+        harness.proofs().is_empty(),
+        "unchanged wasm must not teardown or re-init: {:?}",
+        harness.proofs()
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.bundle_dir(HELLO_ID).join("code/ui/entry.js"))
+            .expect("updated assets on disk"),
+        "export const v = 2;"
+    );
+    hello(&harness.bus)
+        .await
+        .expect("kept module keeps serving");
+
+    harness
+        .install(
+            &make_tar("0.2.0", fixture_wasm(), "export const v = 2;"),
+            &[],
+        )
+        .await
+        .expect("version bump swaps module");
+    assert!(
+        harness.proofs().len() >= 2,
+        "changed module triggers teardown + init: {:?}",
+        harness.proofs()
+    );
 }

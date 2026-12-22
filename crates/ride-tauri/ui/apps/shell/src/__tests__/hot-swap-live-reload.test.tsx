@@ -96,20 +96,20 @@ function makeBridge(
   };
 }
 
-describe('Phase 4 & 5 UI hot-swap & cache busting', () => {
+describe('UI hot-swap & cache busting', () => {
   it('appends ?v=<ui_sha256> to iframeSrc for cache isolation', () => {
-    const modV1 = makeMod('ghcr.io/sheason2019/ride-std-ext-persona', '0.1.0', 'sha256-v1', 'Persona', {}, 'ride-std-ext-persona--abc123');
+    const modV1 = makeMod('ghcr.io/sheason2019/ride-std-ext-notes', '0.1.0', 'sha256-v1', 'Notes', {}, 'ride-std-ext-notes--abc123');
     expect(resolveL2ModuleEntry(modV1, 'macos').iframeSrc).toBe(
-      'ride-mod://ride-std-ext-persona--abc123/index.html?v=sha256-v1',
+      'ride-mod://ride-std-ext-notes--abc123/index.html?v=sha256-v1',
     );
     expect(resolveL2ModuleEntry(modV1, 'windows').iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std-ext-persona--abc123/index.html?v=sha256-v1',
+      'https://ride-mod.localhost/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
     );
     expect(resolveL2ModuleEntry(modV1, 'android', 'http://tauri.localhost').iframeSrc).toBe(
-      'http://ride-mod.localhost/ride-std-ext-persona--abc123/index.html?v=sha256-v1',
+      'http://ride-mod.localhost/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
     );
     expect(resolveL2ModuleEntry(modV1, 'android', 'https://tauri.localhost').iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std-ext-persona--abc123/index.html?v=sha256-v1',
+      'https://ride-mod.localhost/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
     );
   });
 

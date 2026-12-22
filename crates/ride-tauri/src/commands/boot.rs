@@ -88,7 +88,6 @@ fn daemon_target(state: &HostState) -> Result<(Option<String>, Option<String>), 
     let prefs = load_daemon_prefs(state.paths().root()).map_err(|err| Failure {
         code: "pref_io".into(),
         message: err.to_string(),
-        status: None,
         detail: None,
     })?;
     let url = (!prefs.current.trim().is_empty()).then_some(prefs.current);

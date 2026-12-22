@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tools_bash::BashInput;
+pub(crate) use tools_files::vision_image_mime;
 use tools_files::{
     EditInput, GlobInput, GrepInput, ImagePayload, ReadInput, ReadOutcome, WriteInput,
 };

@@ -121,12 +121,23 @@ mod tests {
         let unauth = probe(center.locator(), Some("bad-token"))
             .await
             .unwrap_err();
-        assert!(unauth.is_unauthorized(), "expected 401, got {unauth:?}");
+        assert!(
+            unauth.is_unauthorized(),
+            "expected unauthorized, got {unauth:?}"
+        );
 
         let bad_login = login(center.locator(), "wrong").await.unwrap_err();
         assert!(
             bad_login.is_unauthorized(),
-            "expected 401, got {bad_login:?}"
+            "expected unauthorized, got {bad_login:?}"
+        );
+
+        let local_secret = std::fs::read_to_string(paths.auth_secret()).unwrap();
+        assert!(
+            probe(center.locator(), Some(local_secret.trim()))
+                .await
+                .is_err_and(|e| e.is_unauthorized()),
+            "home secret is only valid as user=local, never remote token"
         );
 
         let token = login(center.locator(), "s3cr3t").await.unwrap();

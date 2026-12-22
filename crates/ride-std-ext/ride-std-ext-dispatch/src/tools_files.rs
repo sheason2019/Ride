@@ -278,21 +278,21 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
         return Err(FileError::IsDirectory(unmap_host_path(path)));
     }
     let head = head(path)?;
-    if let Some(media_type) = image_type(&head) {
-        if meta.len() > MAX_IMAGE_BYTES as u64 {
-            return Err(FileError::ImageTooLarge {
-                path: unmap_host_path(path),
-                bytes: meta.len(),
-            });
-        }
-        let raw = std::fs::read(path)?;
-        return Ok(ReadOutcome::Image(ImagePayload {
-            media_type: media_type.into(),
-            bytes: raw.len(),
-            data: base64::engine::general_purpose::STANDARD.encode(raw),
-        }));
-    }
     if is_binary(&head) {
+        if let Some(media_type) = vision_image_mime(&head) {
+            if meta.len() > MAX_IMAGE_BYTES as u64 {
+                return Err(FileError::ImageTooLarge {
+                    path: unmap_host_path(path),
+                    bytes: meta.len(),
+                });
+            }
+            let raw = std::fs::read(path)?;
+            return Ok(ReadOutcome::Image(ImagePayload {
+                media_type: media_type.into(),
+                bytes: raw.len(),
+                data: base64::engine::general_purpose::STANDARD.encode(raw),
+            }));
+        }
         return Err(FileError::Binary(unmap_host_path(path)));
     }
     let start = input.offset.unwrap_or(1).max(1) - 1;
@@ -385,19 +385,19 @@ pub fn read(input: &ReadInput) -> Result<ReadOutcome, FileError> {
     }))
 }
 
-/// The media type of an image the model can see, by its first bytes.
-fn image_type(head: &[u8]) -> Option<&'static str> {
-    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
+/// The MIME type of a binary raster image upstream vision models accept.
+pub(crate) fn vision_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if !is_binary(bytes) {
+        return None;
     }
+    infer::get(bytes)
+        .map(|kind| kind.mime_type())
+        .filter(|&mime| {
+            matches!(
+                mime,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            )
+        })
 }
 
 pub fn write(input: &WriteInput) -> Result<WriteOutcome, FileError> {
@@ -733,6 +733,36 @@ mod walk_tests {
             .collect();
         assert!(!walk.truncated());
         assert_eq!(pulled, vec!["a", "b", "c"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_guards_text_decoys_and_non_vision_binaries() {
+        let dir = std::env::temp_dir().join(format!("ride-read-mime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let read_at = |name: &str, data: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, data).unwrap();
+            read(&ReadInput {
+                path: p.to_string_lossy().into_owned(),
+                offset: None,
+                limit: None,
+            })
+            .unwrap()
+        };
+
+        assert!(
+            matches!(read_at("a.png", b"\x89PNG\r\n\x1a\n\x00\x00"), ReadOutcome::Image(img) if img.media_type == "image/png")
+        );
+        assert!(matches!(
+            read_at("gif.txt", b"GIF notes\n"),
+            ReadOutcome::Text(_)
+        ));
+        assert!(matches!(
+            read_at("webp.txt", b"12345678WEBP notes\n"),
+            ReadOutcome::Text(_)
+        ));
+        assert_eq!(vision_image_mime(b"BM\x00\x00\x00\x00"), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

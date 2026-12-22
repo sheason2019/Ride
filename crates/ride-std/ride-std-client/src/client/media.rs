@@ -61,7 +61,7 @@ impl MediaCache {
         let bytes = std::fs::metadata(&kept).ok()?.len();
         let pixels = image::image_dimensions(&kept).ok();
         let kind = std::fs::File::open(&kept).ok().and_then(|mut file| {
-            let mut head = [0u8; 256];
+            let mut head = [0u8; 512];
             let read = std::io::Read::read(&mut file, &mut head).ok()?;
             media_type(&head[..read])
         });

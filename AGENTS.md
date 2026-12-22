@@ -33,6 +33,7 @@
 - 能复用现有字段算出来的，**绝不新增 struct 字段或 `bool` 标记**。
 - 能直接调用的，**绝不写一层一模一样的转发包装函数**。
 - 替换旧逻辑时，**必须在同一个 commit 里把旧函数、旧枚举变体、旧参数彻底删干净**。
+- **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：当某个函数、兼容分支、状态字段或中间类型在真实生产路径中已被简化或替代、只剩旧单测还在调用时，必须连同这些过时单测一起删掉或迁移到新契约，严禁为了“不改旧单测”而保留死代码或堆叠已被新架构覆盖的历史重复测试。
 
 ### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
 - **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build`、`cargo test`（原生业务逻辑单元测试与宿主轻量夹具测试）以及前端 Vitest 验证改动无回归；涉及 `ride-std` wasm crate 改动时，同步按 `BUILD.md` §1 构建 wasm 目标并通过各 wasm crate 的 `cargo clippy` 校验。
@@ -131,6 +132,7 @@
 | **编译器报 unused 警告** | 加 `#[allow(dead_code)]` 或给字段加 `_` 前缀掩盖警告 | 顺着调用链把未使用的函数、结构体字段、枚举变体彻底删除 |
 | **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件无节制克隆给所有无关模块 | 通道只发给需要消费的活跃订阅者；`server::stream` 按 `PUSH_WINDOW` 合并高频流式事件后下发给客户端 `Conversation` |
 | **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套旁路数据结构拼装持久化文件 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::new` / `AgentEvent` 投影 |
+| **重构与单测取舍** | 为了“让旧单测继续编过/跑过”而保留生产端已无人调用的兼容层、废弃字段或死分支，或把已被后续架构覆盖的历史里程碑测试原封不动留着堆叠 | **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：生产逻辑简化或下线时，旧单测及其独享的支撑代码必须同步删改、去重合并 |
 | **WASM 模块测试策略** | 为 `ride-std` 等真实 WASM bundle 编写或补回全链路端到端（E2E）测试、在测试中 seed 全量 WASM 与 UI 资源 | **WASM 不做 E2E**：只写基于业务逻辑的单元测试（Rust unit tests / Vitest）与宿主层极小夹具 WASM 契约测试；严禁其他 Agent 默认补回重型 WASM E2E 测试 |
 | **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量读取、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
@@ -144,7 +146,7 @@
 在运行 `git commit` 之前，你必须逐条确认以下 5 个问题（全部回答“是”才允许提交）：
 
 1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保只 commit 到 `<task>` 分支，而**不触碰 `main` 分支**（等待用户 Review）？
-2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
+2. **[零死代码检查]**：我的改动是否让原有的某些函数、参数、枚举变体或字段变成了无用代码（包括**只剩旧单测还在调用**的冗余逻辑及失效单测本身）？我是否已经把它们彻底删掉了（且没有使用 `#[allow(dead_code)]`）？
 3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和纯 Zenoh 总线 / `request_stream` 通道，而没有发明新的旁路状态、HTTP/WebSocket 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
 5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests`，且输出为 **0 errors, 0 warnings**？`.githooks/pre-commit` 会替我再确认一遍（含 ride-std 的 wasm 目标、重复代码、文件行数、TypeScript/Vitest 前端门禁），过不了就说明有东西该修。

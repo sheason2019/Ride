@@ -368,7 +368,7 @@ impl Bus {
             Some(target) => match parse_interface_target(target.as_str()) {
                 Some(iface) => match self.resolve_interface_provider(iface) {
                     Ok(key) => Some((key, true)),
-                    Err(err) if err.status() == Some(404) => return Ok(None),
+                    Err(KernelError::NotFound(_)) => return Ok(None),
                     Err(err) => return Err(err),
                 },
                 None => Some((target.clone(), false)),

@@ -880,7 +880,7 @@ mod tests {
         let module_enable = Cli::try_parse_from([
             "ride-bundle",
             "enable",
-            "local/persona",
+            "local/notes",
             "--approve",
             "host_fs",
         ])
@@ -888,13 +888,13 @@ mod tests {
         assert!(matches!(
             module_enable.bundle.command,
             BundleCommand::Enable { id, approve }
-                if id == "local/persona" && approve == vec![vec!["host_fs".to_string()]]
+                if id == "local/notes" && approve == vec![vec!["host_fs".to_string()]]
         ));
-        let module_disable = Cli::try_parse_from(["ride-bundle", "disable", "local/persona"])
+        let module_disable = Cli::try_parse_from(["ride-bundle", "disable", "local/notes"])
             .expect("parses module disable");
         assert!(matches!(
             module_disable.bundle.command,
-            BundleCommand::Disable { id } if id == "local/persona"
+            BundleCommand::Disable { id } if id == "local/notes"
         ));
 
         let pack = Cli::try_parse_from(["ride-bundle", "pack", "./my-mod", "-o", "out.oci.tar"])
@@ -915,11 +915,11 @@ mod tests {
                 if source == "./my-mod"
         ));
 
-        let upgrade = Cli::try_parse_from(["ride-bundle", "upgrade", "local/persona"])
-            .expect("parses upgrade");
+        let upgrade =
+            Cli::try_parse_from(["ride-bundle", "upgrade", "local/notes"]).expect("parses upgrade");
         assert!(matches!(
             upgrade.bundle.command,
-            BundleCommand::Upgrade { id, .. } if id == "local/persona"
+            BundleCommand::Upgrade { id, .. } if id == "local/notes"
         ));
 
         let mirror_set = Cli::try_parse_from([

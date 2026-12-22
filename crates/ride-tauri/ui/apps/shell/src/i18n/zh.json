@@ -95,7 +95,6 @@
   "enterServerNoRoutes": "当前服务器没有可用路由，请先安装模块",
   "errorDetailsCopied": "已复制",
   "expandSidebar": "展开导航栏",
-  "failureApi": "Daemon 拒绝了请求（HTTP {{status}}）。",
   "failureBind": "Daemon 无法绑定端口。",
   "failureConfigIo": "无法读写 config.json。",
   "failureConfigParse": "config.json 无法解析。",

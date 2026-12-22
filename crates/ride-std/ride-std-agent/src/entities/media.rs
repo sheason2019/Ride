@@ -15,20 +15,6 @@ use std::path::{Path, PathBuf};
 pub const MAX_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 
-fn media_extension(media_type: &str) -> Option<&'static str> {
-    match media_type {
-        "image/png" => Some("png"),
-        "image/jpeg" => Some("jpg"),
-        "image/webp" => Some("webp"),
-        "image/gif" => Some("gif"),
-        "video/mp4" => Some("mp4"),
-        "video/quicktime" => Some("mov"),
-        "video/webm" => Some("webm"),
-        "video/x-matroska" => Some("mkv"),
-        _ => None,
-    }
-}
-
 pub(crate) fn check_relative(path: &str) -> Result<(), &'static str> {
     if path.is_empty() {
         return Err("a media path must name a file");
@@ -44,47 +30,24 @@ pub(crate) fn check_relative(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn media_kind(bytes: &[u8]) -> Option<infer::Type> {
+    infer::get(bytes).filter(|kind| {
+        matches!(
+            kind.matcher_type(),
+            infer::MatcherType::Image | infer::MatcherType::Video
+        )
+    })
+}
+
 pub fn content_path(bytes: &[u8]) -> String {
     let hash = Sha256::digest(bytes);
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    let extension = media_type(bytes).and_then(media_extension).unwrap_or("bin");
+    let extension = media_kind(bytes).map_or("bin", |kind| kind.extension());
     format!("images/{hex}.{extension}")
 }
 
-fn video_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        return Some(if &bytes[8..12] == b"qt  " {
-            "video/quicktime"
-        } else {
-            "video/mp4"
-        });
-    }
-    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        return Some(if bytes.windows(4).any(|w| w == b"webm") {
-            "video/webm"
-        } else {
-            "video/x-matroska"
-        });
-    }
-    None
-}
-
-pub fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else {
-        None
-    }
-}
-
 pub fn media_type(bytes: &[u8]) -> Option<&'static str> {
-    image_type(bytes).or_else(|| video_type(bytes))
+    media_kind(bytes).map(|kind| kind.mime_type())
 }
 
 pub(crate) fn check_images(content: &[ContentBlock]) -> Result<VecDeque<Vec<u8>>, String> {
@@ -169,7 +132,7 @@ impl Media {
         let path = self.path(owner, relative).await?;
         let mut file = std::fs::File::open(&path)?;
         let len = file.metadata()?.len();
-        let mut buf = vec![0u8; 256];
+        let mut buf = vec![0u8; 512];
         let read = file.read(&mut buf)?;
         buf.truncate(read);
         let mt = media_type(&buf).ok_or_else(|| AgentError::Usage {
@@ -292,7 +255,7 @@ impl Media {
         }
         let owner = owner?;
         let (bytes, mt) = self.read_handle(owner, url).await.ok()?;
-        if !mt.starts_with("image/") {
+        if !matches!(mt, "image/png" | "image/jpeg" | "image/webp" | "image/gif") {
             return None;
         }
         Some(ImageSource::Base64(Base64Image {
@@ -366,5 +329,26 @@ impl Media {
             }
         }
         prompts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_kind_handles_raster_ebml_and_fallback() {
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d";
+        assert_eq!(media_type(png), Some("image/png"));
+        assert!(content_path(png).ends_with(".png"));
+
+        let mut webm = vec![0x1a, 0x45, 0xdf, 0xa3];
+        webm.extend_from_slice(b"\x42\x82\x84webm");
+        webm.resize(300, 0);
+        assert_eq!(media_type(&webm), Some("video/webm"));
+        assert!(content_path(&webm).ends_with(".webm"));
+
+        assert_eq!(media_type(b"plain bytes"), None);
+        assert!(content_path(b"plain bytes").ends_with(".bin"));
     }
 }

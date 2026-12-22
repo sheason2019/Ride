@@ -95,7 +95,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_check_enforces_403_for_modules() {
+    fn capability_check_enforces_forbidden_for_modules() {
         let modules = vec![
             test_mod("local/with-cap", vec!["storage:self"]),
             test_mod("local/without-cap", vec!["agent.read"]),
@@ -106,12 +106,12 @@ mod tests {
         assert!(ensure_module_storage_capability(&modules, "local/wildcard-cap").is_ok());
 
         let denied = ensure_module_storage_capability(&modules, "local/without-cap").unwrap_err();
-        assert_eq!(denied.status(), Some(403));
+        assert_eq!(denied.code(), "forbidden");
 
         let denied2 = ensure_module_storage_capability(&modules, "local/rpc-only").unwrap_err();
-        assert_eq!(denied2.status(), Some(403));
+        assert_eq!(denied2.code(), "forbidden");
 
         let unknown = ensure_module_storage_capability(&modules, "local/other").unwrap_err();
-        assert_eq!(unknown.status(), Some(403));
+        assert_eq!(unknown.code(), "forbidden");
     }
 }

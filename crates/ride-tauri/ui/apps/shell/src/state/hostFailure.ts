@@ -16,8 +16,6 @@ export function formatFailureSummary(
       return t('failureBind');
     case 'transport':
       return t('failureTransport');
-    case 'api':
-      return t('failureApi', { status: failure.status ?? 0 });
     case 'stream':
       return t('failureStream');
     case 'unauthorized':

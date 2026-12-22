@@ -34,20 +34,17 @@ fn fixture_wasm() -> Vec<u8> {
 #[test]
 fn assets_manifest_validation_enforces_relative_confinement() {
     let valid = serde_json::json!({
-        "id": "local/persona",
+        "id": "local/notes",
         "version": "0.2.0",
         "protocol": PROTOCOL_VERSION,
-        "wasm": "persona.wasm",
-        "assets": "assets/persona",
-        "capabilities": ["agent.read", "ext.http:local/persona"]
+        "wasm": "notes.wasm",
+        "assets": "assets/notes",
+        "capabilities": ["agent.read", "rpc:self"]
     })
     .to_string();
     let parsed = ModuleManifest::parse(&valid).expect("valid assets manifest");
-    assert_eq!(parsed.assets.as_deref(), Some("assets/persona"));
-    assert_eq!(
-        parsed.capabilities,
-        vec!["agent.read", "ext.http:local/persona"]
-    );
+    assert_eq!(parsed.assets.as_deref(), Some("assets/notes"));
+    assert_eq!(parsed.capabilities, vec!["agent.read", "rpc:self"]);
 
     for bad in [
         // parent traversal

@@ -101,6 +101,12 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     ).rejects.toThrow(/capability denied \(rpc:local\/machines\)/);
     expect(onRequest).toHaveBeenCalledTimes(1);
 
+    // Structured Failure objects reject with `.message` instead of "[object Object]".
+    onRequest.mockRejectedValueOnce({ code: 'internal', message: 'provider route failed' });
+    await expect(
+      clientSdk.rpc.call({ target: 'local/notes', request: { op: 'meta' } }),
+    ).rejects.toThrow('provider route failed');
+
     const themeSpy = vi.fn();
     clientSdk.theme.onChange(themeSpy);
     channel.pushTheme(makeTheme('dark', false));
@@ -282,6 +288,10 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     });
     fireEvent.load(iframe);
     const guestSdk = await guestSdkPromise;
+
+    await expect(guestSdk.context.get()).resolves.toMatchObject({
+      routeParams: { agentId: 'agent-1' },
+    });
 
     const guestRoot = document.createElement('div');
     document.body.appendChild(guestRoot);

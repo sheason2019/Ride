@@ -802,8 +802,8 @@ mod tests {
             unreachable!();
         };
         assert!(
-            message.contains("401"),
-            "expected HTTP 401 in sync error, got `{message}`"
+            message.contains("unauthorized"),
+            "expected unauthorized sync error, got `{message}`"
         );
         assert!(matches!(
             peer.current_connection_state(),
@@ -1018,7 +1018,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(denied.status(), Some(403));
+        assert_eq!(denied.code(), "forbidden");
 
         // Scoped subscribe_module_stream receives chunk directly via bus request_stream.
         let mut sub = peer

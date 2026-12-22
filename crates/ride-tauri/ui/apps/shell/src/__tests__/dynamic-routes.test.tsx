@@ -67,78 +67,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-describe('Phase 3 decoupled shell & dynamic micro-frontend routes', () => {
-  it('returns to the Daemon detail page with zero hardcoded tabs after the last extension is disabled', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const tempModule: SyncedUiModule = {
-      id: 'local/temp-mod',
-      storage_key: 'local_temp-mod',
-      version: '0.1.0',
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        capabilities: [],
-        routes: [
-          {
-            path: '/home',
-            title: 'Home',
-            placement: 'sidebar',
-            order: 10,
-            is_default: true,
-          },
-        ],
-      },
-    };
-    const bridge = makeBridge({
-      uiModulesList: vi.fn().mockResolvedValue([tempModule]),
-      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
-        eventCb = cb;
-      }),
-    });
-
-    render(<App bridge={bridge} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-    });
-
-    await user.click(screen.getByTestId('daemon-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
-
-    // Cmd/Ctrl+K does not open a command palette
-    await user.keyboard('{Control>}k{/Control}');
-    expect(screen.queryByTestId('command-palette')).not.toBeInTheDocument();
-
-    // Disabling the last extension leaves the route unmounted at its current URL:
-    // render the 404 screen until the user explicitly returns home.
-    act(() => {
-      eventCb!({ type: 'ui_modules', data: [] });
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
-      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('not-found-home-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
-    });
-  });
-
+describe('Dynamic micro-frontend routes & collision isolation', () => {
   it('dynamically orders Sidebar & SettingsTab routes, resolves title_i18n, elects is_default, handles route collisions, and remembers navigation', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();

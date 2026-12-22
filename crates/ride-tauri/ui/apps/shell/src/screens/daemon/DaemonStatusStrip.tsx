@@ -49,7 +49,6 @@ export function DaemonStatusStrip({
   const detailsText = error
     ? [
         `code: ${error.code}`,
-        error.status != null ? `status: ${error.status}` : null,
         url ? `daemon: ${url}` : null,
         error.detail ? `detail: ${error.detail}` : null,
         `message: ${error.message}`,

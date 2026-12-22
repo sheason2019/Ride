@@ -2,9 +2,9 @@
 //!
 //! The generic bus speaks `result<_, string>`; this enum belongs to the
 //! kernel's native side, where a caller needs to tell an auth refusal from a
-//! trap or an HTTP status without reading a second channel. It is the single
-//! place that decides the stable `code`, HTTP `status` and `detail` a caller
-//! sees, so `transport.rs`, the CLI and the client bindings cannot drift.
+//! trap without reading a second channel. It is the single place that decides
+//! the stable `code` and `detail` a caller sees, so the wire layer, CLI, and
+//! client bindings cannot drift.
 
 /// A failure raised by the kernel's host side.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -77,18 +77,6 @@ impl KernelError {
         }
     }
 
-    /// The HTTP status this failure carries, when it has one.
-    pub fn status(&self) -> Option<u16> {
-        match self {
-            Self::Invalid(_) => Some(400),
-            Self::Unauthorized(_) => Some(401),
-            Self::Forbidden(_) => Some(403),
-            Self::NotFound(_) => Some(404),
-            Self::Trapped { .. } => Some(500),
-            _ => None,
-        }
-    }
-
     /// Whether this refusal means the caller must stop asking for a secret.
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, Self::Unauthorized(_) | Self::Forbidden(_))
@@ -153,23 +141,20 @@ mod tests {
     fn auth_and_forbidden_statuses_are_visible_to_callers() {
         let auth = KernelError::Unauthorized("no token".into());
         assert_eq!(auth.code(), "unauthorized");
-        assert_eq!(auth.status(), Some(401));
         assert!(auth.is_unauthorized());
         assert_eq!(auth.guest_error(), "unauthorized: no token");
 
         let denied = KernelError::Forbidden("denied".into());
         assert_eq!(denied.code(), "forbidden");
-        assert_eq!(denied.status(), Some(403));
         assert!(denied.is_unauthorized());
         assert_eq!(denied.guest_error(), "forbidden: denied");
     }
 
     #[test]
     fn a_trap_keeps_its_module_as_detail() {
-        let err = KernelError::trapped("ride-mod-persona", "boom");
+        let err = KernelError::trapped("ride-mod-notes", "boom");
         assert_eq!(err.code(), "module_trapped");
-        assert_eq!(err.detail(), Some("ride-mod-persona"));
-        assert_eq!(err.status(), Some(500));
+        assert_eq!(err.detail(), Some("ride-mod-notes"));
         assert_eq!(err.reason(), "boom");
     }
 
@@ -182,7 +167,7 @@ mod tests {
                 KernelError::Unavailable("the chain is finished".into()),
                 "the chain is finished",
             ),
-            (KernelError::trapped("ride-mod-persona", "boom"), "boom"),
+            (KernelError::trapped("ride-mod-notes", "boom"), "boom"),
         ];
         for (error, expected) in cases {
             assert_eq!(error.reason(), expected);

@@ -3,7 +3,6 @@ import type { SharedStateMap } from '@ride/sdk';
 export interface HostFailure {
   code: string;
   message: string;
-  status?: number | null;
   detail?: string | null;
 }
 

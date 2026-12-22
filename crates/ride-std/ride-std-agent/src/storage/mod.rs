@@ -194,11 +194,11 @@ mod tests {
 
     #[test]
     fn caller_identity_prefixes_and_isolates_ext_state_namespaces() {
-        let a = scope_ext_namespace("ghcr.io/sheason2019/ride-std-ext-persona", "persona").unwrap();
-        let b = scope_ext_namespace("ghcr.io/third-party/evil-mod", "persona").unwrap();
+        let a = scope_ext_namespace("ghcr.io/sheason2019/ride-std-ext-notes", "notes").unwrap();
+        let b = scope_ext_namespace("ghcr.io/third-party/evil-mod", "notes").unwrap();
         assert_ne!(a, b);
-        assert!(a.starts_with("ghcr.io/sheason2019/ride-std-ext-persona::"));
-        assert!(scope_ext_namespace("", "persona").is_err());
+        assert!(a.starts_with("ghcr.io/sheason2019/ride-std-ext-notes::"));
+        assert!(scope_ext_namespace("", "notes").is_err());
         assert!(scope_ext_namespace("local/mod", "  ").is_err());
     }
 }

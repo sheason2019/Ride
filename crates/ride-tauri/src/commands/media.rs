@@ -24,7 +24,6 @@ pub(crate) fn find_media_provider(client: &KernelRuntime) -> Result<ModuleAddres
     Err(Failure {
         code: "not_found".into(),
         message: format!("no active module provides `{CLIENT_INTERFACE}`"),
-        status: Some(404),
         detail: None,
     })
 }
@@ -69,7 +68,6 @@ async fn resolve_media_file_for_provider(
         }
         .into(),
         message: "media path denied or missing".into(),
-        status: Some(status.as_u16()),
         detail: None,
     })
 }

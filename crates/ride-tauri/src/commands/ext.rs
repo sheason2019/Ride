@@ -1,16 +1,13 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ride_kernel::bundle::{CanonicalId, parse_interface_target};
 use ride_kernel::{
-    KernelRuntime, ModuleAddress, ModuleStreamSubscription, ScopedStreamEvent, SyncedModule,
-    authorize_module_call,
+    KernelError, KernelRuntime, ModuleAddress, ModuleStreamSubscription, ScopedStreamEvent,
+    SyncedModule, authorize_module_call,
 };
 use serde_json::Value;
 use tauri::State;
 use tauri::ipc::{Channel, Response};
-use tokio::sync::watch;
 
 use crate::error::Failure;
 use crate::events::encode_frame;
@@ -50,7 +47,6 @@ pub fn authorize_ui_call(
         return Err(Failure {
             code: "forbidden".into(),
             message: format!("reserved caller `{c}` cannot invoke scoped module IPC"),
-            status: Some(403),
             detail: None,
         });
     }
@@ -125,130 +121,76 @@ pub async fn module_stream_subscribe(
         .subscribe_module_stream(&caller, &target, &clean_channel, filter.clone())
         .await?;
     let handle_id = initial_sub.subscription_id().to_string();
-    let (stop_tx, stop_rx) = watch::channel(false);
-    state.insert_module_stream(handle_id.clone(), stop_tx);
-    let streams_map = state.module_streams_handle();
-
-    let auth_caller = caller.clone();
-    let auth_target = target.clone();
-    spawn_resilient_module_stream(
-        ResilientStreamTarget {
+    let frame_id = handle_id.clone();
+    state.spawn_module_stream(
+        handle_id.clone(),
+        run_resilient_module_stream(
             client,
-            caller,
-            target,
-            channel: clean_channel,
-            filter,
-            sub: initial_sub,
-            stop_rx,
-            streams_map,
-            handle_id: handle_id.clone(),
-        },
-        move |modules| authorize_ui_call(modules, &auth_caller, &auth_target, "module_stream"),
-        move |ev| {
-            let frame = serde_json::to_value(&ev).unwrap_or(Value::Null);
-            on_event.send(Response::new(encode_frame(&frame))).is_ok()
-        },
+            StreamSpec {
+                caller,
+                target,
+                channel: clean_channel,
+                filter,
+            },
+            initial_sub,
+            move |mut ev| {
+                ev.subscription_id.clone_from(&frame_id);
+                let frame = serde_json::to_value(&ev).unwrap_or(Value::Null);
+                on_event.send(Response::new(encode_frame(&frame))).is_ok()
+            },
+        ),
     );
 
     Ok(handle_id)
 }
 
-struct ResilientStreamTarget {
-    client: KernelRuntime,
+struct StreamSpec {
     caller: ModuleAddress,
     target: ModuleAddress,
     channel: String,
     filter: Option<Value>,
-    sub: ModuleStreamSubscription,
-    stop_rx: watch::Receiver<bool>,
-    streams_map: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
-    handle_id: String,
 }
 
-fn spawn_resilient_module_stream(
-    params: ResilientStreamTarget,
-    authorize: impl Fn(&[SyncedModule]) -> Result<(), Failure> + Send + 'static,
+async fn run_resilient_module_stream(
+    client: KernelRuntime,
+    spec: StreamSpec,
+    mut sub: ModuleStreamSubscription,
     send_frame: impl Fn(ScopedStreamEvent) -> bool + Send + 'static,
-) -> tauri::async_runtime::JoinHandle<()> {
-    let ResilientStreamTarget {
-        client,
-        caller,
-        target,
-        channel,
-        filter,
-        mut sub,
-        mut stop_rx,
-        streams_map,
-        handle_id,
-    } = params;
-    tauri::async_runtime::spawn(async move {
-        let mut modules_rx = client.modules();
-        let mut conn_rx = client.connection_state();
-        'outer: loop {
-            let ended_by_stop = loop {
-                if *stop_rx.borrow() {
-                    break true;
-                }
-                tokio::select! {
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            break true;
-                        }
-                    }
-                    maybe_ev = sub.recv() => {
-                        let Some(ev) = maybe_ev else {
-                            break false;
-                        };
-                        if !send_frame(ev) {
-                            break true;
-                        }
-                    }
-                }
-            };
-            drop(sub);
-            if ended_by_stop {
-                break 'outer;
-            }
-            let mut attempt: u32 = 0;
-            loop {
-                if *stop_rx.borrow() {
-                    break 'outer;
-                }
-                if let Err(err) = authorize(&client.current_modules())
-                    && err.status == Some(403)
-                {
-                    break 'outer;
-                }
-                match client
-                    .subscribe_module_stream(&caller, &target, &channel, filter.clone())
-                    .await
-                {
-                    Ok(next_sub) => {
-                        sub = next_sub;
-                        break;
-                    }
-                    Err(_) => {
-                        let delay_ms = (50u64 << attempt.min(4)).min(1_000);
-                        attempt = attempt.saturating_add(1);
-                        tokio::select! {
-                            _ = stop_rx.changed() => {
-                                if *stop_rx.borrow() {
-                                    break 'outer;
-                                }
-                            }
-                            _ = modules_rx.changed() => {}
-                            _ = conn_rx.changed() => {}
-                            _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
-                        }
-                    }
-                }
+) {
+    let mut modules_rx = client.modules();
+    let mut conn_rx = client.connection_state();
+    loop {
+        while let Some(ev) = sub.recv().await {
+            if !send_frame(ev) {
+                return;
             }
         }
-        streams_map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&handle_id);
-    })
+        drop(sub);
+        let mut attempt: u32 = 0;
+        sub = loop {
+            match client
+                .subscribe_module_stream(
+                    &spec.caller,
+                    &spec.target,
+                    &spec.channel,
+                    spec.filter.clone(),
+                )
+                .await
+            {
+                Ok(next) => break next,
+                Err(KernelError::Forbidden(_)) => return,
+                Err(_) => {
+                    let delay = Duration::from_millis((50u64 << attempt.min(4)).min(1_000));
+                    attempt = attempt.saturating_add(1);
+                    tokio::select! {
+                        res = modules_rx.changed() => if res.is_err() { return; },
+                        res = conn_rx.changed() => if res.is_err() { return; },
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                }
+            }
+        };
+    }
 }
 
 #[tauri::command]
@@ -262,6 +204,7 @@ pub async fn module_stream_unsubscribe(
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -302,27 +245,27 @@ mod tests {
         assert!(authorize_ui_call(&modules, &notes_ui, &notes_ui, "stream").is_ok());
 
         let denied_rpc = authorize_ui_call(&modules, &notes_ui, &suite_ui, "rpc").unwrap_err();
-        assert_eq!(denied_rpc.status, Some(403));
+        assert_eq!(denied_rpc.code, "forbidden");
 
         let denied_stream =
             authorize_ui_call(&modules, &notes_ui, &notes_api, "stream").unwrap_err();
-        assert_eq!(denied_stream.status, Some(403));
+        assert_eq!(denied_stream.code, "forbidden");
 
         assert!(authorize_ui_call(&modules, &suite_ui, &notes_api, "rpc").is_ok());
         assert!(authorize_ui_call(&modules, &suite_ui, &notes_iface, "stream").is_ok());
         assert_eq!(
             authorize_ui_call(&modules, &suite_ui, &notes_ui, "rpc")
                 .unwrap_err()
-                .status,
-            Some(403)
+                .code,
+            "forbidden"
         );
 
         let spoofed = ModuleAddress::host();
         assert_eq!(
             authorize_ui_call(&modules, &spoofed, &notes_ui, "rpc")
                 .unwrap_err()
-                .status,
-            Some(403)
+                .code,
+            "forbidden"
         );
 
         assert_eq!(
@@ -407,11 +350,9 @@ mod tests {
         }
     }
 
-    async fn assert_resilient_swap(swap_on_peer: bool) {
-        let home = TempDirGuard::new();
-        let ops: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+    async fn start_pair(home: &std::path::Path) -> (KernelRuntime, KernelRuntime) {
         let server = KernelRuntime::start(
-            ride_kernel::KernelConfig::center(&home.0)
+            ride_kernel::KernelConfig::center(home)
                 .with_bind("127.0.0.1:0".parse().unwrap())
                 .with_initial_config(serde_json::json!({})),
         )
@@ -419,57 +360,75 @@ mod tests {
         .expect("center boots");
         let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
         let peer = KernelRuntime::start(
-            ride_kernel::KernelConfig::peer(url).with_paths(ride_kernel::RidePaths::new(&home.0)),
+            ride_kernel::KernelConfig::peer(url).with_paths(ride_kernel::RidePaths::new(home)),
         )
         .await
         .expect("peer boots");
+        let mut conn = peer.connection_state();
+        while !conn.borrow().is_ready() {
+            conn.changed().await.unwrap();
+        }
+        (server, peer)
+    }
 
-        let mod_id = if swap_on_peer {
-            "local/peer-stream"
-        } else {
-            "local/resilient-stream"
-        };
-        let host_rt = if swap_on_peer { &peer } else { &server };
+    async fn mount_and_spawn_stream(
+        host_rt: &KernelRuntime,
+        peer: &KernelRuntime,
+        mod_id: &str,
+        resub_caller: ModuleAddress,
+        ops: &Arc<Mutex<Vec<(&'static str, String)>>>,
+        state: &HostState,
+    ) -> (String, tauri::async_runtime::JoinHandle<()>) {
         host_rt
             .orchestrator()
             .mount_and_start(Arc::new(StreamProducer {
                 id: mod_id.to_string(),
                 tag: "v1",
-                ops: Arc::clone(&ops),
+                ops: Arc::clone(ops),
                 start_delay: Duration::ZERO,
             }))
             .await
             .expect("mount v1");
 
-        let caller = ModuleAddress::host();
         let target = ModuleAddress::new(mod_id);
         let channel = format!("{mod_id}#stream");
         let initial_sub = peer
-            .subscribe_module_stream(&caller, &target, &channel, None)
+            .subscribe_module_stream(&ModuleAddress::host(), &target, &channel, None)
             .await
             .expect("initial subscribe succeeds");
         let handle_id = initial_sub.subscription_id().to_string();
 
-        let state = HostState::default();
-        let (stop_tx, stop_rx) = watch::channel(false);
-        state.insert_module_stream(handle_id.clone(), stop_tx);
-        let streams_map = state.module_streams_handle();
-
-        let task = spawn_resilient_module_stream(
-            ResilientStreamTarget {
-                client: peer.clone(),
-                caller,
-                target,
-                channel,
-                filter: None,
-                sub: initial_sub,
-                stop_rx,
-                streams_map: Arc::clone(&streams_map),
-                handle_id: handle_id.clone(),
-            },
-            |_| Ok(()),
-            |_| true,
+        let task = state.spawn_module_stream(
+            handle_id.clone(),
+            run_resilient_module_stream(
+                peer.clone(),
+                StreamSpec {
+                    caller: resub_caller,
+                    target,
+                    channel,
+                    filter: None,
+                },
+                initial_sub,
+                |_| true,
+            ),
         );
+        (handle_id, task)
+    }
+
+    async fn assert_resilient_swap(swap_on_peer: bool) {
+        let home = TempDirGuard::new();
+        let ops: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+        let mod_id = if swap_on_peer {
+            "local/peer-stream"
+        } else {
+            "local/resilient-stream"
+        };
+        let (server, peer) = start_pair(&home.0).await;
+        let host_rt = if swap_on_peer { &peer } else { &server };
+        let state = HostState::default();
+        let (handle_id, task) =
+            mount_and_spawn_stream(host_rt, &peer, mod_id, ModuleAddress::host(), &ops, &state)
+                .await;
 
         host_rt
             .orchestrator()
@@ -508,16 +467,14 @@ mod tests {
         }
 
         assert!(state.stop_module_stream(&handle_id));
-        tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .expect("stream task exits after stop")
-            .expect("task joins cleanly");
         assert!(
-            !streams_map
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&handle_id)
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("stream task exits after stop")
+                .is_err(),
+            "aborted stream task reports cancellation"
         );
+        assert!(!state.stop_module_stream(&handle_id));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -528,5 +485,34 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resilient_module_stream_resubscribes_after_local_peer_module_swap() {
         assert_resilient_swap(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resilient_module_stream_exits_when_caller_loses_stream_capability() {
+        let home = TempDirGuard::new();
+        let ops: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+        let mod_id = "local/drop-stream";
+        let (server, peer) = start_pair(&home.0).await;
+        let state = HostState::default();
+        let (_handle_id, task) = mount_and_spawn_stream(
+            &server,
+            &peer,
+            mod_id,
+            ModuleAddress::new("local/revoked-ui"),
+            &ops,
+            &state,
+        )
+        .await;
+
+        server
+            .orchestrator()
+            .unmount_module(mod_id)
+            .await
+            .expect("unmount target");
+
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stream task exits after Forbidden resubscribe")
+            .expect("task joins cleanly");
     }
 }

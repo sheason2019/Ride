@@ -269,7 +269,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         )
         .await
         .unwrap_err();
-    assert_eq!(missing_err.status(), Some(404), "{missing_err:?}");
+    assert_eq!(missing_err.code(), "not_found", "{missing_err:?}");
 
     // 3. Second provider makes interface:<url> ambiguous -> returns 400 Invalid.
     let sandbox2 = daemon_paths.module_sandbox("local/greeter-two");
@@ -292,7 +292,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         )
         .await
         .unwrap_err();
-    assert_eq!(ambig_err.status(), Some(400), "{ambig_err:?}");
+    assert_eq!(ambig_err.code(), "invalid_request", "{ambig_err:?}");
     let msg = ambig_err.to_string();
     assert!(
         msg.contains("local/greeter-one") && msg.contains("local/greeter-two"),

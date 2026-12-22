@@ -425,13 +425,13 @@ mod tests {
             .fetch_blob(&unknown_sha)
             .await
             .expect_err("missing blob returns 404");
-        assert_eq!(missing.status(), Some(404));
+        assert_eq!(missing.code(), "not_found");
 
         let bad_sha = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
             .fetch_blob("not-a-sha")
             .await
-            .expect_err("bad sha returns 400");
-        assert_eq!(bad_sha.status(), Some(400));
+            .expect_err("bad sha returns invalid_request");
+        assert_eq!(bad_sha.code(), "invalid_request");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

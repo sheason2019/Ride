@@ -221,7 +221,8 @@ pub(super) fn conn_badge(state: &ConnectionState) -> (BadgeTone, String) {
         ConnectionState::Connecting => (BadgeTone::Warn, "连接中".to_string()),
         ConnectionState::Disconnected => (BadgeTone::Muted, "未连接".to_string()),
         ConnectionState::Error { message } => {
-            if message.to_lowercase().contains("auth") || message.contains("401") {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("auth") || lower.contains("forbidden") {
                 (BadgeTone::Err, "需鉴权".to_string())
             } else {
                 (BadgeTone::Err, "异常".to_string())

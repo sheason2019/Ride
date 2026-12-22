@@ -14,7 +14,6 @@ fn io_failure(err: std::io::Error) -> Failure {
     Failure {
         code: "pref_io".into(),
         message: err.to_string(),
-        status: None,
         detail: None,
     }
 }

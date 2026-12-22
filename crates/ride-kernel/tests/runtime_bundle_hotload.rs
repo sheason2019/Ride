@@ -223,6 +223,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         .find(|m| m.id == "local/pushed")
         .expect("event carries pushed module");
     let cache_dir = pushed.assets_dir.clone().expect("pushed assets unpacked");
+    let sha_v1 = pushed.assets_sha256.clone().expect("pushed assets sha v1");
     assert!(cache_dir.join(".assets-ready").is_file());
     assert!(
         client
@@ -231,6 +232,35 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
             .any(|m| m.id == "local/pushed"),
         "peer inventory updated passively"
     );
+
+    write_plain_bundle(
+        &plain_dir,
+        "local/pushed",
+        b"export function mount() { return 'pushed-v2'; }",
+        &[],
+    );
+    installer
+        .install(
+            pack_module_dir_to_oci_tar(&plain_dir).expect("pack v2"),
+            &[],
+        )
+        .await
+        .expect("external upgrade");
+    let upgraded = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let notice = updates.recv().await.expect("modules_updated stays open");
+            if notice.reason == SyncReason::HotReload
+                && notice.generation > event.generation
+                && let Some(m) = notice.modules.iter().find(|m| m.id == "local/pushed")
+            {
+                return m.clone();
+            }
+        }
+    })
+    .await
+    .expect("online client receives passive HotReload on upgrade");
+    assert_ne!(upgraded.assets_sha256.as_deref(), Some(sha_v1.as_str()));
+    assert!(client.connection_ready());
 }
 
 async fn start_daemon_and_client() -> (

@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub struct Failure {
     pub code: String,
     pub message: String,
-    pub status: Option<u16>,
     pub detail: Option<String>,
 }
 
@@ -22,7 +21,6 @@ impl Failure {
         Self {
             code: "invalid_request".into(),
             message: message.into(),
-            status: Some(400),
             detail: None,
         }
     }
@@ -31,7 +29,6 @@ impl Failure {
         Self {
             code: "internal".into(),
             message: message.into(),
-            status: Some(500),
             detail: None,
         }
     }
@@ -66,7 +63,6 @@ impl From<KernelError> for Failure {
         Self {
             code: err.code().to_string(),
             message: err.reason(),
-            status: err.status(),
             detail: err.detail().map(str::to_string),
         }
     }
@@ -78,13 +74,11 @@ impl From<KernelBootError> for Failure {
             KernelBootError::ConfigParse { path, message } => Self {
                 code: "config_parse".into(),
                 message,
-                status: None,
                 detail: Some(path.display().to_string()),
             },
             KernelBootError::Bind { addr, message } => Self {
                 code: "daemon_bind".into(),
                 message,
-                status: None,
                 detail: Some(addr.to_string()),
             },
             KernelBootError::AlreadyRunning(pid) => Self {
@@ -93,25 +87,21 @@ impl From<KernelBootError> for Failure {
                     "ride daemon is already running{}; stop it first",
                     pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
                 ),
-                status: None,
                 detail: pid.map(|pid| pid.to_string()),
             },
             KernelBootError::Wasm(message) => Self {
                 code: "daemon_wasm".into(),
                 message,
-                status: None,
                 detail: None,
             },
             KernelBootError::Auth(message) => Self {
                 code: "unauthorized".into(),
                 message,
-                status: Some(401),
                 detail: None,
             },
             KernelBootError::Io(source) => Self {
                 code: "daemon_io".into(),
                 message: source.to_string(),
-                status: None,
                 detail: None,
             },
         }
@@ -126,15 +116,12 @@ mod tests {
     fn kernel_errors_keep_snake_case_codes() {
         let mapped: Failure = KernelError::Unauthorized("no token".into()).into();
         assert_eq!(mapped.code, "unauthorized");
-        assert_eq!(mapped.status, Some(401));
 
         let mapped: Failure = KernelError::Forbidden("denied".into()).into();
         assert_eq!(mapped.code, "forbidden");
-        assert_eq!(mapped.status, Some(403));
 
         let mapped: Failure = KernelError::NotFound("missing".into()).into();
         assert_eq!(mapped.code, "not_found");
-        assert_eq!(mapped.status, Some(404));
     }
 
     #[test]

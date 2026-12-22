@@ -661,7 +661,7 @@ mod tests {
             mk_view(
                 "other",
                 "other",
-                Some("persona"),
+                Some("custom-group"),
                 Some(json!({ "parent_id": "root" })),
             ),
         ];

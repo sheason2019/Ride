@@ -33,7 +33,7 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     let tmp = std::env::temp_dir().join(format!("ride-tauri-e2e-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp);
     let paths = RidePaths::new(&tmp);
-    let ui_cache = tmp.join("ui-cache/persona");
+    let ui_cache = tmp.join("ui-cache/notes");
     std::fs::create_dir_all(&ui_cache).unwrap();
     std::fs::write(ui_cache.join("entry.js"), b"export function mount() {}").unwrap();
 
@@ -48,11 +48,11 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     assert_eq!(snap.url, "tls/127.0.0.1:1");
 
     // Serve cached assets via ride-mod:// and reject traversal outside module cache.
-    let persona_id = "ghcr.io/sheason2019/ride-std-persona";
-    let persona_sk = ride_kernel::storage_key(persona_id);
+    let notes_id = "ghcr.io/sheason2019/ride-std-notes";
+    let notes_sk = ride_kernel::storage_key(notes_id);
     let mods = vec![SyncedModule {
-        id: persona_id.into(),
-        storage_key: persona_sk.clone(),
+        id: notes_id.into(),
+        storage_key: notes_sk.clone(),
         version: "0.2.0".into(),
         provides: Vec::new(),
         wasm_sha256: "b".repeat(64),
@@ -63,7 +63,7 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     }];
 
     let ok_req = Request::builder()
-        .uri(format!("ride-mod://{persona_sk}/entry.js"))
+        .uri(format!("ride-mod://{notes_sk}/entry.js"))
         .body(Vec::new())
         .unwrap();
     let ok_resp = handle_mod_request_with_modules(&paths, &mods, &ok_req);
@@ -71,7 +71,7 @@ async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
     assert_eq!(ok_resp.body(), b"export function mount() {}");
 
     let evil_req = Request::builder()
-        .uri(format!("ride-mod://{persona_sk}/../secret.txt"))
+        .uri(format!("ride-mod://{notes_sk}/../secret.txt"))
         .body(Vec::new())
         .unwrap();
     let evil_resp = handle_mod_request_with_modules(&paths, &mods, &evil_req);
@@ -224,7 +224,7 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     )
     .await
     .expect_err("unauthorized cross-module module_rpc must fail");
-    assert_eq!(denied_rpc.status, Some(403));
+    assert_eq!(denied_rpc.code, "forbidden");
 
     drop(state);
     drop(client);

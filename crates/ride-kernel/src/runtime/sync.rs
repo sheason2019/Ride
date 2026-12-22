@@ -77,13 +77,6 @@ pub enum BundleSyncState {
     },
 }
 
-fn format_peer_error(err: &KernelError) -> String {
-    match err.status() {
-        Some(code) => format!("HTTP {code}: {}", err.reason()),
-        None => err.to_string(),
-    }
-}
-
 pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
     let abort = wasm_executor()
         .spawn(async move {
@@ -107,7 +100,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                     .sync_bundles_with_reason(SyncReason::InitialConnect, Vec::new(), None)
                     .await;
             } else if let Some(err) = link_error.borrow().clone() {
-                runtime.set_error_state(format_peer_error(&err));
+                runtime.set_error_state(err.to_string());
             }
             drop(runtime);
             loop {
@@ -135,7 +128,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                             if let Ok(peer) = runtime.peer_state() {
                                 peer.applied_generation.store(0, Ordering::Release);
                             }
-                            let err_msg = link_error.borrow().as_ref().map(format_peer_error);
+                            let err_msg = link_error.borrow().as_ref().map(ToString::to_string);
                             runtime.set_disconnected_or_error(err_msg);
                         }
                     }
@@ -148,7 +141,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                         if !*linked.borrow()
                             && let Some(err) = link_error.borrow_and_update().clone()
                         {
-                            runtime.set_error_state(format_peer_error(&err));
+                            runtime.set_error_state(err.to_string());
                         }
                     }
                     notice = changes.recv() => {

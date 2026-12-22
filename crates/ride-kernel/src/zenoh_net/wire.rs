@@ -314,7 +314,7 @@ async fn serve_delivery_stream(query: &Query, responder: &ModuleKey, mut stream:
                 }
             }
             Err(err) => {
-                reply_wire_err(query, "refused", err, None).await;
+                reply_wire_err(query, "refused", err).await;
                 break;
             }
         }
@@ -467,9 +467,9 @@ pub async fn reply_kernel_err(query: &Query, err: &KernelError) {
     let _ = query.reply_err(payload).await;
 }
 
-pub async fn reply_wire_err(query: &Query, code: &str, message: String, status: Option<u16>) {
-    let payload = serde_json::to_vec(&WireReplyError::from_message(code, message, status))
-        .unwrap_or_default();
+pub async fn reply_wire_err(query: &Query, code: &str, message: String) {
+    let payload =
+        serde_json::to_vec(&WireReplyError::from_message(code, message)).unwrap_or_default();
     let _ = query.reply_err(payload).await;
 }
 

@@ -205,8 +205,6 @@ pub struct WireQueryMeta {
 pub struct WireReplyError {
     pub code: String,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
 }
 
 impl WireReplyError {
@@ -214,15 +212,13 @@ impl WireReplyError {
         Self {
             code: err.code().to_string(),
             message: err.reason(),
-            status: err.status(),
         }
     }
 
-    pub fn from_message(code: &str, message: impl Into<String>, status: Option<u16>) -> Self {
+    pub fn from_message(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             message: message.into(),
-            status,
         }
     }
 
@@ -236,12 +232,7 @@ impl WireReplyError {
             "timeout" => KernelError::Timeout(self.message),
             "forbidden" => KernelError::Forbidden(self.message),
             "refused" => KernelError::Refused(self.message),
-            _ => match self.status {
-                Some(401) => KernelError::Unauthorized(self.message),
-                Some(403) => KernelError::Forbidden(self.message),
-                Some(404) => KernelError::NotFound(self.message),
-                _ => KernelError::Internal(self.message),
-            },
+            _ => KernelError::Internal(self.message),
         }
     }
 }
@@ -271,7 +262,6 @@ mod tests {
         let auth = WireReplyError::from_kernel(&KernelError::Unauthorized("no token".into()));
         assert_eq!(auth.code, "unauthorized");
         assert_eq!(auth.message, "no token");
-        assert_eq!(auth.status, Some(401));
         assert_eq!(
             auth.into_kernel(),
             KernelError::Unauthorized("no token".into())
@@ -279,7 +269,6 @@ mod tests {
 
         let denied = WireReplyError::from_kernel(&KernelError::Forbidden("nope".into()));
         assert_eq!(denied.code, "forbidden");
-        assert_eq!(denied.status, Some(403));
         assert_eq!(denied.into_kernel(), KernelError::Forbidden("nope".into()));
     }
 }
