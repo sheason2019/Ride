@@ -1,10 +1,10 @@
 {
-  "id": "ghcr.io/sheason2019/ride-std-ext-sources",
+  "id": "ghcr.io/sheason2019/ride-std-ext-mcp",
   "version": "0.1.2-dev.3",
   "protocol": "0.1.2",
-  "wasm": "ride_std_ext_sources.wasm",
+  "wasm": "ride_std_ext_mcp.wasm",
   "provides": [
-    "ghcr.io/sheason2019/ride-api/sources@0.1.0"
+    "ghcr.io/sheason2019/ride-api/mcp@0.1.0"
   ],
   "dependencies": [
     {
@@ -19,6 +19,6 @@
     ]
   },
   "capabilities": [
-    "config:sources"
+    "config:mcp"
   ]
 }

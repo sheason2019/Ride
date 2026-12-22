@@ -5318,7 +5318,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-ext-sources"
+name = "ride-std-ext-mcp"
 version = "0.1.2-dev.3"
 dependencies = [
  "futures",

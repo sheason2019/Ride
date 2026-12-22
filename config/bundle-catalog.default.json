@@ -8,7 +8,7 @@
     "ride-std-provider": "ghcr.io/sheason2019/ride-std-provider",
     "ride-std-ext-dispatch": "ghcr.io/sheason2019/ride-std-ext-dispatch",
     "ride-std-ext-subagents": "ghcr.io/sheason2019/ride-std-ext-subagents",
-    "ride-std-ext-sources": "ghcr.io/sheason2019/ride-std-ext-sources",
+    "ride-std-ext-mcp": "ghcr.io/sheason2019/ride-std-ext-mcp",
     "ride-std-ext-time": "ghcr.io/sheason2019/ride-std-ext-time"
   },
   "catalog": [
@@ -22,7 +22,7 @@
     {
       "id": "ride-std-ext",
       "title": "Ride 可选扩展模块集",
-      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、外部源与时间戳）",
+      "description": "单 URL 一键安装全套 Ride 可选扩展模块（文件与命令派发、子代理、MCP 与外部消息、时间戳）",
       "reference": "ghcr.io/sheason2019/ride-std-ext",
       "official": true
     },
@@ -69,10 +69,10 @@
       "official": true
     },
     {
-      "id": "ride-std-ext-sources",
-      "title": "Ride 外部输入源",
-      "description": "可选增强模块：自定义脚本与外部上下文接入",
-      "reference": "ghcr.io/sheason2019/ride-std-ext-sources",
+      "id": "ride-std-ext-mcp",
+      "title": "Ride MCP 与外部消息",
+      "description": "可选增强模块：MCP 服务接入（stdio / Streamable HTTP）与双向 inbox 外部消息方言",
+      "reference": "ghcr.io/sheason2019/ride-std-ext-mcp",
       "official": true
     },
     {

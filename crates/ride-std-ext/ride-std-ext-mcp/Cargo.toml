@@ -1,10 +1,10 @@
 [package]
-name = "ride-std-ext-sources"
+name = "ride-std-ext-mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Standard ride-std-ext extension module: external stdio JSON-RPC sources."
+description = "Standard ride-std-ext extension module: Model Context Protocol (stdio & Streamable HTTP) and bidirectional inbox dialect."
 
 [lib]
 crate-type = ["cdylib"]

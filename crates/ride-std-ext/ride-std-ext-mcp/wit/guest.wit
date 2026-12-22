@@ -1,11 +1,13 @@
-package ride:std-ext-sources@0.1.0;
+package ride:std-ext-mcp@0.1.0;
 
-/// External stdio JSON-RPC sources. Requires host_exec.
-world sources-guest {
+/// Model Context Protocol (stdio & Streamable HTTP) and bidirectional inbox dialect.
+world mcp-guest {
     include ride:kernel/ride-module@0.1.2;
     import ride:std-provider/types@0.1.0;
     import ride:std-agent/api@0.1.0;
     import ride:std-agent/events@0.1.0;
     import ride:std-agent/ext@0.1.0;
+    import wasi:http/types@0.3.0;
+    import wasi:http/client@0.3.0;
     import wasi:clocks/monotonic-clock@0.3.0;
 }

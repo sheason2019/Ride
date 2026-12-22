@@ -14,9 +14,9 @@
       "default_impl": "ghcr.io/sheason2019/ride-std-ext-subagents"
     },
     {
-      "interface": "ghcr.io/sheason2019/ride-api/sources",
+      "interface": "ghcr.io/sheason2019/ride-api/mcp",
       "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-ext-sources"
+      "default_impl": "ghcr.io/sheason2019/ride-std-ext-mcp"
     },
     {
       "interface": "ghcr.io/sheason2019/ride-api/time",

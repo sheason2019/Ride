@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（4 个可选扩展模块：`dispatch` / `subagents` / `sources` / `time`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
+**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（4 个可选扩展模块：`dispatch` / `subagents` / `mcp` / `time`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
 
 ---
 
@@ -16,7 +16,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 ① cargo build --release -p ride-std-agent -p ride-std-provider \
        -p ride-std-client -p ride-std-chat \
        -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-       -p ride-std-ext-sources -p ride-std-ext-time \
+       -p ride-std-ext-mcp -p ride-std-ext-time \
        --target wasm32-wasip2
         →  target/wasm32-wasip2/release/ride_std_*.wasm（4 个核心 + 4 个扩展 wasm + module.json + ui/）
            开发/测试热安装：运行 node scripts/package-ride-std.mjs --bundle all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（跑集成测试另可加 --stage-only）
@@ -44,7 +44,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-sources -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ```
@@ -76,7 +76,7 @@ node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-sources -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
@@ -104,7 +104,7 @@ export ANDROID_NDK_HOME=$NDK_HOME
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-sources -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 cargo build --release -p ride-cli
@@ -171,7 +171,7 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 cargo build --release -p ride-std-agent -p ride-std-provider `
     -p ride-std-client -p ride-std-chat `
     -p ride-std-ext-dispatch -p ride-std-ext-subagents `
-    -p ride-std-ext-sources -p ride-std-ext-time `
+    -p ride-std-ext-mcp -p ride-std-ext-time `
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
@@ -229,7 +229,7 @@ ride bundle install ./dist/ride-std.oci --home "$home"
 # 如需文件/命令工具、外部输入源、时间戳、多子代理等扩展能力，按需安装 ride-std-ext：
 ride bundle install ./dist/ride-std-ext.oci --home "$home" \
     --approve ride-std-ext-dispatch:host_fs,host_exec,host_env \
-    --approve ride-std-ext-sources:host_exec
+    --approve ride-std-ext-mcp:host_exec
 ```
 
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`bundles` 列出
@@ -241,7 +241,7 @@ ride bundle install ./dist/ride-std-ext.oci --home "$home" \
 `wasmtime run` 跑测试会因为宿主接口未提供而链接失败。它们的宿主集成行为由
 `crates/ride-kernel/tests` 与 `crates/ride-ratatui/tests` 下的轻量夹具测试验证，由同构内核作为宿主。
 
-`ride-std` 仅包含纯安全核心模块；`instructions`、`bash` 与文件工具（同构的 `ride-std-ext-dispatch` 模块）以及 `sources`、`time` 与多子代理均属于可选的 `ride-std-ext` 扩展 bundle：
+`ride-std` 仅包含纯安全核心模块；`instructions`、`bash` 与文件工具（同构的 `ride-std-ext-dispatch` 模块）以及 `mcp`（含 `inbox/*` 外部输入源方言）、`time` 与多子代理均属于可选的 `ride-std-ext` 扩展 bundle：
 
 `--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
 照旧在宿主机上跑。

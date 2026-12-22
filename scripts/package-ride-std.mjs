@@ -55,10 +55,10 @@ export const MODULE_CONFIGS = {
     manifestPath: "crates/ride-std-ext/ride-std-ext-subagents/module.json",
     description: "Ride optional subagent delegation module",
   },
-  "ride-std-ext-sources": {
+  "ride-std-ext-mcp": {
     group: "ride-std-ext",
-    manifestPath: "crates/ride-std-ext/ride-std-ext-sources/module.json",
-    description: "Ride optional external context sources module",
+    manifestPath: "crates/ride-std-ext/ride-std-ext-mcp/module.json",
+    description: "Ride optional Model Context Protocol and bidirectional inbox module",
   },
   "ride-std-ext-time": {
     group: "ride-std-ext",

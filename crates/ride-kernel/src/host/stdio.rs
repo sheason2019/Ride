@@ -149,7 +149,7 @@ mod unix {
             let saved = redirect_fd_to_file(target_fd, &log_path).expect("redirect");
             write_str(
                 target_fd,
-                "sources: init config load failed, deferring reconcile\n",
+                "mcp: init config load failed, deferring reconcile\n",
             );
             restore_fd(target_fd, saved);
             write_str(target_fd, "after\n");
@@ -165,7 +165,7 @@ mod unix {
             let mut logged = String::new();
             log_file.read_to_string(&mut logged).expect("read log");
             assert!(
-                logged.contains("sources: init config load failed"),
+                logged.contains("mcp: init config load failed"),
                 "expected stderr output in log file, got: {logged:?}"
             );
             let _ = writeln!(std::io::sink(), "checked");

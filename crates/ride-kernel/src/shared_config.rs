@@ -326,7 +326,7 @@ mod tests {
             r#"{
                 "remote_secret": "top-secret-pw",
                 "providers": { "openai": { "api_key": "sk-live" } },
-                "sources": { "feishu": { "command": "bot" } }
+                "mcp": { "feishu": { "command": "bot" } }
             }"#,
         )
         .unwrap();
@@ -334,7 +334,7 @@ mod tests {
         let store = SharedConfigStore::new(path.clone());
         let orch = Orchestrator::new().with_shared_config(Arc::clone(&store));
         let prov = mount_stub(&orch, "local/provider", &["config:providers"]);
-        let src = mount_stub(&orch, "local/sources", &["config:sources"]);
+        let src = mount_stub(&orch, "local/mcp", &["config:mcp"]);
         let wildcard = mount_stub(&orch, "local/admin", &["config:*"]);
         let none = mount_stub(&orch, "local/guest", &[]);
         let bus = orch.bus();
@@ -358,7 +358,7 @@ mod tests {
                 prov.clone(),
                 None,
                 KERNEL_CONFIG_CHANNEL,
-                serde_json::to_vec(&json!({ "op": "get", "section": "sources" })).unwrap(),
+                serde_json::to_vec(&json!({ "op": "get", "section": "mcp" })).unwrap(),
                 RequestOptions::default(),
             )
             .await
@@ -387,7 +387,7 @@ mod tests {
             .is_err()
         );
 
-        // Set preserves sibling keys including remote_secret and sources.
+        // Set preserves sibling keys including remote_secret and mcp.
         let set_reply = bus
             .request_from(
                 prov,
@@ -408,7 +408,7 @@ mod tests {
 
         let disk = read_disk_object(&path).unwrap();
         assert_eq!(disk["remote_secret"], "top-secret-pw");
-        assert_eq!(disk["sources"]["feishu"]["command"], "bot");
+        assert_eq!(disk["mcp"]["feishu"]["command"], "bot");
         assert_eq!(disk["providers"]["anthropic"]["api_key"], "sk-ant");
 
         // Malformed JSON on reload returns Err and leaves cache untouched.
@@ -433,7 +433,7 @@ mod tests {
             r#"{
                 "remote_secret": "top-secret-pw",
                 "providers": { "anthropic": { "api_key": "sk-ant" } },
-                "sources": { "feishu": { "command": "bot-v2" } }
+                "mcp": { "feishu": { "command": "bot-v2" } }
             }"#,
         )
         .unwrap();
@@ -448,15 +448,15 @@ mod tests {
             .await
             .unwrap();
         let reload_json: Value = serde_json::from_slice(&reload_reply).unwrap();
-        assert_eq!(reload_json["changed_sections"], json!(["sources"]));
+        assert_eq!(reload_json["changed_sections"], json!(["mcp"]));
 
         // Reserved key rejection via direct helper also holds case-insensitively.
         assert!(authorize_section(&wildcard, Some(&["config:*".into()]), "REMOTE_SECRET").is_err());
         assert!(authorize_section(&wildcard, Some(&["config:*".into()]), "../evil").is_err());
 
         // Setting null deletes the section key cleanly.
-        let changed = store.set_section("sources", Value::Null).unwrap();
+        let changed = store.set_section("mcp", Value::Null).unwrap();
         assert!(changed);
-        assert!(!read_disk_object(&path).unwrap().contains_key("sources"));
+        assert!(!read_disk_object(&path).unwrap().contains_key("mcp"));
     }
 }

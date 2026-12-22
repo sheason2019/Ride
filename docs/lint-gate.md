@@ -24,7 +24,7 @@
 | 7 | 前端 TypeScript 类型与单测 | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck && test` | 打印错误，拒 commit |
 
 第 2 道覆盖**八个**目标 `wasm32-wasip2` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
-`ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-sources`、`ride-std-ext-time`）。
+`ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`）。
 核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 4 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
@@ -224,7 +224,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-chat/src \
   crates/ride-std-ext/ride-std-ext-dispatch/src \
   crates/ride-std-ext/ride-std-ext-subagents/src \
-  crates/ride-std-ext/ride-std-ext-sources/src crates/ride-std-ext/ride-std-ext-time/src \
+  crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src \
   crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
@@ -409,7 +409,7 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-provider \
          ride-std-client ride-std-chat \
-         ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-sources ride-std-ext-time; do
+         ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-mcp ride-std-ext-time; do
   cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
@@ -434,7 +434,7 @@ cargo fmt
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-sources -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip2
 node scripts/package-ride-std.mjs --bundle all --stage-only
 ```
