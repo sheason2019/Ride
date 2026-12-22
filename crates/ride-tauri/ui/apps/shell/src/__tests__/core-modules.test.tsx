@@ -1030,95 +1030,152 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('renders declarative ModuleConfigView schemas, hides inactive conditional fields, surfaces issues, and saves over sdk.rpc.call', async () => {
+  it('renders ModuleConfigView sections vertically with jumpable TOC, hides inactive conditional fields, surfaces per-section issues, and saves multiple dirty modules over sdk.rpc.call', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
 
-    const configRpc = vi
-      .fn()
-      .mockImplementation(
-        async ({ request }: { request: { op?: string; module_id?: string; value?: unknown } }) => {
-          if (request?.op === 'list_configs') {
-            return { modules: [SAMPLE_PROVIDERS_ENTRY, SAMPLE_MCP_ENTRY] };
-          }
-          if (request?.op === 'save_config') {
-            if (request.module_id === SAMPLE_MCP_ENTRY.module_id) {
-              return { ok: true, issues: [], value: request.value };
+    try {
+      const configRpc = vi
+        .fn()
+        .mockImplementation(
+          async ({ request }: { request: { op?: string; module_id?: string; value?: unknown } }) => {
+            if (request?.op === 'list_configs') {
+              return { modules: [SAMPLE_PROVIDERS_ENTRY, SAMPLE_MCP_ENTRY] };
             }
-            return { ok: false, issues: ['provider `openai` has an empty base_url'] };
-          }
-          return {};
-        },
-      );
-
-    const configSdk = makeSdk({
-      rpc: { call: configRpc },
-      context: {
-        get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
-        subscribe: () => () => {},
-      },
-    });
-
-    render(
-      <ToastProvider>
-        <ModuleConfigView sdk={configSdk} initialSection="mcp" />
-      </ToastProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('config-tab-providers')).toBeInTheDocument();
-      expect(screen.getByTestId('config-tab-mcp')).toBeInTheDocument();
-    });
-
-    // Expand existing stdio MCP entry `fs` and verify conditional `command` is visible while `url` is hidden.
-    await user.click(screen.getByRole('button', { name: /expand mcp server fs/i }));
-    expect(screen.getByDisplayValue('npx')).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText('https://example.com/mcp')).toBeNull();
-
-    // Switch transport from Stdio -> Streamable HTTP; `command` disappears and `url` appears.
-    await user.click(screen.getByRole('combobox'));
-    await user.click(await screen.findByRole('option', { name: 'Streamable HTTP' }));
-    expect(screen.queryByDisplayValue('npx')).toBeNull();
-    const urlInput = screen.getByPlaceholderText('https://example.com/mcp');
-    fireEvent.change(urlInput, { target: { value: 'https://mcp.example.com/rpc' } });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
-    });
-    await user.click(screen.getByTestId('top-fab-action'));
-    await waitFor(() => {
-      expect(configRpc).toHaveBeenCalledWith({
-        target: 'self',
-        request: {
-          op: 'save_config',
-          module_id: SAMPLE_MCP_ENTRY.module_id,
-          value: {
-            fs: {
-              enabled: true,
-              type: 'http',
-              url: 'https://mcp.example.com/rpc',
-            },
+            if (request?.op === 'save_config') {
+              if (request.module_id === SAMPLE_MCP_ENTRY.module_id) {
+                return { ok: true, issues: [], value: request.value };
+              }
+              const provs = (request.value ?? {}) as Record<string, { base_url?: string }>;
+              if (provs.openai?.base_url) {
+                return { ok: true, issues: [], value: request.value };
+              }
+              return { ok: false, issues: ['provider `openai` has an empty base_url'] };
+            }
+            return {};
           },
+        );
+
+      const configSdk = makeSdk({
+        rpc: { call: configRpc },
+        context: {
+          get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
+          subscribe: () => () => {},
         },
       });
-    });
 
-    // Switch to providers tab and verify backend validation issues render in alert banner.
-    await user.click(screen.getByTestId('config-tab-providers'));
-    await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
-    fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
-      target: { value: '' },
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
-    });
-    await user.click(screen.getByTestId('top-fab-action'));
-    await waitFor(() => {
-      expect(screen.getByTestId('config-issues-banner')).toHaveTextContent(
-        'provider `openai` has an empty base_url',
+      render(
+        <ToastProvider>
+          <ModuleConfigView sdk={configSdk} initialSection="mcp" />
+        </ToastProvider>,
       );
-    });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
+        expect(screen.getByTestId('config-toc')).toBeInTheDocument();
+        expect(screen.getByTestId('config-section-providers')).toBeInTheDocument();
+        expect(screen.getByTestId('config-section-mcp')).toBeInTheDocument();
+      });
+
+      expect(screen.queryByRole('tablist')).toBeNull();
+      const providersSection = screen.getByTestId('config-section-providers');
+      const mcpSection = screen.getByTestId('config-section-mcp');
+      expect(
+        Boolean(providersSection.compareDocumentPosition(mcpSection) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+      expect(screen.getByTestId('config-toc-mcp')).toHaveAttribute('aria-current', 'location');
+      expect(screen.getByTestId('config-toc-providers')).not.toHaveAttribute('aria-current');
+
+      // Clicking a TOC entry scrolls and updates the active marker.
+      scrollIntoViewMock.mockClear();
+      await user.click(screen.getByTestId('config-toc-providers'));
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+      expect(screen.getByTestId('config-toc-providers')).toHaveAttribute('aria-current', 'location');
+
+      // Expand existing stdio MCP entry `fs` and verify conditional `command` is visible while `url` is hidden.
+      await user.click(screen.getByRole('button', { name: /expand mcp server fs/i }));
+      expect(screen.getByDisplayValue('npx')).toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('https://example.com/mcp')).toBeNull();
+
+      // Switch transport from Stdio -> Streamable HTTP; `command` disappears and `url` appears.
+      await user.click(screen.getByRole('combobox'));
+      await user.click(await screen.findByRole('option', { name: 'Streamable HTTP' }));
+      expect(screen.queryByDisplayValue('npx')).toBeNull();
+      const urlInput = screen.getByPlaceholderText('https://example.com/mcp');
+      fireEvent.change(urlInput, { target: { value: 'https://mcp.example.com/rpc' } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
+      });
+      await user.click(screen.getByTestId('top-fab-action'));
+      await waitFor(() => {
+        expect(configRpc).toHaveBeenCalledWith({
+          target: 'self',
+          request: {
+            op: 'save_config',
+            module_id: SAMPLE_MCP_ENTRY.module_id,
+            value: {
+              fs: {
+                enabled: true,
+                type: 'http',
+                url: 'https://mcp.example.com/rpc',
+              },
+            },
+          },
+        });
+      });
+
+      // Expand providers and verify backend validation issues render inside config-section-providers.
+      await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
+      const baseUrlInput = screen.getByDisplayValue('https://api.openai.com/v1');
+      fireEvent.change(baseUrlInput, { target: { value: '' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('config-dirty-providers')).toBeInTheDocument();
+        expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
+      });
+      await user.click(screen.getByTestId('top-fab-action'));
+      await waitFor(() => {
+        expect(providersSection.querySelector('[data-testid="config-issues-banner"]')).toHaveTextContent(
+          'provider `openai` has an empty base_url',
+        );
+      });
+
+      // Edit both providers (valid URL) and MCP simultaneously, then save both in one click.
+      configRpc.mockClear();
+      fireEvent.change(baseUrlInput, { target: { value: 'https://api.openai.com/v2' } });
+      await user.click(screen.getByRole('button', { name: /expand mcp server fs/i }));
+      fireEvent.change(screen.getByPlaceholderText('https://example.com/mcp'), {
+        target: { value: 'https://mcp.example.com/v2' },
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('config-dirty-providers')).toBeInTheDocument();
+        expect(screen.getByTestId('config-dirty-mcp')).toBeInTheDocument();
+      });
+      await user.click(screen.getByTestId('top-fab-action'));
+      await waitFor(() => {
+        expect(configRpc).toHaveBeenCalledWith(
+          expect.objectContaining({
+            request: expect.objectContaining({
+              op: 'save_config',
+              module_id: SAMPLE_PROVIDERS_ENTRY.module_id,
+            }),
+          }),
+        );
+        expect(configRpc).toHaveBeenCalledWith(
+          expect.objectContaining({
+            request: expect.objectContaining({
+              op: 'save_config',
+              module_id: SAMPLE_MCP_ENTRY.module_id,
+            }),
+          }),
+        );
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 
   it('renders ChatRow with M3 user bubble / single folded Thinking+Tool block and applies Measure-Once virtualizer height caching', async () => {

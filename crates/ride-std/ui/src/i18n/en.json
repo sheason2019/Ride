@@ -128,6 +128,7 @@
   "savedModuleConfig": "Saved {{name}} configuration",
   "showSecret": "Show secret",
   "untitledEntry": "Untitled {{item}}",
+  "unsavedChanges": "Modified",
   "valuePlaceholder": "value",
   "zoomIn": "Zoom in",
   "zoomOut": "Zoom out",
