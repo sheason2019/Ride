@@ -130,3 +130,122 @@ async fn targeted_request_routes_only_to_addressed_module() {
         .expect_err("unknown target module must be rejected");
     assert!(err.contains("local/missing"), "{err}");
 }
+
+#[tokio::test]
+async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
+    struct ConfigStartStub {
+        id: &'static str,
+        capabilities: Vec<String>,
+        read_on_start: bool,
+        fail_after_read: bool,
+    }
+
+    impl BusModule for ConfigStartStub {
+        fn manifest(&self) -> ModuleManifest {
+            let mut m = ModuleManifest::new(self.id);
+            m.capabilities = self.capabilities.clone();
+            m
+        }
+
+        fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
+            let bus = bus.clone();
+            let id = self.id;
+            let read_on_start = self.read_on_start;
+            let fail_after_read = self.fail_after_read;
+            Box::pin(async move {
+                if read_on_start {
+                    let payload = serde_json::to_vec(&serde_json::json!({
+                        "op": "get",
+                        "section": "providers",
+                    }))
+                    .expect("encode config request");
+                    bus.request_from(
+                        ModuleKey::new(id),
+                        None,
+                        crate::shared_config::KERNEL_CONFIG_CHANNEL,
+                        payload,
+                        RequestOptions::default(),
+                    )
+                    .await?;
+                }
+                if fail_after_read {
+                    return Err("intentional start failure".into());
+                }
+                Ok(())
+            })
+        }
+    }
+
+    let tmp_cfg = std::env::temp_dir().join(format!(
+        "ride-acl-installing-caps-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let orch = Orchestrator::new().with_shared_config(
+        crate::shared_config::SharedConfigStore::new(tmp_cfg.clone()),
+    );
+    let bus = orch.bus();
+
+    // 1. Fresh probe & mount succeed when the candidate declares `config:providers`.
+    let with_cap: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+        id: "local/provider-stub",
+        capabilities: vec!["config:providers".into()],
+        read_on_start: true,
+        fail_after_read: false,
+    });
+    bus.probe(&with_cap)
+        .await
+        .expect("probe with declared capability succeeds");
+    bus.mount(with_cap)
+        .await
+        .expect("mount with declared capability succeeds");
+
+    // 2. Candidate missing `config:providers` is still denied during probe.
+    let without_cap: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+        id: "local/no-cap-stub",
+        capabilities: Vec::new(),
+        read_on_start: true,
+        fail_after_read: false,
+    });
+    let err = bus
+        .probe(&without_cap)
+        .await
+        .expect_err("probe without capability must fail");
+    assert!(err.contains("lacks `config:providers` capability"), "{err}");
+
+    // 3. Hot-swap upgrade granting a new capability succeeds during start().
+    let v1: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+        id: "local/upgradable",
+        capabilities: Vec::new(),
+        read_on_start: false,
+        fail_after_read: false,
+    });
+    bus.mount(v1).await.expect("mount v1 succeeds");
+    let v2: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+        id: "local/upgradable",
+        capabilities: vec!["config:providers".into()],
+        read_on_start: true,
+        fail_after_read: false,
+    });
+    bus.swap("local/upgradable", v2)
+        .await
+        .expect("swap granting config:providers succeeds");
+
+    // 4. Failed swap never leaks candidate capabilities into the active module entry.
+    let v3: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+        id: "local/upgradable",
+        capabilities: vec!["config:providers".into(), "config:mcp".into()],
+        read_on_start: true,
+        fail_after_read: true,
+    });
+    let err = bus
+        .swap("local/upgradable", v3)
+        .await
+        .expect_err("v3 start failure aborts swap");
+    assert!(err.contains("intentional start failure"), "{err}");
+    assert_eq!(
+        bus.module_capabilities(&ModuleKey::new("local/upgradable")),
+        Some(vec!["config:providers".to_string()])
+    );
+
+    let _ = std::fs::remove_file(tmp_cfg);
+}

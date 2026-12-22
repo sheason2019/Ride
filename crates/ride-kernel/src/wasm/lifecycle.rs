@@ -18,7 +18,7 @@ impl<'a> Busy<'a> {
         let mut table = bus.0.table.write().expect("orchestrator lock");
         if let Some(stage) = table.lifecycle.get(key) {
             let what = match stage {
-                Lifecycle::Installing => "installing",
+                Lifecycle::Installing(_) => "installing",
                 Lifecycle::Draining => "draining",
             };
             return Err(format!(
@@ -49,7 +49,11 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     let manifest = module.manifest();
     let key = module_key_of(module.as_ref());
     bus.fits(&key)?;
-    let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
+    let busy = Busy::mark(
+        bus,
+        &key,
+        Lifecycle::Installing(manifest.capabilities.clone()),
+    )?;
     if let Err(err) = module.start(bus).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
@@ -86,7 +90,11 @@ fn insert_entry(
 
 pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
     let key = module_key_of(module.as_ref());
-    let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
+    let busy = Busy::mark(
+        bus,
+        &key,
+        Lifecycle::Installing(module.manifest().capabilities),
+    )?;
     if let Err(err) = module.start(bus).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
@@ -101,7 +109,11 @@ pub(crate) async fn mount_probed(
     let manifest = module.manifest();
     let key = module_key_of(module.as_ref());
     bus.fits(&key)?;
-    let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
+    let busy = Busy::mark(
+        bus,
+        &key,
+        Lifecycle::Installing(manifest.capabilities.clone()),
+    )?;
     let placed = insert_entry(bus, module, manifest)?;
     drop(busy);
     Ok(placed)
@@ -188,7 +200,11 @@ pub(super) async fn swap(
     module: Arc<dyn BusModule>,
 ) -> Result<(), String> {
     check_replacement(bus, key, &module)?;
-    let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
+    let busy = Busy::mark(
+        bus,
+        key,
+        Lifecycle::Installing(module.manifest().capabilities),
+    )?;
     if let Err(err) = module.start(bus).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
@@ -201,7 +217,11 @@ pub(crate) async fn swap_probed(
     module: Arc<dyn BusModule>,
 ) -> Result<(), String> {
     check_replacement(bus, key, &module)?;
-    let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
+    let busy = Busy::mark(
+        bus,
+        key,
+        Lifecycle::Installing(module.manifest().capabilities),
+    )?;
     finish_swap(bus, key, module, busy)
 }
 

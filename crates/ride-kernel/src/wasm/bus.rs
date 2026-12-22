@@ -44,9 +44,9 @@ pub(crate) struct ModuleEntry {
     pub(super) pub_tx: mpsc::UnboundedSender<Delivery>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Lifecycle {
-    Installing,
+    Installing(Vec<String>),
     Draining,
 }
 
@@ -467,23 +467,27 @@ impl Bus {
     }
 
     pub fn module_capabilities(&self, key: &ModuleKey) -> Option<Vec<String>> {
+        {
+            let table = self.0.table.read().expect("orchestrator lock");
+            if let Some(Lifecycle::Installing(caps)) = table.lifecycle.get(key) {
+                return Some(caps.clone());
+            }
+            if let Some(caps) = table
+                .modules
+                .iter()
+                .find(|entry| entry.key == *key)
+                .map(|entry| entry.manifest.capabilities.clone())
+            {
+                return Some(caps);
+            }
+        }
         self.0
-            .table
-            .read()
-            .expect("orchestrator lock")
-            .modules
+            .draining
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|entry| entry.key == *key)
-            .map(|entry| entry.manifest.capabilities.clone())
-            .or_else(|| {
-                self.0
-                    .draining
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .find(|e| e.module.manifest().id == key.0)
-                    .map(|e| e.module.manifest().capabilities)
-            })
+            .find(|e| e.module.manifest().id == key.0)
+            .map(|e| e.module.manifest().capabilities)
     }
 
     pub fn has_module_listener(&self, id: &str, channel: &str) -> bool {
