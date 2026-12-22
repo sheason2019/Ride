@@ -17,12 +17,13 @@ import {
 } from '@ride/sdk';
 import { ChatRow } from '../../../../../../ride-std/ui/src/chat/ChatRow';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
+import { ModuleConfigView } from '../../../../../../ride-std/ui/src/config/ModuleConfigView';
+import { collectDraftIssues } from '../../../../../../ride-std/ui/src/config/schemaTypes';
+import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 import type {
   AgentView,
   ClientSnapshot,
   ClientStreamPayload,
-  ConfigDocument,
   ModelView,
   PromptView,
   SlashCommand,
@@ -1025,48 +1026,29 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('validates L2 ModelsApp config over sdk.rpc.call', async () => {
+  it('renders declarative ModuleConfigView schemas, hides inactive conditional fields, surfaces issues, and saves over sdk.rpc.call', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
-    const doc: ConfigDocument = {
-      providers: {
-        openai: {
-          apiType: 'openai-responses',
-          base_url: 'https://api.openai.com/v1',
-          api_key: 'sk-test',
-          models: {
-            'gpt-5': { id: 'gpt-5', context_length: 128000, max_output_tokens: 16384 },
-          },
-        },
-      },
-      model: 'gpt-5',
-    };
-
-    const modelsRpc = vi
+    const configRpc = vi
       .fn()
-      .mockImplementation(async ({ request }: { request: { op?: string } }) => {
-        if (request?.op === 'meta') {
-          return {
-            efforts: ['low', 'medium', 'high'],
-            api_types: ['openai-responses', 'anthropic'],
-            default_api_type: 'openai-responses',
-          };
-        }
-        if (request?.op === 'get_config') {
-          return doc;
-        }
-        if (request?.op === 'config_issues') {
-          return { issues: [] };
-        }
-        if (request?.op === 'put_config') {
-          return { models: [] };
-        }
-        return {};
-      });
+      .mockImplementation(
+        async ({ request }: { request: { op?: string; module_id?: string; value?: unknown } }) => {
+          if (request?.op === 'list_configs') {
+            return { modules: [SAMPLE_PROVIDERS_ENTRY, SAMPLE_MCP_ENTRY] };
+          }
+          if (request?.op === 'save_config') {
+            if (request.module_id === SAMPLE_MCP_ENTRY.module_id) {
+              return { ok: true, issues: [], value: request.value };
+            }
+            return { ok: false, issues: ['provider `openai` has an empty base_url'] };
+          }
+          return {};
+        },
+      );
 
-    const modelsSdk = makeSdk({
-      rpc: { call: modelsRpc },
+    const configSdk = makeSdk({
+      rpc: { call: configRpc },
       context: {
         get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
         subscribe: () => () => {},
@@ -1075,27 +1057,62 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     render(
       <ToastProvider>
-        <ModelsApp sdk={modelsSdk} />
+        <ModuleConfigView sdk={configSdk} initialSection="mcp" />
       </ToastProvider>,
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
-      expect(screen.getByDisplayValue('https://api.openai.com/v1')).toBeInTheDocument();
+      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('config-tab-providers')).toBeInTheDocument();
+      expect(screen.getByTestId('config-tab-mcp')).toBeInTheDocument();
     });
-    fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
-      target: { value: 'https://api.openai.com/v2' },
-    });
+
+    // Expand existing stdio MCP entry `fs` and verify conditional `command` is visible while `url` is hidden.
+    await user.click(screen.getByRole('button', { name: /expand mcp server fs/i }));
+    expect(screen.getByDisplayValue('npx')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('https://example.com/mcp')).toBeNull();
+
+    // Switch transport from Stdio -> Streamable HTTP; `command` disappears and `url` appears.
+    await user.click(screen.getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: 'Streamable HTTP' }));
+    expect(screen.queryByDisplayValue('npx')).toBeNull();
+    const urlInput = screen.getByPlaceholderText('https://example.com/mcp');
+    fireEvent.change(urlInput, { target: { value: 'https://mcp.example.com/rpc' } });
+
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:save');
+      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
     });
     await user.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
-      expect(modelsRpc).toHaveBeenCalledWith(
-        expect.objectContaining({
-          target: 'self',
-          request: expect.objectContaining({ op: 'put_config' }),
-        }),
+      expect(configRpc).toHaveBeenCalledWith({
+        target: 'self',
+        request: {
+          op: 'save_config',
+          module_id: SAMPLE_MCP_ENTRY.module_id,
+          value: {
+            fs: {
+              enabled: true,
+              type: 'http',
+              url: 'https://mcp.example.com/rpc',
+            },
+          },
+        },
+      });
+    });
+
+    // Switch to providers tab and verify backend validation issues render in alert banner.
+    await user.click(screen.getByTestId('config-tab-providers'));
+    await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
+    fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
+      target: { value: '' },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
+    });
+    await user.click(screen.getByTestId('top-fab-action'));
+    await waitFor(() => {
+      expect(screen.getByTestId('config-issues-banner')).toHaveTextContent(
+        'provider `openai` has an empty base_url',
       );
     });
   });
@@ -1853,5 +1870,49 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
     expect(scrollTop).toBe(2200);
     expect(screen.queryByTestId('scroll-bottom-btn')).not.toBeInTheDocument();
+  });
+
+  it('collectDraftIssues rejects empty and duplicate named_map keys', () => {
+    const issues = collectDraftIssues(SAMPLE_PROVIDERS_ENTRY.root, [
+      { idKey: '1', key: 'openai', fields: {} },
+      { idKey: '2', key: ' openai ', fields: {} },
+      { idKey: '3', key: '   ', fields: {} },
+    ]);
+    expect(issues.some((s) => s.includes('duplicate key `openai`'))).toBe(true);
+    expect(issues.some((s) => s.includes('empty'))).toBe(true);
+  });
+
+  it('opens ModuleConfigView when typing /config with no active agent', async () => {
+    cleanup();
+    const user = userEvent.setup();
+    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      if (request.op === 'snapshot') {
+        return {
+          selected: null,
+          agents: [],
+          models: [],
+          commands: [],
+          live_state: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
+        } satisfies ClientSnapshot;
+      }
+      if (request.op === 'list_configs') {
+        return { modules: [SAMPLE_PROVIDERS_ENTRY, SAMPLE_MCP_ENTRY] };
+      }
+      return { ok: true };
+    });
+    const sdk = makeSdk({ rpc: { call: rpcCall } });
+    render(
+      <ToastProvider>
+        <div style={{ height: '600px', display: 'flex' }}>
+          <ChatApp sdk={sdk} />
+        </div>
+      </ToastProvider>,
+    );
+    const input = await screen.findByTestId('composer-input');
+    await user.type(input, '/config providers{Enter}');
+    await screen.findByTestId('module-config-screen');
+    expect(rpcCall).not.toHaveBeenCalledWith(
+      expect.objectContaining({ request: expect.objectContaining({ op: 'start_agent' }) }),
+    );
   });
 });

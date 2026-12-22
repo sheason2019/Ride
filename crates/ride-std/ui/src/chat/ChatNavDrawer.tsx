@@ -83,11 +83,19 @@ export interface ChatNavDrawerProps {
   sdk: RideModuleSdk;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  configActive?: boolean;
+  onOpenModuleConfig?: (section?: string) => void;
 }
 
 const PANEL_ID = 'ride-chat-nav-drawer-panel';
 
-export function ChatNavDrawer({ sdk, open, onOpenChange }: ChatNavDrawerProps) {
+export function ChatNavDrawer({
+  sdk,
+  open,
+  onOpenChange,
+  configActive = false,
+  onOpenModuleConfig,
+}: ChatNavDrawerProps) {
   const { t, i18n } = useTranslation();
   const [navState, setNavState] = useState<NavigationStateSnapshot | null>(null);
   const [sharedState, setSharedState] = useState<SharedStateMap | null>(null);
@@ -204,6 +212,28 @@ export function ChatNavDrawer({ sdk, open, onOpenChange }: ChatNavDrawerProps) {
 
       <nav aria-label="Primary navigation" className="flex shrink-0 flex-col gap-1">
         {sidebarRoutes.map(renderRouteButton)}
+        {onOpenModuleConfig && (
+          <button
+            type="button"
+            aria-current={configActive ? 'page' : undefined}
+            data-testid="nav-drawer-module-config"
+            onClick={() => {
+              close();
+              onOpenModuleConfig();
+            }}
+            className={cn(
+              'ride-pressable-row flex h-10 cursor-pointer items-center gap-2.5 rounded-2xl px-3 text-left text-sm outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
+              configActive
+                ? 'bg-primary/14 font-medium text-primary hover:bg-primary/20 dark:bg-primary/22 dark:hover:bg-primary/28'
+                : 'text-muted-foreground',
+            )}
+          >
+            <span className="inline-flex shrink-0">
+              <Settings size={18} strokeWidth={1.75} />
+            </span>
+            <span className="truncate">{t('moduleSettings')}</span>
+          </button>
+        )}
         {settingsRoutes.length > 0 && (
           <>
             {sidebarRoutes.length > 0 && (

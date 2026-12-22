@@ -6,6 +6,7 @@ mod config;
 mod http;
 mod inbox;
 mod protocol;
+mod schema;
 mod supervisor;
 
 use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
@@ -72,6 +73,8 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
             "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
             "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
             "ghcr.io/sheason2019/ride-api/agent#event",
+            schema::SCHEMA_CHANNEL,
+            schema::APPLY_SELF_CHANNEL,
             CONFIG_CHANGED_CHANNEL,
         ];
         let mut subs = Vec::with_capacity(channels.len());
@@ -102,6 +105,8 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                                     .await
                                     .map(|()| Vec::new())
                             }
+                            schema::SCHEMA_CHANNEL => schema::handle_schema().await,
+                            schema::APPLY_SELF_CHANNEL => schema::handle_apply(&d).await,
                             CONFIG_CHANGED_CHANNEL => handle_config_changed(&d.payload())
                                 .await
                                 .map(|()| Vec::new()),

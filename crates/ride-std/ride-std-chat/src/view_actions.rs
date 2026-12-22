@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use crate::composer::StagedAttachment;
 use crate::dom::ChatDom;
 use crate::model::{
-    AgentView, CLIENT_TARGET, ConversationMove, ROUTE_MODELS, SlashAnswer, SlashRouteDecision,
-    WithdrawReply, route_slash_answer,
+    AgentView, CLIENT_TARGET, ConversationMove, ROUTE_CONFIG, ROUTE_MODELS, SlashAnswer,
+    SlashRouteDecision, WithdrawReply, route_slash_answer,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::Surface;
@@ -207,6 +207,10 @@ impl ChatView {
             },
             SlashRouteDecision::OpenModelsModal => {
                 let _ = surface.open_modal(ROUTE_MODELS, None);
+            }
+            SlashRouteDecision::OpenConfigModal { section } => {
+                let params = section.map(|sec| json!({ "section": sec }).to_string());
+                let _ = surface.open_modal(ROUTE_CONFIG, params.as_deref());
             }
             SlashRouteDecision::SetModel { model } => {
                 if let Some(id) = self.active_agent_id.clone() {

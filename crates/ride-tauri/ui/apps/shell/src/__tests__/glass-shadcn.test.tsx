@@ -40,7 +40,8 @@ import { useBundleManager } from '../modules/settings/useBundleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type { RideModuleSdk } from '@ride/sdk';
 import type { BundleView } from '../state/hostTypes';
-import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
+import { ModuleConfigView } from '../../../../../../ride-std/ui/src/config/ModuleConfigView';
+import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 
 function GlassComponentsHarness() {
   const [enabled, setEnabled] = useState(false);
@@ -436,7 +437,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     }
   });
 
-  it('replaces native select in ModelsApp and native checkbox in BundleDialogs with shadcn Select & Switch', async () => {
+  it('replaces native select in ModuleConfigView and native checkbox in BundleDialogs with shadcn Select & Switch', async () => {
     await i18n.changeLanguage('en');
     const bridge = {
       stateLoad: vi.fn(),
@@ -458,26 +459,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     const moduleSdk = {
       rpc: {
         call: vi.fn().mockImplementation(async ({ request }: { request: { op?: string } }) => {
-          if (request?.op === 'meta') {
-            return {
-              efforts: ['low', 'medium', 'high'],
-              api_types: ['anthropic', 'openai-responses'],
-              default_api_type: 'anthropic',
-            };
-          }
-          if (request?.op === 'get_config') {
-            return {
-              providers: {
-                claude: {
-                  apiType: 'anthropic',
-                  base_url: 'https://api.anthropic.com',
-                  models: { 'claude-4': {} },
-                },
-              },
-            };
-          }
-          if (request?.op === 'config_issues') {
-            return { issues: [] };
+          if (request?.op === 'list_configs') {
+            return { modules: [SAMPLE_MCP_ENTRY] };
           }
           return {};
         }),
@@ -512,16 +495,18 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
 
     const { container } = render(
       <ToastProvider>
-        <ModelsApp sdk={moduleSdk} />
+        <ModuleConfigView sdk={moduleSdk} />
         <SwitchDialogWrapper />
       </ToastProvider>,
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
+      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
     });
+    await userEvent.click(screen.getByRole('button', { name: /expand mcp server fs/i }));
     expect(container.querySelector('select')).toBeNull();
-    expect(screen.getByRole('combobox', { name: 'Protocol' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toBeInTheDocument();
+    expect(container.querySelector('[data-slot="switch"]')).not.toBeNull();
 
     await userEvent.click(screen.getByRole('button', { name: 'OpenRemove' }));
     await waitFor(() => {
@@ -737,15 +722,18 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(markdownCss).toContain('word-break: normal;');
     expect(markdownCss).toContain('white-space: nowrap;');
 
-    const models = stdSrc('models/ModelsApp.tsx');
-    expect(models).not.toContain('variant="outline"');
-    expect(models).not.toContain('glass-pane-amethyst');
-    expect(models).not.toContain('<Card');
-    expect(models).toContain('glass-pane-mosaic');
-    expect(models).toContain('glass-mosaic-card');
-    expect(models).toContain('glass-mosaic-rose');
-    expect(models).toContain('border-glass-lead-line-subtle');
-    expect(models).toContain('bottomInset="keyboard"');
+    const configView = stdSrc('config/ModuleConfigView.tsx');
+    const configForm = stdSrc('config/ConfigSchemaForm.tsx');
+    for (const src of [configView, configForm]) {
+      expect(src).not.toContain('variant="outline"');
+      expect(src).not.toContain('glass-pane-amethyst');
+      expect(src).not.toContain('<Card');
+    }
+    expect(configView).toContain('glass-mosaic-rose');
+    expect(configView).toContain('bottomInset="keyboard"');
+    expect(configForm).toContain('glass-pane-mosaic');
+    expect(configForm).toContain('glass-mosaic-card');
+    expect(configForm).toContain('border-glass-lead-line-subtle');
 
     for (const mode of ['light', 'dark'] as const) {
       expect(getThemeTokenSnapshot(mode)['--glass-lead-line-subtle']).toBeTruthy();
@@ -758,34 +746,14 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     }
   });
 
-  it('collapses existing model entries by default and expands newly added ones', async () => {
+  it('collapses existing named_map entries by default and expands newly added ones', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const moduleSdk = {
       rpc: {
         call: vi.fn().mockImplementation(async ({ request }: { request: { op?: string } }) => {
-          if (request?.op === 'meta') {
-            return {
-              efforts: ['low', 'medium', 'high'],
-              api_types: ['anthropic'],
-              default_api_type: 'anthropic',
-            };
-          }
-          if (request?.op === 'get_config') {
-            return {
-              providers: {
-                claude: {
-                  apiType: 'anthropic',
-                  base_url: 'https://api.anthropic.com',
-                  models: {
-                    'claude-4': { id: 'claude-upstream', effort: ['high'] },
-                  },
-                },
-              },
-            };
-          }
-          if (request?.op === 'config_issues') {
-            return { issues: [] };
+          if (request?.op === 'list_configs') {
+            return { modules: [SAMPLE_PROVIDERS_ENTRY] };
           }
           return {};
         }),
@@ -795,25 +763,28 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
 
     const { container } = render(
       <ToastProvider>
-        <ModelsApp sdk={moduleSdk} />
+        <ModuleConfigView sdk={moduleSdk} />
       </ToastProvider>,
     );
     await waitFor(() => {
-      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
+      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
     });
     expect(container.querySelector('.glass-pane-amethyst')).toBeNull();
 
     const namePlaceholder = 'e.g. gpt-5.4, claude-sonnet-4-5';
     expect(screen.queryByPlaceholderText(namePlaceholder)).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: /expand model claude-4/i }));
+    await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
+    expect(screen.queryByPlaceholderText(namePlaceholder)).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: /expand model gpt-5/i }));
     const nameInput = screen.getByPlaceholderText(namePlaceholder) as HTMLInputElement;
-    expect(nameInput.value).toBe('claude-4');
+    expect(nameInput.value).toBe('gpt-5');
     expect(
       (screen.getByPlaceholderText('Defaults to model name') as HTMLInputElement).value,
-    ).toBe('claude-upstream');
+    ).toBe('gpt-5-upstream');
 
-    await user.click(screen.getByRole('button', { name: /collapse model claude-4/i }));
+    await user.click(screen.getByRole('button', { name: /collapse model gpt-5/i }));
     expect(screen.queryByPlaceholderText(namePlaceholder)).toBeNull();
 
     await user.click(screen.getByRole('button', { name: /add model/i }));

@@ -6,12 +6,15 @@
 
 use serde::Deserialize;
 
+#[cfg(test)]
 pub use crate::ride::std_client::view::{
-    AgentState, AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction,
-    CommandScope, ContentPart, ConversationMove, FoldedPart, I18nLabel, LiveState, MessageDraft,
-    ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView,
-    SlashAnswer, SlashCommand, SlotBadge, ThinkingPart, ToolDisplayStyle, ToolPart, ToolSection,
-    ToolStatus,
+    AgentState, CommandScope, ContentPart, PanelKeyBinding, ToolSection,
+};
+pub use crate::ride::std_client::view::{
+    AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction,
+    ConversationMove, FoldedPart, I18nLabel, LiveState, MessageDraft, ModelView, NoticePart,
+    PanelSlotRow, PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge,
+    ThinkingPart, ToolDisplayStyle, ToolPart, ToolStatus,
 };
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
@@ -22,6 +25,7 @@ pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 
 pub const ROUTE_AGENTS: &str = "/agents";
 pub const ROUTE_MODELS: &str = "/models";
+pub const ROUTE_CONFIG: &str = "/config";
 
 pub fn empty_live_state() -> LiveState {
     LiveState {
@@ -164,6 +168,7 @@ pub enum SlashRouteDecision {
     Reload,
     NewAgent { name: String },
     OpenModelsModal,
+    OpenConfigModal { section: Option<String> },
     SetModel { model: String },
     NeedsAgent(String),
     RunOnAgent(String),
@@ -181,6 +186,15 @@ pub fn route_slash_answer(
     }
     match ans.action {
         CommandAction::Help => SlashRouteDecision::Help,
+        CommandAction::Config => {
+            let section = ans
+                .args
+                .split_whitespace()
+                .next()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            SlashRouteDecision::OpenConfigModal { section }
+        }
         CommandAction::Bundles => SlashRouteDecision::Bundles,
         CommandAction::Exit => SlashRouteDecision::Exit,
         CommandAction::Reload => SlashRouteDecision::Reload,

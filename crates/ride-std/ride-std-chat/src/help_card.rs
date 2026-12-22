@@ -27,7 +27,7 @@ pub const SHORTCUT_HINTS: [&str; 9] = [
 pub fn welcome_lines(data: &HelpCard) -> Vec<String> {
     let mut lines = vec![
         "* 欢迎使用 Ride！".to_string(),
-        "输入 /help 查看说明，/new 开启新对话，/models 切换模型".to_string(),
+        "输入 /help 查看说明，/new 开启新对话，/models 切换模型，/config 模块配置".to_string(),
     ];
     if let Some(meta) = data
         .welcome_meta

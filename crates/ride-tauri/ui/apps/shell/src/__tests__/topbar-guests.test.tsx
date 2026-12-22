@@ -21,12 +21,12 @@ import type {
 import type { SyncedUiModule } from '../state/hostTypes';
 import { AgentDrawer } from '../../../../../../ride-std/ui/src/chat/AgentDrawer';
 import { ChatApp } from '../../../../../../ride-std/ui/src/chat/ChatApp';
-import { ModelsApp } from '../../../../../../ride-std/ui/src/models/ModelsApp';
+import { ModuleConfigView } from '../../../../../../ride-std/ui/src/config/ModuleConfigView';
+import { SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
 import type {
   AgentView,
   ClientSnapshot,
-  ConfigDocument,
 } from '../../../../../../ride-std/ui/src/shared/types';
 
 function guestContext(): RideModuleContext {
@@ -54,16 +54,6 @@ function makeNavState(): NavigationStateSnapshot {
         icon: 'chat',
         order: 1,
         isDefault: true,
-      },
-      {
-        key: 'mod:ghcr.io/sheason2019/ride-std-provider:/models',
-        appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-provider/models',
-        moduleId: 'ghcr.io/sheason2019/ride-std-provider',
-        path: '/models',
-        title: 'Models',
-        placement: 'settings_tab',
-        icon: 'settings',
-        order: 10,
       },
     ],
     activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat/chat',
@@ -271,9 +261,6 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(setTheme).toHaveBeenCalledWith('dark');
     expect(setLocale).toHaveBeenCalledWith('zh');
 
-    fireEvent.click(screen.getByTestId('nav-drawer-item-mod:ghcr.io/sheason2019/ride-std-provider:/models'));
-    expect(navigateApp).toHaveBeenCalledWith('/m/ghcr.io%2Fsheason2019%2Fride-std-provider/models');
-
     // Open right AgentDrawer: agent-panel rises to z-50, nav-panel drops to z-30.
     fireEvent.click(screen.getByTestId('chat-agent-drawer-trigger'));
     await waitFor(() => {
@@ -298,6 +285,19 @@ describe('autonomous L2 top bars and navigation', () => {
       expect(requests).toContainEqual(expect.objectContaining({ op: 'unselect' }));
     });
     expect(screen.getByTestId('top-fab-title')).toHaveTextContent('New agent');
+
+    fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('nav-drawer-content')).not.toHaveAttribute('aria-hidden', 'true');
+    });
+    fireEvent.click(screen.getByTestId('nav-drawer-module-config'));
+    await waitFor(() => {
+      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('top-fab-back'));
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-screen')).toBeInTheDocument();
+    });
   });
 
   it('dismisses AgentDrawer context menu on outside click without closing AgentDrawer, then closes AgentDrawer on the next outside click', async () => {
@@ -357,101 +357,71 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(uiCss).toContain('z-index: 59');
   });
 
-  const modelsDoc: ConfigDocument = {
-    providers: {
-      openai: {
-        apiType: 'openai-responses',
-        base_url: 'https://api.openai.com/v1',
-        api_key: '',
-        models: { 'gpt-5': { id: 'gpt-5' } },
-      },
-    },
-  };
-
-  function makeModelsRpc() {
+  function makeConfigRpc() {
     return vi
       .fn()
-      .mockImplementation(async ({ request }: { request: { op?: string } }) => {
-        if (request?.op === 'meta') {
-          return {
-            efforts: ['low', 'medium'],
-            api_types: ['openai-responses'],
-            default_api_type: 'openai-responses',
-          };
+      .mockImplementation(async ({ request }: { request: { op?: string; value?: unknown } }) => {
+        if (request?.op === 'list_configs') {
+          return { modules: [SAMPLE_PROVIDERS_ENTRY] };
         }
-        if (request?.op === 'get_config') {
-          return modelsDoc;
+        if (request?.op === 'save_config') {
+          return { ok: true, issues: [], value: request.value };
         }
-        if (request?.op === 'config_issues') {
-          return { issues: [] };
-        }
-        if (request?.op === 'put_config') {
-          return { issues: [], models: [{ name: 'gpt-5' }] };
+        if (request?.op === 'reload_configs') {
+          return { modules: [SAMPLE_PROVIDERS_ENTRY], changed_sections: [] };
         }
         return {};
       });
   }
 
-  it('Models in main scope renders Back + Title + Add/Save TopFabs and handles clicks locally', async () => {
+  it('ModuleConfigView renders Back + Title + Reload/Save TopFabs and handles save cleanly', async () => {
     await i18n.changeLanguage('en');
     const goBack = vi.fn().mockResolvedValue(undefined);
-    const rpcCall = makeModelsRpc();
+    const rpcCall = makeConfigRpc();
     const sdk = makeGuestSdk({ rpcCall, goBack });
-
-    const { unmount } = render(
-      <RideMotionProvider>
-        <ToastProvider>
-          <ModelsApp sdk={sdk} />
-        </ToastProvider>
-      </RideMotionProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-models-tab')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Models');
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');
-    expect(screen.queryByTestId('add-provider-btn')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('save-config-btn')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('top-fab-back'));
-    expect(goBack).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByTestId('top-fab-action'));
-    await waitFor(() => {
-      expect(screen.getByText('Untitled provider')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:save');
-
-    unmount();
 
     render(
       <RideMotionProvider>
         <ToastProvider>
-          <ModelsApp sdk={sdk} />
+          <ModuleConfigView sdk={sdk} />
         </ToastProvider>
       </RideMotionProvider>,
     );
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('https://api.openai.com/v1')).toBeInTheDocument();
-    });
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');
 
-    fireEvent.change(screen.getByDisplayValue('https://api.openai.com/v1'), {
-      target: { value: 'https://api2.openai.com/v1' },
-    });
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:save');
+      expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
     });
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Models & Providers');
+    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
 
+    fireEvent.click(screen.getByTestId('top-fab-back'));
+    expect(goBack).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /add provider/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Untitled Provider')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
+
+    // Empty provider name is blocked client-side before sending save_config RPC.
+    fireEvent.click(screen.getByTestId('top-fab-action'));
+    await waitFor(() => {
+      expect(screen.getAllByText(/empty provider name/i).length).toBeGreaterThan(0);
+    });
+    expect(rpcCall).not.toHaveBeenCalledWith(
+      expect.objectContaining({ request: expect.objectContaining({ op: 'save_config' }) }),
+    );
+
+    const keyInput = screen.getByPlaceholderText('e.g. openai, anthropic');
+    fireEvent.change(keyInput, { target: { value: 'anthropic' } });
     fireEvent.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({ request: expect.objectContaining({ op: 'put_config' }) }),
+        expect.objectContaining({ request: expect.objectContaining({ op: 'save_config' }) }),
       );
     });
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'models:add-provider');
+      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
     });
   });
 
@@ -464,16 +434,16 @@ describe('autonomous L2 top bars and navigation', () => {
     });
     const ctx = manager.buildSlotContext({
       mod: {
-        id: 'ghcr.io/sheason2019/ride-std-provider',
-        storage_key: 'ride-std-provider',
+        id: 'ghcr.io/sheason2019/ride-std-chat',
+        storage_key: 'ride-std-chat',
       } as unknown as SyncedUiModule,
-      subPath: '/models',
+      subPath: '/chat',
       routeParams: {},
     });
-    expect(ctx.routePath).toBe('/models');
+    expect(ctx.routePath).toBe('/chat');
     expect(ctx.moduleIdentity).toEqual({
-      id: 'ghcr.io/sheason2019/ride-std-provider',
-      storageKey: 'ride-std-provider',
+      id: 'ghcr.io/sheason2019/ride-std-chat',
+      storageKey: 'ride-std-chat',
     });
     manager.dispose();
   });

@@ -40,6 +40,7 @@ import { ChatRow } from './ChatRow';
 import { Composer, type ComposerAttachment } from './Composer';
 import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
+import { ModuleConfigView } from '../config/ModuleConfigView';
 import {
   REATTACH_THRESHOLD,
   useChatScrollAnchor,
@@ -87,6 +88,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
+  const [activeView, setActiveView] = useState<'chat' | 'config'>('chat');
+  const [configSection, setConfigSection] = useState<string | undefined>(undefined);
   const [screenDragging, setScreenDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
@@ -626,12 +629,39 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   };
 
-  const openModelsSettings = useCallback(() => {
-    void sdk.navigation.navigateModule(
-      'interface:ghcr.io/sheason2019/ride-api/provider',
-      '/models',
+  const openModuleConfig = useCallback((section?: string) => {
+    setConfigSection(section);
+    setActiveView('config');
+    setNavDrawerOpen(false);
+    setAgentDrawerOpen(false);
+  }, []);
+
+  const refreshModels = useCallback(async () => {
+    try {
+      const snap = await rpc<ClientSnapshot>({ op: 'snapshot' });
+      if (snap?.models) setModels(snap.models);
+    } catch {
+      // Ignore transient refresh failures; live stream will reconcile.
+    }
+  }, [rpc]);
+
+  if (activeView === 'config') {
+    return (
+      <ModuleConfigView
+        sdk={sdk}
+        initialSection={configSection}
+        onBack={() => {
+          setActiveView('chat');
+          void refreshModels();
+        }}
+        onSaved={(section) => {
+          if (section === 'providers') {
+            void refreshModels();
+          }
+        }}
+      />
     );
-  }, [sdk]);
+  }
 
   return (
     <div
@@ -706,7 +736,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                 </p>
               )}
               {models.length === 0 && (
-                <Button variant="tonal" onClick={openModelsSettings}>
+                <Button variant="tonal" onClick={() => openModuleConfig('providers')}>
                   {t('configureModels')}
                 </Button>
               )}
@@ -826,6 +856,12 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           }}
           onWithdraw={() => handleWithdraw()}
           onRunSlash={async (line) => {
+            const trimmed = line.trim();
+            if (trimmed === '/config' || trimmed.startsWith('/config ')) {
+              const sec = trimmed.slice('/config'.length).trim().split(/\s+/)[0] || undefined;
+              openModuleConfig(sec);
+              return;
+            }
             if (selectedAgentId) {
               await rpc({ op: 'run_slash', agent_id: selectedAgentId, line });
             }
@@ -854,7 +890,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           models={models}
           selectedModel={effectiveModel}
           selectedEffort={effectiveEffort}
-          onConfigureModels={openModelsSettings}
+          onConfigureModels={() => openModuleConfig('providers')}
           onSelectModel={(model, effort) => {
             if (!selectedAgentId) {
               setDraftModel(model);
@@ -895,6 +931,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           setNavDrawerOpen(next);
           if (next) setAgentDrawerOpen(false);
         }}
+        configActive={activeView !== 'chat'}
+        onOpenModuleConfig={openModuleConfig}
       />
 
       <AgentDrawer

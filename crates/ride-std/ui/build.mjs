@@ -173,7 +173,7 @@ function resolveSharedDepsPlugin() {
   };
 }
 
-const ALL_TARGETS = ['chat', 'provider'];
+const ALL_TARGETS = ['chat'];
 
 function parseOnlyTargets(argv) {
   const idx = argv.indexOf('--only');

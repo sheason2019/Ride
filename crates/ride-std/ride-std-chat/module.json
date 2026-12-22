@@ -21,6 +21,8 @@
   "capabilities": [
     "rpc:interface:ghcr.io/sheason2019/ride-api/client",
     "stream:interface:ghcr.io/sheason2019/ride-api/client",
+    "rpc:self",
+    "config:reload",
     "navigation",
     "state:write"
   ]

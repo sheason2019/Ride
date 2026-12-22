@@ -48,6 +48,11 @@ export interface ComposerProps {
   uploading?: boolean;
 }
 
+function isLocalConfigSlash(raw: string): boolean {
+  const trimmed = raw.trim();
+  return trimmed === '/config' || trimmed.startsWith('/config ');
+}
+
 export function Composer({
   agentId,
   value,
@@ -215,7 +220,7 @@ export function Composer({
 
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
       e.preventDefault();
-      if (agentId && value.trim().startsWith('/')) {
+      if ((agentId && value.trim().startsWith('/')) || isLocalConfigSlash(value)) {
         void onRunSlash(value.trim());
         onChange('');
       } else if (value.trim().length > 0 || attachments.length > 0) {
@@ -396,7 +401,7 @@ export function Composer({
                       data-testid="send-btn"
                       disabled={!canSubmit}
                       onClick={() => {
-                        if (agentId && value.trim().startsWith('/')) {
+                        if ((agentId && value.trim().startsWith('/')) || isLocalConfigSlash(value)) {
                           void onRunSlash(value.trim());
                           onChange('');
                         } else {

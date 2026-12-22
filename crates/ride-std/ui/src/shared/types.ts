@@ -263,30 +263,6 @@ export interface PromptView {
   parts: ChatPart[];
 }
 
-export interface ConfigModelSpec {
-  id?: string;
-  context_length?: number;
-  max_output_tokens?: number;
-  input?: string[];
-  effort?: string[];
-}
-
-export interface ConfigProviderSpec {
-  apiType?: string;
-  authHeader?: string;
-  base_url?: string;
-  api_key?: string;
-  models?: Record<string, ConfigModelSpec>;
-}
-
-export interface ConfigDocument {
-  model?: string;
-  effort?: string;
-  providers?: Record<string, ConfigProviderSpec>;
-  extensions?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-
 export const EMPTY_LIVE_STATE: LiveState = {
   inbox: [],
   busy: false,

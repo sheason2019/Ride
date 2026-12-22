@@ -18,9 +18,7 @@ export const MODULE_CONFIGS = {
   "ride-std-provider": {
     group: "ride-std",
     manifestPath: "crates/ride-std/ride-std-provider/module.json",
-    description: "Ride streaming LLM provider adapter and models settings UI",
-    uiTarget: "provider",
-    uiSource: "crates/ride-std/ui/dist/provider",
+    description: "Ride streaming LLM provider adapter",
   },
   "ride-std-agent": {
     group: "ride-std",
@@ -111,10 +109,7 @@ export function resolveModuleTargets(spec) {
 function buildModuleUis(root, targets) {
   const buildScript = path.join(root, "crates/ride-std/ui/build.mjs");
   if (!fs.existsSync(buildScript) || targets.length === 0) return;
-  const args = [buildScript];
-  if (targets.length < 2) {
-    args.push("--only", targets.join(","));
-  }
+  const args = [buildScript, "--only", targets.join(",")];
   execFileSync(process.execPath, args, {
     cwd: root,
     stdio: "inherit",

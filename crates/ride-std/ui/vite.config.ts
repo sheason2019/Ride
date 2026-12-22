@@ -14,7 +14,6 @@ export default defineConfig({
   optimizeDeps: {
     entries: [
       'entries/chat/index.html',
-      'entries/provider/index.html',
     ],
   },
   server: {

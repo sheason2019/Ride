@@ -2,6 +2,9 @@
 
 mod agents_modal;
 mod composer;
+mod config_modal;
+mod config_modal_tree;
+mod config_schema;
 mod dom;
 mod help_card;
 mod history;
@@ -44,14 +47,24 @@ pub struct ChatComponent;
 
 impl Guest for ChatComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        if ctx.node_info().role != NodeRole::Peer {
-            return Ok(());
+        if ctx.node_info().role == NodeRole::Center {
+            return config_schema::start_center(ctx).await;
         }
         let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
         let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
-        if !has_tauri && !has_tui {
-            return Ok(());
-        }
+        let mut rpc_sub = ctx
+            .subscribe(config_schema::CHAT_RPC_CHANNEL.to_string())
+            .await?;
+        spawn_local(async move {
+            while let Some(d) = rpc_sub.next().await {
+                spawn_local(async move {
+                    match config_schema::proxy_peer_rpc(&d).await {
+                        Ok(bytes) => d.reply(&bytes),
+                        Err(err) => d.fail(&err),
+                    }
+                });
+            }
+        });
         if has_tauri {
             let chat_source = match option_env!("RIDE_STD_VITE_URL") {
                 Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(
@@ -102,6 +115,12 @@ async fn mount_tui() -> Result<(), String> {
         route_path: "/models".into(),
         presentation: Presentation::Modal,
     })?;
+    ratatui_host::register_command(&CommandSpec {
+        id: "config.open".into(),
+        label: "模块配置".into(),
+        route_path: "/config".into(),
+        presentation: Presentation::Modal,
+    })?;
 
     let mut rx_chat = ratatui_host::register_route(RouteSpec {
         path: "/chat".into(),
@@ -148,6 +167,22 @@ async fn mount_tui() -> Result<(), String> {
     spawn_local(async move {
         while let Some(surface) = rx_models.next().await {
             spawn_local(models_modal::run_surface(surface));
+        }
+    });
+
+    let mut rx_config = ratatui_host::register_route(RouteSpec {
+        path: "/config".into(),
+        label: "模块配置".into(),
+        placement: RoutePlacement::Hidden,
+        presentation: Presentation::Modal,
+        order: 40,
+        is_default: false,
+        hide_chrome: false,
+    })
+    .await?;
+    spawn_local(async move {
+        while let Some(surface) = rx_config.next().await {
+            spawn_local(config_modal::run_surface(surface));
         }
     });
     Ok(())

@@ -1,0 +1,509 @@
+//! Declarative module configuration schema AST, Center coordinator
+//! (`ghcr.io/sheason2019/ride-api/chat#config`), and Peer RPC proxy
+//! (`ghcr.io/sheason2019/ride-std-chat#rpc`).
+
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use wit_bindgen::rt::async_support::spawn_local;
+
+pub const CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-api/chat#ext/config-schema";
+pub const CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-api/chat#ext/config-apply";
+pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#config";
+pub const CHAT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-chat#rpc";
+const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+const GATHER_TIMEOUT_MS: u64 = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisibleWhen {
+    pub field: String,
+    pub equals: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SelectOption {
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub label_i18n: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigField {
+    pub key: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub label_i18n: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub description_i18n: BTreeMap<String, String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_when: Option<VisibleWhen>,
+    pub schema: ConfigNode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConfigNode {
+    Object {
+        fields: Vec<ConfigField>,
+    },
+    NamedMap {
+        item_label: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        item_label_i18n: BTreeMap<String, String>,
+        key_label: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        key_label_i18n: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_placeholder: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        key_placeholder_i18n: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        summary_fields: Vec<String>,
+        fields: Vec<ConfigField>,
+    },
+    String {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        placeholder_i18n: BTreeMap<String, String>,
+        #[serde(default)]
+        multiline: bool,
+        #[serde(default)]
+        empty_as_null: bool,
+    },
+    Secret {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        placeholder_i18n: BTreeMap<String, String>,
+    },
+    Integer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+    },
+    Boolean {
+        #[serde(default)]
+        default: bool,
+    },
+    Select {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+        options: Vec<SelectOption>,
+    },
+    MultiSelect {
+        options: Vec<SelectOption>,
+    },
+    StringList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_placeholder: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        item_placeholder_i18n: BTreeMap<String, String>,
+    },
+    KvMap {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_placeholder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_placeholder: Option<String>,
+        #[serde(default)]
+        secret_values: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModuleConfigContribution {
+    pub section: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub title_i18n: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub description_i18n: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub order: i32,
+    pub root: ConfigNode,
+    #[serde(default)]
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModuleConfigEntry {
+    pub module_id: String,
+    #[serde(flatten)]
+    pub contribution: ModuleConfigContribution,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatConfigRpc {
+    ListConfigs,
+    ValidateConfig { module_id: String, value: Value },
+    SaveConfig { module_id: String, value: Value },
+    ReloadConfigs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConfigApplyRequest {
+    op: &'static str,
+    value: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigApplyResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+pub fn pick_i18n(default: &str, map: &BTreeMap<String, String>, lang: &str) -> String {
+    let prefix = lang.split('-').next().unwrap_or(lang).to_ascii_lowercase();
+    if let Some(hit) = map
+        .get(lang)
+        .or_else(|| map.get(&prefix))
+        .filter(|s| !s.trim().is_empty())
+    {
+        return hit.clone();
+    }
+    default.to_string()
+}
+
+pub fn field_default(node: &ConfigNode) -> Value {
+    match node {
+        ConfigNode::Object { .. } | ConfigNode::NamedMap { .. } | ConfigNode::KvMap { .. } => {
+            Value::Object(Map::new())
+        }
+        ConfigNode::String { default, .. } => default.clone().map_or(Value::Null, Value::String),
+        ConfigNode::Secret { .. } => Value::Null,
+        ConfigNode::Integer { default, .. } => default.map_or(Value::Null, Value::from),
+        ConfigNode::Boolean { default } => Value::Bool(*default),
+        ConfigNode::Select { default, options } => default
+            .clone()
+            .or_else(|| options.first().map(|o| o.value.clone()))
+            .map_or(Value::Null, Value::String),
+        ConfigNode::MultiSelect { .. } | ConfigNode::StringList { .. } => Value::Array(Vec::new()),
+    }
+}
+
+pub fn is_field_visible(
+    field: &ConfigField,
+    obj: &Map<String, Value>,
+    fields: &[ConfigField],
+) -> bool {
+    let Some(cond) = &field.visible_when else {
+        return true;
+    };
+    let actual = obj.get(&cond.field).cloned().unwrap_or_else(|| {
+        fields
+            .iter()
+            .find(|f| f.key == cond.field)
+            .map_or(Value::Null, |f| field_default(&f.schema))
+    });
+    actual == cond.equals
+}
+
+/// Recursively strips keys belonging to hidden `visible_when` fields and
+/// normalizes empty optional strings/maps so strict deserializers accept edits.
+pub fn strip_hidden_fields(node: &ConfigNode, value: &Value) -> Value {
+    match node {
+        ConfigNode::Object { fields } => clean_object(fields, value),
+        ConfigNode::NamedMap { fields, .. } => {
+            let mut out = Map::new();
+            if let Some(map) = value.as_object() {
+                for (k, v) in map {
+                    out.insert(k.clone(), clean_object(fields, v));
+                }
+            }
+            Value::Object(out)
+        }
+        ConfigNode::String { empty_as_null, .. } => match value.as_str() {
+            Some(s) if *empty_as_null && s.trim().is_empty() => Value::Null,
+            _ => value.clone(),
+        },
+        _ => value.clone(),
+    }
+}
+
+fn clean_object(fields: &[ConfigField], value: &Value) -> Value {
+    let empty = Map::new();
+    let src = value.as_object().unwrap_or(&empty);
+    let mut out = Map::new();
+    for field in fields {
+        if !is_field_visible(field, src, fields) {
+            continue;
+        }
+        if let Some(raw) = src.get(&field.key) {
+            let cleaned = strip_hidden_fields(&field.schema, raw);
+            let skip = match &field.schema {
+                ConfigNode::String { empty_as_null, .. } => *empty_as_null && cleaned.is_null(),
+                ConfigNode::Secret { .. } => cleaned.as_str().is_some_and(|s| s.is_empty()),
+                ConfigNode::Integer { .. } => cleaned.is_null(),
+                ConfigNode::KvMap { .. } => cleaned.as_object().is_some_and(Map::is_empty),
+                ConfigNode::StringList { .. } | ConfigNode::MultiSelect { .. } => {
+                    cleaned.as_array().is_some_and(Vec::is_empty)
+                }
+                _ => false,
+            };
+            if !skip {
+                out.insert(field.key.clone(), cleaned);
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+async fn gather_modules() -> Result<Vec<ModuleConfigEntry>, String> {
+    let contributions = bus::gather(
+        CONFIG_SCHEMA_GATHER.to_string(),
+        b"{}".to_vec(),
+        Some(GATHER_TIMEOUT_MS),
+    )
+    .await?;
+    let mut entries = Vec::new();
+    for c in contributions {
+        let Ok(raw) = c.outcome else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let Ok(contribution) = serde_json::from_slice::<ModuleConfigContribution>(&raw) else {
+            continue;
+        };
+        entries.push(ModuleConfigEntry {
+            module_id: c.source,
+            contribution,
+        });
+    }
+    entries.sort_by(|a, b| {
+        a.contribution
+            .order
+            .cmp(&b.contribution.order)
+            .then_with(|| a.contribution.section.cmp(&b.contribution.section))
+            .then_with(|| a.module_id.cmp(&b.module_id))
+    });
+    Ok(entries)
+}
+
+async fn forward_apply(module_id: &str, op: &'static str, value: Value) -> Result<Value, String> {
+    let trimmed = module_id.trim();
+    if trimmed.is_empty() {
+        return Err("module_id must not be empty".into());
+    }
+    let payload =
+        serde_json::to_vec(&ConfigApplyRequest { op, value }).map_err(|e| e.to_string())?;
+    let raw = bus::request(
+        format!("{CONFIG_APPLY_PREFIX}/{trimmed}"),
+        payload,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(15_000),
+        },
+    )
+    .await?;
+    serde_json::from_slice(&raw).map_err(|err| format!("invalid config-apply response: {err}"))
+}
+
+async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
+    let req: ChatConfigRpc =
+        serde_json::from_slice(&d.payload()).map_err(|err| format!("invalid config rpc: {err}"))?;
+    let value = match req {
+        ChatConfigRpc::ListConfigs => json!({ "modules": gather_modules().await? }),
+        ChatConfigRpc::ValidateConfig { module_id, value } => {
+            forward_apply(&module_id, "validate", value).await?
+        }
+        ChatConfigRpc::SaveConfig { module_id, value } => {
+            forward_apply(&module_id, "save", value).await?
+        }
+        ChatConfigRpc::ReloadConfigs => {
+            let reload_raw = bus::request(
+                KERNEL_CONFIG_CHANNEL.to_string(),
+                serde_json::to_vec(&json!({ "op": "reload" })).map_err(|e| e.to_string())?,
+                RequestOptions {
+                    node: RequestNode::Local,
+                    allow_draining: false,
+                    target: None,
+                    timeout_ms: Some(15_000),
+                },
+            )
+            .await?;
+            let changed_sections = parse_reload_changed_sections(&reload_raw)?;
+            json!({
+                "modules": gather_modules().await?,
+                "changed_sections": changed_sections,
+            })
+        }
+    };
+    serde_json::to_vec(&value).map_err(|err| err.to_string())
+}
+
+pub(crate) fn parse_reload_changed_sections(raw: &[u8]) -> Result<Value, String> {
+    let reload_json: Value = serde_json::from_slice(raw)
+        .map_err(|err| format!("invalid kernel reload response: {err}"))?;
+    match reload_json.get("changed_sections") {
+        Some(val) if val.is_array() => Ok(val.clone()),
+        _ => Err("kernel reload response missing array `changed_sections`".into()),
+    }
+}
+
+pub async fn start_center(ctx: ModuleContext) -> Result<(), String> {
+    let mut sub = ctx.subscribe(CHAT_CONFIG_CHANNEL.to_string()).await?;
+    spawn_local(async move {
+        while let Some(d) = sub.next().await {
+            spawn_local(async move {
+                match handle_center_rpc(&d).await {
+                    Ok(bytes) => d.reply(&bytes),
+                    Err(err) => d.fail(&err),
+                }
+            });
+        }
+    });
+    ctx.ready();
+    ctx.wait_teardown().await;
+    Ok(())
+}
+
+pub async fn proxy_peer_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
+    bus::request(
+        CHAT_CONFIG_CHANNEL.to_string(),
+        d.payload(),
+        RequestOptions {
+            node: RequestNode::Center,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(15_000),
+        },
+    )
+    .await
+}
+
+pub async fn call_center_config(req: &ChatConfigRpc) -> Result<Value, String> {
+    let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    let raw = bus::request(
+        CHAT_CONFIG_CHANNEL.to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Center,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(15_000),
+        },
+    )
+    .await?;
+    serde_json::from_slice(&raw).map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn sample_mcp_node() -> ConfigNode {
+    serde_json::from_value(json!({
+        "kind": "named_map",
+        "item_label": "Server",
+        "key_label": "Name",
+        "summary_fields": ["type", "command", "url"],
+        "fields": [
+            { "key": "enabled", "label": "Enabled", "schema": { "kind": "boolean", "default": true } },
+            {
+                "key": "type",
+                "label": "Type",
+                "schema": {
+                    "kind": "select",
+                    "default": "stdio",
+                    "options": [
+                        { "value": "stdio", "label": "Stdio" },
+                        { "value": "http", "label": "HTTP" }
+                    ]
+                }
+            },
+            {
+                "key": "command",
+                "label": "Command",
+                "visible_when": { "field": "type", "equals": "stdio" },
+                "schema": { "kind": "string" }
+            },
+            {
+                "key": "url",
+                "label": "URL",
+                "visible_when": { "field": "type", "equals": "http" },
+                "schema": { "kind": "string" }
+            }
+        ]
+    }))
+    .expect("parse mcp node")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_hidden_fields_omits_inactive_conditional_keys() {
+        let node = sample_mcp_node();
+        let dirty = json!({
+            "fs": {
+                "type": "stdio",
+                "command": "npx",
+                "url": "https://stale.example/mcp"
+            },
+            "remote": {
+                "type": "http",
+                "command": "stale-cmd",
+                "url": "https://ok.example/mcp"
+            }
+        });
+        let cleaned = strip_hidden_fields(&node, &dirty);
+        assert_eq!(
+            cleaned,
+            json!({
+                "fs": { "type": "stdio", "command": "npx" },
+                "remote": { "type": "http", "url": "https://ok.example/mcp" }
+            })
+        );
+    }
+
+    #[test]
+    fn deserializes_full_module_config_contribution() {
+        let entry: ModuleConfigContribution = serde_json::from_value(json!({
+            "section": "providers",
+            "title": "Models",
+            "title_i18n": { "zh": "模型" },
+            "order": 10,
+            "root": sample_mcp_node(),
+            "value": {}
+        }))
+        .expect("parse contribution");
+        assert_eq!(entry.section, "providers");
+        assert_eq!(pick_i18n(&entry.title, &entry.title_i18n, "zh-CN"), "模型");
+        assert_eq!(pick_i18n(&entry.title, &entry.title_i18n, "en"), "Models");
+    }
+
+    #[test]
+    fn parse_reload_changed_sections_rejects_malformed_json_and_missing_array() {
+        assert!(parse_reload_changed_sections(b"not json").is_err());
+        assert!(parse_reload_changed_sections(br#"{"reloaded":true}"#).is_err());
+        assert!(parse_reload_changed_sections(br#"{"changed_sections":"mcp"}"#).is_err());
+        assert_eq!(
+            parse_reload_changed_sections(br#"{"reloaded":true,"changed_sections":["mcp"]}"#)
+                .unwrap(),
+            json!(["mcp"])
+        );
+    }
+}

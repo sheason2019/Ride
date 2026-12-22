@@ -63,6 +63,11 @@ pub fn catalog() -> Vec<SlashCommand> {
     .chain(daemon)
     .chain([
         SlashCommand::local(
+            "config",
+            "Configure installed modules",
+            CommandAction::Config,
+        ),
+        SlashCommand::local(
             "bundles",
             "Manage installed code bundles",
             CommandAction::Bundles,

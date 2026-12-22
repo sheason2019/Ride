@@ -1,11 +1,12 @@
 //! The provider module: shared config (`config.json["providers"]`),
-//! catalog & live `models/live` broadcast, wire protocols (`openai_chat_complete`,
-//! `openai_responses`, `anthropic_messages`), and streaming WASI HTTP SSE client.
+//! declarative config schema contribution, catalog & live `models/live`
+//! broadcast, wire protocols, and streaming WASI HTTP SSE client.
 
 mod config;
 mod control;
 mod http;
 mod protocol;
+mod schema;
 mod streams;
 mod types_ext;
 
@@ -24,8 +25,6 @@ wit_bindgen::generate!({
 use exports::ride::kernel::module_guest::Guest;
 use ride::kernel::bus::{Delivery, ModuleContext};
 use ride::kernel::sys::NodeRole;
-use ride::tauri::host as tauri_host;
-use ride::tauri::types::{I18nEntry, RoutePlacement, RouteSpec, WebSource};
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub struct ProviderComponent;
@@ -34,38 +33,9 @@ impl Guest for ProviderComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         match ctx.node_info().role {
             NodeRole::Center => start_center(ctx).await,
-            NodeRole::Peer => start_peer(ctx).await,
+            NodeRole::Peer => Ok(()),
         }
     }
-}
-
-async fn start_peer(ctx: ModuleContext) -> Result<(), String> {
-    if !ctx.has_extension("ride:tauri@0.1.2") {
-        return Ok(());
-    }
-    let models_source = match option_env!("RIDE_STD_VITE_URL") {
-        Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(
-            "{}/entries/provider/index.html",
-            base.trim().trim_end_matches('/')
-        )),
-        _ => WebSource::Static("index.html".into()),
-    };
-    tauri_host::set_web_source(&models_source)?;
-    tauri_host::register_route(&RouteSpec {
-        path: "/models".into(),
-        title: "Models".into(),
-        title_i18n: vec![I18nEntry {
-            lang: "zh".into(),
-            text: "模型".into(),
-        }],
-        placement: RoutePlacement::SettingsTab,
-        icon: Some("bot".into()),
-        order: 10,
-        is_default: false,
-    })?;
-    ctx.ready();
-    ctx.wait_teardown().await;
-    Ok(())
 }
 
 async fn start_center(ctx: ModuleContext) -> Result<(), String> {
@@ -74,8 +44,9 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
     let channels = [
         control::RELOAD_CHANNEL,
         control::CONFIG_CHANGED_CHANNEL,
-        control::RPC_CHANNEL,
         control::CATALOG_CHANNEL,
+        schema::SCHEMA_CHANNEL,
+        schema::APPLY_SELF_CHANNEL,
         streams::STREAM_CHANNEL,
     ];
     let mut subs = Vec::with_capacity(channels.len());
@@ -110,11 +81,12 @@ async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
         control::RELOAD_CHANNEL => control::handle_reload().await,
         control::CATALOG_CHANNEL => control::handle_catalog(),
+        schema::SCHEMA_CHANNEL => schema::handle_schema(),
+        schema::APPLY_SELF_CHANNEL => schema::handle_apply(d).await,
         control::CONFIG_CHANGED_CHANNEL => {
             control::handle_config_changed(&d.payload()).await?;
             Ok(Vec::new())
         }
-        control::RPC_CHANNEL => control::handle_module_rpc(d).await,
         other => Err(format!("ride-std-provider does not listen on `{other}`")),
     }
 }

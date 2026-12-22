@@ -5,7 +5,7 @@ use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
 use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
@@ -123,25 +123,42 @@ impl ProvidersConfig {
             if provider_name.trim().is_empty() {
                 issues.push(ConfigIssue::ProviderNameEmpty);
             }
-            let endpoint = provider
+            let endpoint_url = provider
                 .get("base_url")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if endpoint.trim().is_empty() {
+            if endpoint_url.trim().is_empty() {
                 issues.push(ConfigIssue::ProviderBaseUrlEmpty {
                     provider: provider_name.clone(),
                 });
+            } else if let Err(reason) = endpoint(provider) {
+                issues.push(ConfigIssue::ProviderInvalidEndpoint {
+                    provider: provider_name.clone(),
+                    reason,
+                });
             }
-            let models = provider.get("models").and_then(Value::as_object);
-            for model_name in models.into_iter().flat_map(Map::keys) {
-                if model_name.trim().is_empty() {
-                    issues.push(ConfigIssue::ModelNameEmpty {
-                        provider: provider_name.clone(),
-                    });
+            match provider.get("models") {
+                None | Some(Value::Null) => {}
+                Some(Value::Object(models)) => {
+                    for (model_name, model) in models {
+                        if model_name.trim().is_empty() {
+                            issues.push(ConfigIssue::ModelNameEmpty {
+                                provider: provider_name.clone(),
+                            });
+                        }
+                        if !seen.insert(model_name.as_str()) {
+                            issues.push(ConfigIssue::ModelNameDuplicate {
+                                model: model_name.clone(),
+                            });
+                        }
+                        validate_model_spec(provider_name, model_name, model, &mut issues);
+                    }
                 }
-                if !seen.insert(model_name.as_str()) {
-                    issues.push(ConfigIssue::ModelNameDuplicate {
-                        model: model_name.clone(),
+                Some(_) => {
+                    issues.push(ConfigIssue::ModelFieldInvalid {
+                        provider: provider_name.clone(),
+                        model: "*".into(),
+                        reason: "models must be a JSON object".into(),
                     });
                 }
             }
@@ -182,7 +199,7 @@ fn endpoint(provider: &Value) -> Result<ProviderConfig, String> {
         other => return Err(format!("unknown apiType `{other}`")),
     };
     let auth_style = match provider.get("authHeader").and_then(Value::as_str) {
-        None | Some("x_api_key") => AuthStyle::XApiKey,
+        None | Some("" | "x_api_key") => AuthStyle::XApiKey,
         Some("bearer") => AuthStyle::Bearer,
         Some(other) => return Err(format!("unknown authHeader `{other}`")),
     };
@@ -219,9 +236,24 @@ pub fn effort_from_name(name: &str) -> Option<Effort> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigIssue {
     ProviderNameEmpty,
-    ProviderBaseUrlEmpty { provider: String },
-    ModelNameEmpty { provider: String },
-    ModelNameDuplicate { model: String },
+    ProviderBaseUrlEmpty {
+        provider: String,
+    },
+    ProviderInvalidEndpoint {
+        provider: String,
+        reason: String,
+    },
+    ModelNameEmpty {
+        provider: String,
+    },
+    ModelNameDuplicate {
+        model: String,
+    },
+    ModelFieldInvalid {
+        provider: String,
+        model: String,
+        reason: String,
+    },
 }
 
 impl ConfigIssue {
@@ -231,27 +263,80 @@ impl ConfigIssue {
             Self::ProviderBaseUrlEmpty { provider } => {
                 format!("provider `{provider}` has an empty base_url")
             }
+            Self::ProviderInvalidEndpoint { provider, reason } => {
+                format!("provider `{provider}`: {reason}")
+            }
             Self::ModelNameEmpty { provider } => {
                 format!("a model of provider `{provider}` needs a name")
             }
             Self::ModelNameDuplicate { model } => {
                 format!("duplicate model name `{model}` across providers")
             }
+            Self::ModelFieldInvalid {
+                provider,
+                model,
+                reason,
+            } => format!("provider `{provider}` model `{model}`: {reason}"),
         }
     }
 }
 
-/// Partial config update: replaces `providers` when present.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ProvidersConfigPatch {
-    #[serde(default)]
-    pub providers: Option<BTreeMap<String, Value>>,
-}
-
-impl ProvidersConfigPatch {
-    pub fn apply(self, base: &mut ProvidersConfig) {
-        if let Some(providers) = self.providers {
-            base.providers = providers;
+fn validate_model_spec(
+    provider: &str,
+    model_name: &str,
+    model: &Value,
+    issues: &mut Vec<ConfigIssue>,
+) {
+    let push = |issues: &mut Vec<ConfigIssue>, reason: String| {
+        issues.push(ConfigIssue::ModelFieldInvalid {
+            provider: provider.to_string(),
+            model: model_name.to_string(),
+            reason,
+        });
+    };
+    let Some(obj) = model.as_object() else {
+        push(issues, "entry must be a JSON object".into());
+        return;
+    };
+    if let Some(id) = obj.get("id")
+        && !id.is_null()
+        && !id.is_string()
+    {
+        push(issues, "`id` must be a string".into());
+    }
+    for key in ["context_length", "max_output_tokens"] {
+        if let Some(val) = obj.get(key)
+            && !val.is_null()
+        {
+            let valid = val
+                .as_u64()
+                .is_some_and(|n| (1..=u64::from(u32::MAX)).contains(&n));
+            if !valid {
+                push(
+                    issues,
+                    format!("`{key}` must be an integer between 1 and {}", u32::MAX),
+                );
+            }
+        }
+    }
+    for (key, allowed) in [
+        ("input", &["text", "image"][..]),
+        ("effort", &["low", "medium", "high", "xhigh", "max"][..]),
+    ] {
+        if let Some(val) = obj.get(key)
+            && !val.is_null()
+        {
+            let Some(arr) = val.as_array() else {
+                push(issues, format!("`{key}` must be an array of strings"));
+                continue;
+            };
+            for item in arr {
+                match item.as_str() {
+                    Some(s) if allowed.contains(&s) => {}
+                    Some(s) => push(issues, format!("invalid `{key}` value `{s}`")),
+                    None => push(issues, format!("`{key}` items must be strings")),
+                }
+            }
         }
     }
 }

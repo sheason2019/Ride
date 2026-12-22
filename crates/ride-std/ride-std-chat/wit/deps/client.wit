@@ -126,6 +126,7 @@ interface view {
         help,
         reload,
         exit,
+        config,
         bundles,
         new-agent,
         models,

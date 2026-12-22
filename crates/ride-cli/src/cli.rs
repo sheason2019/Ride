@@ -110,11 +110,11 @@ impl Cli {
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
         let paths = ride_kernel::host::RidePaths::default();
         let client = ride_kernel::ZenohRpcClient::for_home(None, &paths)?;
-        let payload = serde_json::to_vec(&serde_json::json!({ "op": "reload_config" }))?;
+        let payload = serde_json::to_vec(&serde_json::json!({ "op": "reload" }))?;
         let raw = client
             .request_targeted(
-                "ghcr.io/sheason2019/ride-api/provider#rpc",
-                Some("ghcr.io/sheason2019/ride-std-provider"),
+                "host/kernel#config",
+                None,
                 payload,
                 std::time::Duration::from_secs(30),
             )

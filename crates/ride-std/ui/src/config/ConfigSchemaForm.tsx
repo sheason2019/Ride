@@ -1,0 +1,619 @@
+import { useState } from 'react';
+import { ChevronDown, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import {
+  Button,
+  Chip,
+  IconButton,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+  TextField,
+  cn,
+} from '@ride/ui';
+import {
+  createEmptyNamedEntry,
+  isFieldVisible,
+  nextDraftId,
+  pickSchemaText,
+  summarizeNamedEntry,
+  type ConfigField,
+  type ConfigNode,
+  type KvPairDraft,
+  type NamedEntryDraft,
+} from './schemaTypes';
+
+const EMPTY_SELECT_SENTINEL = '__ride_empty_option__';
+
+export interface ConfigSchemaFormProps {
+  node: ConfigNode;
+  value: unknown;
+  onChange: (next: unknown) => void;
+  language: string;
+  depth?: number;
+}
+
+export function ConfigSchemaForm({
+  node,
+  value,
+  onChange,
+  language,
+  depth = 0,
+}: ConfigSchemaFormProps) {
+  switch (node.kind) {
+    case 'object': {
+      const obj =
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as Record<string, unknown>)
+          : {};
+      return (
+        <ConfigFieldsGrid
+          fields={node.fields}
+          obj={obj}
+          onChange={onChange}
+          language={language}
+          depth={depth}
+        />
+      );
+    }
+    case 'named_map': {
+      const entries = Array.isArray(value) ? (value as NamedEntryDraft[]) : [];
+      return (
+        <NamedMapEditor
+          node={node}
+          entries={entries}
+          onChange={onChange}
+          language={language}
+          depth={depth}
+        />
+      );
+    }
+    case 'string':
+      return (
+        <StringEditor
+          node={node}
+          value={typeof value === 'string' ? value : ''}
+          onChange={onChange}
+          language={language}
+        />
+      );
+    case 'secret':
+      return (
+        <SecretEditor
+          placeholder={pickSchemaText(node.placeholder, node.placeholder_i18n, language)}
+          value={typeof value === 'string' ? value : ''}
+          onChange={onChange}
+        />
+      );
+    case 'integer':
+      return (
+        <TextField
+          type="number"
+          inputMode="numeric"
+          min={node.min ?? undefined}
+          max={node.max ?? undefined}
+          placeholder={node.placeholder ?? undefined}
+          value={typeof value === 'string' ? value : ''}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      );
+    case 'boolean':
+      return (
+        <Switch
+          checked={Boolean(value)}
+          onCheckedChange={(checked) => onChange(checked)}
+        />
+      );
+    case 'select': {
+      const cur = typeof value === 'string' ? value : (node.default ?? '');
+      const wireValue = cur === '' ? EMPTY_SELECT_SENTINEL : cur;
+      const selectedOpt = node.options.find((o) => o.value === cur);
+      return (
+        <Select
+          value={wireValue}
+          onValueChange={(next) =>
+            onChange(next === EMPTY_SELECT_SENTINEL ? '' : String(next ?? ''))
+          }
+        >
+          <SelectTrigger>
+            <SelectValue>
+              {selectedOpt
+                ? pickSchemaText(selectedOpt.label, selectedOpt.label_i18n, language)
+                : cur}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {node.options.map((opt) => {
+              const optKey = opt.value === '' ? EMPTY_SELECT_SENTINEL : opt.value;
+              return (
+                <SelectItem key={optKey} value={optKey}>
+                  {pickSchemaText(opt.label, opt.label_i18n, language)}
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
+      );
+    }
+    case 'multi_select': {
+      const selected = Array.isArray(value)
+        ? value.filter((v): v is string => typeof v === 'string')
+        : [];
+      return (
+        <div className="flex flex-wrap gap-1.5">
+          {node.options.map((opt) => {
+            const active = selected.includes(opt.value);
+            return (
+              <Chip
+                key={opt.value}
+                variant="filter"
+                selected={active}
+                onClick={() => {
+                  const next = active
+                    ? selected.filter((item) => item !== opt.value)
+                    : [...selected, opt.value];
+                  onChange(next);
+                }}
+              >
+                {pickSchemaText(opt.label, opt.label_i18n, language)}
+              </Chip>
+            );
+          })}
+        </div>
+      );
+    }
+    case 'string_list': {
+      const items = Array.isArray(value) ? (value as string[]) : [];
+      return (
+        <StringListEditor
+          items={items}
+          placeholder={pickSchemaText(
+            node.item_placeholder,
+            node.item_placeholder_i18n,
+            language,
+          )}
+          onChange={onChange}
+        />
+      );
+    }
+    case 'kv_map': {
+      const pairs = Array.isArray(value) ? (value as KvPairDraft[]) : [];
+      return (
+        <KvMapEditor
+          pairs={pairs}
+          keyPlaceholder={node.key_placeholder ?? undefined}
+          valuePlaceholder={node.value_placeholder ?? undefined}
+          secretValues={Boolean(node.secret_values)}
+          onChange={onChange}
+        />
+      );
+    }
+  }
+}
+
+function ConfigFieldsGrid({
+  fields,
+  obj,
+  onChange,
+  language,
+  depth,
+}: {
+  fields: ConfigField[];
+  obj: Record<string, unknown>;
+  onChange: (next: Record<string, unknown>) => void;
+  language: string;
+  depth: number;
+}) {
+  const visible = fields.filter((f) => isFieldVisible(f, obj, fields));
+  return (
+    <div className="flex flex-col gap-3.5">
+      {visible.map((field) => {
+        const label = pickSchemaText(field.label, field.label_i18n, language);
+        const description = pickSchemaText(
+          field.description,
+          field.description_i18n,
+          language,
+        );
+        const isInlineSwitch = field.schema.kind === 'boolean';
+        return (
+          <div key={field.key} className="flex flex-col gap-1.5">
+            {isInlineSwitch ? (
+              <div className="flex items-center justify-between gap-3 py-0.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground/85">{label}</div>
+                  {description && (
+                    <div className="text-xs text-muted-foreground">{description}</div>
+                  )}
+                </div>
+                <ConfigSchemaForm
+                  node={field.schema}
+                  value={obj[field.key]}
+                  onChange={(nextVal) => onChange({ ...obj, [field.key]: nextVal })}
+                  language={language}
+                  depth={depth + 1}
+                />
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-foreground/85">
+                    {label}
+                    {field.required && <span className="ml-0.5 text-destructive">*</span>}
+                  </label>
+                </div>
+                {description && (
+                  <p className="m-0 text-xs text-muted-foreground">{description}</p>
+                )}
+                <ConfigSchemaForm
+                  node={field.schema}
+                  value={obj[field.key]}
+                  onChange={(nextVal) => onChange({ ...obj, [field.key]: nextVal })}
+                  language={language}
+                  depth={depth + 1}
+                />
+              </>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function NamedMapEditor({
+  node,
+  entries,
+  onChange,
+  language,
+  depth,
+}: {
+  node: Extract<ConfigNode, { kind: 'named_map' }>;
+  entries: NamedEntryDraft[];
+  onChange: (next: NamedEntryDraft[]) => void;
+  language: string;
+  depth: number;
+}) {
+  const { t } = useTranslation();
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const itemLabel = pickSchemaText(node.item_label, node.item_label_i18n, language);
+  const keyLabel = pickSchemaText(node.key_label, node.key_label_i18n, language);
+  const keyPlaceholder = pickSchemaText(
+    node.key_placeholder,
+    node.key_placeholder_i18n,
+    language,
+  );
+
+  const toggle = (idKey: string) =>
+    setExpandedIds((prev) => ({ ...prev, [idKey]: !prev[idKey] }));
+
+  const addEntry = () => {
+    const created = createEmptyNamedEntry(node.fields);
+    setExpandedIds((prev) => ({ ...prev, [created.idKey]: true }));
+    onChange([...entries, created]);
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {entries.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-glass-lead-line-subtle px-4 py-4 text-center text-xs text-muted-foreground">
+          {t('noEntriesConfigured', { item: itemLabel })}
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'overflow-hidden rounded-2xl',
+            depth === 0
+              ? 'glass-pane-mosaic'
+              : 'border border-glass-lead-line-subtle bg-foreground/[0.02]',
+          )}
+        >
+          {entries.map((entry, idx) => {
+            const isOpen = Boolean(expandedIds[entry.idKey]);
+            const displayName =
+              entry.key.trim() || t('untitledEntry', { item: itemLabel });
+            const summary = summarizeNamedEntry(entry, node.summary_fields);
+            return (
+              <div
+                key={entry.idKey}
+                className={cn(
+                  depth === 0 && 'glass-mosaic-card',
+                  idx > 0 && 'border-t border-glass-lead-line-subtle',
+                )}
+              >
+                <div className="flex items-center gap-2 px-3.5 py-2.5">
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-label={
+                      isOpen
+                        ? t('collapseEntry', { item: itemLabel, name: displayName })
+                        : t('expandEntry', { item: itemLabel, name: displayName })
+                    }
+                    onClick={() => toggle(entry.idKey)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded-lg py-0.5"
+                  >
+                    <ChevronDown
+                      size={15}
+                      className={cn(
+                        'shrink-0 text-muted-foreground transition-transform duration-150',
+                        !isOpen && '-rotate-90',
+                      )}
+                    />
+                    <span className="truncate text-sm font-medium text-foreground">
+                      {displayName}
+                    </span>
+                    {!isOpen && summary && (
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                        {summary}
+                      </span>
+                    )}
+                  </button>
+                  <IconButton
+                    variant="destructive"
+                    size="xs"
+                    label={t('removeItem')}
+                    onClick={() => onChange(entries.filter((e) => e.idKey !== entry.idKey))}
+                  >
+                    <Trash2 size={14} />
+                  </IconButton>
+                </div>
+                {isOpen && (
+                  <div className="flex flex-col gap-3.5 border-t border-glass-lead-line-subtle px-4 py-3.5">
+                    <TextField
+                      label={keyLabel}
+                      placeholder={keyPlaceholder || undefined}
+                      value={entry.key}
+                      onChange={(e) =>
+                        onChange(
+                          entries.map((item) =>
+                            item.idKey === entry.idKey
+                              ? { ...item, key: e.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
+                    <ConfigFieldsGrid
+                      fields={node.fields}
+                      obj={entry.fields}
+                      onChange={(nextFields) =>
+                        onChange(
+                          entries.map((item) =>
+                            item.idKey === entry.idKey
+                              ? { ...item, fields: nextFields }
+                              : item,
+                          ),
+                        )
+                      }
+                      language={language}
+                      depth={depth + 1}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex justify-start">
+        <Button
+          type="button"
+          variant="tonal"
+          size="sm"
+          onClick={addEntry}
+          data-testid={`add-entry-btn-${depth}`}
+        >
+          <Plus size={14} />
+          {t('addItem', { item: itemLabel })}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function StringEditor({
+  node,
+  value,
+  onChange,
+  language,
+}: {
+  node: Extract<ConfigNode, { kind: 'string' }>;
+  value: string;
+  onChange: (next: string) => void;
+  language: string;
+}) {
+  const placeholder = pickSchemaText(node.placeholder, node.placeholder_i18n, language);
+  if (node.multiline) {
+    return (
+      <textarea
+        rows={3}
+        placeholder={placeholder || undefined}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full resize-y rounded-xl border border-glass-field-border bg-glass-field px-3 py-2 text-sm text-foreground outline-none transition-[color,background-color,box-shadow,border-color] placeholder:text-muted-foreground hover:bg-glass-field-hover focus:border-ring focus:bg-glass-field-focus focus:ring-[3px] focus:ring-ring/35"
+      />
+    );
+  }
+  return (
+    <TextField
+      placeholder={placeholder || undefined}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+function SecretEditor({
+  value,
+  placeholder,
+  onChange,
+}: {
+  value: string;
+  placeholder: string;
+  onChange: (next: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [revealed, setRevealed] = useState(false);
+  return (
+    <TextField
+      type={revealed ? 'text' : 'password'}
+      placeholder={placeholder || undefined}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      trailingIcon={
+        <IconButton
+          variant="ghost"
+          size="xs"
+          label={revealed ? t('hideSecret') : t('showSecret')}
+          onClick={() => setRevealed((prev) => !prev)}
+        >
+          {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+        </IconButton>
+      }
+    />
+  );
+}
+
+function StringListEditor({
+  items,
+  placeholder,
+  onChange,
+}: {
+  items: string[];
+  placeholder: string;
+  onChange: (next: string[]) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-2">
+      {items.map((item, idx) => (
+        <div key={idx} className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <TextField
+              placeholder={placeholder || undefined}
+              value={item}
+              onChange={(e) =>
+                onChange(items.map((v, i) => (i === idx ? e.target.value : v)))
+              }
+            />
+          </div>
+          <IconButton
+            variant="destructive"
+            size="xs"
+            label={t('removeItem')}
+            onClick={() => onChange(items.filter((_, i) => i !== idx))}
+          >
+            <Trash2 size={14} />
+          </IconButton>
+        </div>
+      ))}
+      <div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => onChange([...items, ''])}
+        >
+          <Plus size={14} />
+          {t('addItem', { item: '' }).trim()}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function KvMapEditor({
+  pairs,
+  keyPlaceholder,
+  valuePlaceholder,
+  secretValues,
+  onChange,
+}: {
+  pairs: KvPairDraft[];
+  keyPlaceholder?: string;
+  valuePlaceholder?: string;
+  secretValues: boolean;
+  onChange: (next: KvPairDraft[]) => void;
+}) {
+  const { t } = useTranslation();
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  return (
+    <div className="flex flex-col gap-2">
+      {pairs.map((pair) => {
+        const revealed = Boolean(revealedIds[pair.idKey]);
+        return (
+          <div key={pair.idKey} className="flex items-center gap-2">
+            <div className="w-2/5 min-w-0">
+              <TextField
+                placeholder={keyPlaceholder ?? t('keyPlaceholder')}
+                value={pair.key}
+                onChange={(e) =>
+                  onChange(
+                    pairs.map((p) =>
+                      p.idKey === pair.idKey ? { ...p, key: e.target.value } : p,
+                    ),
+                  )
+                }
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <TextField
+                type={secretValues && !revealed ? 'password' : 'text'}
+                placeholder={valuePlaceholder ?? t('valuePlaceholder')}
+                value={pair.value}
+                onChange={(e) =>
+                  onChange(
+                    pairs.map((p) =>
+                      p.idKey === pair.idKey ? { ...p, value: e.target.value } : p,
+                    ),
+                  )
+                }
+                trailingIcon={
+                  secretValues ? (
+                    <IconButton
+                      variant="ghost"
+                      size="xs"
+                      label={revealed ? t('hideSecret') : t('showSecret')}
+                      onClick={() =>
+                        setRevealedIds((prev) => ({
+                          ...prev,
+                          [pair.idKey]: !prev[pair.idKey],
+                        }))
+                      }
+                    >
+                      {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </IconButton>
+                  ) : undefined
+                }
+              />
+            </div>
+            <IconButton
+              variant="destructive"
+              size="xs"
+              label={t('removeItem')}
+              onClick={() => onChange(pairs.filter((p) => p.idKey !== pair.idKey))}
+            >
+              <Trash2 size={14} />
+            </IconButton>
+          </div>
+        );
+      })}
+      <div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            onChange([...pairs, { idKey: nextDraftId('kv'), key: '', value: '' }])
+          }
+        >
+          <Plus size={14} />
+          {t('addPair')}
+        </Button>
+      </div>
+    </div>
+  );
+}
