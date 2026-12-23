@@ -258,7 +258,16 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
     let Ok(bytes) = serde_json::to_vec(request) else {
         return Vec::new();
     };
-    let Ok(contributions) = bus::gather(channel.to_string(), bytes, None).await else {
+    let Ok(contributions) = bus::gather(
+        channel.to_string(),
+        bytes,
+        bus::GatherOptions {
+            scope: bus::GatherScope::Local,
+            timeout_ms: None,
+        },
+    )
+    .await
+    else {
         return Vec::new();
     };
     contributions

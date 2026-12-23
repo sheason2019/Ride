@@ -77,7 +77,10 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts() {
             None,
             "local/test#ext/tools",
             b"{}".to_vec(),
-            Some(40),
+            GatherOptions {
+                scope: GatherScope::Local,
+                timeout_ms: Some(40),
+            },
         )
         .await
         .expect("gather succeeds even when one contributor errors and one times out");

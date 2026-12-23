@@ -278,7 +278,10 @@ async fn gather_modules() -> Result<Vec<ModuleConfigEntry>, String> {
     let contributions = bus::gather(
         CONFIG_SCHEMA_GATHER.to_string(),
         b"{}".to_vec(),
-        Some(GATHER_TIMEOUT_MS),
+        bus::GatherOptions {
+            scope: bus::GatherScope::All,
+            timeout_ms: Some(GATHER_TIMEOUT_MS),
+        },
     )
     .await?;
     let mut entries = Vec::new();

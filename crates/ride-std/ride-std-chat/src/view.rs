@@ -350,8 +350,15 @@ impl ChatView {
         }
         self.esc_armed = false;
         if let Ok(payload) = serde_json::to_vec(&json!({ "text": text }))
-            && let Ok(contributions) =
-                bus::gather(CHAT_EXT_PASTE.to_string(), payload, Some(2_000)).await
+            && let Ok(contributions) = bus::gather(
+                CHAT_EXT_PASTE.to_string(),
+                payload,
+                bus::GatherOptions {
+                    scope: bus::GatherScope::Local,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
         {
             let mut attached = false;
             for c in contributions {

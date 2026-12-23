@@ -160,7 +160,15 @@ async fn gather_json<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
     let Ok(payload) = serde_json::to_vec(req) else {
         return Vec::new();
     };
-    let Ok(contributions) = bus::gather(channel.to_string(), payload, Some(SLOT_TIMEOUT_MS)).await
+    let Ok(contributions) = bus::gather(
+        channel.to_string(),
+        payload,
+        bus::GatherOptions {
+            scope: bus::GatherScope::Local,
+            timeout_ms: Some(SLOT_TIMEOUT_MS),
+        },
+    )
+    .await
     else {
         return Vec::new();
     };

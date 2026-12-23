@@ -71,6 +71,22 @@ pub struct RequestOptions {
     pub timeout_ms: Option<u64>,
 }
 
+/// Scope for `Bus::gather_from` matching `ride:kernel/bus.gather-scope`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GatherScope {
+    #[default]
+    All,
+    Local,
+    Center,
+}
+
+/// Host options for `Bus::gather_from` matching `ride:kernel/bus.gather-options`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GatherOptions {
+    pub scope: GatherScope,
+    pub timeout_ms: Option<u64>,
+}
+
 /// Destination scope for `Bus::publish_from` matching `ride:kernel/bus.publish-target`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum PublishTarget {

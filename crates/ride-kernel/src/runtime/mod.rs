@@ -717,7 +717,10 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
             Some("host".to_string()),
             KERNEL_FLUSH_CHANNEL,
             b"\"Flush\"".to_vec(),
-            None,
+            crate::wasm::GatherOptions {
+                scope: crate::wasm::GatherScope::Local,
+                timeout_ms: None,
+            },
         )
         .await;
 }

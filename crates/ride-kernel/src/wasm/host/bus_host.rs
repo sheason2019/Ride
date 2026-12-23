@@ -64,6 +64,19 @@ fn convert_pub_opts(opts: bindings::ride::kernel::bus::PublishOptions) -> Publis
     }
 }
 
+fn convert_gather_opts(opts: bindings::ride::kernel::bus::GatherOptions) -> GatherOptions {
+    use bindings::ride::kernel::bus::GatherScope as WitScope;
+    let scope = match opts.scope {
+        WitScope::All => GatherScope::All,
+        WitScope::Local => GatherScope::Local,
+        WitScope::Center => GatherScope::Center,
+    };
+    GatherOptions {
+        scope,
+        timeout_ms: opts.timeout_ms,
+    }
+}
+
 impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState> {
     async fn request(
         accessor: &Accessor<HostState, Self>,
@@ -105,11 +118,11 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         accessor: &Accessor<HostState, Self>,
         channel: String,
         payload: Vec<u8>,
-        timeout_ms: Option<u64>,
+        opts: bindings::ride::kernel::bus::GatherOptions,
     ) -> Result<Vec<bindings::ride::kernel::bus::Contribution>, String> {
         let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
         let items = bus
-            .gather_from(caller, None, &channel, payload, timeout_ms)
+            .gather_from(caller, None, &channel, payload, convert_gather_opts(opts))
             .await?;
         Ok(to_wit_contributions(items))
     }

@@ -235,7 +235,7 @@ mod tests {
             .bus()
             .mount_local(Arc::new(TestModule {
                 id: "local/center-a",
-                subs: vec!["local/test#echo", "local/test#pub"],
+                subs: vec!["local/test#echo", "local/test#fan", "local/test#pub"],
                 seen: Arc::clone(&center_seen),
                 reply_tag: "ca",
             }))
@@ -276,6 +276,7 @@ mod tests {
                 id: "local/peer-worker",
                 subs: vec![
                     "local/peer#op",
+                    "local/test#fan",
                     "local/test#pub",
                     "local/test#events/live/*",
                 ],
@@ -283,6 +284,22 @@ mod tests {
                 reply_tag: "pw",
             }))
             .unwrap();
+
+        let offline_err = peer_orch
+            .bus()
+            .gather_from(
+                ModuleKey::new("local/peer-worker"),
+                None,
+                "local/test#fan",
+                b"offline".to_vec(),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::Center,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
+            .expect_err("center-scoped gather fails while peer link is offline");
+        assert!(offline_err.contains("offline"), "got: {offline_err}");
 
         let peer =
             ZenohPeer::attach(peer_orch.bus(), opened_peer, "node-1@abc12345".into(), None).await;
@@ -330,11 +347,97 @@ mod tests {
                 None,
                 "local/test#echo",
                 b"fan".to_vec(),
-                Some(2_000),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::All,
+                    timeout_ms: Some(2_000),
+                },
             )
             .await
             .unwrap();
         assert_eq!(gathered.len(), 2);
+
+        let local_only_gather = peer_orch
+            .bus()
+            .gather_from(
+                ModuleKey::new("local/peer-worker"),
+                None,
+                "local/test#fan",
+                b"local-only".to_vec(),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::Local,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(local_only_gather.len(), 1);
+        assert_eq!(local_only_gather[0].source.as_str(), "local/peer-worker");
+        assert!(
+            !center_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(ch, _)| ch == "local/test#fan"),
+            "GatherScope::Local must not dispatch to center"
+        );
+
+        let center_only_gather = peer_orch
+            .bus()
+            .gather_from(
+                ModuleKey::new("local/peer-worker"),
+                None,
+                "local/test#fan",
+                b"center-only".to_vec(),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::Center,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(center_only_gather.len(), 1);
+        assert_eq!(center_only_gather[0].source.as_str(), "local/center-a");
+        assert!(
+            !peer_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(ch, body)| ch == "local/test#fan" && body == "center-only"),
+            "GatherScope::Center must not dispatch to peer"
+        );
+
+        let all_gather = peer_orch
+            .bus()
+            .gather_from(
+                ModuleKey::new("local/peer-worker"),
+                None,
+                "local/test#fan",
+                b"both".to_vec(),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::All,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
+            .unwrap();
+        let sources: Vec<&str> = all_gather.iter().map(|c| c.source.as_str()).collect();
+        assert_eq!(sources, vec!["local/center-a", "local/peer-worker"]);
+
+        let flush_err = peer_orch
+            .bus()
+            .gather_from(
+                ModuleKey::new("local/peer-worker"),
+                None,
+                crate::foundation::KERNEL_FLUSH_CHANNEL,
+                b"\"Flush\"".to_vec(),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::Center,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
+            .expect_err("local-only channel must be rejected for GatherScope::Center");
+        assert!(flush_err.contains("local-only"), "got: {flush_err}");
 
         let peer_reply = center_orch
             .bus()

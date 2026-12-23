@@ -590,7 +590,10 @@ mod tests {
                 None,
                 "local/test#probe",
                 b"cold-boot".to_vec(),
-                Some(2_000),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::Local,
+                    timeout_ms: Some(2_000),
+                },
             )
             .await
             .expect("local gather succeeds");
@@ -615,7 +618,10 @@ mod tests {
                 None,
                 "local/test#probe",
                 b"from-peer".to_vec(),
-                Some(2_000),
+                crate::wasm::GatherOptions {
+                    scope: crate::wasm::GatherScope::Center,
+                    timeout_ms: Some(2_000),
+                },
             )
             .await
             .expect("remote peer gather succeeds");

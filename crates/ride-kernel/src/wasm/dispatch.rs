@@ -25,9 +25,9 @@ use crate::zenoh_proto::{
 };
 
 use super::{
-    Bus, BusModule, ContributionData, Delivery, DeliveryMeta, DeliveryStream, KernelError,
-    LINK_UP_CHANNEL, ModuleKey, NodeRole, PublishOptions, PublishTarget, RequestNode,
-    RequestOptions,
+    Bus, BusModule, ContributionData, Delivery, DeliveryMeta, DeliveryStream, GatherOptions,
+    GatherScope, KernelError, LINK_UP_CHANNEL, ModuleKey, NodeRole, PublishOptions, PublishTarget,
+    RequestNode, RequestOptions,
 };
 
 const LINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -576,45 +576,108 @@ impl Bus {
         peer: Option<String>,
         channel: &str,
         payload: Vec<u8>,
-        timeout_ms: Option<u64>,
+        opts: GatherOptions,
     ) -> Result<Vec<ContributionData>, String> {
         let (session, node_seg) = self.session_and_node();
-        let selector = gather_selector(node_seg, channel)?;
-        let local_att = serde_json::to_vec(&WireQueryMeta {
-            peer_uid: peer,
-            caller: Some(caller.as_str().to_string()),
-            timeout_ms,
-            local: true,
-            ..Default::default()
-        })
-        .map_err(|err| err.to_string())?;
-        let query_timeout = timeout_ms
+        let query_timeout = opts
+            .timeout_ms
             .map(|ms| Duration::from_millis(ms.saturating_add(500)))
             .unwrap_or(DEFAULT_RPC_TIMEOUT);
-        let remote_peer = if self.role() == NodeRole::Peer && !is_local_only_channel(channel) {
-            self.peer_link().filter(|p| p.is_linked())
+        let (want_local, want_remote) = match opts.scope {
+            GatherScope::Local => (true, false),
+            GatherScope::Center if self.role() == NodeRole::Center => (true, false),
+            GatherScope::Center => {
+                if is_local_only_channel(channel) {
+                    return Err(format!("channel `{channel}` is local-only"));
+                }
+                (false, true)
+            }
+            GatherScope::All => (
+                true,
+                self.role() == NodeRole::Peer && !is_local_only_channel(channel),
+            ),
+        };
+        let remote_peer = if want_remote {
+            match self.peer_link().filter(|p| p.is_linked()) {
+                Some(zpeer) => Some(zpeer),
+                None if !want_local => return Err("peer link is offline".to_string()),
+                None => None,
+            }
         } else {
             None
         };
-        let mut items = if let Some(zpeer) = remote_peer {
-            let remote_sel = gather_selector(CENTER_NODE_SEG, channel)?;
-            let remote_att = serde_json::to_vec(&WireQueryMeta {
-                peer_uid: Some(zpeer.peer_uid().unwrap_or_default().to_string()),
-                caller: Some(caller.as_str().to_string()),
-                timeout_ms,
-                local: false,
-                ..Default::default()
-            })
-            .map_err(|err| err.to_string())?;
-            let (local_res, remote_res) = futures::join!(
+        let mut items = match (want_local, remote_peer) {
+            (true, Some(zpeer)) => {
+                let selector = gather_selector(node_seg, channel)?;
+                let local_att = serde_json::to_vec(&WireQueryMeta {
+                    peer_uid: peer,
+                    caller: Some(caller.as_str().to_string()),
+                    timeout_ms: opts.timeout_ms,
+                    local: true,
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())?;
+                let remote_sel = gather_selector(CENTER_NODE_SEG, channel)?;
+                let remote_att = serde_json::to_vec(&WireQueryMeta {
+                    peer_uid: zpeer.peer_uid().map(str::to_string),
+                    caller: Some(caller.as_str().to_string()),
+                    timeout_ms: opts.timeout_ms,
+                    local: false,
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())?;
+                let (local_res, remote_res) = futures::join!(
+                    collect_gather(
+                        session,
+                        &selector,
+                        Locality::SessionLocal,
+                        query_timeout,
+                        local_att,
+                        payload.clone(),
+                    ),
+                    collect_gather(
+                        session,
+                        &remote_sel,
+                        Locality::Remote,
+                        query_timeout,
+                        remote_att,
+                        payload,
+                    ),
+                );
+                let mut merged = local_res?;
+                merged.extend(remote_res?);
+                merged
+            }
+            (true, None) => {
+                let selector = gather_selector(node_seg, channel)?;
+                let local_att = serde_json::to_vec(&WireQueryMeta {
+                    peer_uid: peer,
+                    caller: Some(caller.as_str().to_string()),
+                    timeout_ms: opts.timeout_ms,
+                    local: true,
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())?;
                 collect_gather(
                     session,
                     &selector,
                     Locality::SessionLocal,
                     query_timeout,
                     local_att,
-                    payload.clone(),
-                ),
+                    payload,
+                )
+                .await?
+            }
+            (false, Some(zpeer)) => {
+                let remote_sel = gather_selector(CENTER_NODE_SEG, channel)?;
+                let remote_att = serde_json::to_vec(&WireQueryMeta {
+                    peer_uid: zpeer.peer_uid().map(str::to_string),
+                    caller: Some(caller.as_str().to_string()),
+                    timeout_ms: opts.timeout_ms,
+                    local: false,
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())?;
                 collect_gather(
                     session,
                     &remote_sel,
@@ -622,23 +685,10 @@ impl Bus {
                     query_timeout,
                     remote_att,
                     payload,
-                ),
-            );
-            let mut merged = local_res?;
-            if let Ok(remote_items) = remote_res {
-                merged.extend(remote_items);
+                )
+                .await?
             }
-            merged
-        } else {
-            collect_gather(
-                session,
-                &selector,
-                Locality::SessionLocal,
-                query_timeout,
-                local_att,
-                payload,
-            )
-            .await?
+            (false, None) => Vec::new(),
         };
         items.sort_by(|a, b| a.source.cmp(&b.source));
         items.dedup_by(|a, b| a.source == b.source);

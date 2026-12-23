@@ -123,6 +123,19 @@ interface bus {
         express: bool,
     }
 
+    /// Scope for `gather` fan-out.
+    enum gather-scope {
+        all,
+        local,
+        center,
+    }
+
+    /// Options governing `gather`.
+    record gather-options {
+        scope: gather-scope,
+        timeout-ms: option<u64>,
+    }
+
     /// One responder's isolated outcome in a `gather` fan-out.
     record contribution {
         source: module-id,
@@ -158,8 +171,8 @@ interface bus {
     /// 2. Point-to-point streaming query (multi-chunk reply stream).
     request-stream: async func(channel: string, payload: list<u8>, opts: request-options) -> result<stream<result<list<u8>, string>>, string>;
 
-    /// 3. Scatter-gather across all matching subscribers.
-    gather: async func(channel: string, payload: list<u8>, timeout-ms: option<u64>) -> result<list<contribution>, string>;
+    /// 3. Scatter-gather across all matching subscribers within `opts.scope`.
+    gather: async func(channel: string, payload: list<u8>, opts: gather-options) -> result<list<contribution>, string>;
 
     /// 4. Pub/Sub message emission with explicit routing scope and Zenoh QoS.
     publish: async func(channel: string, payload: list<u8>, opts: publish-options) -> result<_, string>;
