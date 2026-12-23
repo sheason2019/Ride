@@ -74,6 +74,28 @@ impl ModuleLoader {
         }
     }
 
+    pub(super) fn module_fingerprint_with_sha(
+        module: &ModuleManifest,
+        module_approved: &[DangerousPermission],
+        wasm_sha: &str,
+    ) -> Result<String, String> {
+        let mod_json = serde_json::to_vec(module).map_err(|err| err.to_string())?;
+        let perms = module.effective_permissions(module_approved);
+        let mut perm_names: Vec<&str> = perms
+            .dangerous
+            .iter()
+            .map(|perm| super::permission_name(*perm))
+            .collect();
+        perm_names.sort_unstable();
+        perm_names.dedup();
+        let combined = serde_json::json!({
+            "wasm": wasm_sha,
+            "module": String::from_utf8_lossy(&mod_json),
+            "perms": perm_names,
+        });
+        Ok(sha256_hex(combined.to_string().as_bytes()))
+    }
+
     pub(super) fn module_fingerprint_full(
         code: &Path,
         module: &ModuleManifest,
@@ -93,21 +115,7 @@ impl ModuleLoader {
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             sha256_hex(&bytes)
         };
-        let mod_json = serde_json::to_vec(module).map_err(|err| err.to_string())?;
-        let perms = module.effective_permissions(module_approved);
-        let mut perm_names: Vec<&str> = perms
-            .dangerous
-            .iter()
-            .map(|perm| super::permission_name(*perm))
-            .collect();
-        perm_names.sort_unstable();
-        perm_names.dedup();
-        let combined = serde_json::json!({
-            "wasm": wasm_sha,
-            "module": String::from_utf8_lossy(&mod_json),
-            "perms": perm_names,
-        });
-        Ok(sha256_hex(combined.to_string().as_bytes()))
+        Self::module_fingerprint_with_sha(module, module_approved, &wasm_sha)
     }
 
     pub(super) fn has_matching_fingerprint(&self, id: &str, fp: &str) -> bool {
@@ -483,7 +491,8 @@ impl ModuleLoader {
         let active = module_effectively_enabled(manifest, &provisional);
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
-        if active && manifest.wasm.is_some() {
+        let run_on_this_role = manifest.supports_role(self.context.role);
+        if active && manifest.wasm.is_some() && run_on_this_role {
             let approved = module_approved_permissions(manifest, &provisional);
             let fp = match Self::module_fingerprint_full(staging, manifest, &approved) {
                 Ok(fp) => fp,
@@ -494,7 +503,7 @@ impl ModuleLoader {
             };
             if !(self.has_matching_fingerprint(&manifest.id, &fp) && bus.is_mounted(&manifest.id)) {
                 match self.prepare_one_module(staging, manifest, &approved) {
-                    Ok(Some(prepared)) => {
+                    Ok(Some((prepared, _))) => {
                         prepared_fp = Some((prepared, fp));
                     }
                     Ok(None) => {}
@@ -530,7 +539,7 @@ impl ModuleLoader {
             },
         )?;
 
-        if !active || manifest.wasm.is_none() {
+        if !active || manifest.wasm.is_none() || !run_on_this_role {
             let _ = unmount_module_id(bus, &manifest.id).await;
             self.clear_module_fingerprint(&manifest.id);
         }

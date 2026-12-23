@@ -54,12 +54,12 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    let placed = insert_entry(bus, module, manifest)?;
+    let placed = insert_entry(bus, module, manifest).await?;
     drop(busy);
     Ok(placed)
 }
 
-fn insert_entry(
+async fn insert_entry(
     bus: &Bus,
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
@@ -67,7 +67,7 @@ fn insert_entry(
     let key = ModuleKey::new(&manifest.id);
     let permissions = module.permissions();
     let pub_tx = spawn_observer_queue(bus, key.clone(), Arc::clone(&module));
-    let zenoh_subs = bus.build_decls_for(&key, &module, &pub_tx);
+    let zenoh_subs = bus.build_decls_for_async(&key, &module, &pub_tx).await;
     let (retired, _) = tokio::sync::watch::channel(false);
     let mut table = bus.0.table.write().expect("orchestrator lock");
     if table.modules.iter().any(|entry| entry.key == key) {
@@ -104,7 +104,7 @@ pub(crate) async fn mount_probed(
     let key = module_key_of(module.as_ref());
     bus.fits(&key)?;
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let placed = insert_entry(bus, module, manifest)?;
+    let placed = insert_entry(bus, module, manifest).await?;
     drop(busy);
     Ok(placed)
 }
@@ -126,7 +126,7 @@ fn check_replacement(
     Ok(())
 }
 
-fn replace_entry(
+async fn replace_entry(
     bus: &Bus,
     key: &ModuleKey,
     module: Arc<dyn BusModule>,
@@ -135,7 +135,7 @@ fn replace_entry(
     let manifest = module.manifest();
     let permissions = module.permissions();
     let new_pub_tx = spawn_observer_queue(bus, key.clone(), Arc::clone(&module));
-    let new_subs = bus.build_decls_for(key, &module, &new_pub_tx);
+    let new_subs = bus.build_decls_for_async(key, &module, &new_pub_tx).await;
     let (new_retired, _) = tokio::sync::watch::channel(false);
     let (old, old_retired, old_subs, old_pub_tx) = {
         let mut table = bus.0.table.write().expect("orchestrator lock");
@@ -171,13 +171,13 @@ fn replace_entry(
     old
 }
 
-fn finish_swap(
+async fn finish_swap(
     bus: &Bus,
     key: &ModuleKey,
     module: Arc<dyn BusModule>,
     busy: Busy<'_>,
 ) -> Result<(), String> {
-    let old = replace_entry(bus, key, module, busy);
+    let old = replace_entry(bus, key, module, busy).await;
     let bus_retire = bus.clone();
     let module_name = key.to_string();
     crate::zenoh_proto::wasm_executor()
@@ -196,7 +196,7 @@ pub(super) async fn swap(
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    finish_swap(bus, key, module, busy)
+    finish_swap(bus, key, module, busy).await
 }
 
 pub(crate) async fn swap_probed(
@@ -206,7 +206,7 @@ pub(crate) async fn swap_probed(
 ) -> Result<(), String> {
     check_replacement(bus, key, &module)?;
     let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
-    finish_swap(bus, key, module, busy)
+    finish_swap(bus, key, module, busy).await
 }
 
 pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {

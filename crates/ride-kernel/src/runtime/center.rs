@@ -64,7 +64,7 @@ pub(crate) async fn init_boot_modules(
     for (key, res) in results {
         match res {
             Ok(()) => {
-                bus.sync_module_subscriptions(&key);
+                bus.sync_module_subscriptions_async(&key).await;
                 if !key.is_host() && !failed_bundles.contains(key.as_str()) {
                     ok_bundles.insert(key.as_str().to_string());
                 }

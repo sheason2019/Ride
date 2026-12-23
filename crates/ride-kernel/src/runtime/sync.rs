@@ -287,13 +287,19 @@ impl KernelRuntime {
                 return Err(err);
             }
         };
-        let module_count = manifest.modules.len();
+        let peer_module_count = manifest
+            .modules
+            .iter()
+            .filter(|entry| entry.manifest.supports_role(crate::wasm::NodeRole::Peer))
+            .count();
         if was_ready
             && manifest.generation > 0
             && manifest.generation == self.applied_generation()
             && !matches!(reason, SyncReason::Reconnect)
         {
-            let ready = BundleSyncState::Ready { module_count };
+            let ready = BundleSyncState::Ready {
+                module_count: peer_module_count,
+            };
             let _ = peer.sync_state.send_replace(ready.clone());
             return Ok(ready);
         }
@@ -331,6 +337,7 @@ impl KernelRuntime {
         } else {
             changed_bundles
         };
+        let module_count = synced_modules.len();
         let _ = peer.modules_tx.send(synced_modules.clone());
         if manifest.generation > 0 {
             peer.applied_generation
@@ -357,6 +364,9 @@ impl KernelRuntime {
         assets_cache_root: &Path,
         modules: &[PeerBundleModuleEntry],
     ) -> Result<(), KernelError> {
+        use futures::StreamExt;
+        use std::sync::atomic::{AtomicU64, AtomicUsize};
+
         #[derive(Clone, Copy)]
         enum BlobKind {
             Wasm,
@@ -367,9 +377,12 @@ impl KernelRuntime {
         let mut seen = HashSet::new();
         let mut missing = Vec::new();
         for entry in modules {
+            if !entry.manifest.supports_role(crate::wasm::NodeRole::Peer) {
+                continue;
+            }
             if !entry.wasm_sha256.is_empty()
                 && seen.insert(entry.wasm_sha256.clone())
-                && !peer_cas.has_verified(&entry.wasm_sha256, Some(entry.wasm_size))
+                && !peer_cas.has_blob(&entry.wasm_sha256, Some(entry.wasm_size))
             {
                 missing.push((
                     BlobKind::Wasm,
@@ -398,35 +411,57 @@ impl KernelRuntime {
             .peer_zpeer()
             .ok_or_else(|| KernelError::Unavailable("peer Zenoh link not connected".into()))?;
         let bytes_total: u64 = missing.iter().map(|(_, _, _, size)| *size).sum();
-        let mut bytes_done = 0u64;
-        for (idx, (kind, sha256, label, size)) in missing.into_iter().enumerate() {
+        let completed = AtomicUsize::new(0);
+        let bytes_done = AtomicU64::new(0);
+        if let Some((_, _, first_label, _)) = missing.first() {
             let _ = peer.sync_state.send_replace(BundleSyncState::Downloading {
-                completed: idx,
+                completed: 0,
                 total,
-                current: label.clone(),
-                bytes_done,
+                current: first_label.clone(),
+                bytes_done: 0,
                 bytes_total,
             });
-            let bytes = zpeer.fetch_blob(&sha256).await?;
-            match kind {
-                BlobKind::Wasm => {
-                    peer_cas
-                        .write_verified(&sha256, &bytes)
-                        .map_err(KernelError::Transport)?;
+        }
+        let paths = self.inner.paths.clone();
+        let assets_root = assets_cache_root.to_path_buf();
+        let mut stream = futures::stream::iter(missing)
+            .map(|(kind, sha256, label, size)| {
+                let zpeer = std::sync::Arc::clone(&zpeer);
+                let paths = paths.clone();
+                let assets_root = assets_root.clone();
+                let completed_ref = &completed;
+                let bytes_done_ref = &bytes_done;
+                async move {
+                    let bytes = zpeer.fetch_blob(&sha256).await?;
+                    let byte_len = bytes.len() as u64;
+                    tokio::task::spawn_blocking(move || match kind {
+                        BlobKind::Wasm => peer_blob_cas(&paths)
+                            .write_verified(&sha256, &bytes)
+                            .map(drop),
+                        BlobKind::AssetsArchive => {
+                            write_cached_assets(&assets_root, &sha256, &bytes).map(drop)
+                        }
+                    })
+                    .await
+                    .map_err(|err| KernelError::Transport(format!("blob cache worker: {err}")))?
+                    .map_err(KernelError::Transport)?;
+                    let done_count = completed_ref.fetch_add(1, Ordering::AcqRel) + 1;
+                    let done_bytes = bytes_done_ref
+                        .fetch_add(size.max(byte_len), Ordering::AcqRel)
+                        .saturating_add(size.max(byte_len));
+                    let _ = peer.sync_state.send_replace(BundleSyncState::Downloading {
+                        completed: done_count,
+                        total,
+                        current: label,
+                        bytes_done: done_bytes,
+                        bytes_total,
+                    });
+                    Ok::<(), KernelError>(())
                 }
-                BlobKind::AssetsArchive => {
-                    write_cached_assets(assets_cache_root, &sha256, &bytes)
-                        .map_err(KernelError::Transport)?;
-                }
-            }
-            bytes_done = bytes_done.saturating_add(size.max(bytes.len() as u64));
-            let _ = peer.sync_state.send_replace(BundleSyncState::Downloading {
-                completed: idx + 1,
-                total,
-                current: label,
-                bytes_done,
-                bytes_total,
-            });
+            })
+            .buffer_unordered(4);
+        while let Some(res) = stream.next().await {
+            res?;
         }
         Ok(())
     }
@@ -451,36 +486,45 @@ impl KernelRuntime {
     async fn reconcile_one_module(
         &self,
         assets_cache_root: &Path,
-        loader: &ModuleLoader,
+        loader: &std::sync::Arc<ModuleLoader>,
         entry: &PeerBundleModuleEntry,
     ) -> Result<(PathBuf, Option<PathBuf>), String> {
         let peer = self.peer_state().map_err(|err| error_message(&err))?;
-        let peer_cas = peer_blob_cas(&self.inner.paths);
-        let bytes = match peer_cas.read_verified(&entry.wasm_sha256)? {
-            Some(bytes) => bytes,
-            None => {
+        let assets_dir = resolve_cached_assets_dir(assets_cache_root, entry);
+        match peer
+            .load_or_reload(
+                self.bus(),
+                &self.inner.paths,
+                loader,
+                entry,
+                assets_dir.clone(),
+                None,
+            )
+            .await
+        {
+            Ok(paths) => Ok(paths),
+            Err(err) if error_message(&err).contains("cached wasm blob") => {
                 let zpeer = self
                     .peer_zpeer()
                     .ok_or_else(|| "peer Zenoh link not connected".to_string())?;
                 let fetched = zpeer
                     .fetch_blob(&entry.wasm_sha256)
                     .await
-                    .map_err(|err| error_message(&err))?;
-                peer_cas.write_verified(&entry.wasm_sha256, &fetched)?;
-                fetched
+                    .map_err(|e| error_message(&e))?;
+                peer_blob_cas(&self.inner.paths).write_verified(&entry.wasm_sha256, &fetched)?;
+                peer.load_or_reload(
+                    self.bus(),
+                    &self.inner.paths,
+                    loader,
+                    entry,
+                    assets_dir,
+                    Some(fetched),
+                )
+                .await
+                .map_err(|e| error_message(&e))
             }
-        };
-        let assets_dir = resolve_cached_assets_dir(assets_cache_root, entry);
-        peer.load_or_reload(
-            self.bus(),
-            &self.inner.paths,
-            loader,
-            entry,
-            assets_dir,
-            &bytes,
-        )
-        .await
-        .map_err(|err| error_message(&err))
+            Err(err) => Err(error_message(&err)),
+        }
     }
 
     async fn reconcile_modules(
@@ -488,51 +532,86 @@ impl KernelRuntime {
         assets_cache_root: &Path,
         modules: &[PeerBundleModuleEntry],
     ) -> Result<(Vec<SyncedModule>, Vec<String>), KernelError> {
+        use std::sync::atomic::AtomicUsize;
+
         let peer = self.peer_state()?;
         let Some(loader) = crate::bundle::bus_loader(self.bus()) else {
             return Err(KernelError::Transport(
                 "peer orchestrator has no module loader".into(),
             ));
         };
-        let desired_keys: HashSet<&str> = modules.iter().map(|entry| entry.id.as_str()).collect();
+        let active_modules: Vec<&PeerBundleModuleEntry> = modules
+            .iter()
+            .filter(|entry| entry.manifest.supports_role(crate::wasm::NodeRole::Peer))
+            .collect();
+        let desired_keys: HashSet<&str> = active_modules
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
         let stale: Vec<String> = peer
             .mounted_entries()
             .into_iter()
             .filter(|entry| !desired_keys.contains(entry.id.as_str()))
             .map(|entry| entry.id)
             .collect();
-        for id in stale {
-            peer.unload(self.bus(), &id).await?;
+        if !stale.is_empty() {
+            let unload_results = futures::future::join_all(
+                stale
+                    .into_iter()
+                    .map(|id| async move { peer.unload(self.bus(), &id).await }),
+            )
+            .await;
+            for res in unload_results {
+                res?;
+            }
         }
-        let pending: Vec<&PeerBundleModuleEntry> = modules
+        let pending: Vec<&PeerBundleModuleEntry> = active_modules
             .iter()
+            .copied()
             .filter(|entry| !peer.matches_entry(entry))
             .collect();
         let total = pending.len();
         let mut mounted_paths: HashMap<String, (PathBuf, Option<PathBuf>)> = HashMap::new();
         let mut failed_modules: HashMap<String, Option<SyncedModule>> = HashMap::new();
         let mut warnings = Vec::new();
-        for (idx, entry) in pending.into_iter().enumerate() {
+        if total > 0 {
             let _ = peer.sync_state.send_replace(BundleSyncState::Mounting {
-                completed: idx,
+                completed: 0,
                 total,
-                current: entry.id.clone(),
+                current: pending[0].id.clone(),
             });
-            match self
-                .reconcile_one_module(assets_cache_root, &loader, entry)
-                .await
-            {
-                Ok(paths) => {
-                    mounted_paths.insert(entry.id.clone(), paths);
+            let completed = AtomicUsize::new(0);
+            let completed_ref = &completed;
+            let outcomes = futures::future::join_all(pending.into_iter().map(|entry| {
+                let loader = std::sync::Arc::clone(&loader);
+                async move {
+                    let res = self
+                        .reconcile_one_module(assets_cache_root, &loader, entry)
+                        .await;
+                    let done = completed_ref.fetch_add(1, Ordering::AcqRel) + 1;
+                    let _ = peer.sync_state.send_replace(BundleSyncState::Mounting {
+                        completed: done,
+                        total,
+                        current: entry.id.clone(),
+                    });
+                    (entry.id.clone(), res)
                 }
-                Err(err) => {
-                    warnings.push(format!("{}: {err}", entry.id));
-                    failed_modules.insert(entry.id.clone(), self.preserved_module(&entry.id));
+            }))
+            .await;
+            for (id, res) in outcomes {
+                match res {
+                    Ok(paths) => {
+                        mounted_paths.insert(id, paths);
+                    }
+                    Err(err) => {
+                        warnings.push(format!("{id}: {err}"));
+                        failed_modules.insert(id.clone(), self.preserved_module(&id));
+                    }
                 }
             }
         }
-        let mut inventory = Vec::with_capacity(modules.len());
-        for entry in modules {
+        let mut inventory = Vec::with_capacity(active_modules.len());
+        for entry in active_modules {
             if let Some(preserved) = failed_modules.remove(&entry.id) {
                 if let Some(existing) = preserved {
                     inventory.push(existing);

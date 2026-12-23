@@ -103,22 +103,45 @@ impl PeerState {
 
     /// Loads or hot-swaps a peer WASM module inside its isolated
     /// per-module sandbox directory with its optional unpacked `assets_dir`.
+    /// When the compiled component hits memory or `.cwasm` disk cache, the
+    /// raw `.wasm` blob is never read from CAS.
     pub(crate) async fn load_or_reload(
         &self,
         bus: &Bus,
         paths: &RidePaths,
-        loader: &ModuleLoader,
+        loader: &Arc<ModuleLoader>,
         entry: &PeerBundleModuleEntry,
         assets_dir: Option<PathBuf>,
-        bytes: &[u8],
+        prefetched_bytes: Option<Vec<u8>>,
     ) -> Result<(PathBuf, Option<PathBuf>), KernelError> {
         let sk = storage_key(&entry.id);
         let sandbox_dir = paths.module_sandbox(&entry.id);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
-        let prepared = loader
-            .prepare_peer_module(&entry.manifest, &entry.approved, assets_dir.clone(), bytes)
-            .map_err(KernelError::Transport)?;
+        let loader_bg = Arc::clone(loader);
+        let entry_bg = entry.clone();
+        let assets_bg = assets_dir.clone();
+        let paths_bg = paths.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let mut prefetched = prefetched_bytes;
+            let sha = entry_bg.wasm_sha256.clone();
+            let id = entry_bg.id.clone();
+            loader_bg.prepare_peer_module(
+                &entry_bg.manifest,
+                &entry_bg.approved,
+                assets_bg,
+                &entry_bg.wasm_sha256,
+                move || match prefetched.take() {
+                    Some(bytes) => Ok(bytes),
+                    None => crate::bundle::cache::peer_blob_cas(&paths_bg)
+                        .read_verified(&sha)?
+                        .ok_or_else(|| format!("cached wasm blob `{sha}` missing for `{id}`")),
+                },
+            )
+        })
+        .await
+        .map_err(|err| KernelError::Transport(format!("peer prepare worker failed: {err}")))?
+        .map_err(KernelError::Transport)?;
         if bus.is_mounted(&entry.id) {
             bus.swap(&entry.id, prepared)
                 .await

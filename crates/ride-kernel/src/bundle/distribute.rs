@@ -18,7 +18,7 @@ use super::{
     BundleDirs, PeerBundleManifest, PeerBundleModuleEntry, is_valid_sha256_hex,
     module_approved_permissions, module_effectively_enabled, sha256_hex,
 };
-use crate::wasm::{DangerousPermission, ModuleManifest};
+use crate::wasm::{DangerousPermission, ModuleManifest, NodeRole};
 
 #[derive(Clone)]
 pub(super) struct PeerManifestCache {
@@ -57,7 +57,10 @@ impl ModuleLoader {
             let Ok(manifest) = self.installed_manifest(&dirs) else {
                 continue;
             };
-            if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, &state) {
+            if manifest.wasm.is_none()
+                || !module_effectively_enabled(&manifest, &state)
+                || !manifest.supports_role(NodeRole::Peer)
+            {
                 continue;
             }
             out.push(PeerModuleSource {
@@ -141,21 +144,26 @@ impl ModuleLoader {
         Ok(None)
     }
 
-    pub fn prepare_peer_module(
+    pub fn prepare_peer_module<F>(
         &self,
         manifest: &ModuleManifest,
         approved: &[DangerousPermission],
         assets_dir: Option<PathBuf>,
-        bytes: &[u8],
-    ) -> Result<Arc<dyn crate::wasm::BusModule>, String> {
+        wasm_sha256: &str,
+        load_bytes: F,
+    ) -> Result<Arc<dyn crate::wasm::BusModule>, String>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
         let effective = manifest.effective_permissions(approved);
         let context = self
             .context()
             .bundle_context(&manifest.id, assets_dir, &effective.dangerous);
-        Ok(Arc::new(self.context().runtime.prepare_module(
+        Ok(Arc::new(self.context().runtime.prepare_module_cached(
             manifest.clone(),
             context,
-            bytes,
+            wasm_sha256,
+            load_bytes,
         )?))
     }
 }
@@ -172,9 +180,7 @@ fn build_peer_module_entry(
     let wasm_rel = archive::safe_relative(wasm)?;
     let (wasm_sha256, wasm_size) = if let Some(blob_ref) =
         oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
-        && state
-            .cas
-            .has_verified(&blob_ref.sha256, Some(blob_ref.size))
+        && state.cas.has_blob(&blob_ref.sha256, Some(blob_ref.size))
     {
         state.cas_digests.insert(blob_ref.sha256.clone());
         (blob_ref.sha256.clone(), blob_ref.size)
@@ -188,9 +194,7 @@ fn build_peer_module_entry(
     let (assets_sha256, assets_size) = if let Some(assets_str) = module.normalized_assets() {
         let assets_rel = archive::safe_relative(&assets_str)?;
         if let Some(blob_ref) = oci_index.as_ref().and_then(|idx| idx.assets_layer.as_ref())
-            && state
-                .cas
-                .has_verified(&blob_ref.sha256, Some(blob_ref.size))
+            && state.cas.has_blob(&blob_ref.sha256, Some(blob_ref.size))
         {
             state.cas_digests.insert(blob_ref.sha256.clone());
             (Some(blob_ref.sha256.clone()), Some(blob_ref.size))
@@ -503,5 +507,64 @@ mod tests {
         loader.bump_generation();
 
         assert_eq!(ids(loader.peer_manifest().unwrap()), vec!["local/mod-b"]);
+    }
+
+    #[test]
+    fn peer_manifest_skips_center_only_modules_and_center_skips_peer_only_mount() {
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = RidePaths::new(home.path());
+        for (id, roles) in [
+            ("local/center-only", Some(vec!["center"])),
+            ("local/peer-only", Some(vec!["peer"])),
+            ("local/iso", None),
+        ] {
+            let dirs = BundleDirs::new(&paths, id);
+            std::fs::create_dir_all(dirs.code()).unwrap();
+            std::fs::write(dirs.code().join("mod.wasm"), b"invalid-wasm-not-compiled").unwrap();
+            let mut manifest = serde_json::json!({
+                "id": id,
+                "version": "0.2.0",
+                "protocol": crate::wasm::PROTOCOL_VERSION,
+                "wasm": "mod.wasm",
+            });
+            if let Some(r) = roles {
+                manifest["roles"] = serde_json::json!(r);
+            }
+            std::fs::write(dirs.code().join("module.json"), manifest.to_string()).unwrap();
+            BundleState::new(id, "0.2.0").save(&dirs.state()).unwrap();
+        }
+        let runtime = WasmRuntime::with_cache_dir(paths.cwasm_cache()).expect("runtime");
+        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths.clone(),
+            NodeRole::Center,
+        )));
+        let mut peer_ids: Vec<String> = loader
+            .peer_manifest()
+            .unwrap()
+            .modules
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        peer_ids.sort();
+        assert_eq!(peer_ids, vec!["local/iso", "local/peer-only"]);
+
+        // Center mount_installed skips `local/peer-only` without attempting to compile its invalid bytes.
+        let orch = crate::wasm::Orchestrator::for_role(NodeRole::Center);
+        let err = loader
+            .mount_installed(&orch)
+            .expect_err("invalid center/iso wasm fails");
+        assert!(
+            !err.contains("local/peer-only"),
+            "peer-only must be skipped: {err}"
+        );
+        assert!(
+            err.contains("local/center-only"),
+            "center-only must be attempted: {err}"
+        );
+        assert!(
+            err.contains("local/iso"),
+            "isomorphic must be attempted: {err}"
+        );
     }
 }

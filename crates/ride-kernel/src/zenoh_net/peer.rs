@@ -25,6 +25,7 @@ pub(crate) type TakeoverHook = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Se
 const LINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(180);
 const RETRY_INIT_MS: u64 = 250;
+const LOOPBACK_RETRY_MAX_MS: u64 = 500;
 const RETRY_MAX_MS: u64 = 4_000;
 
 pub struct OpenedPeerSession {
@@ -78,8 +79,13 @@ impl ZenohPeer {
                 });
             }
         };
+        let retry_max_ms = if locator_is_loopback(&normalized) {
+            LOOPBACK_RETRY_MAX_MS
+        } else {
+            RETRY_MAX_MS
+        };
         let cfg_probe =
-            build_client_config(&normalized, &auth, 0, true, RETRY_INIT_MS, RETRY_MAX_MS)?;
+            build_client_config(&normalized, &auth, 0, true, RETRY_INIT_MS, retry_max_ms)?;
         match zenoh::open(cfg_probe).await {
             Ok(session) => Ok(OpenedPeerSession {
                 session: Some(session),
@@ -96,7 +102,7 @@ impl ZenohPeer {
                     });
                 }
                 let cfg_bg =
-                    build_client_config(&normalized, &auth, 0, false, RETRY_INIT_MS, RETRY_MAX_MS)?;
+                    build_client_config(&normalized, &auth, 0, false, RETRY_INIT_MS, retry_max_ms)?;
                 let session = zenoh::open(cfg_bg).await.ok();
                 Ok(OpenedPeerSession {
                     session,

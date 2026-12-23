@@ -89,11 +89,11 @@ impl ModuleLoader {
         }
 
         let mut prepared_fp = None;
-        if manifest.wasm.is_some() {
+        if manifest.wasm.is_some() && manifest.supports_role(self.context.role) {
             let approved = module_approved_permissions(&manifest, &state);
             let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
             if !(self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id))
-                && let Some(prepared) =
+                && let Some((prepared, _)) =
                     self.prepare_one_module(&dirs.code(), &manifest, &approved)?
             {
                 prepared_fp = Some((prepared, fp));
@@ -209,16 +209,47 @@ impl ModuleLoader {
     pub fn mount_installed(&self, orchestrator: &crate::wasm::Orchestrator) -> Result<(), String> {
         let bus = orchestrator.bus();
         let mut broken = Vec::new();
+        let mut states = Vec::new();
         for (id, entry) in self.scan_module_entries() {
-            let state = match entry {
-                Ok(state) => state,
+            match entry {
+                Ok(state) => states.push(state),
                 Err(err) => {
                     eprintln!("module `{id}` did not mount: {err}");
                     broken.push(format!("{id}: {err}"));
-                    continue;
                 }
+            }
+        }
+        let prepared: Vec<(BundleState, Result<Option<PreparedModuleWithFp>, String>)> =
+            if states.len() <= 1 {
+                states
+                    .into_iter()
+                    .map(|state| {
+                        let res = self.prepare_installed_with_fp(&state);
+                        (state, res)
+                    })
+                    .collect()
+            } else {
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = states
+                        .into_iter()
+                        .map(|state| {
+                            scope.spawn(move || {
+                                let res = self.prepare_installed_with_fp(&state);
+                                (state, res)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| {
+                            h.join()
+                                .unwrap_or_else(|_| panic!("module prepare worker panicked"))
+                        })
+                        .collect()
+                })
             };
-            match self.prepare_installed_with_fp(&state) {
+        for (state, outcome) in prepared {
+            match outcome {
                 Ok(Some((module, fp))) => {
                     if let Err(err) = bus.mount_local(module) {
                         self.record_module_error(&state.id, Some(err.clone()));
@@ -257,14 +288,19 @@ impl ModuleLoader {
             return Ok(None);
         }
         let manifest = self.installed_manifest(&dirs)?;
-        if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, state) {
+        if manifest.wasm.is_none()
+            || !module_effectively_enabled(&manifest, state)
+            || !manifest.supports_role(self.context.role)
+        {
             return Ok(None);
         }
         let approved = module_approved_permissions(&manifest, state);
-        let Some(prepared) = self.prepare_one_module(&dirs.code(), &manifest, &approved)? else {
+        let Some((prepared, wasm_sha)) =
+            self.prepare_one_module(&dirs.code(), &manifest, &approved)?
+        else {
             return Ok(None);
         };
-        let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
+        let fp = Self::module_fingerprint_with_sha(&manifest, &approved, &wasm_sha)?;
         Ok(Some((prepared, fp)))
     }
 
@@ -273,38 +309,68 @@ impl ModuleLoader {
         code: &std::path::Path,
         module: &ModuleManifest,
         module_approved: &[DangerousPermission],
-    ) -> Result<Option<Arc<dyn crate::wasm::BusModule>>, String> {
+    ) -> Result<Option<PreparedModuleWithFp>, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(None);
         };
-        let assets_dir = if let Some(blob) =
-            OciAssetIndex::load(code).and_then(|idx| idx.assets_layer)
-            && let Some(bytes) =
-                BlobCas::new(self.context.paths.blob_cache()).read_verified(&blob.sha256)?
-        {
-            let root = self.context.paths.root().join("blobs").join("assets");
-            Some(super::cache::write_cached_assets(
-                &root,
-                &blob.sha256,
-                &bytes,
-            )?)
-        } else {
-            module
-                .normalized_assets()
-                .map(|rel| code.join(rel))
-                .filter(|dir| dir.is_dir())
-        };
+        let oci_index = OciAssetIndex::load(code);
+        let assets_dir =
+            if let Some(blob) = oci_index.as_ref().and_then(|idx| idx.assets_layer.as_ref()) {
+                let root = self.context.paths.root().join("blobs").join("assets");
+                if let Some(dir) = super::cache::assets_cache_dir(&root, &blob.sha256)
+                    && super::cache::has_cached_assets(&root, &blob.sha256)
+                {
+                    Some(dir)
+                } else if let Some(bytes) =
+                    BlobCas::new(self.context.paths.blob_cache()).read_verified(&blob.sha256)?
+                {
+                    Some(super::cache::write_cached_assets(
+                        &root,
+                        &blob.sha256,
+                        &bytes,
+                    )?)
+                } else {
+                    module
+                        .normalized_assets()
+                        .map(|rel| code.join(rel))
+                        .filter(|dir| dir.is_dir())
+                }
+            } else {
+                module
+                    .normalized_assets()
+                    .map(|rel| code.join(rel))
+                    .filter(|dir| dir.is_dir())
+            };
         let perms = module.effective_permissions(module_approved);
         let context = self
             .context
             .bundle_context(&module.id, assets_dir, &perms.dangerous);
         let path = code.join(wasm);
-        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        Ok(Some(Arc::new(
-            self.context
-                .runtime
-                .prepare_module(module.clone(), context, &bytes)?,
-        ) as Arc<dyn crate::wasm::BusModule>))
+        let (prepared, wasm_sha) = if let Some(blob) =
+            oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
+        {
+            let prepared = self.context.runtime.prepare_module_cached(
+                module.clone(),
+                context,
+                &blob.sha256,
+                || std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display())),
+            )?;
+            (prepared, blob.sha256.clone())
+        } else {
+            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            let wasm_sha = super::sha256_hex(&bytes);
+            let prepared = self.context.runtime.prepare_module_cached(
+                module.clone(),
+                context,
+                &wasm_sha,
+                || Ok(bytes),
+            )?;
+            (prepared, wasm_sha)
+        };
+        Ok(Some((
+            Arc::new(prepared) as Arc<dyn crate::wasm::BusModule>,
+            wasm_sha,
+        )))
     }
 
     fn scan_module_entries(&self) -> Vec<(String, Result<BundleState, String>)> {

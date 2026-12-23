@@ -38,6 +38,7 @@ impl Drop for AbortOnDrop {
 /// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.1.2`.
 pub struct WasmModule {
     pub(super) runtime: WasmRuntime,
+    pub(super) cache_key: String,
     pub(super) component: Component,
     pub(super) manifest: ModuleManifest,
     pub(super) bundle_ctx: BundleContext,
@@ -113,6 +114,7 @@ impl WasmModule {
             draining: Arc::clone(&self.draining),
         });
         let runtime = self.runtime.clone();
+        let cache_key = self.cache_key.clone();
         let component = self.component.clone();
         let init_bus = bus.clone();
         let module_manifest = self.manifest.clone();
@@ -128,23 +130,9 @@ impl WasmModule {
         let abort = wasm_executor()
             .spawn(async move {
                 let _abort = abort_rx.await.ok().map(AbortOnDrop);
-                let tick_engine = runtime.engine().clone();
-                let _ticker = AbortOnDrop(
-                    wasm_executor()
-                        .spawn(async move {
-                            let mut interval =
-                                tokio::time::interval(std::time::Duration::from_millis(25));
-                            interval
-                                .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                            loop {
-                                interval.tick().await;
-                                tick_engine.increment_epoch();
-                            }
-                        })
-                        .abort_handle(),
-                );
                 let (mut store, instance) = match runtime
                     .instantiate(
+                        &cache_key,
                         &component,
                         init_bus,
                         &bundle_ctx,
@@ -311,6 +299,7 @@ impl BusModule for WasmModule {
 
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
+        let key = crate::wasm::ModuleKey::new(&self.manifest.id);
         Box::pin(async move {
             let (_tx, startup_rx) = self.spawn_actor(&bus).map_err(|e| e.to_string())?;
             let Some(startup_rx) = startup_rx else {
@@ -318,7 +307,9 @@ impl BusModule for WasmModule {
             };
             startup_rx.await.map_err(|_| {
                 format!("module `{}` actor aborted during startup", self.manifest.id)
-            })?
+            })??;
+            bus.sync_module_subscriptions_async(&key).await;
+            Ok(())
         })
     }
 

@@ -206,6 +206,10 @@ impl RidePaths {
         self.root.join("blobs").join("sha256")
     }
 
+    pub fn cwasm_cache(&self) -> PathBuf {
+        self.root.join("cwasm-cache")
+    }
+
     pub fn registry_auth_path(&self) -> PathBuf {
         self.root.join("registry-auth.json")
     }

@@ -24,7 +24,7 @@ pub use sync::{BundleModulesUpdated, BundleSyncState, SyncReason};
 
 use crate::auth::ClientCredential;
 use crate::bundle::channel::BundleChannel;
-use crate::bundle::{BundleReport, BundleRpcExt, LoaderContext, ModuleLoader, cache};
+use crate::bundle::{BundleReport, BundleRpcExt, LoaderContext, ModuleLoader};
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
 use crate::module_channel::{ModuleAddress, ModuleStreamSubscription, authorize_module_call};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
@@ -317,7 +317,10 @@ pub(crate) async fn boot_orchestrator(
     shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
     center_auth: Option<crate::auth::AuthGate>,
 ) -> Result<Orchestrator, String> {
-    let wasm = global_wasm_runtime()?.clone().with_extensions(extensions);
+    let wasm = global_wasm_runtime()?
+        .clone()
+        .with_cache_dir_override(paths.cwasm_cache())
+        .with_extensions(extensions);
     let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
         wasm,
         paths.clone(),
@@ -358,8 +361,12 @@ pub(crate) async fn boot_orchestrator(
             if let Some(store) = shared_state {
                 crate::shared_state::mount_shared_state(&orchestrator, store);
             }
-            if let Err(err) = loader.mount_installed(&orchestrator) {
-                eprintln!("warning: {err}");
+            let loader_bg = Arc::clone(&loader);
+            let orch_bg = orchestrator.clone();
+            match tokio::task::spawn_blocking(move || loader_bg.mount_installed(&orch_bg)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => eprintln!("warning: {err}"),
+                Err(err) => return Err(format!("module mount worker failed: {err}")),
             }
             init_boot_modules(&orchestrator, true).await?;
         }
@@ -525,22 +532,13 @@ impl KernelRuntime {
                 "client module loader unavailable".into(),
             ));
         };
-        let bytes = cache::peer_blob_cas(&self.inner.paths)
-            .read_verified(&mounted.wasm_sha256)
-            .map_err(KernelError::Transport)?
-            .ok_or_else(|| {
-                KernelError::Transport(format!(
-                    "cached wasm blob `{}` missing for `{id}`",
-                    mounted.wasm_sha256
-                ))
-            })?;
         peer.load_or_reload(
             &self.inner.bus,
             &self.inner.paths,
             &loader,
             &mounted.peer_entry,
             mounted.assets_dir,
-            &bytes,
+            None,
         )
         .await?;
         Ok(())

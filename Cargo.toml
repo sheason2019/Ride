@@ -34,10 +34,58 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 infer = { version = "0.22", default-features = false }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks", "backup"] }
 
+[profile.dev.package.wasmtime]
+opt-level = 2
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 2
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
+[profile.dev.package.wasmparser]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
 [profile.test.package.wasmtime]
 opt-level = 2
 
+[profile.test.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+[profile.test.package.wasmtime-environ]
+opt-level = 2
+
 [profile.test.package.cranelift-codegen]
+opt-level = 2
+
+[profile.test.package.cranelift-frontend]
+opt-level = 2
+
+[profile.test.package.regalloc2]
+opt-level = 2
+
+[profile.test.package.wasmparser]
 opt-level = 2
 
 [profile.test.package.flate2]
@@ -51,6 +99,33 @@ opt-level = 2
 
 [profile.test.package.sha2]
 opt-level = 2
+
+[profile.release]
+strip = "symbols"
+
+[profile.release.package.ride-std-agent]
+opt-level = "s"
+
+[profile.release.package.ride-std-provider]
+opt-level = "s"
+
+[profile.release.package.ride-std-client]
+opt-level = "s"
+
+[profile.release.package.ride-std-chat]
+opt-level = "s"
+
+[profile.release.package.ride-std-ext-dispatch]
+opt-level = "s"
+
+[profile.release.package.ride-std-ext-subagents]
+opt-level = "s"
+
+[profile.release.package.ride-std-ext-mcp]
+opt-level = "s"
+
+[profile.release.package.ride-std-ext-time]
+opt-level = "s"
 
 [workspace.lints.rust]
 # An `unsafe fn` must say which of its statements are the unsafe ones.

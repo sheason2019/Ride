@@ -62,9 +62,10 @@ impl BlobCas {
         Ok(self.root.join(hex))
     }
 
-    /// Returns `true` if `hex` is present on disk, matches `expected_size` (if
-    /// given), and passes SHA-256 verification. Corrupt files are removed.
-    pub fn has_verified(&self, hex: &str, expected_size: Option<u64>) -> bool {
+    /// Returns `true` if `hex` is present on disk and matches `expected_size`
+    /// (if given), without re-reading and re-hashing the file contents.
+    /// Entries whose size does not match `expected_size` are removed.
+    pub fn has_blob(&self, hex: &str, expected_size: Option<u64>) -> bool {
         let Ok(path) = self.path_for(hex) else {
             return false;
         };
@@ -80,7 +81,13 @@ impl BlobCas {
             let _ = std::fs::remove_file(&path);
             return false;
         }
-        matches!(self.read_verified(hex), Ok(Some(_)))
+        true
+    }
+
+    /// Returns `true` if `hex` is present on disk, matches `expected_size` (if
+    /// given), and passes SHA-256 verification. Corrupt files are removed.
+    pub fn has_verified(&self, hex: &str, expected_size: Option<u64>) -> bool {
+        self.has_blob(hex, expected_size) && matches!(self.read_verified(hex), Ok(Some(_)))
     }
 
     /// Reads and verifies `hex`. Returns `Ok(None)` if absent or corrupt (and
@@ -278,6 +285,7 @@ mod tests {
         assert!(err.contains("mismatch"), "{err}");
 
         cas.write_verified(&hex, bytes).unwrap();
+        assert!(cas.has_blob(&hex, Some(bytes.len() as u64)));
         assert!(cas.has_verified(&hex, Some(bytes.len() as u64)));
         assert_eq!(
             cas.read_verified(&hex).unwrap().as_deref(),
@@ -288,7 +296,12 @@ mod tests {
         cas.link_or_copy_to(&hex, &dst).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), bytes);
 
+        // Size mismatch causes has_blob to evict the truncated/corrupt entry immediately.
+        assert!(!cas.has_blob(&hex, Some(bytes.len() as u64 + 1)));
+        assert!(!cas.path_for(&hex).unwrap().exists());
+
         // Corrupt the CAS file on disk -> read_verified detects and removes it.
+        cas.write_verified(&hex, bytes).unwrap();
         std::fs::write(cas.path_for(&hex).unwrap(), b"bad").unwrap();
         assert!(!cas.has_verified(&hex, None));
         assert!(cas.read_verified(&hex).unwrap().is_none());

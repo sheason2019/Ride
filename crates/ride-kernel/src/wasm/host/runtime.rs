@@ -1,8 +1,48 @@
-//! The Wasmtime 52 WASIp3 Component Model runtime: engine, `.cwasm` cache,
-//! host extensions, unknown-import trap stubs, and single `start` export resolution.
+//! The Wasmtime 52 WASIp3 Component Model runtime: engine, persistent `.cwasm`
+//! cache, shared `Linker` / `InstancePre` cache, single epoch ticker, host
+//! extensions, unknown-import trap stubs, and single `start` export resolution.
 
 use super::*;
-use std::sync::RwLock;
+use crate::foundation::sha256_hex;
+use crate::zenoh_proto::wasm_executor;
+use std::sync::{OnceLock, RwLock};
+use wasmtime::component::InstancePre;
+
+struct EpochTicker {
+    handle: OnceLock<tokio::task::AbortHandle>,
+}
+
+impl EpochTicker {
+    fn new() -> Self {
+        Self {
+            handle: OnceLock::new(),
+        }
+    }
+
+    fn ensure_started(&self, engine: &Engine) {
+        self.handle.get_or_init(|| {
+            let engine = engine.clone();
+            wasm_executor()
+                .spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(25));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        interval.tick().await;
+                        engine.increment_epoch();
+                    }
+                })
+                .abort_handle()
+        });
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.get() {
+            handle.abort();
+        }
+    }
+}
 
 /// The Wasmtime 52 WASIp3 Component Model runtime that loads declarative
 /// `ride:kernel/module-guest@0.1.2` components.
@@ -10,7 +50,11 @@ use std::sync::RwLock;
 pub struct WasmRuntime {
     engine: Engine,
     cache_dir: std::path::PathBuf,
-    component_cache: Arc<std::sync::Mutex<HashMap<u64, Component>>>,
+    component_cache: Arc<RwLock<HashMap<String, Component>>>,
+    compile_locks: Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::Mutex<()>>>>>,
+    base_linker: Arc<OnceLock<Result<Linker<HostState>, String>>>,
+    instance_pre_cache: Arc<RwLock<HashMap<String, InstancePre<HostState>>>>,
+    epoch_ticker: Arc<EpochTicker>,
     extensions: Vec<Arc<dyn HostExtension>>,
 }
 
@@ -21,14 +65,7 @@ impl Default for WasmRuntime {
 }
 
 fn default_cache_dir() -> std::path::PathBuf {
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    {
-        crate::host::RidePaths::default().root().join("cwasm-cache")
-    }
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    {
-        std::env::temp_dir()
-    }
+    crate::host::RidePaths::default().cwasm_cache()
 }
 
 fn cwasm_arch_tag() -> &'static str {
@@ -59,6 +96,7 @@ impl WasmRuntime {
         config.wasm_component_model(true);
         config.wasm_component_model_async(true);
         config.epoch_interruption(true);
+        config.parallel_compilation(true);
         #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             config
@@ -71,12 +109,25 @@ impl WasmRuntime {
             engine,
             cache_dir,
             component_cache: Arc::default(),
+            compile_locks: Arc::default(),
+            base_linker: Arc::new(OnceLock::new()),
+            instance_pre_cache: Arc::default(),
+            epoch_ticker: Arc::new(EpochTicker::new()),
             extensions: Vec::new(),
         })
     }
 
+    /// Returns a runtime sharing the same `Engine` and in-memory component cache
+    /// while storing persistent `.cwasm` artifacts under `cache_dir`.
+    pub fn with_cache_dir_override(mut self, cache_dir: std::path::PathBuf) -> Self {
+        self.cache_dir = cache_dir;
+        self
+    }
+
     pub fn with_extension(mut self, extension: Arc<dyn HostExtension>) -> Self {
         self.extensions.push(extension);
+        self.base_linker = Arc::new(OnceLock::new());
+        self.instance_pre_cache = Arc::default();
         self
     }
 
@@ -84,7 +135,12 @@ impl WasmRuntime {
         mut self,
         extensions: impl IntoIterator<Item = Arc<dyn HostExtension>>,
     ) -> Self {
+        let before = self.extensions.len();
         self.extensions.extend(extensions);
+        if self.extensions.len() != before {
+            self.base_linker = Arc::new(OnceLock::new());
+            self.instance_pre_cache = Arc::default();
+        }
         self
     }
 
@@ -105,25 +161,31 @@ impl WasmRuntime {
         bytes: impl AsRef<[u8]>,
     ) -> Result<WasmModule, String> {
         let raw = bytes.as_ref();
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            raw.hash(&mut hasher);
-            hasher.finish()
-        };
-        let component = {
-            let mut cache = self
-                .component_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            match cache.get(&hash).cloned() {
-                Some(comp) => comp,
-                None => {
-                    let comp = self.compile_component(raw, hash)?;
-                    cache.insert(hash, comp.clone());
-                    comp
-                }
-            }
+        let key = sha256_hex(raw);
+        self.prepare_module_cached(manifest, bundle_ctx, &key, || Ok(raw.to_vec()))
+    }
+
+    /// Compiles (or reuses from memory / `.cwasm` disk cache) a component keyed by
+    /// its SHA-256 content digest `cache_key`, invoking `load_bytes` only on a cache
+    /// miss (or when `cache_key` is not a valid SHA-256 hex digest).
+    pub fn prepare_module_cached<F>(
+        &self,
+        manifest: ModuleManifest,
+        bundle_ctx: BundleContext,
+        cache_key: &str,
+        load_bytes: F,
+    ) -> Result<WasmModule, String>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
+        let (verified_key, component) = if crate::foundation::is_valid_sha256_hex(cache_key) {
+            let comp = self.load_or_compile_component(cache_key, load_bytes)?;
+            (cache_key.to_string(), comp)
+        } else {
+            let raw = load_bytes()?;
+            let key = sha256_hex(&raw);
+            let comp = self.load_or_compile_component(&key, || Ok(raw))?;
+            (key, comp)
         };
         let start_index = component
             .get_export_index(None, MODULE_GUEST_IFACE)
@@ -141,6 +203,7 @@ impl WasmRuntime {
             .collect();
         Ok(WasmModule {
             runtime: self.clone(),
+            cache_key: verified_key,
             component,
             manifest,
             bundle_ctx,
@@ -159,64 +222,156 @@ impl WasmRuntime {
         })
     }
 
-    fn cwasm_path(&self, hash: u64) -> std::path::PathBuf {
-        self.cache_dir.join(format!(
-            "ride-wasm-v52-{}-{hash:016x}.cwasm",
-            cwasm_arch_tag()
-        ))
+    fn cwasm_path(&self, cache_key: &str) -> Option<std::path::PathBuf> {
+        crate::foundation::is_valid_sha256_hex(cache_key).then(|| {
+            self.cache_dir.join(format!(
+                "ride-wasm-v52-{}-{cache_key}.cwasm",
+                cwasm_arch_tag()
+            ))
+        })
     }
 
-    fn compile_component(&self, raw: &[u8], hash: u64) -> Result<Component, String> {
-        let should_cache =
-            cfg!(any(target_os = "ios", target_os = "android")) || raw.len() > 256 * 1024;
-        let cwasm_path = self.cwasm_path(hash);
-        // SAFETY: cache file lives inside our dedicated cache dir and is keyed by content hash.
-        let cached = (should_cache && cwasm_path.is_file())
-            .then(|| unsafe { Component::deserialize_file(&self.engine, &cwasm_path) });
-        if let Some(Ok(comp)) = cached {
+    fn load_or_compile_component<F>(
+        &self,
+        cache_key: &str,
+        load_bytes: F,
+    ) -> Result<Component, String>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
+        if let Some(comp) = self
+            .component_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(cache_key)
+            .cloned()
+        {
             return Ok(comp);
         }
-        if matches!(cached, Some(Err(_))) {
-            let _ = std::fs::remove_file(&cwasm_path);
+        let key_lock = {
+            let mut locks = self.compile_locks.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(locks.entry(cache_key.to_string()).or_default())
+        };
+        let _guard = key_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(comp) = self
+            .component_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(cache_key)
+            .cloned()
+        {
+            return Ok(comp);
         }
-        if should_cache && let Ok(precompiled) = self.engine.precompile_component(raw) {
+        let comp = self.compile_component(cache_key, load_bytes)?;
+        self.component_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cache_key.to_string(), comp.clone());
+        Ok(comp)
+    }
+
+    fn compile_component<F>(&self, cache_key: &str, load_bytes: F) -> Result<Component, String>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
+        let cwasm_path = self.cwasm_path(cache_key);
+        if let Some(path) = cwasm_path.as_deref() {
+            // SAFETY: cache file lives inside our dedicated cache dir and is keyed by sha256 digest.
+            let cached = path
+                .is_file()
+                .then(|| unsafe { Component::deserialize_file(&self.engine, path) });
+            if let Some(Ok(comp)) = cached {
+                return Ok(comp);
+            }
+            if matches!(cached, Some(Err(_))) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        let raw = load_bytes()?;
+        let actual = sha256_hex(&raw);
+        if actual != cache_key {
+            return Err(format!(
+                "wasm sha256 mismatch: expected `{cache_key}`, got `{actual}`"
+            ));
+        }
+        let should_cache =
+            cfg!(any(target_os = "ios", target_os = "android")) || raw.len() > 256 * 1024;
+        if should_cache
+            && let Some(path) = cwasm_path.as_deref()
+            && let Ok(precompiled) = self.engine.precompile_component(&raw)
+        {
             let _ = std::fs::create_dir_all(&self.cache_dir);
-            let tmp = cwasm_path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-            if std::fs::write(&tmp, &precompiled).is_ok()
-                && std::fs::rename(&tmp, &cwasm_path).is_ok()
-            {
+            let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+            if std::fs::write(&tmp, &precompiled).is_ok() && std::fs::rename(&tmp, path).is_ok() {
                 // SAFETY: `precompiled` was just compiled by this engine on identical config.
-                if let Ok(comp) = unsafe { Component::deserialize_file(&self.engine, &cwasm_path) }
-                {
+                if let Ok(comp) = unsafe { Component::deserialize_file(&self.engine, path) } {
                     return Ok(comp);
                 }
-                let _ = std::fs::remove_file(&cwasm_path);
+                let _ = std::fs::remove_file(path);
             }
             let _ = std::fs::remove_file(&tmp);
         }
-        Component::new(&self.engine, raw).map_err(|err| err.to_string())
+        Component::new(&self.engine, &raw).map_err(|err| err.to_string())
+    }
+
+    fn base_linker(&self) -> Result<&Linker<HostState>, String> {
+        self.base_linker
+            .get_or_init(|| {
+                let mut linker = Linker::<HostState>::new(&self.engine);
+                wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
+                wasmtime_wasi_http::p3::add_to_linker(&mut linker)
+                    .map_err(|err| err.to_string())?;
+                bindings::RideModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+                    .map_err(|err| err.to_string())?;
+                for ext in &self.extensions {
+                    ext.add_to_linker(&mut linker)
+                        .map_err(|err| format!("host extension `{}` failed: {err}", ext.name()))?;
+                }
+                Ok(linker)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn instance_pre(
+        &self,
+        cache_key: &str,
+        component: &Component,
+    ) -> Result<InstancePre<HostState>, String> {
+        if let Some(pre) = self
+            .instance_pre_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(cache_key)
+            .cloned()
+        {
+            return Ok(pre);
+        }
+        let mut linker = self.base_linker()?.clone();
+        linker
+            .define_unknown_imports_as_traps(component)
+            .map_err(|err| err.to_string())?;
+        let pre = linker
+            .instantiate_pre(component)
+            .map_err(|err| err.to_string())?;
+        self.instance_pre_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cache_key.to_string(), pre.clone());
+        Ok(pre)
     }
 
     pub(super) async fn instantiate(
         &self,
+        cache_key: &str,
         component: &Component,
         bus: Bus,
         bundle_ctx: &BundleContext,
         module_manifest: ModuleManifest,
         channels: Option<Arc<ActorChannels>>,
     ) -> Result<(Store<HostState>, Instance), String> {
-        let mut linker = Linker::<HostState>::new(&self.engine);
-        wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-        wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
-        bindings::RideModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
-            .map_err(|err| err.to_string())?;
-        for ext in &self.extensions {
-            ext.add_to_linker(&mut linker)
-                .map_err(|err| format!("host extension `{}` failed: {err}", ext.name()))?;
-        }
-        linker
-            .define_unknown_imports_as_traps(component)
-            .map_err(|err| err.to_string())?;
+        self.epoch_ticker.ensure_started(&self.engine);
+        let pre = self.instance_pre(cache_key, component)?;
         let ext_names = self
             .extensions
             .iter()
@@ -236,8 +391,8 @@ impl WasmRuntime {
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(1);
         store.epoch_deadline_async_yield_and_update(1);
-        let instance = linker
-            .instantiate_async(&mut store, component)
+        let instance = pre
+            .instantiate_async(&mut store)
             .await
             .map_err(|err| err.to_string())?;
         Ok((store, instance))
@@ -254,12 +409,12 @@ mod tests {
         let runtime = WasmRuntime::with_cache_dir(dir.path().to_path_buf()).expect("runtime");
         let padded = format!("(component)\n{}", ";; pad\n".repeat(45_000));
         assert!(padded.len() > 256 * 1024);
-        let hash = 0xfeed_cafe_u64;
+        let key = sha256_hex(padded.as_bytes());
         let first = runtime
-            .compile_component(padded.as_bytes(), hash)
+            .compile_component(&key, || Ok(padded.as_bytes().to_vec()))
             .expect("initial compile writes cwasm");
         drop(first);
-        let cwasm_path = runtime.cwasm_path(hash);
+        let cwasm_path = runtime.cwasm_path(&key).expect("valid sha256 cwasm path");
         assert!(
             cwasm_path
                 .file_name()
@@ -270,16 +425,129 @@ mod tests {
         );
         assert!(cwasm_path.is_file(), "expected cwasm cache file on disk");
 
+        // Cache hit must not invoke `load_bytes`.
         let second = runtime
-            .compile_component(padded.as_bytes(), hash)
-            .expect("cached deserialize succeeds");
+            .compile_component(&key, || Err("should not read wasm on cwasm hit".into()))
+            .expect("cached deserialize succeeds without reading wasm");
         drop(second);
 
         std::fs::write(&cwasm_path, b"corrupt-cwasm").expect("corrupt write");
         let third = runtime
-            .compile_component(padded.as_bytes(), hash)
+            .compile_component(&key, || Ok(padded.as_bytes().to_vec()))
             .expect("corrupt cache falls back and rewrites");
         drop(third);
         assert!(cwasm_path.is_file());
+    }
+
+    #[test]
+    fn concurrent_load_deduplicates_same_key_and_caches_instance_pre() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = WasmRuntime::with_cache_dir(dir.path().to_path_buf()).expect("runtime");
+        let wat = b"(component)".to_vec();
+        let key = sha256_hex(&wat);
+        let loads = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let rt = runtime.clone();
+                    let key = key.clone();
+                    let wat = wat.clone();
+                    let loads = Arc::clone(&loads);
+                    scope.spawn(move || {
+                        rt.load_or_compile_component(&key, || {
+                            loads.fetch_add(1, Ordering::AcqRel);
+                            Ok(wat)
+                        })
+                        .expect("compile succeeds")
+                    })
+                })
+                .collect();
+            for h in handles {
+                let comp = h.join().expect("thread joined");
+                let _ = runtime
+                    .instance_pre(&key, &comp)
+                    .expect("instance_pre caches");
+            }
+        });
+        assert_eq!(loads.load(Ordering::Acquire), 1);
+        assert_eq!(
+            runtime
+                .instance_pre_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn invalid_cache_key_hashes_bytes_without_cross_module_collision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = WasmRuntime::with_cache_dir(dir.path().to_path_buf()).expect("runtime");
+        let wat_a = b"(component (core module))".to_vec();
+        let wat_b = b"(component (core module) (core module))".to_vec();
+        assert_ne!(sha256_hex(&wat_a), sha256_hex(&wat_b));
+
+        for (id, bytes) in [("local/a", wat_a.clone()), ("local/b", wat_b.clone())] {
+            let ctx =
+                BundleContext::new(id, dir.path().to_path_buf(), BundlePermissions::default());
+            // Expect missing `start` export error *after* compiling/caching under content SHA-256.
+            let err = runtime
+                .prepare_module_cached(ModuleManifest::new(id), ctx, "", move || Ok(bytes))
+                .err()
+                .expect("minimal component lacks start export");
+            assert!(err.contains("does not export"), "{err}");
+        }
+        let cached = runtime
+            .component_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(cached.len(), 2);
+        assert!(cached.contains_key(&sha256_hex(&wat_a)));
+        assert!(cached.contains_key(&sha256_hex(&wat_b)));
+        assert!(!cached.contains_key(""));
+        let pre_a = runtime
+            .instance_pre(&sha256_hex(&wat_a), &cached[&sha256_hex(&wat_a)])
+            .expect("pre a");
+        let pre_b = runtime
+            .instance_pre(&sha256_hex(&wat_b), &cached[&sha256_hex(&wat_b)])
+            .expect("pre b");
+        drop((pre_a, pre_b));
+        assert_eq!(
+            runtime
+                .instance_pre_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn mismatched_bytes_on_cold_miss_are_rejected_without_poisoning_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = WasmRuntime::with_cache_dir(dir.path().to_path_buf()).expect("runtime");
+        let expected_key = sha256_hex(b"expected-wasm-bytes");
+        let actual_bytes = format!("(component)\n{}", ";; pad\n".repeat(45_000)).into_bytes();
+
+        let err = runtime
+            .load_or_compile_component(&expected_key, || Ok(actual_bytes))
+            .expect_err("sha256 mismatch must fail");
+        assert!(err.contains("sha256 mismatch"), "{err}");
+        assert!(
+            !runtime
+                .cwasm_path(&expected_key)
+                .expect("valid sha256")
+                .exists(),
+            "poisoned cwasm file must not be written"
+        );
+        assert!(
+            runtime
+                .component_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "mismatched component must not enter component_cache"
+        );
     }
 }

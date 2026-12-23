@@ -561,6 +561,15 @@ impl Bus {
         declare_patterns(self, key, module, pub_tx, module.subscriptions(), true)
     }
 
+    pub(super) async fn build_decls_for_async(
+        &self,
+        key: &ModuleKey,
+        module: &Arc<dyn BusModule>,
+        pub_tx: &mpsc::UnboundedSender<Delivery>,
+    ) -> HashMap<String, PatternDecl> {
+        declare_patterns_async(self, key, module, pub_tx, module.subscriptions(), true).await
+    }
+
     #[cfg(test)]
     pub(crate) fn stage_draining(&self, module: Arc<dyn BusModule>) {
         let key = module_key_of(module.as_ref());
@@ -581,8 +590,8 @@ impl Bus {
             });
     }
 
-    pub(crate) fn sync_module_subscriptions(&self, key: &ModuleKey) {
-        let Some((module, pub_tx, wanted, existing)) = self
+    fn subscription_diff(&self, key: &ModuleKey) -> Option<SubscriptionDiff> {
+        let (module, pub_tx, wanted, existing) = self
             .0
             .table
             .read()
@@ -597,26 +606,51 @@ impl Bus {
                     e.module.subscriptions(),
                     e.zenoh_subs.keys().cloned().collect::<HashSet<_>>(),
                 )
-            })
-        else {
-            return;
-        };
+            })?;
         let wanted_set: HashSet<String> = wanted.into_iter().collect();
         let to_add: Vec<String> = wanted_set.difference(&existing).cloned().collect();
-        let to_drop: Vec<String> = existing.difference(&wanted_set).cloned().collect();
-        if to_add.is_empty() && to_drop.is_empty() {
-            return;
+        let has_drop = existing.iter().any(|pat| !wanted_set.contains(pat));
+        if to_add.is_empty() && !has_drop {
+            return None;
         }
-        let added = declare_patterns(self, key, &module, &pub_tx, to_add, true);
+        Some(SubscriptionDiff {
+            module,
+            pub_tx,
+            to_add,
+        })
+    }
+
+    fn apply_subscription_diff(&self, key: &ModuleKey, added: HashMap<String, PatternDecl>) {
         let mut table = self.0.table.write().expect("orchestrator lock");
         if let Some(entry) = table.modules.iter_mut().find(|e| e.key == *key) {
-            for pat in to_drop {
-                entry.zenoh_subs.remove(&pat);
-            }
+            let current_wanted: HashSet<String> =
+                entry.module.subscriptions().into_iter().collect();
+            entry
+                .zenoh_subs
+                .retain(|pat, _| current_wanted.contains(pat));
             for (pat, decl) in added {
-                entry.zenoh_subs.entry(pat).or_insert(decl);
+                if current_wanted.contains(&pat) {
+                    entry.zenoh_subs.entry(pat).or_insert(decl);
+                }
             }
         }
+    }
+
+    pub(crate) fn sync_module_subscriptions(&self, key: &ModuleKey) {
+        let Some(diff) = self.subscription_diff(key) else {
+            return;
+        };
+        let added = declare_patterns(self, key, &diff.module, &diff.pub_tx, diff.to_add, true);
+        self.apply_subscription_diff(key, added);
+    }
+
+    pub(crate) async fn sync_module_subscriptions_async(&self, key: &ModuleKey) {
+        let Some(diff) = self.subscription_diff(key) else {
+            return;
+        };
+        let added =
+            declare_patterns_async(self, key, &diff.module, &diff.pub_tx, diff.to_add, true).await;
+        self.apply_subscription_diff(key, added);
     }
 
     pub(super) fn decode_pub_sample(
@@ -656,6 +690,12 @@ impl Bus {
             timeout_ms: att.timeout_ms,
         })
     }
+}
+
+struct SubscriptionDiff {
+    module: Arc<dyn BusModule>,
+    pub_tx: mpsc::UnboundedSender<Delivery>,
+    to_add: Vec<String>,
 }
 
 struct DecodedGather {
@@ -717,7 +757,135 @@ async fn declare_module_sub(
         .map_err(|err| err.to_string())
 }
 
-fn declare_patterns(
+async fn declare_one_pattern(
+    bus: Bus,
+    key: ModuleKey,
+    module: Arc<dyn BusModule>,
+    pub_tx: mpsc::UnboundedSender<Delivery>,
+    pat: String,
+    include_gather: bool,
+) -> Option<(String, PatternDecl)> {
+    let session = (*bus.0.session).clone();
+    let node_seg = bus.0.node_seg.clone();
+    let role = bus.role();
+    let (Ok(bk), Ok(nk)) = (bus_pub_key(&pat), node_pub_key(&node_seg, &pat)) else {
+        return None;
+    };
+    let local_only = is_local_only_channel(&pat);
+    let origin = if local_only {
+        Locality::SessionLocal
+    } else {
+        Locality::Any
+    };
+    let bcast_fut = declare_module_sub(
+        &session,
+        &bk,
+        KEY_BUS_PUB_PREFIX.to_string(),
+        origin,
+        bus.clone(),
+        pub_tx.clone(),
+        pat.clone(),
+    );
+    let node_fut = declare_module_sub(
+        &session,
+        &nk,
+        node_pub_prefix(&node_seg),
+        origin,
+        bus.clone(),
+        pub_tx,
+        pat.clone(),
+    );
+    let gather_fut = async {
+        if !include_gather {
+            return None;
+        }
+        let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) else {
+            return None;
+        };
+        let gather_origin = if role == NodeRole::Center && !local_only {
+            Locality::Any
+        } else {
+            Locality::SessionLocal
+        };
+        let bus_g = if key.is_host() {
+            bus.clone()
+        } else {
+            bus.scoped_for_module(&key, &module.manifest().capabilities)
+        };
+        let key_g = key.clone();
+        let mod_g = Arc::clone(&module);
+        let pat_g = pat.clone();
+        session
+            .declare_queryable(&gk)
+            .allowed_origin(gather_origin)
+            .callback(move |query| {
+                let bus = bus_g.clone();
+                let key = key_g.clone();
+                let module = Arc::clone(&mod_g);
+                let pattern = pat_g.clone();
+                wasm_executor().spawn(async move {
+                    let Some(g) = bus.decode_gather_query(&query) else {
+                        return;
+                    };
+                    let delivery = Delivery {
+                        meta: DeliveryMeta {
+                            channel: g.channel,
+                            caller: g.caller,
+                            peer: g.peer,
+                        },
+                        subscription: pattern,
+                        payload: g.payload,
+                    };
+                    let outcome = match g.timeout_ms.map(Duration::from_millis) {
+                        Some(dur) => {
+                            match tokio::time::timeout(dur, module.deliver(&bus, delivery)).await {
+                                Ok(res) => res,
+                                Err(_) => Err(format!(
+                                    "gather subscriber `{key}` timed out after {}ms",
+                                    dur.as_millis()
+                                )),
+                            }
+                        }
+                        None => module.deliver(&bus, delivery).await,
+                    };
+                    match outcome {
+                        Ok(bytes) => {
+                            let _ = query
+                                .reply(query.key_expr().clone(), bytes)
+                                .encoding(zenoh::bytes::Encoding::ZENOH_BYTES)
+                                .attachment(key.as_str().as_bytes())
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = query
+                                .reply(query.key_expr().clone(), err.into_bytes())
+                                .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
+                                .attachment(key.as_str().as_bytes())
+                                .await;
+                        }
+                    }
+                });
+            })
+            .await
+            .ok()
+            .map(ZenohGuard::new)
+    };
+    let (bcast_res, node_res, gather_q) =
+        futures::future::join3(bcast_fut, node_fut, gather_fut).await;
+    let (Ok(bcast_sub), Ok(node_sub)) = (bcast_res, node_res) else {
+        return None;
+    };
+    Some((
+        pat,
+        PatternDecl {
+            bcast_sub: ZenohGuard::new(bcast_sub),
+            node_sub: ZenohGuard::new(node_sub),
+            _gather_q: gather_q,
+        },
+    ))
+}
+
+async fn declare_patterns_async(
     bus: &Bus,
     key: &ModuleKey,
     module: &Arc<dyn BusModule>,
@@ -725,7 +893,6 @@ fn declare_patterns(
     patterns: impl IntoIterator<Item = String>,
     include_gather: bool,
 ) -> HashMap<String, PatternDecl> {
-    let role = bus.role();
     let mut seen = HashSet::new();
     let list: Vec<String> = patterns
         .into_iter()
@@ -734,135 +901,37 @@ fn declare_patterns(
     if list.is_empty() {
         return HashMap::new();
     }
+    let decls = futures::future::join_all(list.into_iter().map(|pat| {
+        declare_one_pattern(
+            bus.clone(),
+            key.clone(),
+            Arc::clone(module),
+            pub_tx.clone(),
+            pat,
+            include_gather,
+        )
+    }))
+    .await;
+    decls.into_iter().flatten().collect()
+}
+
+fn declare_patterns(
+    bus: &Bus,
+    key: &ModuleKey,
+    module: &Arc<dyn BusModule>,
+    pub_tx: &mpsc::UnboundedSender<Delivery>,
+    patterns: Vec<String>,
+    include_gather: bool,
+) -> HashMap<String, PatternDecl> {
+    if patterns.is_empty() {
+        return HashMap::new();
+    }
     let bus = bus.clone();
-    let session = (*bus.0.session).clone();
-    let node_seg = bus.0.node_seg.clone();
     let key = key.clone();
     let module = Arc::clone(module);
     let pub_tx = pub_tx.clone();
     run_zenoh_sync(async move {
-        let mut out = HashMap::with_capacity(list.len());
-        for pat in list {
-            let (Ok(bk), Ok(nk)) = (bus_pub_key(&pat), node_pub_key(&node_seg, &pat)) else {
-                continue;
-            };
-            let local_only = is_local_only_channel(&pat);
-            let origin = if local_only {
-                Locality::SessionLocal
-            } else {
-                Locality::Any
-            };
-            let Ok(bcast_sub) = declare_module_sub(
-                &session,
-                &bk,
-                KEY_BUS_PUB_PREFIX.to_string(),
-                origin,
-                bus.clone(),
-                pub_tx.clone(),
-                pat.clone(),
-            )
-            .await
-            else {
-                continue;
-            };
-            let Ok(node_sub) = declare_module_sub(
-                &session,
-                &nk,
-                node_pub_prefix(&node_seg),
-                origin,
-                bus.clone(),
-                pub_tx.clone(),
-                pat.clone(),
-            )
-            .await
-            else {
-                continue;
-            };
-            let gather_q = if include_gather
-                && let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat)
-            {
-                let gather_origin = if role == NodeRole::Center && !local_only {
-                    Locality::Any
-                } else {
-                    Locality::SessionLocal
-                };
-                let bus_g = if key.is_host() {
-                    bus.clone()
-                } else {
-                    bus.scoped_for_module(&key, &module.manifest().capabilities)
-                };
-                let key_g = key.clone();
-                let mod_g = Arc::clone(&module);
-                let pat_g = pat.clone();
-                session
-                    .declare_queryable(&gk)
-                    .allowed_origin(gather_origin)
-                    .callback(move |query| {
-                        let bus = bus_g.clone();
-                        let key = key_g.clone();
-                        let module = Arc::clone(&mod_g);
-                        let pattern = pat_g.clone();
-                        wasm_executor().spawn(async move {
-                            let Some(g) = bus.decode_gather_query(&query) else {
-                                return;
-                            };
-                            let delivery = Delivery {
-                                meta: DeliveryMeta {
-                                    channel: g.channel,
-                                    caller: g.caller,
-                                    peer: g.peer,
-                                },
-                                subscription: pattern,
-                                payload: g.payload,
-                            };
-                            let outcome = match g.timeout_ms.map(Duration::from_millis) {
-                                Some(dur) => {
-                                    match tokio::time::timeout(dur, module.deliver(&bus, delivery))
-                                        .await
-                                    {
-                                        Ok(res) => res,
-                                        Err(_) => Err(format!(
-                                            "gather subscriber `{key}` timed out after {}ms",
-                                            dur.as_millis()
-                                        )),
-                                    }
-                                }
-                                None => module.deliver(&bus, delivery).await,
-                            };
-                            match outcome {
-                                Ok(bytes) => {
-                                    let _ = query
-                                        .reply(query.key_expr().clone(), bytes)
-                                        .encoding(zenoh::bytes::Encoding::ZENOH_BYTES)
-                                        .attachment(key.as_str().as_bytes())
-                                        .await;
-                                }
-                                Err(err) => {
-                                    let _ = query
-                                        .reply(query.key_expr().clone(), err.into_bytes())
-                                        .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
-                                        .attachment(key.as_str().as_bytes())
-                                        .await;
-                                }
-                            }
-                        });
-                    })
-                    .await
-                    .ok()
-                    .map(ZenohGuard::new)
-            } else {
-                None
-            };
-            out.insert(
-                pat,
-                PatternDecl {
-                    bcast_sub: ZenohGuard::new(bcast_sub),
-                    node_sub: ZenohGuard::new(node_sub),
-                    _gather_q: gather_q,
-                },
-            );
-        }
-        out
+        declare_patterns_async(&bus, &key, &module, &pub_tx, patterns, include_gather).await
     })
 }
 
@@ -887,4 +956,69 @@ fn declare_node_queryable(bus: &Bus) -> Option<ZenohGuard<Queryable<()>>> {
             .ok()
             .map(ZenohGuard::new)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DynamicSubModule {
+        id: &'static str,
+        subs: RwLock<Vec<String>>,
+    }
+
+    impl BusModule for DynamicSubModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.id)
+        }
+
+        fn subscriptions(&self) -> Vec<String> {
+            self.subs.read().unwrap().clone()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn apply_subscription_diff_reconciles_against_live_subscriptions_across_races() {
+        let orch = Orchestrator::for_role(NodeRole::Center);
+        let bus = orch.bus();
+        let module = Arc::new(DynamicSubModule {
+            id: "local/dyn",
+            subs: RwLock::new(vec!["local/dyn#a".into()]),
+        });
+        let key = bus.mount_local(module.clone()).expect("mount dynamic");
+
+        // Race 1: pattern `b` is snapshotted into `to_add`, then unsubscribed before `apply_subscription_diff`.
+        module.subs.write().unwrap().push("local/dyn#b".into());
+        let diff = bus.subscription_diff(&key).expect("diff sees b");
+        assert_eq!(diff.to_add, vec!["local/dyn#b".to_string()]);
+        let added =
+            declare_patterns_async(&bus, &key, &diff.module, &diff.pub_tx, diff.to_add, true).await;
+        assert!(added.contains_key("local/dyn#b"));
+        module.subs.write().unwrap().retain(|p| p != "local/dyn#b");
+        bus.apply_subscription_diff(&key, added);
+        {
+            let table = bus.0.table.read().unwrap();
+            let entry = table.modules.iter().find(|e| e.key == key).unwrap();
+            assert!(
+                !entry.zenoh_subs.contains_key("local/dyn#b"),
+                "unsubscribed pattern must not leak into zenoh_subs"
+            );
+            assert!(entry.zenoh_subs.contains_key("local/dyn#a"));
+        }
+
+        // Race 2: pattern `a` is absent during `subscription_diff` (scheduled for drop), then re-subscribed before `apply_subscription_diff`.
+        module.subs.write().unwrap().clear();
+        let drop_diff = bus.subscription_diff(&key).expect("diff sees drop of a");
+        assert!(drop_diff.to_add.is_empty());
+        module.subs.write().unwrap().push("local/dyn#a".into());
+        bus.apply_subscription_diff(&key, HashMap::new());
+        {
+            let table = bus.0.table.read().unwrap();
+            let entry = table.modules.iter().find(|e| e.key == key).unwrap();
+            assert!(
+                entry.zenoh_subs.contains_key("local/dyn#a"),
+                "re-subscribed pattern must not be dropped from zenoh_subs"
+            );
+        }
+    }
 }

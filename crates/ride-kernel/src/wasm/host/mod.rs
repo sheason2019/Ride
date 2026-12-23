@@ -553,8 +553,6 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
     }
 
     fn ready(&mut self, self_: Resource<HostModuleContext>) {
-        let caller = self.caller_key();
-        let bus = self.bus.clone();
         let startup_tx = {
             let Ok(ctx) = self.table.get(&self_) else {
                 return;
@@ -581,7 +579,6 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
         };
-        bus.sync_module_subscriptions(&caller);
         if let Some(tx) = startup_tx {
             let _ = tx.send(Ok(()));
         }
@@ -638,7 +635,7 @@ async fn subscribe_channel(
             .entry(pattern.clone())
             .or_default()
             .push((sub_id, tx));
-        bus.sync_module_subscriptions(&caller);
+        bus.sync_module_subscriptions_async(&caller).await;
     } else {
         channels
             .staged_subs
