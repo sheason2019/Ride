@@ -21,7 +21,7 @@ When delegating implementation or writing a plan, block the 5 recurring failure 
 Every handoff plan MUST include four blocks:
 - **Cross-Boundary Serialization Table**: boundary (disk config / `Conversation` / Zenoh RPC / WIT / UI JSON), exact wire shape (names, casing, serde tag, defaults, `skip_serializing_if`), and producer ↔ consumer file paths.
 - **Explicit Negative Constraints**: no parallel mirror DTOs, no silent config/protocol fallback, no new `#[allow(...)]` / `@ts-ignore`, no edits to `.jscpd-baseline.json` or hook scripts unless explicitly requested.
-- **Reuse & Subtraction Targets**: exact helpers/types to reuse and exact legacy functions/routes/UI/tests to delete in the same commit.
+- **Concept Ledger & Subtraction Targets**: end-state hop count, explicit `To Delete` vs `To Add` ledger (files / structs / enums / traits / conversion fns / routes / tests), exact helpers/types to reuse, and **Break-First Cutover** (edit the source-of-truth contract directly so the compiler exposes all callers instead of adding transitional shims). For pure simplification/purification tasks, **pre-code veto**: reject the plan before editing if `To Add >= To Delete` or if `To Add` introduces `Adapter`/`Bridge`/`Wrapper`/`Shim`/`Facade`/`Compat` layers without a physical-boundary justification.
 - **Machine-Checkable Acceptance Gate**: exact commands (worktree `.githooks/pre-commit`, `node scripts/version.mjs status`, plus targeted Rust/UI tests or builds).
 
 ---
@@ -48,7 +48,12 @@ Every handoff plan MUST include four blocks:
 The Reviewer Subagent MUST inspect `git diff main..HEAD` and read the actual files on disk, treating the diff as guilty until proven innocent and verifying every dimension with `file:line` evidence:
 
 - **D1. 真减法 vs 假重构 / Adapter 搬家 (True Subtraction)**
-  Inspect `git diff --stat main..HEAD` and the diff itself. Verify replaced legacy endpoints, UI routes, enum variants, parameters, WIT deps, and build-script entries are completely deleted—not wrapped in forwarding layers or parallel adapters.
+  Inspect `git diff --stat main..HEAD` and the diff itself. Verify replaced legacy endpoints, UI routes, enum variants, parameters, WIT deps, and build-script entries are completely deleted—not displaced into new forwarding layers or parallel adapters. **Auto-Reject Triggers** (any hit = immediate `VERDICT: REJECT`):
+  1. *Single-impl internal trait/facade*: new or kept internal `trait`/`Bridge` with only 1 production impl (extra impl exists only in tests/mocks), outside thin OS/physical-boundary seams.
+  2. *Same-boundary mirror DTO*: parallel structs with near-1:1 fields plus `From`/`TryFrom`/converter glue inside the same crate or runtime boundary.
+  3. *Pass-through forwarding shell*: new or kept `Adapter`/`Bridge`/`Wrapper`/`Shim` methods that merely forward arguments, rename fields, or wrap `.map_err()`.
+  4. *Unrequested dual-track compat*: `#[serde(default)]` legacy fallbacks, `if legacy` branches, or legacy RPC ops forwarding to new ops without explicit user migration requirements.
+  5. *Net-positive simplification*: on a pure simplification/purification task, call-chain hop depth increases or net production LOC / abstract entity count grows without adding requested functionality.
 - **D2. 单一事实源与零双轨 / 零后门 (One Truth, One Channel, Zero Backdoors)**
   Session state lives solely in `Conversation` over Zenoh `request_stream`; view semantics live solely in `ride_std_client::view::row`. Reject sidecar stores, legacy HTTP/WS dual tracks, generic multiplexed RPC channels, or kernel special-casing for extension modules.
 - **D3. 单测约束真实代码（拒绝死代码靠单测续命 & 拒绝纸面单测）**
