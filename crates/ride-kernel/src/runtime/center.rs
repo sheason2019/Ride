@@ -20,7 +20,7 @@ use crate::zenoh_net::ZenohCenter;
 static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 
 pub(crate) struct CenterState {
-    pub(crate) port: u16,
+    pub(crate) port: Option<u16>,
     /// Router handle is declared BEFORE `_claim` so dropping `CenterState`
     /// shuts down the Zenoh router before releasing the `daemon.lock` file lock.
     pub(crate) center: Arc<ZenohCenter>,
@@ -127,14 +127,15 @@ pub(crate) async fn start_center(
         AuthGate::open(&config.paths).map_err(|err| KernelBootError::Wasm(err.to_string()))?;
     auth.admit(remote_secret)
         .map_err(|err| KernelBootError::Wasm(err.to_string()))?;
-    let opened = ZenohCenter::open_router(config.bind, &auth)
+    let opened = ZenohCenter::open_router(config.bind, &config.listen, &auth)
         .await
         .map_err(|message| KernelBootError::Bind {
             addr: config.bind,
             message,
         })?;
-    let port = opened.bound_addr.port();
-    let url = opened.locator.clone();
+    let port = opened.port;
+    let urls = opened.locators.clone();
+    let primary_url = urls[0].clone();
     let connect_id = config
         .connect_id
         .filter(|s| !s.trim().is_empty())
@@ -169,13 +170,13 @@ pub(crate) async fn start_center(
         message,
     })?;
     if config.exclusive_lock {
-        record_holder(&config.paths.daemon_holder(), Some(&url));
+        record_holder(&config.paths.daemon_holder(), Some(&primary_url));
     }
     let bus = orchestrator.bus();
     Ok(KernelRuntime {
         inner: Arc::new(KernelRuntimeInner {
             role: NodeRole::Center,
-            url,
+            urls,
             paths: config.paths,
             orchestrator,
             bus,

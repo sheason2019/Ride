@@ -26,8 +26,8 @@ pub async fn open_oneshot_client(
     connect_timeout: Duration,
 ) -> Result<(zenoh::Session, String), KernelError> {
     let normalized = normalize_locator(locator).map_err(KernelError::Invalid)?;
-    let tls = credential.client_tls_auth()?;
-    let cfg = build_client_config(&normalized, &tls, 0, true, 150, 1_000)
+    let auth = credential.client_auth()?;
+    let cfg = build_client_config(&normalized, &auth, 0, true, 150, 1_000)
         .map_err(KernelError::Transport)?;
     let opened = tokio::time::timeout(connect_timeout, zenoh::open(cfg))
         .await

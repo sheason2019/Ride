@@ -182,16 +182,8 @@ impl RidePaths {
         self.root.join("secret")
     }
 
-    pub fn tls_dir(&self) -> PathBuf {
-        self.root.join("tls")
-    }
-
-    pub fn tls_ca_cert(&self) -> PathBuf {
-        self.tls_dir().join("ca.pem")
-    }
-
-    pub fn tls_usrpwd_dict(&self) -> PathBuf {
-        self.tls_dir().join("usrpwd.dict")
+    pub fn auth_usrpwd_dict(&self) -> PathBuf {
+        self.root.join("usrpwd.dict")
     }
 
     pub fn copy_local_auth_to(&self, dst: &RidePaths) -> std::io::Result<()> {
@@ -199,11 +191,6 @@ impl RidePaths {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::copy(self.auth_secret(), dst.auth_secret())?;
-        let src_ca = self.tls_ca_cert();
-        if src_ca.is_file() {
-            std::fs::create_dir_all(dst.tls_dir())?;
-            std::fs::copy(src_ca, dst.tls_ca_cert())?;
-        }
         Ok(())
     }
 

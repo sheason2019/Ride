@@ -1,4 +1,4 @@
-//! Peer-side Zenoh client managing TLS 1.3 + `auth_usrpwd` link monitoring,
+//! Peer-side Zenoh client managing `auth_usrpwd` link monitoring,
 //! automatic reconnect, and CAS blob fetches.
 //! `Bus` owns the single `zenoh::Session` for RPC, gather, pub/sub, and liveliness.
 
@@ -68,8 +68,8 @@ impl ZenohPeer {
         credential: &ClientCredential,
     ) -> Result<OpenedPeerSession, String> {
         let normalized = normalize_locator(locator)?;
-        let tls = match credential.client_tls_auth() {
-            Ok(tls) => tls,
+        let auth = match credential.client_auth() {
+            Ok(auth) => auth,
             Err(err) => {
                 return Ok(OpenedPeerSession {
                     session: None,
@@ -79,7 +79,7 @@ impl ZenohPeer {
             }
         };
         let cfg_probe =
-            build_client_config(&normalized, &tls, 0, true, RETRY_INIT_MS, RETRY_MAX_MS)?;
+            build_client_config(&normalized, &auth, 0, true, RETRY_INIT_MS, RETRY_MAX_MS)?;
         match zenoh::open(cfg_probe).await {
             Ok(session) => Ok(OpenedPeerSession {
                 session: Some(session),
@@ -96,7 +96,7 @@ impl ZenohPeer {
                     });
                 }
                 let cfg_bg =
-                    build_client_config(&normalized, &tls, 0, false, RETRY_INIT_MS, RETRY_MAX_MS)?;
+                    build_client_config(&normalized, &auth, 0, false, RETRY_INIT_MS, RETRY_MAX_MS)?;
                 let session = zenoh::open(cfg_bg).await.ok();
                 Ok(OpenedPeerSession {
                     session,

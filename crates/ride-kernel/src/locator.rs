@@ -8,14 +8,11 @@ const NETWORK_PREFIXES: &[&str] = &["tcp/", "tls/", "quic/", "ws/"];
 const UNIX_PREFIX: &str = "unixsock-stream/";
 
 pub fn local_locator(port: u16) -> String {
-    format!("tls/127.0.0.1:{port}")
+    format!("tcp/127.0.0.1:{port}")
 }
 
 pub fn socket_addr_to_locator(addr: SocketAddr) -> String {
-    match addr {
-        SocketAddr::V4(v4) => format!("tls/{}:{}", v4.ip(), v4.port()),
-        SocketAddr::V6(v6) => format!("tls/[{}]:{}", v6.ip(), v6.port()),
-    }
+    format!("tcp/{addr}")
 }
 
 pub fn normalize_locator(typed: &str) -> Result<String, String> {
@@ -23,9 +20,10 @@ pub fn normalize_locator(typed: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("The locator is empty.".into());
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
         return Err(
-            "http:// and https:// URLs are not supported; use a Zenoh locator such as tls/host:17433"
+            "http:// and https:// URLs are not supported; use a Zenoh locator such as tcp/host:17433, tls/host:17433, or ws/host:17434"
                 .into(),
         );
     }
@@ -34,16 +32,14 @@ pub fn normalize_locator(typed: &str) -> Result<String, String> {
             return Err("unixsock-stream/ locator is missing a socket path".into());
         }
         trimmed.to_string()
-    } else if let Some(rest) = trimmed.strip_prefix("tcp/") {
-        format!("tls/{}", ensure_port(rest))
-    } else if let Some((prefix, rest)) = split_network_prefix(trimmed) {
+    } else if let Some((prefix, rest)) = split_prefix(trimmed, NETWORK_PREFIXES) {
         format!("{prefix}{}", ensure_port(rest))
-    } else if trimmed.contains("://") {
+    } else if trimmed.contains("://") || trimmed.contains('/') {
         return Err(format!(
-            "unsupported locator scheme in `{trimmed}`; use tls/, quic/, ws/, or unixsock-stream/"
+            "unsupported locator scheme in `{trimmed}`; use tcp/, tls/, quic/, ws/, or unixsock-stream/"
         ));
     } else {
-        format!("tls/{}", ensure_port(trimmed))
+        format!("tcp/{}", ensure_port(trimmed))
     };
     candidate
         .parse::<zenoh::config::EndPoint>()
@@ -51,12 +47,45 @@ pub fn normalize_locator(typed: &str) -> Result<String, String> {
     Ok(candidate)
 }
 
+/// Validates a daemon listen locator (`tcp/`, `ws/`, or `unixsock-stream/`).
+/// TLS/QUIC are terminated by an external gateway rather than the daemon.
+pub fn normalize_listen_locator(typed: &str) -> Result<String, String> {
+    let loc = normalize_locator(typed)?;
+    if loc.starts_with("tls/") || loc.starts_with("quic/") {
+        return Err(format!(
+            "daemon listen locator `{loc}` does not terminate TLS/QUIC; use tcp/, ws/, or unixsock-stream/ behind a TLS gateway"
+        ));
+    }
+    Ok(loc)
+}
+
+/// Resolves an ephemeral `:0` port in a normalized listen locator into a free
+/// port and returns `(resolved_locator, bound_port)`.
+pub fn resolve_listen_locator(locator: &str) -> Result<(String, Option<u16>), String> {
+    let Some((prefix, rest)) = split_prefix(locator, &["tcp/", "ws/"]) else {
+        return Ok((locator.to_string(), None));
+    };
+    let split_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, suffix) = rest.split_at(split_at);
+    let Ok(addr) = authority.parse::<SocketAddr>() else {
+        return Ok((
+            locator.to_string(),
+            authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()),
+        ));
+    };
+    if addr.port() != 0 {
+        return Ok((locator.to_string(), Some(addr.port())));
+    }
+    let bound = allocate_bind_addr(addr).map_err(|err| format!("bind {addr}: {err}"))?;
+    Ok((format!("{prefix}{bound}{suffix}"), Some(bound.port())))
+}
+
 pub fn locator_is_loopback(locator: &str) -> bool {
     let trimmed = locator.trim();
     if trimmed.starts_with(UNIX_PREFIX) {
         return true;
     }
-    let Some((_, rest)) = split_network_prefix(trimmed) else {
+    let Some((_, rest)) = split_prefix(trimmed, NETWORK_PREFIXES) else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -75,8 +104,8 @@ pub fn allocate_bind_addr(requested: SocketAddr) -> std::io::Result<SocketAddr> 
     listener.local_addr()
 }
 
-fn split_network_prefix(raw: &str) -> Option<(&'static str, &str)> {
-    NETWORK_PREFIXES
+fn split_prefix<'a>(raw: &'a str, prefixes: &[&'static str]) -> Option<(&'static str, &'a str)> {
+    prefixes
         .iter()
         .find_map(|&prefix| raw.strip_prefix(prefix).map(|rest| (prefix, rest)))
 }

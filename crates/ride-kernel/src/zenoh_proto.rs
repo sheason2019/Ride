@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use zenoh::query::{ConsolidationMode, Query};
 use zenoh::sample::SampleKind;
 
-use crate::auth::{ClientTlsAuth, RouterTlsAuth};
+use crate::auth::{ClientAuth, RouterAuth};
 use crate::foundation::{
     KernelError, ModuleKey, ensure_rustls_provider, is_valid_sha256_hex, sha256_hex,
 };
@@ -381,12 +381,6 @@ pub async fn classify_zenoh_connect_error(locator: &str, err_msg: &str) -> Kerne
         "invalid user",
         "invalid password",
         "expected extension",
-        "certificate",
-        "unknownissuer",
-        "badsignature",
-        "decrypt",
-        "handshake",
-        "alert",
     ]
     .iter()
     .any(|needle| lower.contains(needle));
@@ -600,16 +594,18 @@ fn base_peer_config() -> Result<zenoh::Config, String> {
 }
 
 pub fn build_router_config(
-    listen_locator: &str,
-    tls: &RouterTlsAuth,
+    listen_locators: &[String],
+    auth: &RouterAuth,
 ) -> Result<zenoh::Config, String> {
-    ensure_rustls_provider();
+    if listen_locators.is_empty() {
+        return Err("Zenoh router requires at least one listen endpoint".into());
+    }
     let mut cfg = base_peer_config()?;
     insert_json(&mut cfg, "mode", &serde_json::json!("router"))?;
     insert_json(
         &mut cfg,
         "listen/endpoints",
-        &serde_json::json!([listen_locator]),
+        &serde_json::json!(listen_locators),
     )?;
     insert_json(&mut cfg, "scouting/delay", &serde_json::json!(0))?;
     insert_json(
@@ -619,26 +615,15 @@ pub fn build_router_config(
     )?;
     insert_json(
         &mut cfg,
-        "transport/link/tls",
-        &serde_json::json!({
-            "root_ca_certificate_base64": tls.root_ca_b64,
-            "listen_certificate_base64": tls.listen_cert_b64,
-            "listen_private_key_base64": tls.listen_key_b64,
-            "enable_mtls": false,
-            "verify_name_on_connect": false,
-        }),
-    )?;
-    insert_json(
-        &mut cfg,
         "transport/auth/usrpwd/dictionary_file",
-        &serde_json::json!(tls.dict_path.to_string_lossy()),
+        &serde_json::json!(auth.dict_path.to_string_lossy()),
     )?;
     Ok(cfg)
 }
 
 pub fn build_client_config(
     connect_locator: &str,
-    tls: &ClientTlsAuth,
+    auth: &ClientAuth,
     connect_timeout_ms: i64,
     exit_on_failure: bool,
     retry_init_ms: u64,
@@ -674,19 +659,10 @@ pub fn build_client_config(
     insert_json(&mut cfg, "scouting/delay", &serde_json::json!(0))?;
     insert_json(
         &mut cfg,
-        "transport/link/tls",
-        &serde_json::json!({
-            "root_ca_certificate_base64": tls.root_ca_b64,
-            "enable_mtls": false,
-            "verify_name_on_connect": false,
-        }),
-    )?;
-    insert_json(
-        &mut cfg,
         "transport/auth/usrpwd",
         &serde_json::json!({
-            "user": tls.user,
-            "password": tls.password,
+            "user": auth.user,
+            "password": auth.password,
         }),
     )?;
     Ok(cfg)

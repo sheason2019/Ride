@@ -1,5 +1,5 @@
 //! Pure Zenoh networking fabric for Ride: embedded router/client lifecycle,
-//! native TLS 1.3 + `auth_usrpwd` authentication, bus pub/sub and peer RPC,
+//! native `auth_usrpwd` authentication, bus pub/sub and peer RPC,
 //! liveliness presence tracking, and CAS blob fetches.
 
 pub mod center;
@@ -9,8 +9,8 @@ pub mod peer;
 pub mod protocol;
 
 pub use crate::locator::{
-    allocate_bind_addr, local_locator, locator_is_loopback, normalize_locator,
-    socket_addr_to_locator,
+    allocate_bind_addr, local_locator, locator_is_loopback, normalize_listen_locator,
+    normalize_locator, socket_addr_to_locator,
 };
 pub use crate::zenoh_proto::{ProbeReply, format_peer_uid, fresh_connect_id};
 pub use center::ZenohCenter;
@@ -67,16 +67,16 @@ mod tests {
     fn locator_normalization_and_http_rejection() {
         assert_eq!(
             normalize_locator("127.0.0.1").unwrap(),
-            "tls/127.0.0.1:17433"
+            "tcp/127.0.0.1:17433"
         );
         assert_eq!(
             normalize_locator("127.0.0.1:9000/").unwrap(),
-            "tls/127.0.0.1:9000"
+            "tcp/127.0.0.1:9000"
         );
-        assert_eq!(normalize_locator("[::1]:9000").unwrap(), "tls/[::1]:9000");
+        assert_eq!(normalize_locator("[::1]:9000").unwrap(), "tcp/[::1]:9000");
         assert_eq!(
             normalize_locator("tcp/example.com").unwrap(),
-            "tls/example.com:17433"
+            "tcp/example.com:17433"
         );
         assert_eq!(
             normalize_locator("tls/example.com:7447").unwrap(),
@@ -92,22 +92,57 @@ mod tests {
         );
         assert!(normalize_locator("http://127.0.0.1:17433").is_err());
         assert!(normalize_locator("https://example.com").is_err());
+        assert!(normalize_locator("wss/example.com:443").is_err());
+        assert!(normalize_locator("udp/127.0.0.1:7447").is_err());
+        assert!(locator_is_loopback("tcp/127.0.0.1:17433"));
         assert!(locator_is_loopback("tls/127.0.0.1:17433"));
-        assert!(locator_is_loopback("tls/localhost:17433"));
-        assert!(locator_is_loopback("tls/[::1]:17433"));
+        assert!(locator_is_loopback("ws/localhost:17434"));
+        assert!(locator_is_loopback("tcp/[::1]:17433"));
         assert!(locator_is_loopback("unixsock-stream//tmp/ride.sock"));
         assert!(!locator_is_loopback("tls/192.168.1.5:17433"));
     }
 
+    #[test]
+    fn listen_locator_accepts_plaintext_and_rejects_tls_or_quic() {
+        assert_eq!(
+            normalize_listen_locator("127.0.0.1").unwrap(),
+            "tcp/127.0.0.1:17433"
+        );
+        assert_eq!(
+            normalize_listen_locator("tcp/127.0.0.1:0").unwrap(),
+            "tcp/127.0.0.1:0"
+        );
+        assert_eq!(
+            normalize_listen_locator("ws/127.0.0.1:17434").unwrap(),
+            "ws/127.0.0.1:17434"
+        );
+        assert_eq!(
+            normalize_listen_locator("unixsock-stream//tmp/ride.sock").unwrap(),
+            "unixsock-stream//tmp/ride.sock"
+        );
+        assert!(normalize_listen_locator("tls/127.0.0.1:17433").is_err());
+        assert!(normalize_listen_locator("TLS/127.0.0.1:17433").is_err());
+        assert!(normalize_listen_locator("quic/127.0.0.1:17433").is_err());
+        assert!(normalize_listen_locator("QUIC/127.0.0.1:17433").is_err());
+        assert!(normalize_listen_locator("wss/127.0.0.1:17434").is_err());
+        assert!(normalize_listen_locator("udp/127.0.0.1:7447").is_err());
+        assert!(normalize_listen_locator("https://example.com").is_err());
+        assert!(normalize_listen_locator("").is_err());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn auth_probe_and_secret_login_roundtrip() {
+    async fn auth_probe_and_secret_login_roundtrip_over_tcp_and_ws() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(tmp.path());
         let gate = AuthGate::open(&paths).unwrap();
         gate.admit(Some("s3cr3t".into())).unwrap();
-        let opened = ZenohCenter::open_router("127.0.0.1:0".parse().unwrap(), &gate)
+        let listen = vec!["tcp/127.0.0.1:0".to_string(), "ws/127.0.0.1:0".to_string()];
+        let opened = ZenohCenter::open_router("127.0.0.1:0".parse().unwrap(), &listen, &gate)
             .await
             .unwrap();
+        assert_eq!(opened.locators.len(), 2);
+        assert!(opened.locators[0].starts_with("tcp/127.0.0.1:"));
+        assert!(opened.locators[1].starts_with("ws/127.0.0.1:"));
         let orch = Orchestrator::with_session(
             NodeRole::Center,
             opened.session.clone(),
@@ -117,32 +152,32 @@ mod tests {
         );
         let center = ZenohCenter::attach(orch, opened).await.unwrap();
 
-        let unauth = probe(center.locator(), Some("bad-token"))
-            .await
-            .unwrap_err();
-        assert!(
-            unauth.is_unauthorized(),
-            "expected unauthorized, got {unauth:?}"
-        );
+        for locator in center.locators() {
+            let unauth = probe(locator, Some("bad-token")).await.unwrap_err();
+            assert!(
+                unauth.is_unauthorized(),
+                "expected unauthorized on {locator}, got {unauth:?}"
+            );
 
-        let bad_login = login(center.locator(), "wrong").await.unwrap_err();
-        assert!(
-            bad_login.is_unauthorized(),
-            "expected unauthorized, got {bad_login:?}"
-        );
+            let bad_login = login(locator, "wrong").await.unwrap_err();
+            assert!(
+                bad_login.is_unauthorized(),
+                "expected unauthorized on {locator}, got {bad_login:?}"
+            );
 
-        let local_secret = std::fs::read_to_string(paths.auth_secret()).unwrap();
-        assert!(
-            probe(center.locator(), Some(local_secret.trim()))
-                .await
-                .is_err_and(|e| e.is_unauthorized()),
-            "home secret is only valid as user=local, never remote token"
-        );
+            let local_secret = std::fs::read_to_string(paths.auth_secret()).unwrap();
+            assert!(
+                probe(locator, Some(local_secret.trim()))
+                    .await
+                    .is_err_and(|e| e.is_unauthorized()),
+                "home secret is only valid as user=local, never remote token ({locator})"
+            );
 
-        let token = login(center.locator(), "s3cr3t").await.unwrap();
-        let ok = probe(center.locator(), Some(&token)).await.unwrap();
-        assert!(ok.authenticated);
-        assert_eq!(ok.protocol, crate::foundation::PROTOCOL_VERSION);
+            let token = login(locator, "s3cr3t").await.unwrap();
+            let ok = probe(locator, Some(&token)).await.unwrap();
+            assert!(ok.authenticated);
+            assert_eq!(ok.protocol, crate::foundation::PROTOCOL_VERSION);
+        }
 
         center.shutdown().await;
     }
@@ -164,16 +199,16 @@ mod tests {
         .unwrap();
     }
 
-    async fn assert_tls_usrpwd_blocks_unauthorized_client(locator: &str) {
+    async fn assert_usrpwd_blocks_unauthorized_client(locator: &str) {
         let wrong_token = crate::auth::derive_remote_token("wrong-secret").unwrap();
-        let wrong_tls = ClientCredential::Token(Arc::from(wrong_token))
-            .client_tls_auth()
+        let wrong_auth = ClientCredential::Token(Arc::from(wrong_token))
+            .client_auth()
             .unwrap();
         let raw_cfg =
-            protocol::build_client_config(locator, &wrong_tls, 0, true, 100, 500).unwrap();
+            protocol::build_client_config(locator, &wrong_auth, 0, true, 100, 500).unwrap();
         assert!(
             zenoh::open(raw_cfg).await.is_err(),
-            "unauthorized TLS client must be rejected at transport handshake"
+            "unauthorized client must be rejected at auth_usrpwd handshake"
         );
     }
 
@@ -186,7 +221,7 @@ mod tests {
 
         use futures::StreamExt;
         let center_seen = Arc::new(Mutex::new(Vec::new()));
-        let opened_center = ZenohCenter::open_router("127.0.0.1:0".parse().unwrap(), &gate)
+        let opened_center = ZenohCenter::open_router("127.0.0.1:0".parse().unwrap(), &[], &gate)
             .await
             .unwrap();
         let center_orch = Orchestrator::with_session(
@@ -318,8 +353,8 @@ mod tests {
             .unwrap();
         assert_eq!(peer_reply, b"pw:run");
 
-        // Verify unauthorized client cannot attach over TLS + usrpwd.
-        assert_tls_usrpwd_blocks_unauthorized_client(center.locator()).await;
+        // Verify unauthorized client cannot attach via auth_usrpwd.
+        assert_usrpwd_blocks_unauthorized_client(center.locator()).await;
 
         // Verify segment-preserving wildcard Pub/Sub (`*` and `**`) across Center -> Peer.
         center_orch

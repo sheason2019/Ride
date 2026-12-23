@@ -1,4 +1,4 @@
-//! Center (daemon) embedded Zenoh router hosting TLS 1.3 + `auth_usrpwd`,
+//! Center (daemon) embedded Zenoh router hosting `auth_usrpwd`,
 //! `ride/v1/info` probe endpoint, and CAS blob reads. Bus RPC, gather,
 //! pub/sub, and liveliness all run directly on `Bus`'s single router session.
 
@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use tokio::task::AbortHandle;
 
-use crate::auth::{AuthGate, RouterTlsAuth};
+use crate::auth::{AuthGate, RouterAuth};
 use crate::build_info::BUILD_INFO;
 use crate::foundation::{KernelError, PROTOCOL_VERSION, is_valid_sha256_hex};
-use crate::locator::{allocate_bind_addr, socket_addr_to_locator};
+use crate::locator::{normalize_listen_locator, resolve_listen_locator, socket_addr_to_locator};
 use crate::wasm::Orchestrator;
 use crate::zenoh_proto::{
     KEY_BLOBS_SUB, KEY_INFO, NetworkLink, ProbeReply, ZenohGuard, blob_key, build_router_config,
@@ -33,25 +33,39 @@ impl Drop for CenterTasks {
 
 pub struct OpenedRouter {
     pub session: zenoh::Session,
-    pub bound_addr: SocketAddr,
-    pub locator: String,
+    pub port: Option<u16>,
+    pub locators: Vec<String>,
 }
 
 pub struct ZenohCenter {
     session: ZenohGuard<zenoh::Session>,
-    bound_addr: SocketAddr,
-    locator: String,
+    locators: Vec<String>,
     tasks: Mutex<CenterTasks>,
 }
 
 impl ZenohCenter {
-    pub async fn open_router(bind: SocketAddr, auth: &AuthGate) -> Result<OpenedRouter, String> {
-        let tls = auth.router_tls_auth().map_err(|err| err.to_string())?;
-        let (session, bound_addr, locator) = open_router_with_retry(bind, &tls).await?;
+    pub async fn open_router(
+        bind: SocketAddr,
+        listen: &[String],
+        auth: &AuthGate,
+    ) -> Result<OpenedRouter, String> {
+        let router_auth = auth.router_auth().map_err(|err| err.to_string())?;
+        let mut requested = Vec::with_capacity(listen.len().max(1));
+        if listen.is_empty() {
+            requested.push(socket_addr_to_locator(bind));
+        } else {
+            for raw in listen {
+                let loc = normalize_listen_locator(raw)?;
+                if !requested.contains(&loc) {
+                    requested.push(loc);
+                }
+            }
+        }
+        let (session, port, locators) = open_router_with_retry(&requested, &router_auth).await?;
         Ok(OpenedRouter {
             session,
-            bound_addr,
-            locator,
+            port,
+            locators,
         })
     }
 
@@ -69,8 +83,7 @@ impl ZenohCenter {
         ];
         let center = Arc::new(Self {
             session: ZenohGuard::new(opened.session),
-            bound_addr: opened.bound_addr,
-            locator: opened.locator,
+            locators: opened.locators,
             tasks: Mutex::new(CenterTasks { handles }),
         });
         let link: Arc<dyn NetworkLink> = center.clone();
@@ -85,12 +98,12 @@ impl ZenohCenter {
         Self::attach_with_blobs(orchestrator, opened, |_| Ok(None)).await
     }
 
-    pub fn bound_addr(&self) -> SocketAddr {
-        self.bound_addr
+    pub fn locator(&self) -> &str {
+        &self.locators[0]
     }
 
-    pub fn locator(&self) -> &str {
-        &self.locator
+    pub fn locators(&self) -> &[String] {
+        &self.locators
     }
 
     pub async fn shutdown(&self) {
@@ -104,23 +117,31 @@ impl ZenohCenter {
 }
 
 async fn open_router_with_retry(
-    requested: SocketAddr,
-    tls: &RouterTlsAuth,
-) -> Result<(zenoh::Session, SocketAddr, String), String> {
+    requested: &[String],
+    auth: &RouterAuth,
+) -> Result<(zenoh::Session, Option<u16>, Vec<String>), String> {
     let mut last_err = String::new();
-    let tries = if requested.port() == 0 { 3 } else { 1 };
-    for _ in 0..tries {
-        let addr =
-            allocate_bind_addr(requested).map_err(|err| format!("bind {requested}: {err}"))?;
-        let locator = socket_addr_to_locator(addr);
-        let cfg = build_router_config(&locator, tls)?;
+    for attempt in 0..3 {
+        let mut resolved = Vec::with_capacity(requested.len());
+        let mut first_port = None;
+        for loc in requested {
+            let (r, port) = resolve_listen_locator(loc)?;
+            first_port = first_port.or(port);
+            resolved.push(r);
+        }
+        let cfg = build_router_config(&resolved, auth)?;
         match zenoh::open(cfg).await {
-            Ok(session) => return Ok((session, addr, locator)),
-            Err(err) => last_err = err.to_string(),
+            Ok(session) => return Ok((session, first_port, resolved)),
+            Err(err) if attempt < 2 && resolved != requested => last_err = err.to_string(),
+            Err(err) => {
+                last_err = err.to_string();
+                break;
+            }
         }
     }
     Err(format!(
-        "failed to open Zenoh router on {requested}: {last_err}"
+        "failed to open Zenoh router on {}: {last_err}",
+        requested.join(", ")
     ))
 }
 

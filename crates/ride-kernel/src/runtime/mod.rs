@@ -35,13 +35,14 @@ pub use crate::foundation::KERNEL_FLUSH_CHANNEL;
 /// Configuration for booting a [`KernelRuntime`].
 ///
 /// `remote_url` is the sole determinant of node role:
-/// - `None` => [`NodeRole::Center`] (serves HTTP/WS, manages disk bundles)
+/// - `None` => [`NodeRole::Center`] (serves Zenoh router, manages disk bundles)
 /// - `Some(url)` => [`NodeRole::Peer`] (connects to center, syncs modules into partitioned caches)
 #[derive(Clone)]
 pub struct KernelConfig {
     pub paths: RidePaths,
     pub remote_url: Option<String>,
     pub bind: SocketAddr,
+    pub listen: Vec<String>,
     pub initial_config: Option<Value>,
     pub remote_secret: Option<String>,
     pub exclusive_lock: bool,
@@ -65,6 +66,7 @@ impl KernelConfig {
             paths: RidePaths::new(home),
             remote_url: None,
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT),
+            listen: Vec::new(),
             initial_config: None,
             remote_secret: None,
             exclusive_lock: false,
@@ -102,6 +104,7 @@ impl KernelConfig {
             paths: RidePaths::default(),
             remote_url: Some(remote_url.into()),
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT),
+            listen: Vec::new(),
             initial_config: None,
             remote_secret: None,
             exclusive_lock: false,
@@ -142,6 +145,11 @@ impl KernelConfig {
 
     pub fn with_port(mut self, port: u16) -> Self {
         self.bind.set_port(port);
+        self
+    }
+
+    pub fn with_listen(mut self, listen: Vec<String>) -> Self {
+        self.listen = listen;
         self
     }
 
@@ -251,7 +259,7 @@ pub(crate) enum RuntimeMode {
 
 pub(crate) struct KernelRuntimeInner {
     pub(crate) role: NodeRole,
-    pub(crate) url: String,
+    pub(crate) urls: Vec<String>,
     pub(crate) paths: RidePaths,
     pub(crate) orchestrator: Orchestrator,
     pub(crate) bus: Bus,
@@ -391,13 +399,17 @@ impl KernelRuntime {
 
     pub fn port(&self) -> Option<u16> {
         match &self.inner.mode {
-            RuntimeMode::Center(center) => Some(center.port),
+            RuntimeMode::Center(center) => center.port,
             RuntimeMode::Peer(_) => None,
         }
     }
 
     pub fn url(&self) -> &str {
-        &self.inner.url
+        &self.inner.urls[0]
+    }
+
+    pub fn urls(&self) -> &[String] {
+        &self.inner.urls
     }
 
     pub fn orchestrator(&self) -> &Orchestrator {

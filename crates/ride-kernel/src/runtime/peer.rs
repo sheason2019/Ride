@@ -234,7 +234,7 @@ pub(crate) async fn start_peer(
     let peer_bus = bus.clone();
     let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
-        url: locator,
+        urls: vec![locator],
         paths: config.paths,
         orchestrator,
         bus,

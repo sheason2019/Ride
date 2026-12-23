@@ -22,8 +22,8 @@ pub mod zenoh_net;
 pub mod zenoh_proto;
 
 pub use auth::{
-    AuthGate, ClientCredential, ClientTlsAuth, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
-    RouterTlsAuth, client_connect_id, derive_remote_token, forget_daemon, list_daemons,
+    AuthGate, ClientAuth, ClientCredential, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
+    RouterAuth, client_connect_id, derive_remote_token, forget_daemon, list_daemons,
     load_daemon_prefs, remember_daemon, remember_token, set_current_daemon, stored_token,
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
