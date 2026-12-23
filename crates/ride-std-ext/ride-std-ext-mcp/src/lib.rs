@@ -16,9 +16,7 @@ use crate::ride::std_agent::ext::{
     InstructionRequest, InstructionResponse, InstructionSection, ToolCatalogRequest,
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_provider::types::{
-    ContentBlock, I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use config::{McpServerConfig, McpTransport};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -236,15 +234,9 @@ fn mcp_spec() -> ToolSpec {
         display: Some(ToolDisplayMeta {
             icon: Some("plug".into()),
             label: Some("MCP".into()),
-            label_i18n: Some(vec![I18nLabel {
-                lang: "zh".into(),
-                text: "MCP 服务".into(),
-            }]),
+            label_i18n: Some(BTreeMap::from([("zh".into(), "MCP 服务".into())])),
             running_label: Some("Updating MCP servers".into()),
-            running_label_i18n: Some(vec![I18nLabel {
-                lang: "zh".into(),
-                text: "正在更新 MCP 服务".into(),
-            }]),
+            running_label_i18n: Some(BTreeMap::from([("zh".into(), "正在更新 MCP 服务".into())])),
             style: ToolDisplayStyle::Code,
             tail_preview: false,
             summary_key: None,

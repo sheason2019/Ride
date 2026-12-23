@@ -46,7 +46,7 @@ interface process {
     record spawn-request {
         command: string,
         args: list<string>,
-        env: list<tuple<string, string>>,
+        env: map<string, string>,
         cwd: option<string>,
     }
 

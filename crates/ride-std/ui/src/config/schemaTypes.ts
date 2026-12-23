@@ -1,4 +1,5 @@
-export type I18nMap = Record<string, string>;
+import { resolveI18nLabel, type I18nMap } from '../shared/types';
+export type { I18nMap };
 
 export interface VisibleWhen {
   field: string;
@@ -119,20 +120,7 @@ export function nextDraftId(prefix: string): string {
 
 export { formatCjkSpacing } from '@ride/ui';
 
-export function pickSchemaText(
-  fallback: string | null | undefined,
-  i18nMap: I18nMap | undefined,
-  language: string,
-): string {
-  if (i18nMap) {
-    const exact = i18nMap[language];
-    if (exact && exact.trim().length > 0) return exact;
-    const base = language.split('-')[0] ?? language;
-    const hit = i18nMap[base];
-    if (hit && hit.trim().length > 0) return hit;
-  }
-  return fallback ?? '';
-}
+export const pickSchemaText = resolveI18nLabel;
 
 function defaultForNode(node: ConfigNode, required = false): unknown {
   switch (node.kind) {

@@ -8,7 +8,7 @@ fn request(command: &str, args: &[&str]) -> SpawnRequest {
     SpawnRequest {
         command: command.into(),
         args: args.iter().map(|arg| arg.to_string()).collect(),
-        env: Vec::new(),
+        env: std::collections::BTreeMap::new(),
         cwd: None,
     }
 }
@@ -63,4 +63,19 @@ async fn a_finished_process_ends_its_stream() {
         }
     }
     assert_eq!(exit, Some(0));
+}
+
+#[tokio::test]
+async fn passes_env_map_to_spawned_process() {
+    let mut req = request("sh", &["-c", "printf %s \"$RIDE_MAP_ENV\""]);
+    req.env.insert("RIDE_MAP_ENV".into(), "from-wit-map".into());
+    let mut stream =
+        spawn_process(req, None::<futures::stream::Empty<String>>).expect("sh spawns with env");
+    let mut output = String::new();
+    while let Some(event) = stream.next().await {
+        if let Ok(ProcessEvent::Stdout(text)) = event {
+            output.push_str(&text);
+        }
+    }
+    assert_eq!(output, "from-wit-map");
 }

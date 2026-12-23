@@ -7,11 +7,6 @@ interface types {
         hidden,
     }
 
-    record i18n-entry {
-        lang: string,
-        text: string,
-    }
-
     variant web-source {
         %static(string),
         remote(string),
@@ -20,7 +15,7 @@ interface types {
     record route-spec {
         path: string,
         title: string,
-        title-i18n: list<i18n-entry>,
+        title-i18n: map<string, string>,
         placement: route-placement,
         icon: option<string>,
         order: u32,

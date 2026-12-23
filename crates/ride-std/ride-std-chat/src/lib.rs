@@ -40,7 +40,7 @@ use ride::ratatui::host as ratatui_host;
 use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use ride::tauri::host as tauri_host;
 use ride::tauri::types::{
-    I18nEntry, RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec, WebSource,
+    RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec, WebSource,
 };
 use wit_bindgen::rt::async_support::spawn_local;
 
@@ -78,10 +78,7 @@ impl Guest for ChatComponent {
             tauri_host::register_route(&TauriRouteSpec {
                 path: "/chat".into(),
                 title: "Chat".into(),
-                title_i18n: vec![I18nEntry {
-                    lang: "zh".into(),
-                    text: "对话".into(),
-                }],
+                title_i18n: std::collections::BTreeMap::from([("zh".into(), "对话".into())]),
                 placement: TauriPlacement::Sidebar,
                 icon: Some("chat".into()),
                 order: 10,

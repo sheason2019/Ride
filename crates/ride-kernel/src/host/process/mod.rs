@@ -10,7 +10,7 @@
 pub struct HostSpawnRequest {
     pub command: String,
     pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
+    pub env: std::collections::BTreeMap<String, String>,
     pub cwd: Option<String>,
 }
 

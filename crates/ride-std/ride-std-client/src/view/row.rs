@@ -3,7 +3,7 @@
 //! for every client. Extension-specific decorations (time badges, folded reports,
 //! structured process sections) arrive progressively via `view::slots`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value;
 
@@ -17,9 +17,9 @@ use crate::ride::std_provider::types::{
 };
 
 pub use crate::protocol::{
-    BadgeTone, ChatPart, ContentPart, FilePart, FoldedPart, I18nLabel, ImageAttachment,
-    ImageDimension, MessageDraft, NoticePart, PromptRole, PromptStatus, PromptView, SlotBadge,
-    ThinkingPart, ToolDisplayStyle, ToolPart, ToolSection, ToolStatus, VideoPart,
+    BadgeTone, ChatPart, ContentPart, FilePart, FoldedPart, ImageAttachment, ImageDimension,
+    MessageDraft, NoticePart, PromptRole, PromptStatus, PromptView, SlotBadge, ThinkingPart,
+    ToolDisplayStyle, ToolPart, ToolSection, ToolStatus, VideoPart,
 };
 
 /// A message draft: its words, and the media it carries as URLs.
@@ -151,16 +151,6 @@ pub fn row(
     }
 }
 
-fn convert_i18n(list: Option<&Vec<crate::ride::std_provider::types::I18nLabel>>) -> Vec<I18nLabel> {
-    list.into_iter()
-        .flatten()
-        .map(|entry| I18nLabel {
-            lang: entry.lang.clone(),
-            text: entry.text.clone(),
-        })
-        .collect()
-}
-
 fn answer_parts(
     record: &Record,
     answers: &HashMap<String, RecordedTool<'_>>,
@@ -195,9 +185,9 @@ fn answer_parts(
                     name: call.name.clone(),
                     icon: None,
                     label: None,
-                    label_i18n: Vec::new(),
+                    label_i18n: BTreeMap::new(),
                     running_label: None,
-                    running_label_i18n: Vec::new(),
+                    running_label_i18n: BTreeMap::new(),
                     summary: None,
                     location: None,
                     display_style: ToolDisplayStyle::Code,
@@ -227,9 +217,10 @@ fn answer_parts(
                     Some(display) => {
                         part.icon = display.icon.clone();
                         part.label = display.label.clone();
-                        part.label_i18n = convert_i18n(display.label_i18n.as_ref());
+                        part.label_i18n = display.label_i18n.clone().unwrap_or_default();
                         part.running_label = display.running_label.clone();
-                        part.running_label_i18n = convert_i18n(display.running_label_i18n.as_ref());
+                        part.running_label_i18n =
+                            display.running_label_i18n.clone().unwrap_or_default();
                         part.display_style = match display.style {
                             CoreDisplayStyle::Code => ToolDisplayStyle::Code,
                             CoreDisplayStyle::Prose => ToolDisplayStyle::Prose,
@@ -440,10 +431,7 @@ mod tests {
         let meta = ToolDisplayMeta {
             icon: Some("terminal".into()),
             label: Some("Command".into()),
-            label_i18n: Some(vec![crate::ride::std_provider::types::I18nLabel {
-                lang: "zh".into(),
-                text: "执行命令".into(),
-            }]),
+            label_i18n: Some(BTreeMap::from([("zh".into(), "执行命令".into())])),
             running_label: Some("Running".into()),
             running_label_i18n: None,
             style: CoreDisplayStyle::Code,
@@ -505,7 +493,10 @@ mod tests {
         };
         assert_eq!(part.icon.as_deref(), Some("terminal"));
         assert_eq!(part.label.as_deref(), Some("Command"));
-        assert_eq!(part.label_i18n[0].text, "执行命令");
+        assert_eq!(
+            part.label_i18n.get("zh").map(String::as_str),
+            Some("执行命令")
+        );
         assert_eq!(part.preview.as_deref(), Some("hello"));
         assert_eq!(part.sections.len(), 1);
         assert_eq!(part.sections[0].label, "output");

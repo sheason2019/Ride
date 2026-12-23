@@ -98,7 +98,7 @@ pub(crate) async fn execute(
     let req = process::SpawnRequest {
         command: shell.to_string(),
         args,
-        env: Vec::new(),
+        env: std::collections::BTreeMap::new(),
         cwd: cwd.as_deref().map(|cwd| {
             super::tools_files::unmap_host_path(cwd)
                 .display()

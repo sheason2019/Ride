@@ -15,10 +15,7 @@ export interface TokenMeter {
 
 export type BadgeTone = 'Muted' | 'Accent' | 'Success' | 'Warning' | 'Error';
 
-export interface I18nLabel {
-  lang: string;
-  text: string;
-}
+export type I18nMap = Record<string, string>;
 
 export interface SlotBadge {
   text?: string | null;
@@ -34,7 +31,7 @@ export interface ToolSection {
 
 export interface FoldedPart {
   header: string;
-  header_i18n?: I18nLabel[];
+  header_i18n?: I18nMap;
   summary?: string | null;
   text: string;
   badges?: SlotBadge[];
@@ -76,15 +73,18 @@ export function chromeSlotText(
 }
 
 export function resolveI18nLabel(
-  defaultLabel: string,
-  labels: I18nLabel[] | undefined,
+  defaultLabel: string | null | undefined,
+  labels: I18nMap | undefined,
   lang: string,
 ): string {
-  const prefix = (lang || '').split('-')[0]?.toLowerCase() ?? '';
-  const hit = labels?.find(
-    (entry) => entry.lang.toLowerCase() === prefix && entry.text.trim().length > 0,
-  );
-  return hit ? hit.text : defaultLabel;
+  if (labels) {
+    const exact = labels[lang];
+    if (exact && exact.trim().length > 0) return exact;
+    const prefix = (lang || '').split('-')[0]?.toLowerCase() ?? '';
+    const hit = labels[prefix];
+    if (hit && hit.trim().length > 0) return hit;
+  }
+  return defaultLabel ?? '';
 }
 
 export interface AgentView {
@@ -217,9 +217,9 @@ export interface ToolChatPart {
     name: string;
     icon?: string | null;
     label?: string | null;
-    label_i18n?: I18nLabel[];
+    label_i18n?: I18nMap;
     running_label?: string | null;
-    running_label_i18n?: I18nLabel[];
+    running_label_i18n?: I18nMap;
     summary?: string | null;
     location?: string | null;
     display_style: ToolDisplayStyle;

@@ -4,10 +4,10 @@
 //! every tool here takes, and the `machines` listing.
 
 use crate::ride::kernel::sys;
-use crate::ride::std_provider::types::{I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::std_provider::types::{ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
@@ -253,15 +253,9 @@ pub fn machines_spec() -> ToolSpec {
         display: Some(ToolDisplayMeta {
             icon: Some("monitor".into()),
             label: Some("Machines".into()),
-            label_i18n: Some(vec![I18nLabel {
-                lang: "zh".into(),
-                text: "执行机".into(),
-            }]),
+            label_i18n: Some(BTreeMap::from([("zh".into(), "执行机".into())])),
             running_label: Some("Listing machines".into()),
-            running_label_i18n: Some(vec![I18nLabel {
-                lang: "zh".into(),
-                text: "正在列出执行机".into(),
-            }]),
+            running_label_i18n: Some(BTreeMap::from([("zh".into(), "正在列出执行机".into())])),
             style: ToolDisplayStyle::Code,
             tail_preview: false,
             summary_key: None,

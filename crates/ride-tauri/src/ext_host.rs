@@ -204,12 +204,7 @@ impl TauriRouteRegistry {
                 .by_instance
                 .get_mut(&instance_id)
                 .ok_or_else(|| "module instance is no longer active".to_string())?;
-            let title_i18n = (!spec.title_i18n.is_empty()).then(|| {
-                spec.title_i18n
-                    .into_iter()
-                    .map(|e| (e.lang, e.text))
-                    .collect()
-            });
+            let title_i18n = (!spec.title_i18n.is_empty()).then_some(spec.title_i18n);
             let placement = match spec.placement {
                 wit_types::RoutePlacement::Sidebar => TauriUiPlacement::Sidebar,
                 wit_types::RoutePlacement::SettingsTab => TauriUiPlacement::SettingsTab,
@@ -418,7 +413,7 @@ mod tests {
         wit_types::RouteSpec {
             path: "/demo".into(),
             title: "Demo".into(),
-            title_i18n: Vec::new(),
+            title_i18n: BTreeMap::new(),
             placement: wit_types::RoutePlacement::Sidebar,
             icon: None,
             order: 1,
@@ -435,7 +430,9 @@ mod tests {
             wit_types::WebSource::Static("index.html".into()),
         )
         .expect("static source sets");
-        reg.register_route(static_inst, route_spec())
+        let mut static_spec = route_spec();
+        static_spec.title_i18n.insert("zh".into(), "演示".into());
+        reg.register_route(static_inst, static_spec)
             .expect("static route registers");
 
         let remote_inst = reg.alloc_instance("local/remote-mod".into(), String::new());
@@ -458,6 +455,14 @@ mod tests {
             .expect("static dto");
         assert_eq!(static_dto.ui.entry, "ui/index.html");
         assert_eq!(static_dto.ui.remote_url, None);
+        assert_eq!(
+            static_dto.ui.routes[0]
+                .title_i18n
+                .as_ref()
+                .and_then(|m| m.get("zh"))
+                .map(String::as_str),
+            Some("演示")
+        );
 
         let remote_dto = collected
             .iter()
@@ -468,6 +473,7 @@ mod tests {
             remote_dto.ui.remote_url.as_deref(),
             Some("http://127.0.0.1:5173")
         );
+        assert_eq!(remote_dto.ui.routes[0].title_i18n, None);
     }
 
     #[test]

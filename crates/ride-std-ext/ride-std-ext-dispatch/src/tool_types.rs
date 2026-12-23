@@ -1,11 +1,11 @@
 //! Shared L0 tool vocabulary, presentation metadata, response builder, and
 //! local streaming output emitter for `ride-std-ext-dispatch`.
 
+use std::collections::BTreeMap;
+
 use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
 use crate::ride::std_agent::ext::{ToolExecuteResponse, ToolOutputEvent};
-use crate::ride::std_provider::types::{
-    ContentBlock, I18nLabel, ToolDisplayMeta, ToolDisplayStyle,
-};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 
 /// The tools that take a machine URL, by name.
 pub const CLAIMED: [&str; 7] = [
@@ -32,12 +32,7 @@ pub fn display_for(name: &str) -> ToolDisplayMeta {
         summary: Option<&'a str>,
         location: Option<&'a str>,
     }
-    let zh = |text: &str| {
-        Some(vec![I18nLabel {
-            lang: "zh".into(),
-            text: text.into(),
-        }])
-    };
+    let zh = |text: &str| Some(BTreeMap::from([("zh".into(), text.into())]));
     let meta = match name {
         "bash" => Meta {
             icon: Some("terminal"),

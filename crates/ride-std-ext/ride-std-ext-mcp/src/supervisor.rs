@@ -618,7 +618,7 @@ async fn run_stdio_session(
         SpawnRequest {
             command: command.to_string(),
             args: args.to_vec(),
-            env: env.clone().into_iter().collect(),
+            env: env.clone(),
             cwd: None,
         },
         Some(reader),

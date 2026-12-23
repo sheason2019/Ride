@@ -12,10 +12,10 @@ pub(crate) use crate::ride::std_agent::events::{
 pub use crate::ride::std_client::view::{
     AgentState, AgentView, ApiError as ClientApiError, BadgeTone, ChatPart, ChromeSlotItem,
     ClientError, ClientSnapshot, CommandAction, CommandScope, ContentPart, ConversationMove,
-    ExternalError, FilePart, FoldedPart, I18nLabel, ImageAttachment, ImageDimension, LiveState,
-    MessageDraft, ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus,
-    PromptView, RowsMove, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle,
-    ToolPart, ToolSection, ToolStatus, VideoPart,
+    ExternalError, FilePart, FoldedPart, ImageAttachment, ImageDimension, LiveState, MessageDraft,
+    ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView,
+    RowsMove, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart,
+    ToolSection, ToolStatus, VideoPart,
 };
 pub use api_error::ApiError;
 

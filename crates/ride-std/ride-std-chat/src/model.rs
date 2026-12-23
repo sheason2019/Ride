@@ -12,9 +12,9 @@ pub use crate::ride::std_client::view::{
 };
 pub use crate::ride::std_client::view::{
     AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction, CommandScope,
-    ConversationMove, FoldedPart, I18nLabel, LiveState, MessageDraft, ModelView, NoticePart,
-    PanelSlotRow, PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge,
-    ThinkingPart, ToolPart, ToolStatus,
+    ConversationMove, FoldedPart, LiveState, MessageDraft, ModelView, NoticePart, PanelSlotRow,
+    PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge, ThinkingPart,
+    ToolPart, ToolStatus,
 };
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
@@ -45,17 +45,6 @@ pub fn chrome_slot_text(slots: &[ChromeSlotItem], name: &str) -> Option<String> 
         .filter(|t| !t.is_empty())
         .collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-pub fn resolve_i18n_label(default: &str, labels: &[I18nLabel], lang: &str) -> String {
-    let prefix = lang.split('-').next().unwrap_or(lang).to_ascii_lowercase();
-    if let Some(found) = labels
-        .iter()
-        .find(|l| l.lang.to_ascii_lowercase() == prefix && !l.text.trim().is_empty())
-    {
-        return found.text.clone();
-    }
-    default.to_string()
 }
 
 #[derive(Debug, Clone, Deserialize)]

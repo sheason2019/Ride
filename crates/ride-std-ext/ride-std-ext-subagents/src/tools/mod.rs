@@ -5,10 +5,10 @@ mod report;
 mod sub_agent;
 mod sub_agents;
 
+use std::collections::BTreeMap;
+
 use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
-use crate::ride::std_provider::types::{
-    ContentBlock, I18nLabel, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
-};
+use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 
 pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     let mut all = vec![sub_agent::spec(), sub_agents::spec(), audit::spec()];
@@ -30,15 +30,9 @@ pub(crate) fn display(
     Some(ToolDisplayMeta {
         icon: Some(icon.into()),
         label: Some(label.into()),
-        label_i18n: Some(vec![I18nLabel {
-            lang: "zh".into(),
-            text: label_zh.into(),
-        }]),
+        label_i18n: Some(BTreeMap::from([("zh".into(), label_zh.into())])),
         running_label: Some(running.into()),
-        running_label_i18n: Some(vec![I18nLabel {
-            lang: "zh".into(),
-            text: running_zh.into(),
-        }]),
+        running_label_i18n: Some(BTreeMap::from([("zh".into(), running_zh.into())])),
         style,
         tail_preview: false,
         summary_key: summary_key.map(str::to_string),

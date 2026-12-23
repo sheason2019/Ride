@@ -50,10 +50,6 @@ interface view {
         warning,
         error,
     }
-    record i18n-label {
-        lang: string,
-        text: string,
-    }
     record slot-badge {
         text: option<string>,
         live-since-ms: option<s64>,
@@ -66,7 +62,7 @@ interface view {
     }
     record folded-part {
         header: string,
-        header-i18n: list<i18n-label>,
+        header-i18n: map<string, string>,
         summary: option<string>,
         text: string,
         badges: list<slot-badge>,
@@ -138,9 +134,9 @@ interface view {
         name: string,
         icon: option<string>,
         label: option<string>,
-        label-i18n: list<i18n-label>,
+        label-i18n: map<string, string>,
         running-label: option<string>,
-        running-label-i18n: list<i18n-label>,
+        running-label-i18n: map<string, string>,
         summary: option<string>,
         location: option<string>,
         display-style: tool-display-style,

@@ -28,17 +28,12 @@ interface types {
         path,
     }
 
-    record i18n-label {
-        lang: string,
-        text: string,
-    }
-
     record tool-display-meta {
         icon: option<string>,
         label: option<string>,
-        label-i18n: option<list<i18n-label>>,
+        label-i18n: option<map<string, string>>,
         running-label: option<string>,
-        running-label-i18n: option<list<i18n-label>>,
+        running-label-i18n: option<map<string, string>>,
         style: tool-display-style,
         tail-preview: bool,
         summary-key: option<string>,

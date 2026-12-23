@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 
+use crate::config_schema::pick_i18n;
 use crate::model::{
     BadgeTone, ChatPart, FoldedPart, NoticePart, PromptRole, PromptStatus, PromptView,
-    ThinkingPart, ToolPart, ToolStatus, format_badges, now_utc_ms, resolve_i18n_label,
+    ThinkingPart, ToolPart, ToolStatus, format_badges, now_utc_ms,
 };
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{CollapsibleProps, Tone};
@@ -200,16 +201,16 @@ fn tool_headline_and_target(tool: &ToolPart) -> (String, Option<String>) {
     let headline = if running {
         tool.running_label
             .as_deref()
-            .map(|d| resolve_i18n_label(d, &tool.running_label_i18n, "zh"))
+            .map(|d| pick_i18n(d, &tool.running_label_i18n, "zh"))
             .or_else(|| {
                 tool.label
                     .as_deref()
-                    .map(|d| resolve_i18n_label(d, &tool.label_i18n, "zh"))
+                    .map(|d| pick_i18n(d, &tool.label_i18n, "zh"))
             })
     } else {
         tool.label
             .as_deref()
-            .map(|d| resolve_i18n_label(d, &tool.label_i18n, "zh"))
+            .map(|d| pick_i18n(d, &tool.label_i18n, "zh"))
     }
     .filter(|s| !s.is_empty())
     .unwrap_or_else(|| {
@@ -363,7 +364,7 @@ fn build_folded_node(
     open: bool,
     now_ms: i64,
 ) -> Node {
-    let header = resolve_i18n_label(&fold.header, &fold.header_i18n, "zh");
+    let header = pick_i18n(&fold.header, &fold.header_i18n, "zh");
     let badge = format_badges(&fold.badges, now_ms);
     let mut cs = ui::col();
     cs.padding = ui::pad(2, 0);
@@ -453,8 +454,10 @@ fn collect_content_text(row: &PromptView) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use crate::model::{I18nLabel, SlotBadge, ToolDisplayStyle, ToolSection};
+    use crate::model::{SlotBadge, ToolDisplayStyle, ToolSection};
 
     #[test]
     fn tool_headline_and_verdict_use_self_describing_meta_and_badges() {
@@ -463,15 +466,9 @@ mod tests {
             name: "runner".into(),
             icon: Some("terminal".into()),
             label: Some("Command".into()),
-            label_i18n: vec![I18nLabel {
-                lang: "zh".into(),
-                text: "运行".into(),
-            }],
+            label_i18n: BTreeMap::from([("zh".into(), "运行".into())]),
             running_label: Some("Running".into()),
-            running_label_i18n: vec![I18nLabel {
-                lang: "zh".into(),
-                text: "运行中".into(),
-            }],
+            running_label_i18n: BTreeMap::from([("zh".into(), "运行中".into())]),
             summary: Some("/tmp/file.rs".into()),
             location: None,
             display_style: ToolDisplayStyle::Path,
@@ -509,9 +506,9 @@ mod tests {
             name: name.into(),
             icon: None,
             label: None,
-            label_i18n: Vec::new(),
+            label_i18n: BTreeMap::new(),
             running_label: None,
-            running_label_i18n: Vec::new(),
+            running_label_i18n: BTreeMap::new(),
             summary: None,
             location: None,
             display_style: ToolDisplayStyle::Code,

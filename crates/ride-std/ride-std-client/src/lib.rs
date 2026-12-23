@@ -22,10 +22,10 @@ wit_bindgen::generate!({
 pub use crate::protocol::{
     AgentState, AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientApiError, ClientError,
     ClientSnapshot, CommandAction, CommandScope, ContentPart, ConversationMove, ExternalError,
-    FilePart, FoldedPart, I18nLabel, ImageAttachment, ImageDimension, LiveState, MessageDraft,
-    ModelView, NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView,
-    RowsMove, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart,
-    ToolSection, ToolStatus, VideoPart,
+    FilePart, FoldedPart, ImageAttachment, ImageDimension, LiveState, MessageDraft, ModelView,
+    NoticePart, PanelKeyBinding, PanelSlotRow, PromptRole, PromptStatus, PromptView, RowsMove,
+    SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolSection,
+    ToolStatus, VideoPart,
 };
 
 use crate::ride::kernel::bus::{Delivery, ModuleContext};

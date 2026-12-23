@@ -4,7 +4,7 @@
 //! folded cards, tool section overrides, agent list ordering/panels, chrome
 //! lines, and dynamic slash commands over `ghcr.io/sheason2019/ride-api/client#ext/*`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -13,8 +13,7 @@ use tokio::sync::broadcast;
 use crate::protocol::Record;
 use crate::protocol::{
     AgentView, ChatPart, ChromeSlotItem, ClientError, CommandAction, CommandScope, FoldedPart,
-    I18nLabel, PanelSlotRow, PromptRole, PromptView, SlashCommand, SlotBadge, ToolSection,
-    ToolStatus,
+    PanelSlotRow, PromptRole, PromptView, SlashCommand, SlotBadge, ToolSection, ToolStatus,
 };
 use crate::ride::kernel::bus;
 use crate::ride::std_provider::types::{ContentBlock, ToolResult};
@@ -75,7 +74,7 @@ struct ToolPatch {
 struct FoldPatch {
     header: String,
     #[serde(default)]
-    header_i18n: Vec<I18nLabel>,
+    header_i18n: BTreeMap<String, String>,
     #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
@@ -385,9 +384,9 @@ mod tests {
                     name: "custom".into(),
                     icon: None,
                     label: None,
-                    label_i18n: Vec::new(),
+                    label_i18n: BTreeMap::new(),
                     running_label: None,
-                    running_label_i18n: Vec::new(),
+                    running_label_i18n: BTreeMap::new(),
                     summary: None,
                     location: None,
                     display_style: ToolDisplayStyle::Code,
@@ -455,7 +454,7 @@ mod tests {
             &[RowDecorateResponse {
                 fold_as: Some(FoldPatch {
                     header: "Progress".into(),
-                    header_i18n: vec![],
+                    header_i18n: BTreeMap::new(),
                     summary: Some("worker".into()),
                     badges: vec![],
                 }),

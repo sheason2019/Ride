@@ -257,7 +257,7 @@ fn handle_decorate_row(d: &Delivery) -> Result<Vec<u8>, String> {
         let summary = source.and_then(|s| s.strip_prefix("agent:")).unwrap_or("");
         Some(json!({
             "header": "Progress report",
-            "header_i18n": [{ "lang": "zh", "text": "新进度汇报" }],
+            "header_i18n": { "zh": "新进度汇报" },
             "summary": (!summary.is_empty()).then_some(summary),
         }))
     } else {
