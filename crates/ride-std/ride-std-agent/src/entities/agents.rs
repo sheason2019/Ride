@@ -154,6 +154,27 @@ impl Agents {
         Ok(record)
     }
 
+    pub(crate) async fn validate_name_change(
+        &self,
+        id: &str,
+        raw_name: &str,
+    ) -> Result<String, AgentError> {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            return Err(AgentError::agent("usage", "an agent needs a name", 400));
+        }
+        if let Some(other) = self.named(name).await?
+            && other.id != id
+        {
+            return Err(AgentError::agent(
+                "agent_name_taken",
+                format!("agent name `{name}` is already taken"),
+                409,
+            ));
+        }
+        Ok(name.to_string())
+    }
+
     pub(crate) async fn update(
         &self,
         id: &str,

@@ -89,6 +89,8 @@ pub struct FlatRow {
 
 #[derive(Default)]
 pub struct ConfigTreeState {
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
     pub modules: Vec<ModuleConfigEntry>,
     pub active_module: usize,
     pub drafts: Vec<Value>,

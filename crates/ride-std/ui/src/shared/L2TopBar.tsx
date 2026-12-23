@@ -4,6 +4,12 @@ import { TopFab } from '@ride/ui';
 
 export interface L2TopBarProps {
   title: string;
+  /** Optional click handler making the center title capsule an interactive button. */
+  onTitleClick?: () => void;
+  /** Accessible label for the interactive title capsule (defaults to `title`). */
+  titleActionLabel?: string;
+  /** Optional trailing adornment inside the title capsule. */
+  titleTrailing?: ReactNode;
   /** Custom left control (e.g. a corner drawer); omit when using `onBack`. */
   left?: ReactNode;
   /** Renders a standard round `←` Back FAB on the left when provided. */
@@ -20,6 +26,9 @@ const TOP_OFFSET_EXPR =
 
 export function L2TopBar({
   title,
+  onTitleClick,
+  titleActionLabel,
+  titleTrailing,
   left,
   onBack,
   backLabel = 'Back',
@@ -52,14 +61,29 @@ export function L2TopBar({
       </div>
 
       <div className="pointer-events-none flex min-h-[var(--ride-top-fab-size,48px)] min-w-0 flex-1 items-center justify-center px-1">
-        <TopFab
-          shape="capsule"
-          interactive={false}
-          label={title}
-          data-testid="top-fab-title"
-        >
-          <span className="min-w-0 truncate select-text">{title}</span>
-        </TopFab>
+        {onTitleClick ? (
+          <TopFab
+            shape="capsule"
+            interactive
+            label={titleActionLabel ?? title}
+            title={titleActionLabel ?? title}
+            data-testid="top-fab-title"
+            className="gap-1.5"
+            onClick={onTitleClick}
+          >
+            <span className="min-w-0 truncate">{title}</span>
+            {titleTrailing}
+          </TopFab>
+        ) : (
+          <TopFab
+            shape="capsule"
+            interactive={false}
+            label={title}
+            data-testid="top-fab-title"
+          >
+            <span className="min-w-0 truncate select-text">{title}</span>
+          </TopFab>
+        )}
       </div>
 
       <div className="flex min-h-[var(--ride-top-fab-size,48px)] min-w-[var(--ride-top-fab-size,48px)] shrink-0 items-center justify-end">

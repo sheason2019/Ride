@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, Sparkles } from 'lucide-react';
+import { ArrowDown, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -39,6 +39,10 @@ import {
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
 const EMPTY_OPEN_ACTIVITY: Record<string, boolean> = {};
+
+type ConfigTarget =
+  | { scope: 'workspace'; section?: string }
+  | { scope: 'agent'; agentId: string; fallbackName: string; section?: string };
 
 export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
@@ -88,8 +92,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
-  const [activeView, setActiveView] = useState<'chat' | 'config'>('chat');
-  const [configSection, setConfigSection] = useState<string | undefined>(undefined);
+  const [configTarget, setConfigTarget] = useState<ConfigTarget | null>(null);
   const [screenDragging, setScreenDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
@@ -434,19 +437,38 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   };
 
   const openModuleConfig = useCallback((section?: string) => {
-    setConfigSection(section);
-    setActiveView('config');
+    setConfigTarget({ scope: 'workspace', section });
     setNavDrawerOpen(false);
     setAgentDrawerOpen(false);
   }, []);
 
-  if (activeView === 'config') {
+  const openAgentConfig = useCallback(
+    (agent: { id: string; name: string }, section?: string) => {
+      setConfigTarget({
+        scope: 'agent',
+        agentId: agent.id,
+        fallbackName: agent.name,
+        section,
+      });
+      setNavDrawerOpen(false);
+      setAgentDrawerOpen(false);
+    },
+    [],
+  );
+
+  if (configTarget) {
+    const configAgentName =
+      configTarget.scope === 'agent'
+        ? (agents.find((a) => a.id === configTarget.agentId)?.name ?? configTarget.fallbackName)
+        : null;
     return (
       <ModuleConfigView
         sdk={sdk}
-        initialSection={configSection}
+        agentId={configTarget.scope === 'agent' ? configTarget.agentId : null}
+        agentName={configAgentName}
+        initialSection={configTarget.section}
         onBack={() => {
-          setActiveView('chat');
+          setConfigTarget(null);
         }}
       />
     );
@@ -659,8 +681,16 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             if (ans) {
               const args = ans.args.trim();
               if (ans.action === 'Config') {
-                const sec = args.split(/\s+/)[0] || undefined;
-                openModuleConfig(sec);
+                const parts = args ? args.split(/\s+/) : [];
+                if (parts[0] === 'agent') {
+                  if (selectedAgent) {
+                    openAgentConfig(selectedAgent, parts[1] || undefined);
+                  } else {
+                    showToast(t('selectAgentFirst'), 'error');
+                  }
+                  return;
+                }
+                openModuleConfig(parts[0] || undefined);
                 return;
               }
               if (ans.action === 'NewAgent') {
@@ -766,7 +796,16 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         </div>
       </SafeArea>
 
-      <L2TopBar title={topBarTitle} />
+      <L2TopBar
+        title={topBarTitle}
+        onTitleClick={selectedAgent ? () => openAgentConfig(selectedAgent) : undefined}
+        titleActionLabel={selectedAgent ? t('configureAgent') : undefined}
+        titleTrailing={
+          selectedAgent ? (
+            <SlidersHorizontal size={13} className="text-muted-foreground" />
+          ) : undefined
+        }
+      />
 
       <ChatNavDrawer
         sdk={sdk}
@@ -775,7 +814,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           setNavDrawerOpen(next);
           if (next) setAgentDrawerOpen(false);
         }}
-        configActive={activeView !== 'chat'}
+        configActive={false}
         onOpenModuleConfig={openModuleConfig}
       />
 
@@ -789,6 +828,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         selectedAgentId={selectedAgentId}
         onSelectAgent={(id) => void selectAgent(id)}
         onNewAgent={() => void selectAgent(null)}
+        onConfigureAgent={(agent) => openAgentConfig(agent)}
         onDeleteAgent={deleteAgent}
         footerText={agentsFooter}
       />

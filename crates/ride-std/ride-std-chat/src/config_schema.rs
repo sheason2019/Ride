@@ -10,6 +10,8 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 pub const CONFIG_SCHEMA_GATHER: &str = "host/kernel#config/schema";
 pub const CONFIG_APPLY_PREFIX: &str = "host/kernel#config/apply";
+pub const AGENT_CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-schema";
+pub const AGENT_CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-apply";
 pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#config";
 pub const CHAT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-chat#rpc";
 const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
@@ -149,18 +151,33 @@ pub struct ModuleConfigEntry {
     pub contribution: ModuleConfigContribution,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ChatConfigRpc {
-    ListConfigs,
-    ValidateConfig { module_id: String, value: Value },
-    SaveConfig { module_id: String, value: Value },
+    ListConfigs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+    },
+    ValidateConfig {
+        module_id: String,
+        value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+    },
+    SaveConfig {
+        module_id: String,
+        value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+    },
     ReloadConfigs,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ConfigApplyRequest {
     op: &'static str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<String>,
     value: Value,
 }
 
@@ -274,12 +291,64 @@ fn clean_object(fields: &[ConfigField], value: &Value) -> Value {
     Value::Object(out)
 }
 
-async fn gather_modules() -> Result<Vec<ModuleConfigEntry>, String> {
+fn normalize_agent_id(agent_id: Option<&str>) -> Result<Option<&str>, String> {
+    match agent_id {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Err("agent_id must not be empty".into())
+            } else {
+                Ok(Some(trimmed))
+            }
+        }
+    }
+}
+
+pub(crate) fn resolve_gather_target(
+    agent_id: Option<&str>,
+) -> Result<(&'static str, Vec<u8>, bus::GatherScope), String> {
+    match normalize_agent_id(agent_id)? {
+        None => Ok((CONFIG_SCHEMA_GATHER, b"{}".to_vec(), bus::GatherScope::All)),
+        Some(id) => {
+            let payload =
+                serde_json::to_vec(&json!({ "agent_id": id })).map_err(|e| e.to_string())?;
+            Ok((AGENT_CONFIG_SCHEMA_GATHER, payload, bus::GatherScope::Local))
+        }
+    }
+}
+
+pub(crate) fn resolve_apply_target(
+    module_id: &str,
+    op: &'static str,
+    value: Value,
+    agent_id: Option<&str>,
+) -> Result<(String, Vec<u8>), String> {
+    let trimmed = module_id.trim();
+    if trimmed.is_empty() {
+        return Err("module_id must not be empty".into());
+    }
+    let normalized_agent = normalize_agent_id(agent_id)?;
+    let channel = match normalized_agent {
+        None => format!("{CONFIG_APPLY_PREFIX}/{trimmed}"),
+        Some(_) => format!("{AGENT_CONFIG_APPLY_PREFIX}/{trimmed}"),
+    };
+    let payload = serde_json::to_vec(&ConfigApplyRequest {
+        op,
+        agent_id: normalized_agent.map(str::to_string),
+        value,
+    })
+    .map_err(|e| e.to_string())?;
+    Ok((channel, payload))
+}
+
+async fn gather_modules(agent_id: Option<&str>) -> Result<Vec<ModuleConfigEntry>, String> {
+    let (channel, payload, scope) = resolve_gather_target(agent_id)?;
     let contributions = bus::gather(
-        CONFIG_SCHEMA_GATHER.to_string(),
-        b"{}".to_vec(),
+        channel.to_string(),
+        payload,
         bus::GatherOptions {
-            scope: bus::GatherScope::All,
+            scope,
             timeout_ms: Some(GATHER_TIMEOUT_MS),
         },
     )
@@ -321,15 +390,15 @@ async fn gather_modules() -> Result<Vec<ModuleConfigEntry>, String> {
     Ok(entries)
 }
 
-async fn forward_apply(module_id: &str, op: &'static str, value: Value) -> Result<Value, String> {
-    let trimmed = module_id.trim();
-    if trimmed.is_empty() {
-        return Err("module_id must not be empty".into());
-    }
-    let payload =
-        serde_json::to_vec(&ConfigApplyRequest { op, value }).map_err(|e| e.to_string())?;
+async fn forward_apply(
+    module_id: &str,
+    op: &'static str,
+    value: Value,
+    agent_id: Option<&str>,
+) -> Result<Value, String> {
+    let (channel, payload) = resolve_apply_target(module_id, op, value, agent_id)?;
     let raw = bus::request(
-        format!("{CONFIG_APPLY_PREFIX}/{trimmed}"),
+        channel,
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -346,13 +415,19 @@ async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: ChatConfigRpc =
         serde_json::from_slice(&d.payload()).map_err(|err| format!("invalid config rpc: {err}"))?;
     let value = match req {
-        ChatConfigRpc::ListConfigs => json!({ "modules": gather_modules().await? }),
-        ChatConfigRpc::ValidateConfig { module_id, value } => {
-            forward_apply(&module_id, "validate", value).await?
+        ChatConfigRpc::ListConfigs { agent_id } => {
+            json!({ "modules": gather_modules(agent_id.as_deref()).await? })
         }
-        ChatConfigRpc::SaveConfig { module_id, value } => {
-            forward_apply(&module_id, "save", value).await?
-        }
+        ChatConfigRpc::ValidateConfig {
+            module_id,
+            value,
+            agent_id,
+        } => forward_apply(&module_id, "validate", value, agent_id.as_deref()).await?,
+        ChatConfigRpc::SaveConfig {
+            module_id,
+            value,
+            agent_id,
+        } => forward_apply(&module_id, "save", value, agent_id.as_deref()).await?,
         ChatConfigRpc::ReloadConfigs => {
             let reload_raw = bus::request(
                 KERNEL_CONFIG_CHANNEL.to_string(),
@@ -367,7 +442,7 @@ async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
             .await?;
             let changed_sections = parse_reload_changed_sections(&reload_raw)?;
             json!({
-                "modules": gather_modules().await?,
+                "modules": gather_modules(None).await?,
                 "changed_sections": changed_sections,
             })
         }
@@ -528,6 +603,84 @@ mod tests {
             parse_reload_changed_sections(br#"{"reloaded":true,"changed_sections":["mcp"]}"#)
                 .unwrap(),
             json!(["mcp"])
+        );
+    }
+
+    #[test]
+    fn resolve_gather_and_apply_targets_split_workspace_and_agent_scopes() {
+        let (ws_ch, ws_payload, ws_scope) = resolve_gather_target(None).unwrap();
+        assert_eq!(ws_ch, CONFIG_SCHEMA_GATHER);
+        assert_eq!(ws_payload, b"{}");
+        assert_eq!(ws_scope, bus::GatherScope::All);
+
+        let (ag_ch, ag_payload, ag_scope) = resolve_gather_target(Some("  agent-1  ")).unwrap();
+        assert_eq!(ag_ch, AGENT_CONFIG_SCHEMA_GATHER);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ag_payload).unwrap(),
+            json!({ "agent_id": "agent-1" })
+        );
+        assert_eq!(ag_scope, bus::GatherScope::Local);
+        assert!(resolve_gather_target(Some("   ")).is_err());
+
+        let (ws_apply_ch, ws_apply_payload) = resolve_apply_target(
+            "ghcr.io/sheason2019/ride-std-provider",
+            "save",
+            json!({ "a": 1 }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            ws_apply_ch,
+            "host/kernel#config/apply/ghcr.io/sheason2019/ride-std-provider"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ws_apply_payload).unwrap(),
+            json!({ "op": "save", "value": { "a": 1 } })
+        );
+
+        let (ag_apply_ch, ag_apply_payload) = resolve_apply_target(
+            "ghcr.io/sheason2019/ride-std-agent",
+            "validate",
+            json!({ "name": "alice" }),
+            Some("agent-1"),
+        )
+        .unwrap();
+        assert_eq!(
+            ag_apply_ch,
+            "ghcr.io/sheason2019/ride-api/agent#ext/config-apply/ghcr.io/sheason2019/ride-std-agent"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ag_apply_payload).unwrap(),
+            json!({ "op": "validate", "agent_id": "agent-1", "value": { "name": "alice" } })
+        );
+
+        assert!(resolve_apply_target(" ", "save", json!({}), None).is_err());
+        assert!(resolve_apply_target("local/m", "save", json!({}), Some("")).is_err());
+    }
+
+    #[test]
+    fn chat_config_rpc_serializes_optional_agent_id_cleanly() {
+        let ws: ChatConfigRpc = serde_json::from_value(json!({ "op": "list_configs" })).unwrap();
+        assert_eq!(ws, ChatConfigRpc::ListConfigs { agent_id: None });
+        assert_eq!(
+            serde_json::to_value(&ws).unwrap(),
+            json!({ "op": "list_configs" })
+        );
+
+        let ag: ChatConfigRpc = serde_json::from_value(json!({
+            "op": "save_config",
+            "module_id": "ghcr.io/sheason2019/ride-std-agent",
+            "agent_id": "agent-1",
+            "value": { "name": "alpha" }
+        }))
+        .unwrap();
+        assert_eq!(
+            ag,
+            ChatConfigRpc::SaveConfig {
+                module_id: "ghcr.io/sheason2019/ride-std-agent".into(),
+                value: json!({ "name": "alpha" }),
+                agent_id: Some("agent-1".into()),
+            }
         );
     }
 }

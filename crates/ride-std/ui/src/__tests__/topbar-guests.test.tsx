@@ -266,9 +266,9 @@ describe('autonomous L2 top bars and navigation', () => {
       expect(el).toHaveTextContent('Main Agent');
       return el;
     });
-    expect(titleCapsule.tagName).toBe('SPAN');
+    expect(titleCapsule.tagName).toBe('BUTTON');
+    expect(titleCapsule).toHaveAttribute('aria-label', 'Configure agent');
     expect(titleCapsule.className.split(/\s+/)).toContain('pointer-events-auto');
-    expect(titleCapsule.className.split(/\s+/)).toContain('select-text');
 
     const topBar = screen.getByTestId('l2-top-bar');
     const scrollViewport = screen.getByTestId('chat-scroll-viewport');

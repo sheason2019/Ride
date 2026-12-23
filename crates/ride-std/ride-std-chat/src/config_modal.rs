@@ -123,6 +123,13 @@ impl MountedDom {
         rows: &[FlatRow],
         editing: Option<&PendingEdit>,
     ) {
+        let base_title = match state.agent_id.as_deref() {
+            Some(id) => {
+                let label = state.agent_name.as_deref().unwrap_or(id);
+                format!("Agent 配置（{label}）")
+            }
+            None => "模块配置".to_string(),
+        };
         let title_text = match state.current_entry() {
             Some(entry) => {
                 let name = pick_i18n(
@@ -131,12 +138,12 @@ impl MountedDom {
                     "zh",
                 );
                 if state.is_dirty() {
-                    format!("模块配置 · {name} *")
+                    format!("{base_title} · {name} *")
                 } else {
-                    format!("模块配置 · {name}")
+                    format!("{base_title} · {name}")
                 }
             }
-            None => "模块配置".into(),
+            None => base_title,
         };
         self.title
             .set_text(&title_text, TextWrap::Truncate, TextAlign::Left);
@@ -170,8 +177,12 @@ impl MountedDom {
             })
             .collect();
         let selected = (!items.is_empty()).then_some(state.selected.min(items.len() - 1) as u32);
-        self.list
-            .set_list(&items, selected, Some("没有可配置的模块。"));
+        let empty_hint = if state.agent_id.is_some() {
+            "当前没有模块为该 Agent 声明配置。"
+        } else {
+            "没有可配置的模块。"
+        };
+        self.list.set_list(&items, selected, Some(empty_hint));
 
         self.issues.clear_children();
         for issue in &state.issues {
@@ -258,12 +269,40 @@ pub(crate) fn parse_modules_response(val: Value) -> Result<Vec<ModuleConfigEntry
         .map_err(|err| format!("invalid config schema entry: {err}"))
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfigModalParams {
+    pub section: Option<String>,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+}
+
+pub(crate) fn parse_modal_params(raw: Option<&str>) -> ConfigModalParams {
+    let Some(val) = raw.and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+        return ConfigModalParams::default();
+    };
+    let pick = |key: &str| {
+        val.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    ConfigModalParams {
+        section: pick("section"),
+        agent_id: pick("agent_id"),
+        agent_name: pick("agent_name"),
+    }
+}
+
 pub(crate) fn toggle_bool_value(current: Option<&Value>, default: bool) -> bool {
     !current.and_then(Value::as_bool).unwrap_or(default)
 }
 
 async fn load_configs(state: &mut ConfigTreeState, preferred: Option<&str>, surface: &Surface) {
-    match call_center_config(&ChatConfigRpc::ListConfigs).await {
+    let req = ChatConfigRpc::ListConfigs {
+        agent_id: state.agent_id.clone(),
+    };
+    match call_center_config(&req).await {
         Ok(val) => match parse_modules_response(val) {
             Ok(modules) => state.load_modules(modules, preferred),
             Err(err) => {
@@ -287,13 +326,27 @@ async fn save_current(state: &mut ConfigTreeState, surface: &Surface) {
     let Some(value) = state.cleaned_current_value() else {
         return;
     };
-    match call_center_config(&ChatConfigRpc::SaveConfig { module_id, value }).await {
+    let req = ChatConfigRpc::SaveConfig {
+        module_id,
+        value,
+        agent_id: state.agent_id.clone(),
+    };
+    match call_center_config(&req).await {
         Ok(raw) => match serde_json::from_value::<ConfigApplyResponse>(raw) {
             Ok(resp) if resp.ok => {
-                if let Some(saved) = resp.value
-                    && let Some(slot) = state.current_draft_mut()
-                {
-                    *slot = saved;
+                if let Some(saved) = resp.value {
+                    if section == "agent"
+                        && let Some(name) = saved
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        state.agent_name = Some(name.to_string());
+                    }
+                    if let Some(slot) = state.current_draft_mut() {
+                        *slot = saved;
+                    }
                 }
                 if let Some(flag) = state.dirty.get_mut(state.active_module) {
                     *flag = false;
@@ -325,24 +378,21 @@ async fn handle_event(
 ) -> bool {
     match ev {
         UiEvent::Mount(info) => {
-            let section = info
-                .params_json
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| v.get("section").and_then(Value::as_str).map(str::to_string));
-            load_configs(state, section.as_deref(), surface).await;
+            let params = parse_modal_params(info.params_json.as_deref());
+            state.agent_id = params.agent_id;
+            state.agent_name = params.agent_name;
+            load_configs(state, params.section.as_deref(), surface).await;
             let mounted = dom.get_or_insert_with(|| MountedDom::mount(surface));
             let rows = state.rows("zh");
             mounted.sync(surface, state, &rows, editing.as_ref());
             surface.focus(&mounted.list);
             true
         }
-        UiEvent::Activate(params) => {
-            let section = params
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| v.get("section").and_then(Value::as_str).map(str::to_string));
-            load_configs(state, section.as_deref(), surface).await;
+        UiEvent::Activate(params_raw) => {
+            let params = parse_modal_params(params_raw.as_deref());
+            state.agent_id = params.agent_id;
+            state.agent_name = params.agent_name;
+            load_configs(state, params.section.as_deref(), surface).await;
             true
         }
         UiEvent::Select((id, index)) if id == "config-list" => {
@@ -608,11 +658,20 @@ async fn handle_key(
             true
         }
         "R" => {
-            match call_center_config(&ChatConfigRpc::ReloadConfigs).await {
+            let (req, toast_msg) = match state.agent_id.clone() {
+                Some(agent_id) => (
+                    ChatConfigRpc::ListConfigs {
+                        agent_id: Some(agent_id),
+                    },
+                    "已重新加载 Agent 配置",
+                ),
+                None => (ChatConfigRpc::ReloadConfigs, "已从磁盘重载配置"),
+            };
+            match call_center_config(&req).await {
                 Ok(val) => match parse_modules_response(val) {
                     Ok(modules) => {
                         state.load_modules(modules, None);
-                        surface.toast(LogLevel::Info, "已从磁盘重载配置");
+                        surface.toast(LogLevel::Info, toast_msg);
                     }
                     Err(err) => {
                         state.issues = vec![err.clone()];
@@ -707,6 +766,29 @@ mod tests {
                 .unwrap()
                 .len(),
             0
+        );
+    }
+
+    #[test]
+    fn parse_modal_params_extracts_optional_section_and_agent_scope() {
+        assert_eq!(parse_modal_params(None), ConfigModalParams::default());
+        assert_eq!(
+            parse_modal_params(Some(
+                r#"{"agent_id":" a-1 ","agent_name":" Alpha ","section":"agent"}"#
+            )),
+            ConfigModalParams {
+                section: Some("agent".into()),
+                agent_id: Some("a-1".into()),
+                agent_name: Some("Alpha".into()),
+            }
+        );
+        assert_eq!(
+            parse_modal_params(Some(r#"{"agent_id":"   ","section":"providers"}"#)),
+            ConfigModalParams {
+                section: Some("providers".into()),
+                agent_id: None,
+                agent_name: None,
+            }
         );
     }
 

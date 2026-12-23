@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    AgentView, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent, chrome_slot_text,
-    format_badges, now_utc_ms, translate_agent_status,
+    AgentView, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent, ROUTE_CONFIG,
+    chrome_slot_text, format_badges, now_utc_ms, translate_agent_status,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
@@ -48,6 +48,7 @@ enum KeyEffect {
     CloseModal,
     ActivateSelected,
     Refresh,
+    Configure { id: String, name: String },
     Delete { id: String, name: String },
 }
 
@@ -129,7 +130,7 @@ impl MountedDom {
             TextAlign::Left,
         );
         let keybar = match state.panel {
-            PanelMode::Browse => "↵ 打开   n 新建   d 删除   Esc/→ 返回",
+            PanelMode::Browse => "↵ 打开   c 配置   n 新建   d 删除   Esc/→ 返回",
             PanelMode::Creating => "↵ 创建   Esc 取消",
             PanelMode::DeleteConfirm { .. } => "←/→ 选择   y 确认   n/Esc 取消",
         };
@@ -321,6 +322,11 @@ pub async fn run_surface(surface: Surface) {
                                 state.refresh().await;
                                 surface.toast(LogLevel::Info, "会话列表已刷新");
                             }
+                            KeyEffect::Configure { id, name } => {
+                                let params =
+                                    json!({ "agent_id": id, "agent_name": name }).to_string();
+                                let _ = surface.open_modal(ROUTE_CONFIG, Some(&params));
+                            }
                             KeyEffect::Delete { id, name } => {
                                 state.execute_delete(&id, &name, &surface).await;
                             }
@@ -498,6 +504,24 @@ impl AgentsModalState {
             }
             "Enter" => (true, KeyEffect::ActivateSelected),
             "Right" => (true, KeyEffect::CloseModal),
+            "c" => {
+                if let Some(agent) = self.agents.get(self.selected) {
+                    let label = if agent.name.is_empty() {
+                        agent.id.clone()
+                    } else {
+                        agent.name.clone()
+                    };
+                    (
+                        true,
+                        KeyEffect::Configure {
+                            id: agent.id.clone(),
+                            name: label,
+                        },
+                    )
+                } else {
+                    (false, KeyEffect::Unhandled)
+                }
+            }
             "n" => {
                 self.panel = PanelMode::Creating;
                 self.create_name.clear();
@@ -740,5 +764,17 @@ mod tests {
         assert_eq!(s.panel, PanelMode::Browse);
 
         assert!(!s.on_key(&key("Esc")).0);
+
+        let (handled, eff) = s.on_key(&key("c"));
+        assert!(handled);
+        assert!(matches!(
+            eff,
+            KeyEffect::Configure { id, name } if id == "root-1" && name == "主会话"
+        ));
+
+        s.selected = s.agents.len();
+        let (handled_new, eff_new) = s.on_key(&key("c"));
+        assert!(!handled_new);
+        assert!(matches!(eff_new, KeyEffect::Unhandled));
     }
 }

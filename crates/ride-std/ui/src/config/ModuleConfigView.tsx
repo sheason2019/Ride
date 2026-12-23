@@ -27,6 +27,8 @@ import {
 
 export interface ModuleConfigViewProps {
   sdk: RideModuleSdk;
+  agentId?: string | null;
+  agentName?: string | null;
   initialSection?: string | null;
   onBack?: () => void;
   onSaved?: (section: string) => void;
@@ -80,6 +82,8 @@ function IssueBanner({ issues }: { issues: string[] }) {
 
 export function ModuleConfigView({
   sdk,
+  agentId = null,
+  agentName = null,
   initialSection,
   onBack,
   onSaved,
@@ -132,7 +136,7 @@ export function ModuleConfigView({
     try {
       const res = await sdk.rpc.call<{ modules?: ModuleConfigEntry[] }>({
         target: 'self',
-        request: { op: 'list_configs' },
+        request: agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'list_configs' },
       });
       if (!Array.isArray(res?.modules)) {
         throw new Error('config response missing `modules` array');
@@ -145,7 +149,7 @@ export function ModuleConfigView({
     } finally {
       setLoading(false);
     }
-  }, [hydrate, initialSection, sdk]);
+  }, [agentId, hydrate, initialSection, sdk]);
 
   useEffect(() => {
     void loadAll();
@@ -265,11 +269,18 @@ export function ModuleConfigView({
         try {
           const res = await sdk.rpc.call<ConfigApplyResponse>({
             target: 'self',
-            request: {
-              op: 'save_config',
-              module_id: mod.module_id,
-              value,
-            },
+            request: agentId
+              ? {
+                  op: 'save_config',
+                  module_id: mod.module_id,
+                  agent_id: agentId,
+                  value,
+                }
+              : {
+                  op: 'save_config',
+                  module_id: mod.module_id,
+                  value,
+                },
           });
           if (!res?.ok) {
             nextSectionIssues[key] =
@@ -311,6 +322,7 @@ export function ModuleConfigView({
       setSaving(false);
     }
   }, [
+    agentId,
     currentValues,
     dirtyModules,
     drafts,
@@ -329,14 +341,14 @@ export function ModuleConfigView({
     try {
       const res = await sdk.rpc.call<{ modules?: ModuleConfigEntry[] }>({
         target: 'self',
-        request: { op: 'reload_configs' },
+        request: agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'reload_configs' },
       });
       if (!Array.isArray(res?.modules)) {
         throw new Error('config reload response missing `modules` array');
       }
       const activeSection = modules.find((m) => entryKey(m) === activeKey)?.section;
       hydrate(res.modules, activeSection);
-      showToast(t('reloadedModuleConfig'), 'info');
+      showToast(agentId ? t('reloadedAgentConfig') : t('reloadedModuleConfig'), 'info');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setGlobalIssues([msg]);
@@ -344,7 +356,7 @@ export function ModuleConfigView({
     } finally {
       setLoading(false);
     }
-  }, [activeKey, hydrate, modules, sdk, showToast, t]);
+  }, [activeKey, agentId, hydrate, modules, sdk, showToast, t]);
 
   const handleBack = useCallback(() => {
     if (onBack) {
@@ -354,8 +366,9 @@ export function ModuleConfigView({
     }
   }, [onBack, sdk]);
 
-  const topTitle =
-    modules.length === 1
+  const topTitle = agentId
+    ? formatCjkSpacing(t('agentConfigTitle', { name: agentName?.trim() || agentId }))
+    : modules.length === 1
       ? formatCjkSpacing(
           pickSchemaText(modules[0].title, modules[0].title_i18n, i18n.language),
         )
@@ -407,6 +420,7 @@ export function ModuleConfigView({
   return (
     <div
       data-testid="module-config-screen"
+      data-config-scope={agentId ? 'agent' : 'workspace'}
       className="relative flex h-full min-h-0 flex-1 flex-col min-w-0 overflow-hidden"
     >
       <div
@@ -434,7 +448,7 @@ export function ModuleConfigView({
           >
             {!loading && modules.length > 1 && (
               <GlassOutlineNav
-                ariaLabel={t('moduleConfigTitle')}
+                ariaLabel={topTitle}
                 testId="config-toc"
                 stickyTop={`calc(${CHROME_TOP_EXPR} + 8px)`}
                 className="md:sticky md:w-44 md:shrink-0"
@@ -452,7 +466,9 @@ export function ModuleConfigView({
                 </div>
               ) : modules.length === 0 ? (
                 <GlassSection>
-                  <GlassSectionEmpty>{t('noConfigurableModules')}</GlassSectionEmpty>
+                  <GlassSectionEmpty>
+                    {agentId ? t('noAgentConfigurableModules') : t('noConfigurableModules')}
+                  </GlassSectionEmpty>
                 </GlassSection>
               ) : (
                 modules.map((mod) => {

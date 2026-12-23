@@ -196,6 +196,22 @@ impl ChatView {
                 let params = section.map(|sec| json!({ "section": sec }).to_string());
                 let _ = surface.open_modal(ROUTE_CONFIG, params.as_deref());
             }
+            SlashRouteDecision::OpenAgentConfigModal { section } => {
+                if let Some(id) = self.active_agent_id.clone() {
+                    let name = self
+                        .active_agent()
+                        .map(|a| a.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| id.clone());
+                    let params = json!({
+                        "agent_id": id,
+                        "agent_name": name,
+                        "section": section,
+                    })
+                    .to_string();
+                    let _ = surface.open_modal(ROUTE_CONFIG, Some(&params));
+                }
+            }
             SlashRouteDecision::SetModel { model } => {
                 if let Some(id) = self.active_agent_id.clone() {
                     if let Err(err) = ui::rpc_json::<_, Value>(

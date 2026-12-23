@@ -12,6 +12,7 @@ mod media;
 mod model_cache;
 mod runner;
 mod runtime;
+mod schema;
 mod storage;
 
 wit_bindgen::generate!({
@@ -51,6 +52,8 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
             entities::api::MEDIA_READ_CHANNEL,
             storage::EVENTS_CATCHUP_CHANNEL,
             storage::EVENTS_PAGE_CHANNEL,
+            schema::SCHEMA_CHANNEL,
+            schema::APPLY_SELF_CHANNEL,
             model_cache::MODELS_LIVE_CHANNEL,
             TOOL_OUTPUT_CHANNEL,
         ];
@@ -69,6 +72,8 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
                     | entities::api::MEDIA_READ_CHANNEL
                     | storage::EVENTS_CATCHUP_CHANNEL
                     | storage::EVENTS_PAGE_CHANNEL
+                    | schema::SCHEMA_CHANNEL
+                    | schema::APPLY_SELF_CHANNEL
             );
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
@@ -118,6 +123,8 @@ async fn route(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
         }
         storage::EVENTS_CATCHUP_CHANNEL => storage::stream::handle_catchup(&d.payload()).await,
         storage::EVENTS_PAGE_CHANNEL => storage::stream::handle_page(&d.payload()).await,
+        schema::SCHEMA_CHANNEL => schema::handle_schema(&d.payload()).await,
+        schema::APPLY_SELF_CHANNEL => schema::handle_apply(&d.payload()).await,
         model_cache::MODELS_LIVE_CHANNEL => {
             model_cache::apply_changed(&d.payload());
             Ok(Vec::new())

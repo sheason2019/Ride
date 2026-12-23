@@ -141,6 +141,7 @@ pub enum SlashRouteDecision {
     NewAgent { name: String },
     OpenModelsModal,
     OpenConfigModal { section: Option<String> },
+    OpenAgentConfigModal { section: Option<String> },
     SetModel { model: String },
     NeedsAgent(String),
     RunOnAgent(String),
@@ -168,9 +169,23 @@ pub fn route_slash_answer(ans: Option<&SlashAnswer>, has_agent: bool) -> SlashRo
                 }
             }
         }
-        CommandAction::Config => SlashRouteDecision::OpenConfigModal {
-            section: (!trimmed_args.is_empty()).then(|| trimmed_args.to_string()),
-        },
+        CommandAction::Config => {
+            let mut parts = trimmed_args.split_whitespace();
+            match parts.next() {
+                Some("agent") => {
+                    if has_agent {
+                        SlashRouteDecision::OpenAgentConfigModal {
+                            section: parts.next().map(str::to_string),
+                        }
+                    } else {
+                        SlashRouteDecision::NeedsAgent("config agent".into())
+                    }
+                }
+                first => SlashRouteDecision::OpenConfigModal {
+                    section: first.map(str::to_string),
+                },
+            }
+        }
         CommandAction::Extension => {
             if !has_agent && ans.scope == Some(CommandScope::Agent) {
                 SlashRouteDecision::NeedsAgent(ans.name.clone())
@@ -246,6 +261,38 @@ mod tests {
         assert_eq!(
             route_slash_answer(Some(&ext), false),
             SlashRouteDecision::RunOnAgent("/ping".into())
+        );
+
+        let cfg = |args: &str| SlashAnswer {
+            name: "config".into(),
+            args: args.into(),
+            line: format!("/config {args}"),
+            scope: Some(CommandScope::Local),
+            action: CommandAction::Config,
+        };
+        assert_eq!(
+            route_slash_answer(Some(&cfg("")), false),
+            SlashRouteDecision::OpenConfigModal { section: None }
+        );
+        assert_eq!(
+            route_slash_answer(Some(&cfg("mcp")), false),
+            SlashRouteDecision::OpenConfigModal {
+                section: Some("mcp".into())
+            }
+        );
+        assert_eq!(
+            route_slash_answer(Some(&cfg("agent")), true),
+            SlashRouteDecision::OpenAgentConfigModal { section: None }
+        );
+        assert_eq!(
+            route_slash_answer(Some(&cfg("agent agent")), true),
+            SlashRouteDecision::OpenAgentConfigModal {
+                section: Some("agent".into())
+            }
+        );
+        assert_eq!(
+            route_slash_answer(Some(&cfg("agent")), false),
+            SlashRouteDecision::NeedsAgent("config agent".into())
         );
     }
 

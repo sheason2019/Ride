@@ -375,22 +375,11 @@ async fn put(reg: &Arc<Agents>, req: PutRequest) -> Result<(), Failure> {
         None
     };
     let next_name = match req.name.as_deref() {
-        Some(name) => {
-            let name = name.trim();
-            if name.is_empty() {
-                return Err(failure_with_status("usage", "an agent needs a name", 400));
-            }
-            if let Some(other) = reg.named(name).await.map_err(|e| e.failure())?
-                && other.id != id
-            {
-                return Err(failure_with_status(
-                    "agent_name_taken",
-                    format!("agent name `{name}` is already taken"),
-                    409,
-                ));
-            }
-            Some(name.to_string())
-        }
+        Some(name) => Some(
+            reg.validate_name_change(&id, name)
+                .await
+                .map_err(|e| e.failure())?,
+        ),
         None => None,
     };
     let settled = config_change(reg, &id, model_patch, effort_patch).await?;

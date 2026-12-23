@@ -62,11 +62,13 @@ pub fn catalog() -> Vec<SlashCommand> {
     ))
     .chain(daemon)
     .chain([
-        SlashCommand::local(
-            "config",
-            "Configure installed modules",
-            CommandAction::Config,
-        ),
+        SlashCommand {
+            name: "config".to_string(),
+            usage: "/config [agent] [section]".to_string(),
+            description: "Configure workspace or current agent modules".to_string(),
+            scope: CommandScope::Local,
+            action: CommandAction::Config,
+        },
         SlashCommand::local(
             "bundles",
             "Manage installed code bundles",

@@ -137,3 +137,43 @@ export const SAMPLE_MCP_ENTRY: ModuleConfigEntry = {
     },
   },
 };
+
+export const SAMPLE_AGENT_PROFILE_ENTRY: ModuleConfigEntry = {
+  module_id: 'ghcr.io/sheason2019/ride-std-agent',
+  section: 'agent',
+  title: 'Agent Profile',
+  title_i18n: { zh: 'Agent 基础配置' },
+  description: "Customize this agent's name, summary, and additional system prompt.",
+  order: 0,
+  root: {
+    kind: 'object',
+    fields: [
+      {
+        key: 'name',
+        label: 'Name',
+        required: true,
+        schema: { kind: 'string', placeholder: 'Agent name' },
+      },
+      {
+        key: 'description',
+        label: 'Description',
+        schema: { kind: 'string', empty_as_null: true, placeholder: 'Optional short description' },
+      },
+      {
+        key: 'system_prompt',
+        label: 'Custom system prompt',
+        schema: {
+          kind: 'string',
+          multiline: true,
+          empty_as_null: true,
+          placeholder: 'Role, constraints, or tone for this agent…',
+        },
+      },
+    ],
+  },
+  value: {
+    name: 'alpha',
+    description: 'Primary assistant',
+    system_prompt: 'Be concise.',
+  },
+};

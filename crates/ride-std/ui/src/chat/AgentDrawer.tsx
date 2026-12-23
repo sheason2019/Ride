@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bot, Plus, Trash2, X } from 'lucide-react';
+import { Bot, Plus, Settings, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -23,6 +23,7 @@ export interface AgentDrawerProps {
   selectedAgentId: string | null;
   onSelectAgent: (agentId: string) => void;
   onNewAgent: () => void;
+  onConfigureAgent?: (agent: AgentView) => void;
   onDeleteAgent?: (agent: AgentView) => Promise<void>;
   footerText?: string | null;
 }
@@ -36,6 +37,7 @@ export function AgentDrawer({
   selectedAgentId,
   onSelectAgent,
   onNewAgent,
+  onConfigureAgent,
   onDeleteAgent,
   footerText,
 }: AgentDrawerProps) {
@@ -178,18 +180,32 @@ export function AgentDrawer({
             );
             return (
               <div key={agent.id}>
-                {onDeleteAgent ? (
+                {onConfigureAgent || onDeleteAgent ? (
                   <ContextMenu>
                     <ContextMenuTrigger render={rowButton} />
                     <ContextMenuContent>
-                      <ContextMenuItem
-                        variant="destructive"
-                        data-testid={`delete-agent-${agent.id}`}
-                        onClick={() => setDeleteTarget(agent)}
-                      >
-                        <Trash2 size={14} />
-                        <span>{t('deleteAgent')}</span>
-                      </ContextMenuItem>
+                      {onConfigureAgent && (
+                        <ContextMenuItem
+                          data-testid={`configure-agent-${agent.id}`}
+                          onClick={() => {
+                            close();
+                            onConfigureAgent(agent);
+                          }}
+                        >
+                          <Settings size={14} />
+                          <span>{t('configureAgent')}</span>
+                        </ContextMenuItem>
+                      )}
+                      {onDeleteAgent && (
+                        <ContextMenuItem
+                          variant="destructive"
+                          data-testid={`delete-agent-${agent.id}`}
+                          onClick={() => setDeleteTarget(agent)}
+                        >
+                          <Trash2 size={14} />
+                          <span>{t('deleteAgent')}</span>
+                        </ContextMenuItem>
+                      )}
                     </ContextMenuContent>
                   </ContextMenu>
                 ) : (

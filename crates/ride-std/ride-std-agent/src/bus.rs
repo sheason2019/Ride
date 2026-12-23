@@ -218,12 +218,22 @@ pub(crate) async fn prompt_ingest(
     prefix
 }
 
-fn assemble_instruction_sections(mut sections: Vec<InstructionSection>) -> String {
+fn assemble_instruction_sections(
+    mut sections: Vec<InstructionSection>,
+    custom_system_prompt: Option<String>,
+) -> String {
     sections.push(InstructionSection {
         id: "ride".into(),
         priority: 0,
         content: IDENTITY.into(),
     });
+    if let Some(custom) = custom_system_prompt.filter(|s| !s.trim().is_empty()) {
+        sections.push(InstructionSection {
+            id: "agent_profile".into(),
+            priority: 10,
+            content: custom,
+        });
+    }
     sections.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.id.cmp(&b.id)));
     sections
         .iter()
@@ -243,11 +253,18 @@ pub(crate) async fn system_prompt(
         group: group.map(str::to_string),
         context_window,
     };
+    let custom = match crate::schema::read_system_prompt(agent_id).await {
+        Ok(prompt) => prompt,
+        Err(err) => {
+            eprintln!("warning: failed to read custom system_prompt for `{agent_id}`: {err}");
+            None
+        }
+    };
     let mut sections = Vec::new();
     for (_, resp) in gather_typed::<_, InstructionResponse>(INSTRUCTION, &request).await {
         sections.extend(resp.sections);
     }
-    let prompt = assemble_instruction_sections(sections);
+    let prompt = assemble_instruction_sections(sections, custom);
     Prompt::new(Role::System, vec![ContentBlock::Text(prompt)])
 }
 
@@ -450,12 +467,24 @@ mod tests {
 
     #[test]
     fn identity_leads_and_priority_then_id_orders_sections_skipping_empty() {
-        let prompt = assemble_instruction_sections(vec![
-            section("zeta", 40, "z"),
-            section("empty", 5, ""),
-            section("machines", 60, "m"),
-            section("alpha", 40, "a"),
-        ]);
+        let prompt = assemble_instruction_sections(
+            vec![
+                section("zeta", 40, "z"),
+                section("empty", 5, ""),
+                section("machines", 60, "m"),
+                section("alpha", 40, "a"),
+            ],
+            Some("   ".into()),
+        );
         assert_eq!(prompt, format!("{IDENTITY}\n\na\n\nz\n\nm"));
+
+        let with_custom = assemble_instruction_sections(
+            vec![section("host", 20, "h"), section("identity_extra", 5, "e")],
+            Some("Speak like a pirate.".into()),
+        );
+        assert_eq!(
+            with_custom,
+            format!("{IDENTITY}\n\ne\n\nSpeak like a pirate.\n\nh")
+        );
     }
 }
