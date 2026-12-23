@@ -192,14 +192,13 @@ impl ModuleLoader {
     }
 
     pub async fn inspect_remote(&self, spec: &str) -> Result<super::RemoteBundlePreview, String> {
-        let catalog = super::catalog::load_catalog(&self.context.paths, None);
-        let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
-        if !super::oci::is_oci_spec(&resolved) {
+        let trimmed = spec.trim();
+        if !super::oci::is_oci_spec(trimmed) {
             return Err(format!(
                 "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
-        super::oci::inspect_remote(&self.context.paths, &resolved).await
+        super::oci::inspect_remote(&self.context.paths, trimmed).await
     }
 
     pub async fn install_remote(
@@ -208,18 +207,17 @@ impl ModuleLoader {
         spec: &str,
         approve: &[DangerousPermission],
     ) -> Result<BundleReport, String> {
-        let catalog = super::catalog::load_catalog(&self.context.paths, None);
-        let resolved = super::catalog::resolve_bundle_alias(spec, &catalog);
-        if !super::oci::is_oci_spec(&resolved) {
+        let trimmed = spec.trim();
+        if !super::oci::is_oci_spec(trimmed) {
             return Err(format!(
                 "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
-        let tag_hint = super::oci::parse_oci_reference(&resolved)
+        let tag_hint = super::oci::parse_oci_reference(trimmed)
             .ok()
             .and_then(|p| p.tag);
         let _serialized = self.lock.lock().await;
-        let pulled = super::oci::pull_and_stage(&self.context.paths, &resolved).await?;
+        let pulled = super::oci::pull_and_stage(&self.context.paths, trimmed).await?;
         let source = BundleSource::Oci {
             reference: pulled.reference,
             digest: pulled.manifest_digest,

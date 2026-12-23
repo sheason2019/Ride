@@ -13,7 +13,7 @@ use std::time::Instant;
 use crate::types::{HostAction, LogLevel, Size, UiEvent};
 use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
-use ride_kernel::bundle::{BundleCatalogConfig, BundleView, load_catalog};
+use ride_kernel::bundle::BundleView;
 use ride_kernel::{
     BundleModulesUpdated, BundleSyncState, ConnectionState, KernelRuntime, SyncReason, SyncedModule,
 };
@@ -40,8 +40,6 @@ pub struct TuiAppHost {
     pub theme: SurfaceTheme,
     pub daemon_page_open: bool,
     pub(crate) limits: SandboxLimits,
-    pub(crate) auto_enter_workspace_on_install: bool,
-    pub(crate) bundle_catalog: BundleCatalogConfig,
     pub(crate) quit_requested: bool,
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
@@ -73,7 +71,6 @@ impl TuiAppHost {
 
         let active_is_local = ride_kernel::is_loopback(client.url());
         let paths = client.paths().clone();
-        let bundle_catalog = load_catalog(&paths, None);
         let theme = SurfaceTheme::from_env();
         let router = Router::default();
         let mut host = Self {
@@ -88,8 +85,6 @@ impl TuiAppHost {
             theme,
             daemon_page_open: true,
             limits,
-            auto_enter_workspace_on_install: false,
-            bundle_catalog,
             quit_requested: false,
             active_is_local,
             paths,
@@ -131,10 +126,6 @@ impl TuiAppHost {
     pub fn sync_tui_routes(&mut self) {
         let synced = self.client.current_modules();
         self.router.sync_routes(&self.registry, &synced);
-        if self.auto_enter_workspace_on_install && self.router.has_modules() {
-            self.auto_enter_workspace_on_install = false;
-            self.enter_workspace();
-        }
         if self.palette.is_open() {
             self.palette
                 .refresh_entries(self.router.build_palette_entries());

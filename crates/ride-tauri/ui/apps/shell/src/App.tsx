@@ -512,7 +512,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 remoteUrl={shell.remoteUrl}
                 daemons={shell.daemons}
                 bundles={shell.bundles}
-                bundleAliases={shell.bundleCatalog.aliases}
                 bundleSync={shell.bundleSync}
                 error={shell.error}
                 theme={shell.theme}

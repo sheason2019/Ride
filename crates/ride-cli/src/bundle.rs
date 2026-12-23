@@ -15,10 +15,9 @@ use std::io::{IsTerminal, Write};
 
 use clap::{Args, Subcommand};
 use ride_kernel::bundle::{
-    BundleCatalogConfig, BundleReport, BundleSource, BundleView, LocalBundlePayload,
-    RemoteBundlePreview, describe_permission, is_oci_spec, load_catalog, oci_auth,
-    pack_module_dir_to_oci_tar_with_digest, parse_permission, permission_name,
-    prepare_local_install, resolve_bundle_alias,
+    BundleReport, BundleSource, BundleView, LocalBundlePayload, RemoteBundlePreview,
+    describe_permission, is_oci_spec, oci_auth, pack_module_dir_to_oci_tar_with_digest,
+    parse_permission, permission_name, prepare_local_install,
 };
 use ride_kernel::{
     BundleRpcExt, DangerousPermission, ModuleManifest, PackageDependency, RidePaths,
@@ -46,9 +45,9 @@ pub struct BundleArgs {
 enum BundleCommand {
     /// Every installed bundle, and whether it is running
     List,
-    /// Install (or upgrade) a code module package from an OCI reference or alias, an OCI layout directory, a plain module directory, or a `.oci.tar` / `.oci.tar.gz` file
+    /// Install (or upgrade) a code module package from an OCI reference, an OCI layout directory, a plain module directory, or a `.oci.tar` / `.oci.tar.gz` file
     Install {
-        /// Package alias, OCI reference (`ghcr.io/org/mod`, `owner/repo[@tag]`), local OCI layout directory, plain module directory with `module.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
+        /// OCI reference (`ghcr.io/org/mod`, `owner/repo[@tag]`), local OCI layout directory, plain module directory with `module.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
         source: String,
         /// Approve dangerous permissions (`host_fs`, comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
@@ -85,7 +84,7 @@ enum BundleCommand {
     },
     /// Upgrade an installed module from its recorded remote source
     Upgrade {
-        /// Canonical module ID (`local/<name>` or `<registry>/<repo>`) or catalog alias
+        /// Canonical module ID (`local/<name>` or `<registry>/<repo>`)
         id: String,
         /// Approve dangerous permissions (comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
@@ -116,7 +115,7 @@ enum BundleCommand {
     },
     /// Inspect a remote OCI bundle manifest & permissions without downloading layers
     Info {
-        /// OCI reference or configured alias (e.g. `ride-std` or `ghcr.io/org/bundle`)
+        /// OCI reference (e.g. `ghcr.io/org/bundle` or `owner/repo`)
         spec: String,
     },
     /// Manage OCI registry mirrors in `<home>/config.json`
@@ -232,16 +231,14 @@ impl BundleArgs {
             }
             _ => {}
         }
-        let catalog = load_catalog(&paths, None);
         let client = ride_kernel::ZenohRpcClient::for_home(self.url, &paths)?;
-        run_daemon_command(self.command, client, &catalog).await
+        run_daemon_command(self.command, client).await
     }
 }
 
 async fn run_daemon_command(
     command: BundleCommand,
     client: ZenohRpcClient,
-    catalog: &BundleCatalogConfig,
 ) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
     match command {
         BundleCommand::List => {
@@ -249,8 +246,7 @@ async fn run_daemon_command(
             Ok(None)
         }
         BundleCommand::Info { spec } => {
-            let resolved = resolve_bundle_alias(&spec, catalog);
-            let preview = client.inspect_remote(&resolved).await?;
+            let preview = client.inspect_remote(spec.trim()).await?;
             print_preview(&preview);
             Ok(None)
         }
@@ -260,15 +256,7 @@ async fn run_daemon_command(
             yes,
             no_mount,
         } => {
-            install(
-                &client,
-                catalog,
-                &source,
-                flatten_approvals(approve),
-                yes,
-                no_mount,
-            )
-            .await?;
+            install(&client, &source, flatten_approvals(approve), yes, no_mount).await?;
             Ok(None)
         }
         BundleCommand::Dev {
@@ -282,7 +270,7 @@ async fn run_daemon_command(
             if !source_path.exists() {
                 return Err(format!("`{source}` does not exist on disk").into());
             }
-            install(&client, catalog, &source, flat.clone(), yes, false).await?;
+            install(&client, &source, flat.clone(), yes, false).await?;
             Ok(Some(DevWatch {
                 client,
                 source,
@@ -432,7 +420,6 @@ pub(crate) async fn push_local_bundle(
 
 async fn install(
     client: &ZenohRpcClient,
-    catalog: &BundleCatalogConfig,
     source: &str,
     mut approve: Vec<String>,
     yes: bool,
@@ -445,11 +432,11 @@ async fn install(
     }
     let ask_or_auto = !no_mount && approve.is_empty();
     let initial: &[String] = if ask_or_auto { &[] } else { &approve };
-    let resolved_remote = resolve_bundle_alias(source, catalog);
+    let trimmed = source.trim();
     let report = if std::path::Path::new(source).exists() {
         push_local_bundle(client, std::path::Path::new(source), initial).await?
-    } else if is_oci_spec(&resolved_remote) && interactive && ask_or_auto {
-        let preview = client.inspect_remote(&resolved_remote).await?;
+    } else if is_oci_spec(trimmed) && interactive && ask_or_auto {
+        let preview = client.inspect_remote(trimmed).await?;
         print_preview(&preview);
         let pending_tokens = approval_tokens_from_pending(&preview.permissions);
         if !pending_tokens.is_empty() {
@@ -461,13 +448,13 @@ async fn install(
                 println!("cancelled");
                 return Ok(());
             };
-            let report = client.install_url(&resolved_remote, &preapproved).await?;
+            let report = client.install_url(trimmed, &preapproved).await?;
             print_report(&report);
             return Ok(());
         }
-        client.install_url(&resolved_remote, initial).await?
-    } else if is_oci_spec(&resolved_remote) {
-        client.install_url(&resolved_remote, initial).await?
+        client.install_url(trimmed, initial).await?
+    } else if is_oci_spec(trimmed) {
+        client.install_url(trimmed, initial).await?
     } else {
         return Err(
             format!("`{source}` is not an existing file and not a valid OCI package spec").into(),

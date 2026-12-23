@@ -346,7 +346,7 @@ fn connected_without_routes_disables_enter_without_reconnect_fallback() {
     );
     assert_eq!(screen.handle_key(ch('c'), true), DaemonAction::None);
     assert_eq!(screen.handle_key(ch('w'), true), DaemonAction::None);
-    assert!(screen.is_idle_without_panel());
+    assert!(screen.panel.is_none() && screen.busy.is_none());
     assert_eq!(
         screen.handle_key(ch('r'), true),
         DaemonAction::RefreshBundles
@@ -611,4 +611,15 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         }
         other => panic!("expected inline Enable action, got {other:?}"),
     }
+}
+
+#[test]
+fn install_modal_prompts_for_oci_spec_without_alias_mentions() {
+    let mut screen = DaemonScreen::default();
+    let theme = SurfaceTheme::dark(None);
+    screen.open_from_workspace();
+    assert_eq!(screen.handle_key(ch('i'), true), DaemonAction::None);
+    let text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
+    assert!(text.contains("ghcr.io/org/module"), "{text}");
+    assert!(!text.contains("别名"), "{text}");
 }

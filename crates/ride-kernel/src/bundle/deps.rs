@@ -160,9 +160,7 @@ impl ModuleLoader {
                 Ok(pkg.manifest)
             }
             DepSourceContext::Remote { tag_hint } => {
-                let catalog = super::catalog::load_catalog(&self.context.paths, None);
-                let resolved = super::catalog::resolve_bundle_alias(target_id, &catalog);
-                let spec = append_tag_hint_if_untagged(&resolved, tag_hint.as_deref());
+                let spec = append_tag_hint_if_untagged(target_id, tag_hint.as_deref());
                 let pulled = oci::pull_and_stage(&self.context.paths, &spec).await?;
                 let source = BundleSource::Oci {
                     reference: pulled.reference,

@@ -42,34 +42,6 @@ export function describeBundlePermission(t: (k: string) => string, perm: string)
   }
 }
 
-export function resolveBundleAlias(
-  raw: string,
-  aliases: Record<string, string> = {},
-): string {
-  const s = raw.trim();
-  if (!s) return '';
-  if (aliases[s]) return aliases[s];
-  const atSha = s.indexOf('@sha256:');
-  if (atSha > 0) {
-    const base = s.slice(0, atSha).trim();
-    const digest = s.slice(atSha + 1);
-    if (aliases[base]) {
-      const target = aliases[base].split('@')[0].replace(/:[^/]+$/, '');
-      return `${target}@${digest}`;
-    }
-  }
-  const sepIdx = s.includes('@') ? s.indexOf('@') : s.indexOf(':');
-  if (sepIdx > 0) {
-    const base = s.slice(0, sepIdx).trim();
-    const tag = s.slice(sepIdx + 1);
-    if (tag && !tag.includes('/') && aliases[base]) {
-      const target = aliases[base].split('@')[0].replace(/:[^/]+$/, '');
-      return `${target}:${tag}`;
-    }
-  }
-  return s;
-}
-
 export function looksLikeLiveUrl(raw: string): boolean {
   const s = raw.trim();
   return /^(?:https?|live):\/\/[^\s/]+/i.test(s);
@@ -104,12 +76,10 @@ export function normalizeVersion(raw: string): string {
 
 export function useBundleManager({
   bridge,
-  aliases,
   onRefreshBundles,
   versionKey,
 }: {
   bridge: HostBridge;
-  aliases?: Record<string, string>;
   onRefreshBundles: () => Promise<void>;
   versionKey?: string;
 }) {
@@ -173,7 +143,7 @@ export function useBundleManager({
   };
 
   const handleInstallSpec = async (rawSpec: string): Promise<boolean> => {
-    const spec = resolveBundleAlias(rawSpec, aliases);
+    const spec = rawSpec.trim();
     if (!spec) return false;
     setInstallError('');
     setBusyName('__install__');

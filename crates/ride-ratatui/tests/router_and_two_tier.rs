@@ -132,7 +132,14 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     assert!(host.is_layer1_active());
     host.handle_input(HostInput::Key(char_key('c')), area).await;
     assert!(host.is_layer1_active());
-    assert!(host.daemon_screen.is_idle_without_panel());
+    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
+    let (after_c, _) = render_frame_text(&mut host, 100, 26).await;
+    assert!(
+        after_c.contains("进入工作区（无可用路由）")
+            && !after_c.contains("连接节点")
+            && !after_c.contains("正在连接"),
+        "expected Detail view to stay idle without reconnect modal:\n{after_c}"
+    );
 
     // 4. Install real OCI-tarred TUI packages on daemon and sync -> default Page A mounts.
     for archive_bytes in build_bundle_tars(&wasm_bytes) {

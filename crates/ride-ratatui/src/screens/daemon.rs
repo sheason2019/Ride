@@ -159,21 +159,6 @@ impl DaemonScreen {
         self.detail_zone
     }
 
-    pub fn open_detail(&mut self) {
-        self.sub_view = DaemonSubView::Detail;
-        self.detail_is_local = self.active_is_local;
-        self.detail_url = self.active_url.clone();
-        self.detail_zone = DetailZone::Node;
-        self.zone_action_idx = 0;
-        self.bundle_cursor = 0;
-        self.bundle_scroll.set(0);
-        self.filter_active = false;
-        self.filter_query.clear();
-        self.panel = None;
-        self.busy = None;
-        self.notice = None;
-    }
-
     pub fn open_from_workspace(&mut self) {
         let same = self.detail_matches_active();
         self.sub_view = DaemonSubView::Detail;
@@ -301,10 +286,6 @@ impl DaemonScreen {
     pub fn detail_matches_active(&self) -> bool {
         (self.detail_is_local && self.active_is_local)
             || (!self.detail_is_local && self.detail_url == self.active_url)
-    }
-
-    pub fn is_idle_without_panel(&self) -> bool {
-        self.panel.is_none() && self.busy.is_none()
     }
 
     pub fn begin_busy(&mut self, label: impl Into<String>) {

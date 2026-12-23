@@ -58,14 +58,7 @@ impl TuiAppHost {
 
     pub(crate) fn apply_daemon_action(&mut self, action: DaemonAction) -> bool {
         match action {
-            DaemonAction::None => {
-                if self.auto_enter_workspace_on_install
-                    && self.daemon_screen.is_idle_without_panel()
-                {
-                    self.auto_enter_workspace_on_install = false;
-                }
-                false
-            }
+            DaemonAction::None => false,
             DaemonAction::EnterWorkspace => {
                 if self.client.connection_ready() && self.router.has_modules() {
                     self.enter_workspace();
@@ -146,13 +139,10 @@ impl TuiAppHost {
         let client = self.client.clone();
         match action {
             DaemonAction::Install(spec) => {
-                let resolved = if std::path::Path::new(&spec).exists() {
-                    spec
-                } else {
-                    ride_kernel::bundle::resolve_bundle_alias(&spec, &self.bundle_catalog)
-                };
-                self.jobs
-                    .push(Box::pin(install_bundle_job(client, resolved)));
+                self.jobs.push(Box::pin(install_bundle_job(
+                    client,
+                    spec.trim().to_string(),
+                )));
             }
             DaemonAction::InstallApproved { spec, approve } => {
                 self.jobs.push(Box::pin(async move {
@@ -209,25 +199,16 @@ impl TuiAppHost {
                 self.daemon_screen.apply_remote_preview(spec, preview);
             }
             DaemonJobResult::BundleReport(Ok(report)) => {
-                let enabled = report.enabled;
                 self.daemon_screen.apply_report(report);
                 self.enqueue_refresh_bundles();
-                if !enabled {
-                    self.auto_enter_workspace_on_install = false;
-                } else if self.auto_enter_workspace_on_install && self.router.has_modules() {
-                    self.auto_enter_workspace_on_install = false;
-                    self.enter_workspace();
-                }
             }
             DaemonJobResult::BundleRemoved(Ok(name)) => {
                 self.daemon_screen.finish_ok(format!("已卸载 {name}"));
                 self.enqueue_refresh_bundles();
             }
-            DaemonJobResult::BundlesListed(Err(e)) | DaemonJobResult::BundleRemoved(Err(e)) => {
-                self.daemon_screen.finish_err(e);
-            }
-            DaemonJobResult::BundleReport(Err(e)) => {
-                self.auto_enter_workspace_on_install = false;
+            DaemonJobResult::BundlesListed(Err(e))
+            | DaemonJobResult::BundleRemoved(Err(e))
+            | DaemonJobResult::BundleReport(Err(e)) => {
                 self.daemon_screen.finish_err(e);
             }
             DaemonJobResult::DaemonProbed { url, status } => {

@@ -154,10 +154,6 @@ export interface GcReport {
   freed_bytes: number;
 }
 
-export interface BundleCatalogConfig {
-  aliases: Record<string, string>;
-}
-
 export type ModuleUiPlacement = 'sidebar' | 'settings_tab' | 'hidden';
 
 export interface ModuleUiRoute {

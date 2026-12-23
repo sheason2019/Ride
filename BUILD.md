@@ -205,8 +205,8 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 `ride-kernel` 不内嵌引擎，原生二进制（CLI / TUI / Tauri）与 `ride-std` 引擎通过 GHCR 独立发版：
 
 - **终端用户云原生安装（CLI / TUI / Tauri）**：
-  - CLI：`ride bundle install ride-std`（通过外置推荐目录解析为 `ghcr.io/sheason2019/ride-std:protocol-0.3.0`，先执行 `InspectRemote` 预览再拉取 CAS 层）或安装离线 `.oci.tar` / `.oci` 目录；支持 `ride bundle mirror set <registry> <mirror>`、离线 `ride bundle rollback ride-std` 与 `ride bundle gc`。
-  - TUI / Tauri 0-UI 空工作区：从外置可覆写推荐目录（`config/bundle-catalog.default.json`，可用 `<home>/config.json` 覆写）直接一键安装 -> 权限审批 -> 热替换秒进工作区。
+  - CLI：`ride bundle install ghcr.io/sheason2019/ride-std`（先执行 `InspectRemote` 预览再拉取 CAS 层）或安装离线 `.oci.tar` / `.oci` 目录；支持 `ride bundle mirror set <registry> <mirror>`、离线 `ride bundle rollback <id>` 与 `ride bundle gc`。
+  - TUI / Tauri 0-UI 空工作区：在节点扩展管理页直接输入标准 OCI 引用（如 `ghcr.io/<owner>/<module>`）或导入本地 `.oci.tar.gz` 包 -> 权限审批 -> 热替换秒进工作区。
 - **本地构建与 OCI 热安装**：运行
   `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
   `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride bundle install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。

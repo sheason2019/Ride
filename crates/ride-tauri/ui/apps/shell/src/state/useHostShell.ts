@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import type {
   BootStatus,
-  BundleCatalogConfig,
   BundleModulesUpdatedEvent,
   BundleSyncState,
   BundleView,
@@ -42,7 +41,6 @@ export interface HostShellState {
   daemons: DaemonEntry[];
   bundles: BundleView[];
   bundlesLoaded: boolean;
-  bundleCatalog: BundleCatalogConfig;
   uiModules: SyncedUiModule[];
   sidebarRoutes: ResolvedModuleRoute[];
   settingsRoutes: ResolvedModuleRoute[];
@@ -103,9 +101,6 @@ export function useHostShell(customBridge?: HostBridge) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
   const [rawBundles, setRawBundles] = useState<BundleView[] | null>(null);
-  const [bundleCatalog, setBundleCatalog] = useState<BundleCatalogConfig>({
-    aliases: {},
-  });
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
   const [lastModulesUpdate, setLastModulesUpdate] = useState<
@@ -295,15 +290,13 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const syncUiAndBundles = useCallback(async () => {
     const revBefore = uiModulesRevisionRef.current;
-    const [list, uiMods, cat] = await Promise.all([
+    const [list, uiMods] = await Promise.all([
       bridge.bundlesList().catch(() => null),
       bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
-      bridge.bundleCatalog?.().catch(() => null) ?? Promise.resolve(null),
     ]);
     if (list) {
       setRawBundles(list);
     }
-    if (cat) setBundleCatalog(cat);
     if (uiMods && uiModulesRevisionRef.current === revBefore) {
       setUiModules(uiMods);
     }
@@ -525,7 +518,6 @@ export function useHostShell(customBridge?: HostBridge) {
     daemons,
     bundles,
     bundlesLoaded,
-    bundleCatalog,
     uiModules,
     sidebarRoutes,
     settingsRoutes,

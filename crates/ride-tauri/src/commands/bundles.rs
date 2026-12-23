@@ -1,6 +1,4 @@
-use ride_kernel::bundle::{
-    BundleCatalogConfig, BundleReport, BundleView, GcReport, RemoteBundlePreview, load_catalog,
-};
+use ride_kernel::bundle::{BundleReport, BundleView, GcReport, RemoteBundlePreview};
 use ride_kernel::{BundleRpcExt, BundleSyncState};
 use serde_json::{Value, json};
 use tauri::State;
@@ -10,15 +8,6 @@ use crate::error::Failure;
 use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
 
 use super::HostState;
-
-#[tauri::command]
-pub fn bundle_catalog(state: State<'_, HostState>) -> BundleCatalogConfig {
-    let paths = state
-        .optional_client()
-        .map(|c| c.paths().clone())
-        .unwrap_or_default();
-    load_catalog(&paths, None)
-}
 
 #[tauri::command]
 pub async fn sync_bundles(

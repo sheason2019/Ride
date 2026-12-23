@@ -72,25 +72,8 @@ impl TuiAppHost {
             return self.apply_daemon_action(act);
         }
         if !self.router.has_modules() {
-            match self
-                .empty_screen
-                .handle_key(key, self.bundle_catalog.catalog.len())
-            {
+            match self.empty_screen.handle_key(key) {
                 EmptyAction::OpenDaemonScreen => self.open_daemon_screen(),
-                EmptyAction::InstallCatalog(idx) => {
-                    if let Some(entry) = self.bundle_catalog.catalog.get(idx).cloned() {
-                        self.auto_enter_workspace_on_install = true;
-                        self.open_daemon_screen();
-                        self.daemon_screen.open_detail();
-                        self.daemon_screen
-                            .begin_busy(format!("正在检查 {}…", entry.title));
-                        let client = self.client.clone();
-                        self.jobs.push(Box::pin(super::daemon::install_bundle_job(
-                            client,
-                            entry.reference,
-                        )));
-                    }
-                }
                 EmptyAction::Quit => return true,
                 EmptyAction::None => {}
             }

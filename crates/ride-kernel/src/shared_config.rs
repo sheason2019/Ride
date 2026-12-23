@@ -16,8 +16,6 @@ pub use crate::foundation::{KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_CHANNEL
 
 pub const RESERVED_CONFIG_SECTIONS: &[&str] = &[
     "remote_secret",
-    "bundle_aliases",
-    "bundle_catalog",
     "oci_mirrors",
     "require_signed_bundles",
     "trusted_bundle_keys",

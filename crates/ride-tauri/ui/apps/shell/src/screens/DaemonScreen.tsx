@@ -60,7 +60,6 @@ export interface DaemonScreenProps {
   remoteUrl: string;
   daemons: DaemonEntry[];
   bundles: BundleView[];
-  bundleAliases?: Record<string, string>;
   bundleSync: BundleSyncState;
   error: HostFailure | null;
   theme: ThemePreference;
@@ -119,7 +118,6 @@ export function DaemonScreen({
   remoteUrl,
   daemons,
   bundles,
-  bundleAliases,
   bundleSync,
   error,
   theme,
@@ -140,7 +138,6 @@ export function DaemonScreen({
   const { windowState } = useDesktopWindowChrome();
   const mgr = useBundleManager({
     bridge,
-    aliases: bundleAliases,
     onRefreshBundles,
     versionKey: remoteUrl || url,
   });

@@ -18,7 +18,6 @@ use crate::wasm::{BundlePermissions, DangerousPermission, ModuleManifest, NodeRo
 pub(crate) mod archive;
 pub(crate) mod cache;
 pub mod cas;
-pub mod catalog;
 pub mod channel;
 mod deps;
 pub(crate) mod distribute;
@@ -35,10 +34,6 @@ mod pack;
 mod state;
 
 pub use archive::{MAX_BUNDLE_ARTIFACT_BYTES, safe_relative};
-pub use catalog::{
-    BundleCatalogConfig, BundleCatalogEntry, DEFAULT_BUNDLE_CATALOG_JSON, load_catalog,
-    resolve_bundle_alias,
-};
 pub use channel::{BUNDLES_CHANNEL, BundleChangeNotice, BundleRpcExt};
 pub use identity::{
     CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,

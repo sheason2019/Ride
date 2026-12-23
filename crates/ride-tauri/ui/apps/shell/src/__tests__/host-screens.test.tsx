@@ -1816,9 +1816,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
       uiModulesList: vi.fn().mockImplementation(async () => currentUiModules),
-      bundleCatalog: vi.fn().mockResolvedValue({
-        aliases: { starter: 'ghcr.io/example/starter-pack' },
-      }),
       bundleInspectRemote,
       bundleInstallUrl,
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {

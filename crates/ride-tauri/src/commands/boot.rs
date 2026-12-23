@@ -158,12 +158,7 @@ pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
     state.shared_state().snapshot()
 }
 
-const SHELL_STATE_CAPS: &[&str] = &[
-    "state:theme",
-    "state:locale",
-    "state:glass_tier",
-    "state:ride-std.active-agent",
-];
+const SHELL_STATE_CAPS: &[&str] = &["state:theme", "state:locale", "state:glass_tier"];
 
 #[tauri::command]
 pub async fn state_patch(

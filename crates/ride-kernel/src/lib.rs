@@ -31,9 +31,9 @@ pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
 
 pub use bundle::{
-    BundleReport, BundleRpcExt, BundleView, CanonicalId, DEFAULT_BUNDLE_CATALOG_JSON, InterfaceId,
-    PackageDependency, ProvidedInterface, RemoteBundlePreview, SemVer, bus_loader,
-    mount_bundle_loader, parse_interface_target, storage_key, valid_host_module_id,
+    BundleReport, BundleRpcExt, BundleView, CanonicalId, InterfaceId, PackageDependency,
+    ProvidedInterface, RemoteBundlePreview, SemVer, bus_loader, mount_bundle_loader,
+    parse_interface_target, storage_key, valid_host_module_id,
 };
 
 pub use module_channel::{

@@ -101,7 +101,6 @@ pub fn run() {
         commands::bundles::bundle_set_enabled,
         commands::bundles::bundle_remove,
         commands::bundles::bundle_version,
-        commands::bundles::bundle_catalog,
         commands::bundles::ui_modules_list,
         commands::ext::module_rpc,
         commands::ext::module_stream_subscribe,
