@@ -34,7 +34,7 @@ pub fn fixture_wasm_path() -> PathBuf {
     let _guard = lock.lock().expect("fixture build lock");
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-tui-guest");
-    let artifact = dir.join("target/wasm32-wasip2/release/test_tui_guest.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/test_tui_guest.wasm");
     let sources = [
         dir.join("src/lib.rs"),
         dir.join("Cargo.toml"),
@@ -62,7 +62,7 @@ pub fn fixture_wasm_path() -> PathBuf {
                 "--offline",
                 "--release",
                 "--target",
-                "wasm32-wasip2",
+                "wasm32-wasip3",
             ])
             .output()
             .expect("cargo runs for test-tui-guest");

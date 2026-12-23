@@ -17,8 +17,8 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
        -p ride-std-client -p ride-std-chat \
        -p ride-std-ext-dispatch -p ride-std-ext-subagents \
        -p ride-std-ext-mcp -p ride-std-ext-time \
-       --target wasm32-wasip2
-        →  target/wasm32-wasip2/release/ride_std_*.wasm（4 个核心 + 4 个扩展 wasm + module.json + ui/）
+       --target wasm32-wasip3
+        →  target/wasm32-wasip3/release/ride_std_*.wasm（4 个核心 + 4 个扩展 wasm + module.json + ui/）
            开发/测试热安装：运行 node scripts/package-ride-std.mjs --bundle all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（跑集成测试另可加 --stage-only）
         ↓   通过 OCI 热安装把 bundle 写入目标 home 的 bundles/ride-std/（及按需安装的 bundles/ride-std-ext/）
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
@@ -45,7 +45,7 @@ cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
-    --target wasm32-wasip2
+    --target wasm32-wasip3
 node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 ```
 
@@ -55,7 +55,7 @@ node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 
 | 用途 | 依赖 | 检查 |
 |---|---|---|
-| 全部 | Rust + `wasm32-wasip2` target | `cargo --version`、`rustup target list --installed`（缺则 `rustup target add wasm32-wasip2`） |
+| 全部 | Rust + `wasm32-wasip3` target | `cargo --version`、`rustup target list --installed`（缺则 `rustup target add wasm32-wasip3`） |
 | 全部 | Node.js 20+（打包 `ride-std`；桌面/移动端 GUI 另需 `pnpm` 9+） | `node -v`、`pnpm -v` |
 | 跑库的 wasm 单元测试（§4.1，可选） | `wasmtime` 命令行，与内核用的 wasmtime 同一版本（现为 50.0.1） | `wasmtime --version`；缺则从 wasmtime 的 GitHub release 取同版本的预编译包，放进 PATH |
 | Linux GUI 系统库 | WebKitGTK 4.1 & libappindicator | `pkg-config --modversion webkit2gtk-4.1` |
@@ -63,7 +63,7 @@ node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 | iOS 打包 | macOS Xcode + `aarch64-apple-ios{,-sim}` target | `xcodebuild -version` |
 
 `cargo check` / `clippy`（包括 `.githooks/pre-commit` 跑的那些）只编译、不运行，不需要 ① 已建；
-要跑集成测试（`cargo test`）需先构建 ① 并运行 `node scripts/package-ride-std.mjs --stage-only`（如使用独立 `CARGO_TARGET_DIR`，测试会自动从 `$CARGO_TARGET_DIR/wasm32-wasip2/release` 读取）。运行端内体验则按 §4 安装 OCI bundle 到目标 home。
+要跑集成测试（`cargo test`）需先构建 ① 并运行 `node scripts/package-ride-std.mjs --stage-only`（如使用独立 `CARGO_TARGET_DIR`，测试会自动从 `$CARGO_TARGET_DIR/wasm32-wasip3/release` 读取）。运行端内体验则按 §4 安装 OCI bundle 到目标 home。
 
 ---
 
@@ -77,7 +77,7 @@ cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
-    --target wasm32-wasip2
+    --target wasm32-wasip3
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
 # ② TUI（运行时从 home 的已安装 bundle 或远端 daemon 加载）
@@ -105,7 +105,7 @@ cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
-    --target wasm32-wasip2
+    --target wasm32-wasip3
 node scripts/package-ride-std.mjs --bundle all --stage-only
 cargo build --release -p ride-cli
 
@@ -172,7 +172,7 @@ cargo build --release -p ride-std-agent -p ride-std-provider `
     -p ride-std-client -p ride-std-chat `
     -p ride-std-ext-dispatch -p ride-std-ext-subagents `
     -p ride-std-ext-mcp -p ride-std-ext-time `
-    --target wasm32-wasip2
+    --target wasm32-wasip3
 node scripts/package-ride-std.mjs --bundle all --stage-only
 
 # ② TUI（产物名是 ride.exe）
@@ -209,7 +209,7 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
   - TUI / Tauri 0-UI 空工作区：从外置可覆写推荐目录（`config/bundle-catalog.default.json`，可用 `<home>/config.json` 覆写）直接一键安装 -> 权限审批 -> 热替换秒进工作区。
 - **本地构建与 OCI 热安装**：运行
   `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
-  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride bundle install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip2/release`。
+  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride bundle install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
 - **类 `tauri dev` 自动热监听（推荐本地迭代）**：
   - 第三方/通用 bundle：`ride bundle dev ./my-bundle [--url <daemon-url>]`（监听变化并自动热安装给指定 Daemon）。
   - `ride-std` 仓库内开发：`node scripts/dev-ride-std.mjs [--url <daemon-url>] [--watch-wasm]`（按改动的子模块增量重编 UI/wasm，刷新 `.oci` 后直接推给运行中的 Daemon，内核自动跳过未变更模块）。
@@ -243,7 +243,7 @@ ride bundle install ./dist/ride-std-ext.oci --home "$home" \
 
 `ride-std` 仅包含纯安全核心模块；`instructions`、`bash` 与文件工具（同构的 `ride-std-ext-dispatch` 模块）以及 `mcp`（含 `inbox/*` 外部输入源方言）、`time` 与多子代理均属于可选的 `ride-std-ext` 扩展 bundle：
 
-`--target` 必须写出来：这条配置只对 `wasm32-wasip2` 生效，不带 `--target` 的 `cargo test`
+`--target` 必须写出来：这条配置只对 `wasm32-wasip3` 生效，不带 `--target` 的 `cargo test`
 照旧在宿主机上跑。
 
 ## 5. 常见错误速查
@@ -251,7 +251,7 @@ ride bundle install ./dist/ride-std-ext.oci --home "$home" \
 | 症状 | 原因 | 修法 |
 |---|---|---|
 | `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装 `ride-std`；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std.oci` 到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
-| 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip2/release` 里缺声明的 wasm 或 `bundle.json` | 按 §1 把全部 8 个 wasm 编进 `target/wasm32-wasip2/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
+| 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip3/release` 里缺声明的 wasm 或 `bundle.json` | 按 §1 把全部 8 个 wasm 编进 `target/wasm32-wasip3/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `bundle.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |

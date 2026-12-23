@@ -56,15 +56,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
 
-      - name: Install Rust toolchain (wasm32-wasip2)
+      - name: Install Rust toolchain (wasm32-wasip3)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-wasip2
+          targets: wasm32-wasip3
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: wasm32-wasip2
+          key: wasm32-wasip3
 
       - name: Resolve release targets, channel, and validate semver
         id: meta
@@ -178,7 +178,7 @@ jobs:
           for pkg in "${MODULE_LIST[@]}"; do
             PKG_ARGS+=(-p "$pkg")
           done
-          cargo build --release --target wasm32-wasip2 "${PKG_ARGS[@]}"
+          cargo build --release --target wasm32-wasip3 "${PKG_ARGS[@]}"
 
       - name: Package and verify deterministic OCI layouts
         env:

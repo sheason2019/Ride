@@ -206,7 +206,6 @@ impl WasmRuntime {
         channels: Option<Arc<ActorChannels>>,
     ) -> Result<(Store<HostState>, Instance), String> {
         let mut linker = Linker::<HostState>::new(&self.engine);
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|err| err.to_string())?;
         wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
         wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|err| err.to_string())?;
         bindings::RideModule::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)

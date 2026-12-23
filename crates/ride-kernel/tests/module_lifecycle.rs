@@ -24,10 +24,11 @@ fn fixture_dir() -> std::path::PathBuf {
 /// is this file's whole subject, so a missing toolchain is a failure.
 fn fixture_wasm() -> Vec<u8> {
     let dir = fixture_dir();
-    let artifact = dir.join("target/wasm32-wasip2/release/lifecycle_module.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/lifecycle_module.wasm");
     let sources = [
         dir.join("src/lib.rs"),
-        dir.join("wit/kernel.wit"),
+        dir.join("wit/world.wit"),
+        dir.join("wit/deps/kernel.wit"),
         dir.join("Cargo.toml"),
     ];
     let stale = match std::fs::metadata(&artifact) {
@@ -47,7 +48,7 @@ fn fixture_wasm() -> Vec<u8> {
             // Built where it is read: an inherited `CARGO_TARGET_DIR` would
             // put the artifact somewhere this never looks.
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .expect("cargo runs for the lifecycle fixture");
         assert!(
@@ -351,14 +352,14 @@ async fn a_module_without_hooks_swaps_as_before() {
     // The network-listener fixture exports no lifecycle hooks.
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
-    let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
     if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             // Built where it is read: an inherited `CARGO_TARGET_DIR` would
             // put the artifact somewhere this never looks.
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .expect("cargo runs");
         assert!(

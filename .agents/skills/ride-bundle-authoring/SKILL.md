@@ -20,8 +20,8 @@ Copy a starter from `templates/` next to this file, rename the bundle and module
 | --- | --- | --- | --- |
 | **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Desktop GUI, remote Linux daemon, **Android embedded daemon** | None for plain JS/CSS UI assets + tiny guest WASM |
 | **iframe UI** (`mode: "iframe"`) | `wasm` registers a `mode: "iframe"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
-| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Center (`NodeRole::Center`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip2` target, built on a desktop/Linux machine |
-| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a Ratatui client | Rust + `wasm32-wasip2`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
+| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Center (`NodeRole::Center`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
+| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a Ratatui client | Rust + `wasm32-wasip3`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
 Boundary rules:
 
@@ -85,9 +85,9 @@ The page receives a one-time `ride:init` message carrying a `MessagePort` (`even
 Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.1.2` from `wit/kernel.wit` (keep it byte-identical with `crates/ride-kernel/wit/kernel.wit`). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`center` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to semantic channels (`#rpc`, `<iface>#<path>`) via `ctx.subscribe(...)`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
 
 ```sh
-rustup target add wasm32-wasip2
-cargo build --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/<lib_name>.wasm <dir named in module.json>
+rustup target add wasm32-wasip3
+cargo build --release --target wasm32-wasip3
+cp target/wasm32-wasip3/release/<lib_name>.wasm <dir named in module.json>
 ```
 
 ## 4. SDK surface and sandbox iron rules

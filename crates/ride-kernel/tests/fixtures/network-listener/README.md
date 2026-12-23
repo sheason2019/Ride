@@ -5,10 +5,10 @@ A real WASIp3 listener for `ride:kernel/ride-network-guest@0.1.0`, used by
 for real instead of through a Rust stand-in.
 
 The tests **build this crate themselves**. The first run of
-`cargo test -p ride-kernel` that needs it compiles it for `wasm32-wasip2` and
+`cargo test -p ride-kernel` that needs it compiles it for `wasm32-wasip3` and
 keeps the artifact under `target/`, which is git-ignored; later runs reuse it
 until `src/lib.rs`, `wit/kernel.wit`, or `Cargo.toml` is newer than the
-artifact. If the `wasm32-wasip2` target is not installed, or the build fails,
+artifact. If the `wasm32-wasip3` target is not installed, or the build fails,
 the two tests that need it print the reason and skip rather than fail.
 
 This crate is deliberately its own workspace: it is not a member of the root
@@ -19,7 +19,7 @@ To rebuild by hand:
 
 ```sh
 cd crates/ride-kernel/tests/fixtures/network-listener
-cargo build --release --target wasm32-wasip2
+cargo build --release --target wasm32-wasip3
 ```
 
 `wit/kernel.wit` here mirrors `crates/ride-kernel/wit/kernel.wit` interface

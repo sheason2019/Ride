@@ -14,7 +14,7 @@ members = [
     "crates/ride-tauri",
 ]
 resolver = "2"
-# The ride-std modules are wasm-only components built for wasm32-wasip2 and
+# The ride-std modules are wasm-only components built for wasm32-wasip3 and
 # exercised through ride-kernel integration tests.
 default-members = [
     "crates/ride-kernel",
@@ -26,7 +26,7 @@ default-members = [
 [workspace.package]
 version = "0.1.2-dev.3"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]

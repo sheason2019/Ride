@@ -18,6 +18,7 @@ use crate::ride::std_provider::types::{
     ContentBlock, Effort, FinishReason, Prompt, PromptDelta, Role, ToolSpec, Usage,
 };
 use futures::FutureExt;
+#[cfg(test)]
 use serde_json::Value;
 use tokio::sync::watch;
 

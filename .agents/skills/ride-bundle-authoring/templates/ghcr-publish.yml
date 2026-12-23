@@ -56,9 +56,9 @@ jobs:
 
       # WASM bundles: build here and copy artifacts next to bundle.json
       # before packing, e.g.:
-      #   rustup target add wasm32-wasip2
-      #   cargo build --release --target wasm32-wasip2
-      #   cp target/wasm32-wasip2/release/<lib>.wasm "$BUNDLE_DIR/"
+      #   rustup target add wasm32-wasip3
+      #   cargo build --release --target wasm32-wasip3
+      #   cp target/wasm32-wasip3/release/<lib>.wasm "$BUNDLE_DIR/"
       # Pure-UI bundles skip this entirely.
 
       - name: Check out Ride CLI (for `ride bundle pack`)

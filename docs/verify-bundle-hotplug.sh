@@ -21,8 +21,8 @@ say() { printf '\n=== %s\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
 [ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
-[ -f "$fixture/target/wasm32-wasip2/release/hello_bundle.wasm" ] || (
-    cd "$fixture" && cargo build --release --target wasm32-wasip2
+[ -f "$fixture/target/wasm32-wasip3/release/hello_bundle.wasm" ] || (
+    cd "$fixture" && cargo build --release --target wasm32-wasip3
 ) || fail "the fixture did not build"
 
 start_daemon() {
@@ -54,7 +54,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const [fixtureDir, outDir, moduleId, dangerousJson] = process.argv.slice(2);
-const wasm = fs.readFileSync(path.join(fixtureDir, "target/wasm32-wasip2/release/hello_bundle.wasm"));
+const wasm = fs.readFileSync(path.join(fixtureDir, "target/wasm32-wasip3/release/hello_bundle.wasm"));
 const manifest = {
   id: moduleId,
   version: "0.1.0",

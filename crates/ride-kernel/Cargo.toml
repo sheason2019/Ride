@@ -30,7 +30,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs"
 uuid = { version = "1", features = ["v4"] }
 wasmparser = "0.264"
 wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "async", "wat", "component-model", "component-model-async", "component-model-bytes", "task-group-hook", "std"] }
-wasmtime-wasi = { version = "51", default-features = false, features = ["p2", "p3"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p3"] }
 wasmtime-wasi-http = { version = "51", default-features = false, features = ["p3", "default-send-request", "component-model-async"] }
 zenoh = { version = "1.10.2", default-features = false, features = [
     "auth_usrpwd",

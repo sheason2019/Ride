@@ -362,7 +362,7 @@ mod tests {
         let cfg = WasmOciConfig {
             created: None,
             architecture: "wasm".to_string(),
-            os: "wasip2".to_string(),
+            os: "wasip3".to_string(),
             layer_digests: Vec::new(),
             component: None,
         };

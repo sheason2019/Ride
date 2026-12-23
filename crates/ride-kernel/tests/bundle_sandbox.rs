@@ -10,7 +10,16 @@ use ride_kernel::{
 
 fn hello_fixture_wasm() -> Vec<u8> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+    if !artifact.is_file() {
+        let status = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
+            .status()
+            .expect("cargo runs for hello-bundle");
+        assert!(status.success(), "hello-bundle failed to build");
+    }
     std::fs::read(&artifact).unwrap_or_else(|err| panic!("{}: {err}", artifact.display()))
 }
 

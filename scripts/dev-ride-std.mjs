@@ -113,7 +113,7 @@ function runPackage({ root, modules, wasmDir, distDir, onlyUi, skipUiBuild }) {
 
 function buildWasmCrates(root, crates) {
   if (crates.length === 0) return;
-  const args = ["build", "--release", "--target", "wasm32-wasip2"];
+  const args = ["build", "--release", "--target", "wasm32-wasip3"];
   for (const crate of crates) {
     args.push("-p", crate);
   }
@@ -155,7 +155,7 @@ function main() {
     : path.join(root, "target");
   const wasmDir = values["wasm-dir"]
     ? path.resolve(root, values["wasm-dir"])
-    : path.join(targetBase, "wasm32-wasip2", "release");
+    : path.join(targetBase, "wasm32-wasip3", "release");
   const distDir = values["dist-dir"]
     ? path.resolve(root, values["dist-dir"])
     : path.join(targetBase, "ride-std-oci");

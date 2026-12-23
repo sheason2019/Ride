@@ -18,16 +18,16 @@
 | 0 | Rust 格式漂移 | `cargo fmt --check` | 打印 diff，拒 commit |
 | 1 | 单一事实源 / 单向数据流 / 单向依赖违例（含 WIT 拷贝、通道声明、前端包与目录层级、`@tauri-apps/*` 隔离、`tokens.css` 新鲜度、`en/zh` i18n 一致性与死键） | `node scripts/check-architecture.mjs` | 打印 `[Gate A/B/C]` 违规项，拒 commit |
 | 2 | Rust 存量与新增的一切 clippy 违规（native crates） | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 3 | 同上，但目标是 wasm 的八个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（8 个 crate 并行） | 同上 |
+| 3 | 同上，但目标是 wasm 的八个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（8 个 crate 并行） | 同上 |
 | 4 | 新增的**逐字重复代码**（Rust + `ride-std/ui` + `ride-tauri/ui` TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 5 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
 | 6 | 全仓清单 `version` 漂移、误改 `protocol`、或新前端 workspace 包漏登记 | `node scripts/version.mjs check`（含 `pnpm-workspace.yaml` 覆盖校验；`PROTOCOL_VERSION` 唯一源在 `crates/ride-kernel/src/foundation.rs`） | 列出漂移清单路径与期望值，拒 commit |
 | 7 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
 
-第 2 道覆盖**八个**目标 `wasm32-wasip2` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
+第 2 道覆盖**八个**目标 `wasm32-wasip3` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`）。
 核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 4 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
-`ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip2` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
+`ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip3` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
 
@@ -411,7 +411,7 @@ cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-provider \
          ride-std-client ride-std-chat \
          ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-mcp ride-std-ext-time; do
-  cargo clippy -p "$c" --target wasm32-wasip2 --tests -- -D warnings
+  cargo clippy -p "$c" --target wasm32-wasip3 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
       --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-std-ext/ride-std-ext-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
@@ -436,7 +436,7 @@ cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
-    --target wasm32-wasip2
+    --target wasm32-wasip3
 node scripts/package-ride-std.mjs --bundle all --stage-only
 ```
 

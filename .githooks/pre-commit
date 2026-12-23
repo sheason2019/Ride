@@ -55,7 +55,7 @@ if ! out=$(cargo clippy \
     -p ride-std-client -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
-    --target wasm32-wasip2 --tests --message-format short -- -D warnings 2>&1); then
+    --target wasm32-wasip3 --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
     echo "clippy found what this project does not commit in wasm crates." >&2

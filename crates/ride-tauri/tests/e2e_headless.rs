@@ -109,12 +109,12 @@ fn resolve_confined_file_enforces_sandbox_and_rejects_traversal() {
 fn load_hello_fixture_wasm() -> Vec<u8> {
     let fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ride-kernel/tests/fixtures/hello-bundle");
-    let artifact = fixture_dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+    let artifact = fixture_dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
     if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&fixture_dir)
             .env("CARGO_TARGET_DIR", fixture_dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .expect("cargo builds hello-bundle");
         assert!(

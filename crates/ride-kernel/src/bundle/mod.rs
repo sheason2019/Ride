@@ -431,7 +431,7 @@ pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
         .get_or_init(|| {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/network-listener");
-            let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+            let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
             let sources = [
                 dir.join("src/lib.rs"),
                 dir.join("wit/kernel.wit"),
@@ -456,7 +456,7 @@ pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
                         "build",
                         "--release",
                         "--target",
-                        "wasm32-wasip2",
+                        "wasm32-wasip3",
                         "--offline",
                     ])
                     .output()

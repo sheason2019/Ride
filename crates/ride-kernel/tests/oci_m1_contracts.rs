@@ -18,7 +18,16 @@ use serde_json::json;
 
 fn hello_fixture_wasm() -> Vec<u8> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+    if !artifact.is_file() {
+        let status = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
+            .status()
+            .expect("cargo builds hello-bundle");
+        assert!(status.success(), "hello-bundle build failed");
+    }
     std::fs::read(&artifact).expect("hello_bundle.wasm is built")
 }
 
@@ -82,7 +91,7 @@ fn wasm_oci_config_records_component_exports_and_imports_via_wasmparser() {
     let cfg: WasmOciConfig =
         serde_json::from_slice(&entries[&format!("blobs/sha256/{cfg_hex}")]).unwrap();
     assert_eq!(cfg.architecture, "wasm");
-    assert_eq!(cfg.os, "wasip2");
+    assert_eq!(cfg.os, "wasip3");
     assert_eq!(cfg.layer_digests.len(), 1);
     let comp = cfg.component.expect("component exports/imports extracted");
     assert!(

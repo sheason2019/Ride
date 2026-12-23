@@ -47,7 +47,7 @@
   0. `cargo fmt --check`（Rust 格式化校验）
   1. `node scripts/check-architecture.mjs`（SSOT / UDF / DAG 架构门禁：12 个 Rust crate 层级 rank + 0 SCC 环 + 0 root 反向依赖 + `version.workspace`/`[lints] workspace`；10 个 `module.json` 无环 + 零 `ride-std -> ride-std-ext` + `wit/guest.wit` 与 `ride-api/<api>#...` 通道声明对账 + `wit/deps/*.wit` 与 skill 模板逐字节一致；前端包 DAG `@ride/tokens < @ride/sdk < @ride/ui < {shell, std-ui}` + `@ride/sdk` 零运行时依赖 + 零跨包相对导入 + 文件无环与目录层级 + `@tauri-apps/*` 隔离 + `tokens.css` 新鲜度 + `en/zh` i18n 1:1 与零死键）
   2. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  3. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip2 --tests -- -D warnings`（合并依赖 features 并行检查）
+  3. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
      （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-client` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
   4. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
   5. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）

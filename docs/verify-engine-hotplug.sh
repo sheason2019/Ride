@@ -23,7 +23,7 @@ say() { printf '\n=== %s\n' "$1"; }
 fail() { printf '\nFAILED: %s\n' "$1" >&2; exit 1; }
 
 [ -x "$ride" ] || fail "build the CLI first: cargo build -p ride-cli"
-engine_dir="$root/target/wasm32-wasip2/release"
+engine_dir="$root/target/wasm32-wasip3/release"
 [ -d "$engine_dir" ] || fail "build wasm modules first (see BUILD.md §1)"
 
 mkdir -p "$work/home"

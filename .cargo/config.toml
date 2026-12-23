@@ -1,7 +1,7 @@
-# A test binary built for wasm32-wasip2 runs inside wasmtime, so a pure-logic
+# A test binary built for wasm32-wasip3 runs inside wasmtime, so a pure-logic
 # crate is exercised as the wasm it ships as rather than as native code. Only a
 # crate whose test component imports nothing beyond `wasi:*` can run this way;
 # the component crates import `ride:kernel/*` and need the kernel as their host
 # (the end-to-end tests). Requires a `wasmtime` on PATH; see BUILD.md §4.1.
-[target.wasm32-wasip2]
+[target.wasm32-wasip3]
 runner = "wasmtime run"

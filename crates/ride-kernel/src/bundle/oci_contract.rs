@@ -325,9 +325,9 @@ pub fn validate_wasm_config(
             config.architecture
         ));
     }
-    if config.os != "wasip2" && config.os != "wasip1" {
+    if config.os != "wasip3" {
         return Err(format!(
-            "unexpected wasm OCI os `{}`, expected `wasip2` or `wasip1`",
+            "unexpected wasm OCI os `{}`, expected `wasip3`",
             config.os
         ));
     }
@@ -526,7 +526,7 @@ mod tests {
     fn pure_wit_artifact_without_ride_metadata_is_refused_with_clear_error() {
         let cfg_json = serde_json::json!({
             "architecture": "wasm",
-            "os": "wasip2",
+            "os": "wasip3",
             "layerDigests": ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
             "component": { "exports": ["ride:api/provider@0.1.0"], "imports": [] }
         });
@@ -550,5 +550,31 @@ mod tests {
         let wasm_cfg = validate_wasm_config(&validated, &cfg_bytes).unwrap();
         let err = validate_module_package(&validated, &wasm_cfg, None).unwrap_err();
         assert!(err.contains("application/vnd.ride.module.v1+json"), "{err}");
+    }
+
+    #[test]
+    fn validate_wasm_config_rejects_legacy_wasi_os() {
+        for legacy in ["wasip2", "wasip1"] {
+            let cfg_bytes = serde_json::to_vec(&serde_json::json!({
+                "architecture": "wasm",
+                "os": legacy,
+                "layerDigests": [],
+            }))
+            .unwrap();
+            let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 2,
+                "mediaType": OCI_MANIFEST_MEDIA_TYPE,
+                "config": {
+                    "mediaType": WASM_CONFIG_MEDIA_TYPE,
+                    "digest": format!("sha256:{}", sha256_hex(&cfg_bytes)),
+                    "size": cfg_bytes.len(),
+                },
+                "layers": []
+            }))
+            .unwrap();
+            let validated = parse_and_validate_manifest(&manifest_bytes, None).unwrap();
+            let err = validate_wasm_config(&validated, &cfg_bytes).unwrap_err();
+            assert!(err.contains("expected `wasip3`"), "{legacy}: {err}");
+        }
     }
 }

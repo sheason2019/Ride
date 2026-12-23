@@ -229,7 +229,7 @@ fn pack_module_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
     let wasm_config = WasmOciConfig {
         created: None,
         architecture: "wasm".to_string(),
-        os: "wasip2".to_string(),
+        os: "wasip3".to_string(),
         layer_digests,
         component: component_meta,
     };
@@ -375,7 +375,7 @@ mod tests {
         let wasm_config: crate::bundle::oci_contract::WasmOciConfig =
             serde_json::from_slice(&verified.blobs[&verified.validated.config_digest]).unwrap();
         assert_eq!(wasm_config.architecture, "wasm");
-        assert_eq!(wasm_config.os, "wasip2");
+        assert_eq!(wasm_config.os, "wasip3");
         let wasm_sha = sha256_hex(wasm_bytes);
         assert_eq!(
             wasm_config.layer_digests,

@@ -41,7 +41,7 @@ const HELLO_ID: &str = "local/hello-bundle";
 /// The fixture's built artifact, compiled on first use when stale or missing.
 fn fixture_wasm() -> Vec<u8> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
     let sources = [
         dir.join("src/lib.rs"),
         dir.join("wit/kernel.wit"),
@@ -65,7 +65,7 @@ fn fixture_wasm() -> Vec<u8> {
             // Built where it is read: an inherited `CARGO_TARGET_DIR` would
             // put the artifact somewhere this never looks.
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .expect("cargo runs for the hello-bundle fixture");
         assert!(

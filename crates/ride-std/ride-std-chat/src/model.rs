@@ -7,12 +7,14 @@
 use serde::Deserialize;
 
 #[cfg(test)]
-pub use crate::ride::std_client::view::{AgentState, ContentPart, PanelKeyBinding, ToolSection};
+pub use crate::ride::std_client::view::{
+    AgentState, ContentPart, PanelKeyBinding, ToolDisplayStyle, ToolSection,
+};
 pub use crate::ride::std_client::view::{
     AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction, CommandScope,
     ConversationMove, FoldedPart, I18nLabel, LiveState, MessageDraft, ModelView, NoticePart,
     PanelSlotRow, PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge,
-    ThinkingPart, ToolDisplayStyle, ToolPart, ToolStatus,
+    ThinkingPart, ToolPart, ToolStatus,
 };
 
 pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";

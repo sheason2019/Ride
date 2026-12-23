@@ -23,7 +23,7 @@ fn fixture_dir() -> std::path::PathBuf {
 
 fn build_listener_wasm() -> Option<Vec<u8>> {
     let dir = fixture_dir();
-    let artifact = dir.join("target/wasm32-wasip2/release/network_listener.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
     let sources = [
         dir.join("src/lib.rs"),
         dir.join("wit/kernel.wit"),
@@ -41,7 +41,7 @@ fn build_listener_wasm() -> Option<Vec<u8>> {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output();
         match output {
             Ok(output) if output.status.success() => {}

@@ -356,7 +356,7 @@ function packageOciRelease(
   const wasmConfig = {
     created: builtAt,
     architecture: "wasm",
-    os: "wasip2",
+    os: "wasip3",
     layerDigests: wasmLayerDigests,
   };
   const configDesc = writeBlob(Buffer.from(`${JSON.stringify(wasmConfig, null, 2)}\n`, "utf8"));
@@ -407,7 +407,7 @@ function packageOciRelease(
         size: manifestDesc.size,
         platform: {
           architecture: "wasm",
-          os: "wasip2",
+          os: "wasip3",
         },
         annotations: {
           "org.opencontainers.image.ref.name": refName,
@@ -469,7 +469,7 @@ function main() {
     options: {
       root: { type: "string", default: "." },
       bundle: { type: "string", default: "ride-std" },
-      "wasm-dir": { type: "string", default: "target/wasm32-wasip2/release" },
+      "wasm-dir": { type: "string", default: "target/wasm32-wasip3/release" },
       "stage-only": { type: "boolean", default: false },
       "skip-ui-build": { type: "boolean", default: false },
       "dist-dir": { type: "string", default: "dist" },

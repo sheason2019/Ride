@@ -1,6 +1,6 @@
 //! Lightweight lexical syntax highlighter for fenced markdown code blocks.
 //!
-//! Zero-dependency, `wasm32-wasip2`-safe, and single-pass per line so large
+//! Zero-dependency, `wasm32-wasip3`-safe, and single-pass per line so large
 //! transcripts and streaming replies stay responsive.
 
 use ratatui::style::{Modifier, Style};

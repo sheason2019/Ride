@@ -49,12 +49,12 @@ pub struct BundleRevision {
 
 fn fixture_wasm() -> Vec<u8> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip2/release/hello_bundle.wasm");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
     if !artifact.is_file() {
         let out = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip2"])
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
             .expect("cargo runs for hello-bundle");
         assert!(out.status.success());
@@ -104,7 +104,7 @@ pub fn publish_module(
     let wasm_cfg = WasmOciConfig {
         created: None,
         architecture: "wasm".to_string(),
-        os: "wasip2".to_string(),
+        os: "wasip3".to_string(),
         layer_digests: vec![format!("sha256:{wasm_hex}")],
         component: inspect_wasm_component_meta(&wasm).unwrap_or(None),
     };

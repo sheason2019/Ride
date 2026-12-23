@@ -5,7 +5,7 @@ description: Set up and run live hot-reload loops for Ride bundles via ride bund
 
 # Ride Bundle Hot-Reload Workflow
 
-Iterate on any Ride bundle (third-party ESM/iframe UI, Rust `wasm32-wasip2` kernel/client WASM, or monorepo `ride-std`) against a running Ride daemon using the production OCI hot-install pipeline — no dev bypasses or restart required.
+Iterate on any Ride bundle (third-party ESM/iframe UI, Rust `wasm32-wasip3` kernel/client WASM, or monorepo `ride-std`) against a running Ride daemon using the production OCI hot-install pipeline — no dev bypasses or restart required.
 
 ## 1. How Hot-Reload Works Under the Hood
 
@@ -42,17 +42,17 @@ pnpm vite build --watch
 ride bundle dev ./dist-bundle
 ```
 
-### C. Kernel / Client WASM bundle (Rust `wasm32-wasip2`)
+### C. Kernel / Client WASM bundle (Rust `wasm32-wasip3`)
 
 Compile `.wasm` artifacts into the directory named by `module.json` (`wasm: "*.wasm"`), while `ride bundle dev` pushes updates:
 
 ```sh
-# Ensure wasm32-wasip2 target is installed once
-rustup target add wasm32-wasip2
+# Ensure wasm32-wasip3 target is installed once
+rustup target add wasm32-wasip3
 
 # Build & copy into ./my-bundle whenever Rust sources change (or run under cargo watch)
-cargo build --release --target wasm32-wasip2
-cp target/wasm32-wasip2/release/<lib_name>.wasm ./my-bundle/
+cargo build --release --target wasm32-wasip3
+cp target/wasm32-wasip3/release/<lib_name>.wasm ./my-bundle/
 
 # Watcher terminal
 ride bundle dev ./my-bundle

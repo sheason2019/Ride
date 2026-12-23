@@ -6,7 +6,7 @@ lifecycle hooks (`init` / `teardown`), used by `ride-kernel`'s
 for real.
 
 The tests **build this crate themselves** (same contract as
-`../network-listener`): the first run compiles it for `wasm32-wasip2` under
+`../network-listener`): the first run compiles it for `wasm32-wasip3` under
 `target/`, later runs reuse the artifact until a source is newer. Unlike the
 network-listener tests these do not skip on a missing toolchain — the
 lifecycle is their whole subject.
@@ -18,12 +18,12 @@ a native observer on that channel copies the bytes out. The `slow` channel
 sleeps 400ms on the wasi monotonic clock to pin drain timing.
 
 The world here is `lifecycle-fixture` (the shared `kernel-module` plus
-`wasi:clocks/monotonic-clock`); `wit/kernel.wit` keeps the shared interfaces
+`wasi:clocks/monotonic-clock`); `wit/deps/kernel.wit` keeps the shared interfaces
 identical to `crates/ride-kernel/wit/kernel.wit` and only adds that world.
 
 To rebuild by hand:
 
 ```sh
 cd crates/ride-kernel/tests/fixtures/lifecycle-module
-cargo build --release --target wasm32-wasip2
+cargo build --release --target wasm32-wasip3
 ```
