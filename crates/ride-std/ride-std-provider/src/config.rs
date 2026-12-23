@@ -1,78 +1,115 @@
-//! Provider config (`config.json["providers"]`): schema, validation, patch
-//! semantics, model resolution, and `CatalogResponse` projection.
+//! Provider config (`config.json["providers"]`): custom providers, official
+//! integration expansion, validation, write-only secret redaction, model
+//! resolution, and `CatalogResponse` projection.
 
+use crate::integrations;
 use crate::ride::kernel::bus::{self, RequestOptions};
-use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
+use crate::ride::std_provider::provider::{
+    CatalogResponse, CustomModelSpec, CustomProviderInput, CustomProviderView,
+    CustomProvidersResponse, PublicModel,
+};
 use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
 const SECTION: &str = "providers";
 
-/// The `providers` section inside shared `config.json`, wrapped to preserve
-/// the L2 HTTP/RPC shape `{ "providers": { ... } }`.
+/// The `providers` section inside shared `config.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProvidersConfig {
     #[serde(default)]
     pub providers: BTreeMap<String, Value>,
 }
 
-impl ProvidersConfig {
-    pub fn default_model(&self) -> Option<&str> {
-        self.models().next().map(|(name, _)| name)
+fn active_integration<'a>(
+    provider_name: &str,
+    provider: &'a Value,
+) -> Option<(&'static integrations::IntegrationSpec, &'a str)> {
+    let integration_id = integrations::entry_integration_id(provider)?;
+    let spec = integrations::find(integration_id)?;
+    if provider_name != spec.id {
+        return None;
     }
+    let api_key = provider
+        .get("api_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some((spec, api_key))
+}
 
-    pub fn models(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.providers.values().flat_map(|provider| {
-            provider
+impl ProvidersConfig {
+    pub fn resolve_model(&self, name: &str) -> Result<ResolvedModel, String> {
+        for (provider_name, provider) in &self.providers {
+            if integrations::entry_integration_id(provider).is_some() {
+                let Some((spec, api_key)) = active_integration(provider_name, provider) else {
+                    continue;
+                };
+                for model in spec.models {
+                    if spec.exposed_name(model) == name {
+                        return Ok(ResolvedModel {
+                            endpoint: spec.endpoint(api_key),
+                            id: model.id.to_string(),
+                            max_output_tokens: model.max_output_tokens,
+                            efforts: model.efforts.to_vec(),
+                        });
+                    }
+                }
+                continue;
+            }
+            let Some(model) = provider
                 .get("models")
                 .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-                .map(|(name, model)| (name.as_str(), model))
-        })
-    }
-
-    pub fn resolve_model(&self, name: &str) -> Result<ResolvedModel, String> {
-        let (provider_name, model) = self
-            .providers
-            .iter()
-            .find_map(|(pn, provider)| {
-                provider
-                    .get("models")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get(name))
-                    .map(|m| (pn.as_str(), m))
-            })
-            .ok_or_else(|| format!("unknown model `{name}`"))?;
-        let provider = self
-            .providers
-            .get(provider_name)
-            .ok_or_else(|| format!("unknown model `{name}`"))?;
-        let ep = endpoint(provider)?;
-        Ok(ResolvedModel {
-            endpoint: ep,
-            id: model
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or(name)
-                .to_string(),
-            max_output_tokens: model
-                .get("max_output_tokens")
-                .and_then(Value::as_u64)
-                .and_then(|count| u32::try_from(count).ok())
-                .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-            efforts: model_efforts(model),
-        })
+                .and_then(|m| m.get(name))
+            else {
+                continue;
+            };
+            let ep = endpoint(provider)?;
+            return Ok(ResolvedModel {
+                endpoint: ep,
+                id: model
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(name)
+                    .to_string(),
+                max_output_tokens: model
+                    .get("max_output_tokens")
+                    .and_then(Value::as_u64)
+                    .and_then(|count| u32::try_from(count).ok())
+                    .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+                efforts: model_efforts(model),
+            });
+        }
+        Err(format!("unknown model `{name}`"))
     }
 
     pub fn to_catalog(&self) -> CatalogResponse {
-        let default_model = self.default_model().map(str::to_string);
         let mut models = Vec::new();
         for (provider_name, provider) in &self.providers {
+            if integrations::entry_integration_id(provider).is_some() {
+                let Some((spec, _)) = active_integration(provider_name, provider) else {
+                    continue;
+                };
+                for model in spec.models {
+                    let efforts = model.efforts.to_vec();
+                    let compact_effort = efforts.contains(&Effort::Low).then_some(Effort::Low);
+                    models.push(PublicModel {
+                        name: spec.exposed_name(model),
+                        provider: spec.id.to_string(),
+                        id: model.id.to_string(),
+                        is_default: false,
+                        context_length: model.context_length,
+                        max_output_tokens: model.max_output_tokens,
+                        efforts,
+                        compact_effort,
+                        vision: model.vision,
+                    });
+                }
+                continue;
+            }
             let Some(entries) = provider.get("models").and_then(Value::as_object) else {
                 continue;
             };
@@ -101,7 +138,7 @@ impl ProvidersConfig {
                     name: model_name.clone(),
                     provider: provider_name.clone(),
                     id,
-                    is_default: default_model.as_deref() == Some(model_name.as_str()),
+                    is_default: false,
                     context_length,
                     max_output_tokens,
                     efforts,
@@ -110,9 +147,144 @@ impl ProvidersConfig {
                 });
             }
         }
+        let default_model = models.first().map(|m| m.name.clone());
+        if let Some(first) = models.first_mut() {
+            first.is_default = true;
+        }
         CatalogResponse {
             default_model,
             models,
+        }
+    }
+
+    pub fn to_custom_providers(&self) -> CustomProvidersResponse {
+        let mut providers = Vec::new();
+        for (name, provider) in &self.providers {
+            if integrations::entry_integration_id(provider).is_some() {
+                continue;
+            }
+            let api_key = provider
+                .get("api_key")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let api_key_hint = integrations::mask_secret(api_key);
+            let api_key_configured = api_key_hint.is_some();
+            let auth_header = provider
+                .get("authHeader")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut models = BTreeMap::new();
+            if let Some(raw_models) = provider.get("models").and_then(Value::as_object) {
+                for (model_name, model_val) in raw_models {
+                    models.insert(model_name.clone(), parse_custom_model_spec(model_val));
+                }
+            }
+            providers.push(CustomProviderView {
+                name: name.clone(),
+                api_type: provider
+                    .get("apiType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                auth_header,
+                base_url: provider
+                    .get("base_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                api_key_configured,
+                api_key_hint,
+                models,
+            });
+        }
+        CustomProvidersResponse { providers }
+    }
+
+    pub fn apply_custom_providers(
+        &self,
+        inputs: Vec<CustomProviderInput>,
+    ) -> Result<ProvidersConfig, Vec<String>> {
+        let mut next_providers = BTreeMap::new();
+        for (name, val) in &self.providers {
+            if integrations::entry_integration_id(val).is_some() {
+                next_providers.insert(name.clone(), val.clone());
+            }
+        }
+        let mut issues = Vec::new();
+        let mut seen_custom = HashSet::new();
+        for input in inputs {
+            let name = input.name.trim().to_string();
+            if name.is_empty() {
+                issues.push(ConfigIssue::ProviderNameEmpty.message());
+                continue;
+            }
+            if integrations::is_reserved_id(&name) {
+                issues.push(
+                    ConfigIssue::ProviderNameReserved {
+                        provider: name.clone(),
+                    }
+                    .message(),
+                );
+                continue;
+            }
+            if !seen_custom.insert(name.clone()) {
+                issues.push(format!("duplicate provider name `{name}`"));
+                continue;
+            }
+            let existing_key = self
+                .providers
+                .get(&name)
+                .filter(|val| integrations::entry_integration_id(val).is_none())
+                .and_then(|val| val.get("api_key"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let resolved_key = if input.clear_api_key {
+                None
+            } else if let Some(new_key) = input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(new_key.to_string())
+            } else {
+                existing_key.map(str::to_string)
+            };
+
+            let mut obj = Map::new();
+            obj.insert("apiType".into(), Value::String(input.api_type));
+            if let Some(auth) = input
+                .auth_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("authHeader".into(), Value::String(auth.to_string()));
+            }
+            obj.insert("base_url".into(), Value::String(input.base_url));
+            if let Some(key) = resolved_key {
+                obj.insert("api_key".into(), Value::String(key));
+            }
+            let mut models_obj = Map::new();
+            for (model_name, spec) in input.models {
+                models_obj.insert(model_name, serialize_custom_model_spec(&spec));
+            }
+            if !models_obj.is_empty() {
+                obj.insert("models".into(), Value::Object(models_obj));
+            }
+            next_providers.insert(name, Value::Object(obj));
+        }
+
+        let next = ProvidersConfig {
+            providers: next_providers,
+        };
+        issues.extend(next.issues().into_iter().map(|i| i.message()));
+        if issues.is_empty() {
+            Ok(next)
+        } else {
+            Err(issues)
         }
     }
 
@@ -122,6 +294,49 @@ impl ProvidersConfig {
         for (provider_name, provider) in &self.providers {
             if provider_name.trim().is_empty() {
                 issues.push(ConfigIssue::ProviderNameEmpty);
+                continue;
+            }
+            if let Some(integration_id) = integrations::entry_integration_id(provider) {
+                let Some(spec) = integrations::find(integration_id) else {
+                    issues.push(ConfigIssue::ProviderInvalidEndpoint {
+                        provider: provider_name.clone(),
+                        reason: format!("unknown official integration `{integration_id}`"),
+                    });
+                    continue;
+                };
+                if provider_name != spec.id {
+                    issues.push(ConfigIssue::ProviderInvalidEndpoint {
+                        provider: provider_name.clone(),
+                        reason: format!(
+                            "integration `{}` must be keyed under `{}`",
+                            spec.id, spec.id
+                        ),
+                    });
+                }
+                let api_key = provider
+                    .get("api_key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if api_key.is_empty() {
+                    issues.push(ConfigIssue::ProviderInvalidEndpoint {
+                        provider: provider_name.clone(),
+                        reason: "integration api_key must not be empty".into(),
+                    });
+                    continue;
+                }
+                for model in spec.models {
+                    let exposed = spec.exposed_name(model);
+                    if !seen.insert(exposed.clone()) {
+                        issues.push(ConfigIssue::ModelNameDuplicate { model: exposed });
+                    }
+                }
+                continue;
+            }
+            if integrations::is_reserved_id(provider_name) {
+                issues.push(ConfigIssue::ProviderNameReserved {
+                    provider: provider_name.clone(),
+                });
             }
             let endpoint_url = provider
                 .get("base_url")
@@ -146,7 +361,7 @@ impl ProvidersConfig {
                                 provider: provider_name.clone(),
                             });
                         }
-                        if !seen.insert(model_name.as_str()) {
+                        if !seen.insert(model_name.clone()) {
                             issues.push(ConfigIssue::ModelNameDuplicate {
                                 model: model_name.clone(),
                             });
@@ -165,6 +380,57 @@ impl ProvidersConfig {
         }
         issues
     }
+}
+
+fn parse_custom_model_spec(model: &Value) -> CustomModelSpec {
+    let string_list = |key: &str| {
+        model
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    CustomModelSpec {
+        id: model
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        context_length: model
+            .get("context_length")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        max_output_tokens: model
+            .get("max_output_tokens")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        input: string_list("input"),
+        effort: string_list("effort"),
+    }
+}
+
+fn serialize_custom_model_spec(spec: &CustomModelSpec) -> Value {
+    let mut obj = Map::new();
+    if let Some(id) = spec.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("id".into(), Value::String(id.to_string()));
+    }
+    if let Some(ctx) = spec.context_length {
+        obj.insert("context_length".into(), json!(ctx));
+    }
+    if let Some(max_out) = spec.max_output_tokens {
+        obj.insert("max_output_tokens".into(), json!(max_out));
+    }
+    if !spec.input.is_empty() {
+        obj.insert("input".into(), json!(spec.input));
+    }
+    if !spec.effort.is_empty() {
+        obj.insert("effort".into(), json!(spec.effort));
+    }
+    Value::Object(obj)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,6 +502,9 @@ pub fn effort_from_name(name: &str) -> Option<Effort> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigIssue {
     ProviderNameEmpty,
+    ProviderNameReserved {
+        provider: String,
+    },
     ProviderBaseUrlEmpty {
         provider: String,
     },
@@ -260,6 +529,9 @@ impl ConfigIssue {
     pub fn message(&self) -> String {
         match self {
             Self::ProviderNameEmpty => "a provider needs a name".into(),
+            Self::ProviderNameReserved { provider } => {
+                format!("provider name `{provider}` is reserved for an official integration")
+            }
             Self::ProviderBaseUrlEmpty { provider } => {
                 format!("provider `{provider}` has an empty base_url")
             }
@@ -425,5 +697,218 @@ mod tests {
         let serialized = serde_json::to_string(&catalog).unwrap();
         assert!(!serialized.contains("super-secret-key"));
         assert!(!serialized.contains("http://localhost:1234"));
+    }
+
+    #[test]
+    fn expands_official_integrations_into_catalog_and_resolves_endpoint() {
+        let raw = r#"{
+            "providers": {
+                "kimi": {
+                    "integration": "kimi",
+                    "api_key": "sk-kimi-secret-123456"
+                },
+                "minimax": {
+                    "integration": "minimax",
+                    "api_key": "sk-cp-minimax-secret-7788"
+                }
+            }
+        }"#;
+        let cfg: ProvidersConfig = serde_json::from_str(raw).unwrap();
+        assert!(cfg.issues().is_empty());
+
+        let resolved = cfg.resolve_model("kimi/k3.2-flash").unwrap();
+        assert_eq!(resolved.id, "k3.2-flash");
+        assert_eq!(resolved.endpoint.api_type, ApiType::AnthropicMessages);
+        assert_eq!(resolved.endpoint.base_url, "https://api.kimi.com/coding");
+        assert_eq!(resolved.endpoint.auth_style, AuthStyle::Bearer);
+        assert_eq!(resolved.endpoint.api_key, "sk-kimi-secret-123456");
+        assert_eq!(
+            resolved.model_config(Some(Effort::High)).effort,
+            Some(Effort::High)
+        );
+
+        let mm = cfg.resolve_model("minimax/MiniMax-M4").unwrap();
+        assert_eq!(mm.id, "MiniMax-M4");
+        assert_eq!(mm.endpoint.base_url, "https://api.minimax.cn/anthropic");
+
+        let catalog = cfg.to_catalog();
+        assert!(catalog.models.iter().any(|m| m.name == "kimi/k3.2-flash"));
+        assert!(
+            catalog
+                .models
+                .iter()
+                .any(|m| m.name == "minimax/MiniMax-M4" && m.vision)
+        );
+        let wire = serde_json::to_string(&catalog).unwrap();
+        assert!(!wire.contains("sk-kimi-secret-123456"));
+        assert!(!wire.contains("sk-cp-minimax-secret-7788"));
+    }
+
+    #[test]
+    fn custom_providers_redacts_secrets_and_preserves_keys_and_integrations() {
+        let secret = "sk-custom-secret-key-9999";
+        let int_secret = "sk-zhipu-integration-8888";
+        let initial = ProvidersConfig {
+            providers: BTreeMap::from([
+                (
+                    "zhipu".into(),
+                    json!({ "integration": "zhipu", "api_key": int_secret }),
+                ),
+                (
+                    "openai".into(),
+                    json!({
+                        "apiType": "openai_responses",
+                        "base_url": "https://api.openai.com/v1",
+                        "api_key": secret,
+                        "models": {
+                            "gpt-5": {
+                                "context_length": 128000,
+                                "max_output_tokens": 8192,
+                                "input": ["text", "image"],
+                                "effort": ["low", "high"]
+                            }
+                        }
+                    }),
+                ),
+            ]),
+        };
+
+        let view = initial.to_custom_providers();
+        assert_eq!(view.providers.len(), 1);
+        assert_eq!(view.providers[0].name, "openai");
+        assert!(view.providers[0].api_key_configured);
+        assert_eq!(
+            view.providers[0].api_key_hint.as_deref(),
+            Some("sk-...9999")
+        );
+        let wire = serde_json::to_string(&view).unwrap();
+        assert!(!wire.contains(secret));
+        assert!(!wire.contains(int_secret));
+
+        // Saving custom provider with blank api_key preserves both custom key and integration.
+        let updated = initial
+            .apply_custom_providers(vec![CustomProviderInput {
+                name: "openai".into(),
+                api_type: "openai_responses".into(),
+                auth_header: None,
+                base_url: "https://api.openai.com/v2".into(),
+                api_key: None,
+                clear_api_key: false,
+                models: BTreeMap::from([(
+                    "gpt-5".into(),
+                    CustomModelSpec {
+                        id: None,
+                        context_length: Some(128000),
+                        max_output_tokens: Some(8192),
+                        input: vec!["text".into()],
+                        effort: vec!["low".into()],
+                    },
+                )]),
+            }])
+            .unwrap();
+        assert_eq!(
+            updated.resolve_model("gpt-5").unwrap().endpoint.api_key,
+            secret
+        );
+        assert_eq!(
+            updated
+                .resolve_model("zhipu/glm-5.4")
+                .unwrap()
+                .endpoint
+                .api_key,
+            int_secret
+        );
+
+        // Explicit clear removes the stored custom api_key.
+        let cleared = updated
+            .apply_custom_providers(vec![CustomProviderInput {
+                name: "openai".into(),
+                api_type: "openai_responses".into(),
+                auth_header: None,
+                base_url: "https://api.openai.com/v2".into(),
+                api_key: None,
+                clear_api_key: true,
+                models: BTreeMap::new(),
+            }])
+            .unwrap();
+        let after_view = cleared.to_custom_providers();
+        assert!(!after_view.providers[0].api_key_configured);
+        assert_eq!(after_view.providers[0].api_key_hint, None);
+    }
+
+    #[test]
+    fn custom_providers_rejects_reserved_integration_names_and_invalid_specs() {
+        let base = ProvidersConfig::default();
+        let issues = base
+            .apply_custom_providers(vec![
+                CustomProviderInput {
+                    name: "zhipu".into(),
+                    api_type: "openai_chat_complete".into(),
+                    auth_header: None,
+                    base_url: "https://example.com".into(),
+                    api_key: None,
+                    clear_api_key: false,
+                    models: BTreeMap::new(),
+                },
+                CustomProviderInput {
+                    name: "custom".into(),
+                    api_type: "bogus".into(),
+                    auth_header: None,
+                    base_url: "".into(),
+                    api_key: None,
+                    clear_api_key: false,
+                    models: BTreeMap::from([(
+                        "m1".into(),
+                        CustomModelSpec {
+                            id: None,
+                            context_length: Some(0),
+                            max_output_tokens: None,
+                            input: vec!["audio".into()],
+                            effort: vec!["turbo".into()],
+                        },
+                    )]),
+                },
+            ])
+            .unwrap_err();
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.contains("reserved for an official integration"))
+        );
+        assert!(issues.iter().any(|s| s.contains("empty base_url")));
+        assert!(issues.iter().any(|s| s.contains("context_length")));
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.contains("invalid `input` value `audio`"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.contains("invalid `effort` value `turbo`"))
+        );
+    }
+
+    #[test]
+    fn miskeyed_integration_is_flagged_by_issues_and_ignored_by_catalog_and_resolve() {
+        let cfg: ProvidersConfig = serde_json::from_str(
+            r#"{
+                "providers": {
+                    "alias": {
+                        "integration": "zhipu",
+                        "api_key": "sk-zhipu-123456789"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let issues: Vec<String> = cfg.issues().into_iter().map(|i| i.message()).collect();
+        assert!(
+            issues
+                .iter()
+                .any(|s| s.contains("must be keyed under `zhipu`"))
+        );
+        assert!(cfg.to_catalog().models.is_empty());
+        assert!(cfg.resolve_model("zhipu/glm-5.4").is_err());
     }
 }

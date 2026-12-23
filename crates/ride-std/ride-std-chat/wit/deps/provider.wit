@@ -1,0 +1,278 @@
+package ride:std-provider@0.1.0;
+
+/// The vocabulary every ride-std module speaks, and the provider's own
+/// shapes. This is the bottom of the stack: a message is what the provider
+/// serialises for an upstream model, so `prompt`, `content-block` and
+/// the tool records are defined here and every module above `use`s them.
+/// Type-only — no functions, no resources — so a module that imports it
+/// gains Rust structs and no component import.
+interface types {
+    record base64-image {
+        media-type: string,
+        data: string,
+    }
+
+    variant image-source {
+        url(string),
+        base64(base64-image),
+    }
+
+    record thinking {
+        text: string,
+        signature: option<string>,
+    }
+
+    enum tool-display-style {
+        code,
+        prose,
+        path,
+    }
+
+    record tool-display-meta {
+        icon: option<string>,
+        label: option<string>,
+        label-i18n: option<map<string, string>>,
+        running-label: option<string>,
+        running-label-i18n: option<map<string, string>>,
+        style: tool-display-style,
+        tail-preview: bool,
+        summary-key: option<string>,
+        location-key: option<string>,
+    }
+
+    /// The non-recursive subset of a content block that a tool result may
+    /// carry. WIT forbids recursive types, and results only ever hold text and
+    /// images.
+    variant tool-result-block {
+        text(string),
+        image(image-source),
+        info(string),
+    }
+
+    record tool-call {
+        id: string,
+        name: string,
+        input-json: string,
+        display: option<tool-display-meta>,
+    }
+
+    record tool-result {
+        tool-use-id: string,
+        name: string,
+        content: list<tool-result-block>,
+        is-error: bool,
+    }
+
+    variant content-block {
+        text(string),
+        image(image-source),
+        thinking(thinking),
+        tool-call(tool-call),
+        tool-result(tool-result),
+        info(string),
+    }
+
+    record usage {
+        input-tokens: option<u32>,
+        output-tokens: option<u32>,
+        cache-read-tokens: option<u32>,
+        cache-write-tokens: option<u32>,
+    }
+
+    variant finish-reason {
+        stop,
+        tool-calls,
+        length,
+        other(string),
+    }
+
+    enum role {
+        system,
+        user,
+        assistant,
+        tool-result,
+    }
+
+    record prompt {
+        role: role,
+        content: list<content-block>,
+        extra-json: option<string>,
+    }
+
+    record tool-call-start {
+        id: string,
+        name: string,
+    }
+
+    variant prompt-delta {
+        text(string),
+        thinking(thinking),
+        tool-call-start(tool-call-start),
+        tool-call-stop(tool-call),
+        usage(usage),
+        finish(finish-reason),
+    }
+
+    record tool-spec {
+        name: string,
+        description: string,
+        input-schema-json: string,
+        display: option<tool-display-meta>,
+    }
+
+    enum effort {
+        low,
+        medium,
+        high,
+        xhigh,
+        max,
+    }
+
+    record model-config {
+        id: string,
+        max-output-tokens: u32,
+        effort: option<effort>,
+    }
+
+    enum api-type {
+        openai-chat-complete,
+        openai-responses,
+        anthropic-messages,
+    }
+
+    enum auth-style {
+        x-api-key,
+        bearer,
+    }
+
+    record provider-config {
+        api-type: api-type,
+        base-url: string,
+        api-key: string,
+        auth-style: auth-style,
+    }
+
+    record failure {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+}
+
+/// Frames between callers and the provider microservice.
+interface provider {
+    use types.{effort, prompt, tool-spec};
+
+    record provider-stream-request {
+        session-id: string,
+        model: string,
+        effort: option<effort>,
+        prompts: list<prompt>,
+        tools: list<tool-spec>,
+        disable-tools: bool,
+    }
+
+    record public-model {
+        name: string,
+        provider: string,
+        id: string,
+        is-default: bool,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        efforts: list<effort>,
+        compact-effort: option<effort>,
+        vision: bool,
+    }
+
+    record catalog-response {
+        default-model: option<string>,
+        models: list<public-model>,
+    }
+
+    record integration-model {
+        name: string,
+        id: string,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        efforts: list<effort>,
+        vision: bool,
+    }
+
+    record integration-entry {
+        id: string,
+        name: string,
+        configured: bool,
+        key-hint: option<string>,
+        models: list<integration-model>,
+    }
+
+    record integrations-response {
+        integrations: list<integration-entry>,
+    }
+
+    variant integration-action {
+        set(string),
+        clear,
+    }
+
+    record integration-update {
+        id: string,
+        action: integration-action,
+    }
+
+    variant integrations-request {
+        get,
+        save(list<integration-update>),
+    }
+
+    record integrations-save-response {
+        ok: bool,
+        issues: list<string>,
+        integrations: list<integration-entry>,
+    }
+
+    record custom-model-spec {
+        id: option<string>,
+        context-length: option<u32>,
+        max-output-tokens: option<u32>,
+        input: list<string>,
+        effort: list<string>,
+    }
+
+    record custom-provider-view {
+        name: string,
+        api-type: string,
+        auth-header: option<string>,
+        base-url: string,
+        api-key-configured: bool,
+        api-key-hint: option<string>,
+        models: map<string, custom-model-spec>,
+    }
+
+    record custom-provider-input {
+        name: string,
+        api-type: string,
+        auth-header: option<string>,
+        base-url: string,
+        api-key: option<string>,
+        clear-api-key: bool,
+        models: map<string, custom-model-spec>,
+    }
+
+    variant custom-providers-request {
+        get,
+        validate(list<custom-provider-input>),
+        save(list<custom-provider-input>),
+    }
+
+    record custom-providers-response {
+        providers: list<custom-provider-view>,
+    }
+
+    record custom-providers-apply-response {
+        ok: bool,
+        issues: list<string>,
+        providers: list<custom-provider-view>,
+    }
+}

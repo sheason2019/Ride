@@ -100,6 +100,33 @@ export interface ConfigApplyResponse {
   value?: unknown;
 }
 
+export interface IntegrationModel {
+  name: string;
+  id: string;
+  context_length?: number | null;
+  max_output_tokens: number;
+  efforts: string[];
+  vision: boolean;
+}
+
+export interface IntegrationEntry {
+  id: string;
+  name: string;
+  configured: boolean;
+  key_hint?: string | null;
+  models: IntegrationModel[];
+}
+
+export type IntegrationUpdateWire =
+  | { action: 'set'; id: string; api_key: string }
+  | { action: 'clear'; id: string };
+
+export interface IntegrationsSaveResponse {
+  ok: boolean;
+  issues: string[];
+  integrations: IntegrationEntry[];
+}
+
 export interface NamedEntryDraft {
   idKey: string;
   key: string;
@@ -205,7 +232,7 @@ export function fieldValueToDraft(
     case 'string':
       return typeof rawValue === 'string' ? rawValue : (node.default ?? '');
     case 'secret':
-      return typeof rawValue === 'string' ? rawValue : '';
+      return '';
     case 'integer':
       if (typeof rawValue === 'number' && Number.isFinite(rawValue)) return String(rawValue);
       if (typeof rawValue === 'string') return rawValue;

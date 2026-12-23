@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronRight, Eye, EyeOff, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -225,6 +225,7 @@ function ConfigFieldsGrid({
   language: string;
   depth: number;
 }) {
+  const { t } = useTranslation();
   const visible = fields.filter((f) => isFieldVisible(f, obj, fields));
   return (
     <div className="flex flex-col gap-3.5">
@@ -258,6 +259,27 @@ function ConfigFieldsGrid({
             />
           );
         }
+        const isSecret = field.schema.kind === 'secret';
+        const secretConfigured = isSecret && Boolean(obj[`${field.key}_configured`]);
+        const secretHint =
+          isSecret && typeof obj[`${field.key}_hint`] === 'string'
+            ? (obj[`${field.key}_hint`] as string)
+            : undefined;
+        const secretPendingClear = isSecret && Boolean(obj[`clear_${field.key}`]);
+        const setSecretValue = (nextVal: string) => {
+          const nextObj: Record<string, unknown> = { ...obj, [field.key]: nextVal };
+          delete nextObj[`clear_${field.key}`];
+          onChange(nextObj);
+        };
+        const toggleSecretClear = (clear: boolean) => {
+          const nextObj: Record<string, unknown> = { ...obj, [field.key]: '' };
+          if (clear) {
+            nextObj[`clear_${field.key}`] = true;
+          } else {
+            delete nextObj[`clear_${field.key}`];
+          }
+          onChange(nextObj);
+        };
         const isInlineSwitch = field.schema.kind === 'boolean';
         return (
           <div key={field.key} className="flex flex-col gap-1.5">
@@ -284,17 +306,47 @@ function ConfigFieldsGrid({
                     {label}
                     {field.required && <span className="ml-0.5 text-destructive">*</span>}
                   </label>
+                  {secretConfigured && (
+                    <Button
+                      type="button"
+                      variant="tonal"
+                      size="xs"
+                      onClick={() => toggleSecretClear(!secretPendingClear)}
+                    >
+                      {secretPendingClear ? <RotateCcw size={12} /> : <Trash2 size={12} />}
+                      <span>
+                        {formatCjkSpacing(
+                          secretPendingClear ? t('integrationUndoClear') : t('integrationClear'),
+                        )}
+                      </span>
+                    </Button>
+                  )}
                 </div>
                 {description && (
                   <p className="m-0 text-xs text-muted-foreground">{description}</p>
                 )}
-                <ConfigSchemaForm
-                  node={field.schema}
-                  value={obj[field.key]}
-                  onChange={(nextVal) => onChange({ ...obj, [field.key]: nextVal })}
-                  language={language}
-                  depth={depth + 1}
-                />
+                {isSecret && field.schema.kind === 'secret' ? (
+                  <SecretEditor
+                    placeholder={pickSchemaText(
+                      field.schema.placeholder,
+                      field.schema.placeholder_i18n,
+                      language,
+                    )}
+                    value={typeof obj[field.key] === 'string' ? (obj[field.key] as string) : ''}
+                    configured={secretConfigured}
+                    keyHint={secretHint}
+                    pendingClear={secretPendingClear}
+                    onChange={setSecretValue}
+                  />
+                ) : (
+                  <ConfigSchemaForm
+                    node={field.schema}
+                    value={obj[field.key]}
+                    onChange={(nextVal) => onChange({ ...obj, [field.key]: nextVal })}
+                    language={language}
+                    depth={depth + 1}
+                  />
+                )}
               </>
             )}
           </div>
@@ -515,29 +567,57 @@ function StringEditor({
 function SecretEditor({
   value,
   placeholder,
+  configured = false,
+  keyHint,
+  pendingClear = false,
   onChange,
 }: {
   value: string;
   placeholder: string;
+  configured?: boolean;
+  keyHint?: string;
+  pendingClear?: boolean;
   onChange: (next: string) => void;
 }) {
   const { t } = useTranslation();
   const [revealed, setRevealed] = useState(false);
+  useEffect(() => {
+    if (value.length === 0) {
+      setRevealed(false);
+    }
+  }, [value]);
+  const isRevealed = value.length > 0 && revealed;
+  const resolvedPlaceholder = pendingClear
+    ? formatCjkSpacing(t('integrationClearedPending'))
+    : configured
+      ? formatCjkSpacing(
+          keyHint
+            ? t('secretConfiguredPlaceholder', { hint: keyHint })
+            : t('secretConfiguredNoHintPlaceholder'),
+        )
+      : placeholder;
   return (
     <TextField
-      type={revealed ? 'text' : 'password'}
-      placeholder={placeholder || undefined}
+      type={isRevealed ? 'text' : 'password'}
+      placeholder={resolvedPlaceholder || undefined}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
+      onChange={(e) => {
+        if (e.target.value.length === 0) {
+          setRevealed(false);
+        }
+        onChange(e.target.value);
+      }}
       trailingIcon={
-        <IconButton
-          variant="ghost"
-          size="xs"
-          label={revealed ? t('hideSecret') : t('showSecret')}
-          onClick={() => setRevealed((prev) => !prev)}
-        >
-          {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
-        </IconButton>
+        value.length > 0 ? (
+          <IconButton
+            variant="ghost"
+            size="xs"
+            label={isRevealed ? t('hideSecret') : t('showSecret')}
+            onClick={() => setRevealed((prev) => !prev)}
+          >
+            {isRevealed ? <EyeOff size={14} /> : <Eye size={14} />}
+          </IconButton>
+        ) : undefined
       }
     />
   );

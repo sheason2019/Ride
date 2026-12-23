@@ -13,6 +13,7 @@ mod model;
 mod models_modal;
 mod panel_slot;
 mod pending_model;
+mod provider_config;
 mod row_render;
 mod state;
 mod status_bar;

@@ -1,11 +1,62 @@
-import type { ModuleConfigEntry } from '../../config/schemaTypes';
+import type { IntegrationEntry, ModuleConfigEntry } from '../../config/schemaTypes';
+
+export const SAMPLE_INTEGRATIONS: IntegrationEntry[] = [
+  {
+    id: 'zhipu',
+    name: 'Zhipu (GLM Coding Plan)',
+    configured: true,
+    key_hint: 'sk-...9988',
+    models: [
+      {
+        name: 'zhipu/glm-5.4',
+        id: 'glm-5.4',
+        context_length: 1048576,
+        max_output_tokens: 131072,
+        efforts: [],
+        vision: true,
+      },
+    ],
+  },
+  {
+    id: 'kimi',
+    name: 'Kimi (Kimi Code)',
+    configured: false,
+    key_hint: null,
+    models: [
+      {
+        name: 'kimi/k3.2-flash',
+        id: 'k3.2-flash',
+        context_length: 1048576,
+        max_output_tokens: 65536,
+        efforts: ['low', 'high', 'max'],
+        vision: true,
+      },
+    ],
+  },
+  {
+    id: 'minimax',
+    name: 'MiniMax (M Plan)',
+    configured: false,
+    key_hint: null,
+    models: [
+      {
+        name: 'minimax/MiniMax-M4',
+        id: 'MiniMax-M4',
+        context_length: 1000000,
+        max_output_tokens: 131072,
+        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        vision: true,
+      },
+    ],
+  },
+];
 
 export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
   module_id: 'ghcr.io/sheason2019/ride-std-provider',
   section: 'providers',
-  title: 'Models & Providers',
-  title_i18n: { zh: '模型与供应商' },
-  description: 'Configure LLM endpoints and models.',
+  title: 'Custom Providers',
+  title_i18n: { zh: '自定义供应商' },
+  description: 'Configure custom LLM endpoints and models.',
   order: 10,
   root: {
     kind: 'named_map',
@@ -78,7 +129,8 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
     openai: {
       apiType: 'openai_responses',
       base_url: 'https://api.openai.com/v1',
-      api_key: 'sk-test',
+      api_key_configured: true,
+      api_key_hint: 'sk-...test',
       models: {
         'gpt-5': { id: 'gpt-5-upstream', effort: ['high'] },
       },

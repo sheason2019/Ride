@@ -1,12 +1,12 @@
-//! The provider module: shared config (`config.json["providers"]`),
-//! declarative config schema contribution, catalog & live `models/live`
-//! broadcast, wire protocols, and streaming WASI HTTP SSE client.
+//! The provider module: shared config (`config.json["providers"]`), official
+//! Coding Plan integrations, write-only provider management RPCs, catalog &
+//! live `models/live` broadcast, wire protocols, and streaming WASI HTTP SSE.
 
 mod config;
 mod control;
 mod http;
+mod integrations;
 mod protocol;
-mod schema;
 mod streams;
 mod types_ext;
 
@@ -45,8 +45,8 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
         control::RELOAD_CHANNEL,
         control::CONFIG_CHANGED_CHANNEL,
         control::CATALOG_CHANNEL,
-        schema::SCHEMA_CHANNEL,
-        schema::APPLY_SELF_CHANNEL,
+        control::PROVIDERS_CHANNEL,
+        integrations::INTEGRATIONS_CHANNEL,
         streams::STREAM_CHANNEL,
     ];
     let mut subs = Vec::with_capacity(channels.len());
@@ -81,8 +81,8 @@ async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
         control::RELOAD_CHANNEL => control::handle_reload().await,
         control::CATALOG_CHANNEL => control::handle_catalog(),
-        schema::SCHEMA_CHANNEL => schema::handle_schema(),
-        schema::APPLY_SELF_CHANNEL => schema::handle_apply(d).await,
+        control::PROVIDERS_CHANNEL => control::handle_providers(d).await,
+        integrations::INTEGRATIONS_CHANNEL => integrations::handle_integrations(d).await,
         control::CONFIG_CHANGED_CHANNEL => {
             control::handle_config_changed(&d.payload()).await?;
             Ok(Vec::new())

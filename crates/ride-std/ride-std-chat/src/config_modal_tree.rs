@@ -4,11 +4,17 @@ use crate::config_schema::{
     ConfigField, ConfigNode, ModuleConfigEntry, field_default, is_field_visible, pick_i18n,
     strip_hidden_fields,
 };
+use crate::provider_config::IntegrationsTabState;
+use crate::ride::std_provider::provider::IntegrationEntry;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
+    Integration {
+        id: String,
+        name: String,
+    },
     MapEntry {
         map_path: Vec<String>,
         entry_key: String,
@@ -91,6 +97,8 @@ pub struct FlatRow {
 pub struct ConfigTreeState {
     pub agent_id: Option<String>,
     pub agent_name: Option<String>,
+    pub integrations: IntegrationsTabState,
+    pub on_integrations_tab: bool,
     pub modules: Vec<ModuleConfigEntry>,
     pub active_module: usize,
     pub drafts: Vec<Value>,
@@ -101,14 +109,24 @@ pub struct ConfigTreeState {
 }
 
 impl ConfigTreeState {
-    pub fn load_modules(
+    pub fn has_integrations_tab(&self) -> bool {
+        !self.integrations.is_empty()
+    }
+
+    pub fn load_all(
         &mut self,
+        integrations: Vec<IntegrationEntry>,
         modules: Vec<ModuleConfigEntry>,
         preferred_section: Option<&str>,
     ) {
-        let prev_section = preferred_section
-            .map(str::to_string)
-            .or_else(|| self.current_entry().map(|e| e.contribution.section.clone()));
+        let prev_section = preferred_section.map(str::to_string).or_else(|| {
+            if self.on_integrations_tab {
+                Some("integrations".into())
+            } else {
+                self.current_entry().map(|e| e.contribution.section.clone())
+            }
+        });
+        self.integrations.load(integrations);
         self.drafts = modules
             .iter()
             .map(|m| {
@@ -122,29 +140,54 @@ impl ConfigTreeState {
         self.dirty = vec![false; modules.len()];
         self.modules = modules;
         self.issues.clear();
-        if let Some(sec) = prev_section
+
+        if prev_section.as_deref() == Some("integrations") && self.has_integrations_tab() {
+            self.on_integrations_tab = true;
+        } else if let Some(sec) = prev_section.as_deref()
             && let Some(idx) = self
                 .modules
                 .iter()
                 .position(|m| m.contribution.section == sec)
         {
+            self.on_integrations_tab = false;
             self.active_module = idx;
-        } else if self.active_module >= self.modules.len() {
+        } else if self.has_integrations_tab() {
+            self.on_integrations_tab = true;
             self.active_module = 0;
+        } else {
+            self.on_integrations_tab = false;
+            if self.active_module >= self.modules.len() {
+                self.active_module = 0;
+            }
         }
         self.selected = 0;
     }
 
+    #[cfg(test)]
+    pub fn load_modules(
+        &mut self,
+        modules: Vec<ModuleConfigEntry>,
+        preferred_section: Option<&str>,
+    ) {
+        self.load_all(Vec::new(), modules, preferred_section);
+    }
+
     pub fn current_entry(&self) -> Option<&ModuleConfigEntry> {
-        self.modules.get(self.active_module)
+        (!self.on_integrations_tab)
+            .then(|| self.modules.get(self.active_module))
+            .flatten()
     }
 
     pub fn current_draft(&self) -> Option<&Value> {
-        self.drafts.get(self.active_module)
+        (!self.on_integrations_tab)
+            .then(|| self.drafts.get(self.active_module))
+            .flatten()
     }
 
     pub fn current_draft_mut(&mut self) -> Option<&mut Value> {
-        self.drafts.get_mut(self.active_module)
+        (!self.on_integrations_tab)
+            .then(|| self.drafts.get_mut(self.active_module))
+            .flatten()
     }
 
     pub fn mark_dirty(&mut self) {
@@ -154,26 +197,71 @@ impl ConfigTreeState {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.dirty.get(self.active_module).copied().unwrap_or(false)
+        if self.on_integrations_tab {
+            self.integrations.is_dirty()
+        } else {
+            self.dirty.get(self.active_module).copied().unwrap_or(false)
+        }
+    }
+
+    pub fn any_dirty(&self) -> bool {
+        self.integrations.is_dirty() || self.dirty.iter().any(|&d| d)
     }
 
     pub fn switch_module(&mut self, delta: isize) {
-        if self.modules.is_empty() {
+        let offset = usize::from(self.has_integrations_tab());
+        let total = offset + self.modules.len();
+        if total == 0 {
             return;
         }
-        let len = self.modules.len() as isize;
-        self.active_module = (self.active_module as isize + delta).rem_euclid(len) as usize;
+        let cur = if self.on_integrations_tab {
+            0
+        } else {
+            offset + self.active_module
+        };
+        let next = (cur as isize + delta).rem_euclid(total as isize) as usize;
+        if offset == 1 && next == 0 {
+            self.on_integrations_tab = true;
+        } else {
+            self.on_integrations_tab = false;
+            self.active_module = next - offset;
+        }
         self.selected = 0;
         self.issues.clear();
     }
 
-    pub fn cleaned_current_value(&self) -> Option<Value> {
-        let entry = self.current_entry()?;
-        let draft = self.current_draft()?;
+    pub fn cleaned_module_value(&self, index: usize) -> Option<Value> {
+        let entry = self.modules.get(index)?;
+        let draft = self.drafts.get(index)?;
         Some(strip_hidden_fields(&entry.contribution.root, draft))
     }
 
     pub fn rows(&self, lang: &str) -> Vec<FlatRow> {
+        if self.on_integrations_tab && self.has_integrations_tab() {
+            return self
+                .integrations
+                .entries
+                .iter()
+                .map(|entry| {
+                    let models = entry
+                        .models
+                        .iter()
+                        .map(|m| m.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    FlatRow {
+                        row_id: format!("integration:{}", entry.id),
+                        label: entry.name.clone(),
+                        subtitle: (!models.is_empty()).then_some(models),
+                        badge: Some(self.integrations.badge_for(entry)),
+                        kind: RowKind::Integration {
+                            id: entry.id.clone(),
+                            name: entry.name.clone(),
+                        },
+                    }
+                })
+                .collect();
+        }
         let (Some(entry), Some(draft)) = (self.current_entry(), self.current_draft()) else {
             return Vec::new();
         };
@@ -200,6 +288,42 @@ impl ConfigTreeState {
     pub fn set_value_at(&mut self, path: &[String], next: Value) {
         if let Some(root) = self.current_draft_mut() {
             write_path(root, path, next);
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_secret_at(&mut self, path: &[String], raw: String) {
+        let Some((key, parent)) = path.split_last() else {
+            return;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(root) = self.current_draft_mut() {
+            let map = ensure_object_mut(root, parent);
+            map.insert(key.clone(), Value::String(trimmed.to_string()));
+            map.remove(&format!("clear_{key}"));
+            self.mark_dirty();
+        }
+    }
+
+    pub fn clear_secret_at(&mut self, path: &[String]) {
+        let Some((key, parent)) = path.split_last() else {
+            return;
+        };
+        if let Some(root) = self.current_draft_mut() {
+            let map = ensure_object_mut(root, parent);
+            map.remove(key);
+            if map
+                .get(&format!("{key}_configured"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                map.insert(format!("clear_{key}"), Value::Bool(true));
+            } else {
+                map.remove(&format!("clear_{key}"));
+            }
             self.mark_dirty();
         }
     }
@@ -441,8 +565,7 @@ fn flatten_fields_ctx(
                 );
             }
             _ => {
-                let row =
-                    flatten_leaf_field(&field.schema, path, id, &label, child, depth, ctx.lang);
+                let row = flatten_leaf_field(field, obj, path, id, child, depth, ctx.lang);
                 ctx.out.push(row);
             }
         }
@@ -450,15 +573,17 @@ fn flatten_fields_ctx(
 }
 
 fn flatten_leaf_field(
-    schema: &ConfigNode,
+    field: &ConfigField,
+    parent_obj: &Map<String, Value>,
     path: Vec<String>,
     row_id: String,
-    label: &str,
     child: &Value,
     depth: usize,
     lang: &str,
 ) -> FlatRow {
-    match schema {
+    let field_key = field.key.as_str();
+    let label = pick_i18n(&field.label, &field.label_i18n, lang);
+    match &field.schema {
         ConfigNode::String { default, .. } => {
             let shown = child
                 .as_str()
@@ -467,7 +592,7 @@ fn flatten_leaf_field(
                 .unwrap_or("(空)");
             FlatRow {
                 row_id,
-                label: indent(depth, label),
+                label: indent(depth, &label),
                 subtitle: None,
                 badge: Some(shown.to_string()),
                 kind: RowKind::FieldString {
@@ -478,15 +603,33 @@ fn flatten_leaf_field(
         }
         ConfigNode::Secret { .. } => {
             let shown = if child.as_str().is_some_and(|s| !s.is_empty()) {
-                "••••••"
+                "•••••• (待保存)".to_string()
+            } else if parent_obj
+                .get(&format!("clear_{field_key}"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                "(待清除)".to_string()
+            } else if parent_obj
+                .get(&format!("{field_key}_configured"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                match parent_obj
+                    .get(&format!("{field_key}_hint"))
+                    .and_then(Value::as_str)
+                {
+                    Some(hint) => format!("已配置 ({hint})"),
+                    None => "已配置".to_string(),
+                }
             } else {
-                "(未设置)"
+                "(未设置)".to_string()
             };
             FlatRow {
                 row_id,
-                label: indent(depth, label),
+                label: indent(depth, &label),
                 subtitle: None,
-                badge: Some(shown.to_string()),
+                badge: Some(shown),
                 kind: RowKind::FieldString { path, secret: true },
             }
         }
@@ -497,7 +640,7 @@ fn flatten_leaf_field(
                 .map_or_else(|| "(空)".to_string(), |n| n.to_string());
             FlatRow {
                 row_id,
-                label: indent(depth, label),
+                label: indent(depth, &label),
                 subtitle: None,
                 badge: Some(shown),
                 kind: RowKind::FieldInteger { path },
@@ -507,7 +650,7 @@ fn flatten_leaf_field(
             let on = child.as_bool().unwrap_or(*default);
             FlatRow {
                 row_id,
-                label: indent(depth, label),
+                label: indent(depth, &label),
                 subtitle: None,
                 badge: Some(if on { "开启" } else { "关闭" }.into()),
                 kind: RowKind::FieldBool {
@@ -528,7 +671,7 @@ fn flatten_leaf_field(
             );
             FlatRow {
                 row_id,
-                label: indent(depth, label),
+                label: indent(depth, &label),
                 subtitle: None,
                 badge: Some(shown),
                 kind: RowKind::FieldSelect {
@@ -865,7 +1008,7 @@ mod tests {
         assert!(!after.iter().any(|r| r.label.contains("Command")));
         assert!(after.iter().any(|r| r.label.contains("URL")));
 
-        let cleaned = tree.cleaned_current_value().unwrap();
+        let cleaned = tree.cleaned_module_value(tree.active_module).unwrap();
         assert_eq!(
             cleaned,
             json!({ "fs": { "enabled": true, "type": "http", "url": "https://example.com/mcp" } })
@@ -890,5 +1033,35 @@ mod tests {
                 .get("lark")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn integrations_tab_is_first_and_tracks_write_only_edits() {
+        let mut tree = ConfigTreeState::default();
+        tree.load_all(
+            vec![IntegrationEntry {
+                id: "zhipu".into(),
+                name: "Zhipu (GLM Coding Plan)".into(),
+                configured: true,
+                key_hint: Some("sk-...9988".into()),
+                models: vec![],
+            }],
+            vec![mcp_entry()],
+            None,
+        );
+        assert!(tree.on_integrations_tab);
+        let rows = tree.rows("zh");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].badge.as_deref(), Some("已配置 (sk-...9988)"));
+
+        tree.integrations.clear_key("zhipu");
+        assert!(tree.is_dirty());
+        assert_eq!(tree.rows("zh")[0].badge.as_deref(), Some("(待清除)"));
+
+        tree.switch_module(1);
+        assert!(!tree.on_integrations_tab);
+        assert_eq!(tree.active_module, 0);
+        tree.switch_module(-1);
+        assert!(tree.on_integrations_tab);
     }
 }

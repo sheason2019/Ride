@@ -189,4 +189,90 @@ interface provider {
         default-model: option<string>,
         models: list<public-model>,
     }
+
+    record integration-model {
+        name: string,
+        id: string,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        efforts: list<effort>,
+        vision: bool,
+    }
+
+    record integration-entry {
+        id: string,
+        name: string,
+        configured: bool,
+        key-hint: option<string>,
+        models: list<integration-model>,
+    }
+
+    record integrations-response {
+        integrations: list<integration-entry>,
+    }
+
+    variant integration-action {
+        set(string),
+        clear,
+    }
+
+    record integration-update {
+        id: string,
+        action: integration-action,
+    }
+
+    variant integrations-request {
+        get,
+        save(list<integration-update>),
+    }
+
+    record integrations-save-response {
+        ok: bool,
+        issues: list<string>,
+        integrations: list<integration-entry>,
+    }
+
+    record custom-model-spec {
+        id: option<string>,
+        context-length: option<u32>,
+        max-output-tokens: option<u32>,
+        input: list<string>,
+        effort: list<string>,
+    }
+
+    record custom-provider-view {
+        name: string,
+        api-type: string,
+        auth-header: option<string>,
+        base-url: string,
+        api-key-configured: bool,
+        api-key-hint: option<string>,
+        models: map<string, custom-model-spec>,
+    }
+
+    record custom-provider-input {
+        name: string,
+        api-type: string,
+        auth-header: option<string>,
+        base-url: string,
+        api-key: option<string>,
+        clear-api-key: bool,
+        models: map<string, custom-model-spec>,
+    }
+
+    variant custom-providers-request {
+        get,
+        validate(list<custom-provider-input>),
+        save(list<custom-provider-input>),
+    }
+
+    record custom-providers-response {
+        providers: list<custom-provider-view>,
+    }
+
+    record custom-providers-apply-response {
+        ok: bool,
+        issues: list<string>,
+        providers: list<custom-provider-view>,
+    }
 }

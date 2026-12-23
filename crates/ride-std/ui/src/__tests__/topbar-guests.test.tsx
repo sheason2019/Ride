@@ -439,7 +439,7 @@ describe('autonomous L2 top bars and navigation', () => {
     await waitFor(() => {
       expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Models & Providers');
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Custom Providers');
     expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
 
     fireEvent.click(screen.getByTestId('top-fab-back'));

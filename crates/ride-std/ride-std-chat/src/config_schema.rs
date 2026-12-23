@@ -151,6 +151,9 @@ pub struct ModuleConfigEntry {
     pub contribution: ModuleConfigContribution,
 }
 
+use crate::provider_config::{self, IntegrationUpdateWire, PROVIDER_MODULE_ID};
+use crate::ride::std_provider::provider::IntegrationEntry;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ChatConfigRpc {
@@ -169,6 +172,9 @@ pub enum ChatConfigRpc {
         value: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
+    },
+    SaveIntegrations {
+        updates: Vec<IntegrationUpdateWire>,
     },
     ReloadConfigs,
 }
@@ -305,6 +311,16 @@ fn normalize_agent_id(agent_id: Option<&str>) -> Result<Option<&str>, String> {
     }
 }
 
+async fn fetch_integrations_or_empty() -> Vec<IntegrationEntry> {
+    match provider_config::fetch_integrations().await {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!("chat: provider integrations unavailable: {err}");
+            Vec::new()
+        }
+    }
+}
+
 pub(crate) fn resolve_gather_target(
     agent_id: Option<&str>,
 ) -> Result<(&'static str, Vec<u8>, bus::GatherScope), String> {
@@ -380,6 +396,14 @@ async fn gather_modules(agent_id: Option<&str>) -> Result<Vec<ModuleConfigEntry>
             contribution,
         });
     }
+    if agent_id.is_none() && !entries.iter().any(|e| e.module_id == PROVIDER_MODULE_ID) {
+        match provider_config::fetch_custom_providers_module().await {
+            Ok(entry) => entries.push(entry),
+            Err(err) => {
+                eprintln!("chat: provider custom configs unavailable: {err}");
+            }
+        }
+    }
     entries.sort_by(|a, b| {
         a.contribution
             .order
@@ -396,6 +420,9 @@ async fn forward_apply(
     value: Value,
     agent_id: Option<&str>,
 ) -> Result<Value, String> {
+    if agent_id.is_none() && module_id.trim() == PROVIDER_MODULE_ID {
+        return provider_config::apply_custom_providers(op, value).await;
+    }
     let (channel, payload) = resolve_apply_target(module_id, op, value, agent_id)?;
     let raw = bus::request(
         channel,
@@ -416,7 +443,14 @@ async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
         serde_json::from_slice(&d.payload()).map_err(|err| format!("invalid config rpc: {err}"))?;
     let value = match req {
         ChatConfigRpc::ListConfigs { agent_id } => {
-            json!({ "modules": gather_modules(agent_id.as_deref()).await? })
+            if agent_id.is_none() {
+                json!({
+                    "integrations": fetch_integrations_or_empty().await,
+                    "modules": gather_modules(None).await?,
+                })
+            } else {
+                json!({ "modules": gather_modules(agent_id.as_deref()).await? })
+            }
         }
         ChatConfigRpc::ValidateConfig {
             module_id,
@@ -428,6 +462,10 @@ async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
             value,
             agent_id,
         } => forward_apply(&module_id, "save", value, agent_id.as_deref()).await?,
+        ChatConfigRpc::SaveIntegrations { updates } => {
+            let resp = provider_config::save_integrations(updates).await?;
+            serde_json::to_value(resp).map_err(|e| e.to_string())?
+        }
         ChatConfigRpc::ReloadConfigs => {
             let reload_raw = bus::request(
                 KERNEL_CONFIG_CHANNEL.to_string(),
@@ -442,6 +480,7 @@ async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
             .await?;
             let changed_sections = parse_reload_changed_sections(&reload_raw)?;
             json!({
+                "integrations": fetch_integrations_or_empty().await,
                 "modules": gather_modules(None).await?,
                 "changed_sections": changed_sections,
             })
