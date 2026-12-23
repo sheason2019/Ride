@@ -1,5 +1,6 @@
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { open } from '@tauri-apps/plugin-dialog';
 import {
   customSchemeUrlBase,
   detectPlatform,
@@ -137,28 +138,12 @@ export const hostApi = {
     }),
   getSystemInsets: () => invoke<SystemInsets>('get_system_insets'),
 
-  daemonList: () => invoke<DaemonPrefsSnapshot['daemons']>('daemon_list'),
-  daemonProbe: (url: string, token?: string | null) =>
-    invoke<void>('daemon_probe', { url, token: token ?? null }),
-  daemonLogin: (url: string, secret: string) =>
-    invoke<string>('daemon_login', { url, secret }),
-  daemonConnect: (url?: string | null, token?: string | null) =>
-    invoke<BootStatus>('daemon_connect', { url: url ?? null, token: token ?? null }),
   daemonSwitch: (url: string, secret?: string | null) =>
     invoke<BootStatus>('daemon_switch', { url, secret: secret ?? null }),
   daemonReconnect: () => invoke<void>('daemon_reconnect'),
-  daemonRemember: (url: string, token?: string | null) =>
-    invoke<DaemonPrefsSnapshot['daemons']>('daemon_remember', { url, token: token ?? null }),
   daemonForget: (url: string) => invoke<DaemonPrefsSnapshot['daemons']>('daemon_forget', { url }),
-  daemonUrl: (raw: string) => invoke<string>('daemon_url', { raw }),
-  daemonIsLoopback: (url: string) => invoke<boolean>('daemon_is_loopback', { url }),
-  daemonToken: (url: string) => invoke<string | null>('daemon_token', { url }),
 
-  syncBundles: async (onProgress: (state: BundleSyncState) => void) => {
-    const channel = new Channel<BundleSyncState>();
-    channel.onmessage = onProgress;
-    return invoke<BundleSyncState>('sync_bundles', { onProgress: channel });
-  },
+  syncBundles: () => invoke<BundleSyncState>('sync_bundles'),
   bundlesList: () => invoke<BundleView[]>('bundles_list'),
   uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
   bundleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
@@ -186,6 +171,15 @@ export const hostApi = {
       onFrame(decodeHostEventPayload<Frame>(raw));
     };
     await invoke<void>('subscribe_host_events', { onEvent: channel });
+  },
+
+  async pickBundleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null> {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'Ride OCI Bundle', extensions: ['tar', 'gz'] }],
+    });
+    if (!selected || Array.isArray(selected)) return null;
+    return { path: selected };
   },
 
   moduleRpc: <Res = unknown>(

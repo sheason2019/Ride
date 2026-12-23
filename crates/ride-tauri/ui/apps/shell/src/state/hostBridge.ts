@@ -1,9 +1,4 @@
-import { open } from '@tauri-apps/plugin-dialog';
-import {
-  fallbackMediaAssetUrl,
-  type ModuleStreamEvent,
-  type SharedStateMap,
-} from '@ride/sdk';
+import type { ModuleStreamEvent, SharedStateMap } from '@ride/sdk';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
   BootStatus,
@@ -102,64 +97,8 @@ function createBrowserDevStub(): HostBridge {
   };
 }
 
-export function createTauriBridge(): HostBridge {
-  return {
-    stateLoad: () => hostApi.stateLoad(),
-    statePatch: (patch, caller) => hostApi.statePatch(patch, caller),
-    daemonsLoad: () => hostApi.daemonsLoad(),
-    bootStatus: () => hostApi.bootStatus(),
-    bootRetry: () => hostApi.bootRetry(),
-    daemonSwitch: (url, secret) => hostApi.daemonSwitch(url, secret),
-    daemonReconnect: () => hostApi.daemonReconnect(),
-    daemonForget: (url) => hostApi.daemonForget(url),
-    bundleInstallUrl: (spec, approve) => hostApi.bundleInstallUrl(spec, approve),
-    bundleInspectRemote: (spec) => hostApi.bundleInspectRemote(spec),
-    bundleInstallBytes: (bytes, approve) => hostApi.bundleInstallBytes(bytes, approve),
-    bundleInstallPath: (path, approve) => hostApi.bundleInstallPath(path, approve),
-    bundleUpgrade: (id, approve) => hostApi.bundleUpgrade(id, approve),
-    bundleRollback: (id) => hostApi.bundleRollback(id),
-    bundleGc: () => hostApi.bundleGc(),
-    bundleSetEnabled: (id, enabled, approve) => hostApi.bundleSetEnabled(id, enabled, approve),
-    bundleRemove: (id, purge) => hostApi.bundleRemove(id, purge),
-    bundleVersion: () => hostApi.bundleVersion(),
-    bundlesList: () => hostApi.bundlesList(),
-    uiModulesList: () => hostApi.uiModulesList(),
-    syncBundles: () => hostApi.syncBundles(() => {}),
-    subscribeHostEvents: (onFrame) => hostApi.subscribeHostEvents<HostEventFrame>(onFrame),
-    async pickBundleArchive() {
-      const selected = await open({
-        multiple: false,
-        filters: [{ name: 'Ride OCI Bundle', extensions: ['tar', 'gz'] }],
-      });
-      if (!selected || Array.isArray(selected)) return null;
-      return { path: selected };
-    },
-    moduleRpc: (caller, target, request, channel) =>
-      hostApi.moduleRpc(caller, target, request, channel),
-    moduleStreamSubscribe: (
-      caller,
-      target,
-      channel,
-      onEvent,
-      filter,
-    ) =>
-      hostApi.moduleStreamSubscribe(
-        caller,
-        target,
-        channel,
-        onEvent,
-        filter,
-      ),
-    moduleStreamUnsubscribe: (streamId) => hostApi.moduleStreamUnsubscribe(streamId),
-    mediaResolveUrl: (scope, path) =>
-      isTauriEnvironment()
-        ? hostApi.mediaResolveUrl(scope, path)
-        : Promise.resolve(fallbackMediaAssetUrl(scope, path)),
-  };
-}
-
 export function getDefaultHostBridge(): HostBridge {
-  return isTauriEnvironment() ? createTauriBridge() : createBrowserDevStub();
+  return isTauriEnvironment() ? hostApi : createBrowserDevStub();
 }
 
 export function asHostFailure(err: unknown): HostFailure {

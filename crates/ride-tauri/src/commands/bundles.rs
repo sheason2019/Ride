@@ -2,7 +2,6 @@ use ride_kernel::bundle::{BundleReport, BundleView, GcReport, RemoteBundlePrevie
 use ride_kernel::{BundleRpcExt, BundleSyncState};
 use serde_json::{Value, json};
 use tauri::State;
-use tauri::ipc::Channel;
 
 use crate::error::Failure;
 use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
@@ -10,24 +9,8 @@ use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
 use super::HostState;
 
 #[tauri::command]
-pub async fn sync_bundles(
-    state: State<'_, HostState>,
-    on_progress: Channel<BundleSyncState>,
-) -> Result<BundleSyncState, Failure> {
-    let client = state.client()?;
-    let mut rx = client.sync_state();
-    let _ = on_progress.send(rx.borrow().clone());
-    let forward = tauri::async_runtime::spawn(async move {
-        while rx.changed().await.is_ok() {
-            let next = rx.borrow_and_update().clone();
-            if on_progress.send(next).is_err() {
-                break;
-            }
-        }
-    });
-    let result = client.sync_bundles().await.map_err(Failure::from);
-    forward.abort();
-    result
+pub async fn sync_bundles(state: State<'_, HostState>) -> Result<BundleSyncState, Failure> {
+    state.client()?.sync_bundles().await.map_err(Failure::from)
 }
 
 #[tauri::command]
