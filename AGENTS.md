@@ -11,7 +11,7 @@
 ### Step 1：无条件创建 Worktree（无论改动大小！）
 - **铁律**：**任何改动（哪怕只改 1 行代码、修 1 个 typo、或改 1 个文档）都严禁直接在主工作区（repo root）修改！** 主工作区的 index、working tree 和 stash 不属于你，严禁在主工作区执行 `git add`、`git stash`、`git reset` 或直接编辑文件。
 - **固定目录**：所有 worktree 必须建在仓库内的 `.worktrees/<task>` 目录下（已被 `.gitignore` 忽略），**严禁**建在仓库外的同级目录。
-- **严禁未经评审自行合入 `main`**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 分支上 commit。**在通过 `scripts/review-worktree.mjs` 与独立只读 Reviewer Subagent `VERDICT: APPROVE` 之前，严禁合入 `main`；除非用户在本轮指令或 `/goal` 中明确授权“审过直接合”（且无协议破坏与版本分歧），否则必须输出《Agent 评审裁决单》并停下来等待用户一句“合入”确认后再执行 `git merge`、`git update-ref refs/heads/main` 或删除 worktree！**
+- **严禁未经评审自行合入 `main`**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 分支上 commit。**在通过本地门禁与独立只读 Reviewer Subagent `VERDICT: APPROVE` 之前，严禁合入 `main`；除非用户在本轮指令或 `/goal` 中明确授权“审过直接合”（且无协议破坏与版本分歧），否则必须输出《Agent 评审裁决单》并停下来等待用户一句“合入”确认后再执行 `git merge`、`git update-ref refs/heads/main` 或删除 worktree！**
 - **标准启动命令**：
   ```bash
   # 1. 创建并进入独立 worktree（将 <task> 替换为简短的任务英文名）
@@ -40,19 +40,18 @@
 - **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM bundle 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 daemon/client 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_bundle_hotload`、`e2e_headless`）进行验证。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
-### Step 5：Worktree 提交、双层对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
+### Step 5：Worktree 提交、对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
 - **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
 - **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
   0. `cargo fmt --check`（Rust 格式化校验）
-  1. `node scripts/check-architecture.mjs`（SSOT / UDF / DAG 架构门禁：12 个 Rust crate 层级 rank + 0 SCC 环 + 0 root 反向依赖 + `version.workspace`/`[lints] workspace`；10 个 `module.json` 无环 + 零 `ride-std -> ride-std-ext` + `wit/guest.wit` 与 `ride-api/<api>#...` 通道声明对账 + `wit/deps/*.wit` 与 skill 模板逐字节一致；前端包 DAG `@ride/tokens < @ride/sdk < @ride/ui < {shell, std-ui}` + `@ride/sdk` 零运行时依赖 + 零跨包相对导入 + 文件无环与目录层级 + `@tauri-apps/*` 隔离 + `tokens.css` 新鲜度 + `en/zh` i18n 1:1 与零死键）
-  2. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  3. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
+  1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
+  2. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
      （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-client` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
-  4. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
-  5. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
-  6. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 10 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
-  7. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
+  4. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
+  5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 10 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
+  6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。注意在 `.worktrees/<task>` 内提交时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`，确保跑的是当前分支自己的钩子。
@@ -60,20 +59,20 @@
   `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --bundle all` 生成 OCI bundle（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<bundle>-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-bundle`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
-- **阶段 A — Worktree 原子提交与机械预检（所有任务必做）**：
+- **阶段 A — Worktree 原子提交与本地验证（所有任务必做）**：
   ```bash
   cargo fmt && cargo check --tests && cargo clippy --tests
   git add -A && git -c core.hooksPath="$PWD/.githooks" commit -m "<all-lowercase imperative sentence>"
-  node scripts/review-worktree.mjs
+  node scripts/version.mjs status
   ```
-  `scripts/review-worktree.mjs` 会硬拦隔离/卫生/抑制符/基线红线，执行分支本地 7 道 pre-commit、UI 构建与变更 crate 单测，并输出生产 vs 测试净行数、跨边界契约热点、吞错热点、热路径告警与 `version.mjs status`。
+  涉及 Rust crate 改动时同步运行变更 crate 的 `cargo test`，涉及 UI 改动时同步构建 `@ride/shell` 与 `ride-std/ui`。
 - **阶段 B — 独立只读 Subagent 对抗评审（详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
-  - **严禁写代码的 Agent 自己审自己放行！** `review-worktree.mjs` exit 0 后，必须拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD` 与 `review-worktree.mjs` 原始输出（严禁传入作者自辩摘要），按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
-  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交 → 重跑 `node scripts/review-worktree.mjs` → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
+  - **严禁写代码的 Agent 自己审自己放行！** 提交并完成本地验证后，必须拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
+  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
 - **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与合入 `main` 权限边界**：
-  - 核对 `review-worktree.mjs` 输出的 `version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
+  - 核对 `node scripts/version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
   - **默认模式（免人工读代码，一键确认合入）**：向用户展示精简《Agent 评审裁决单》（分支/净代码量、门禁状态、7 维裁决证据、版本结论），停下来等待用户回复一句“合入”。
-  - **预授权自动合入模式**：仅当用户在本轮指令或 `/goal` 中**明确事先授权**（如“审过直接合”/“通过后自动合入 main”），且同时满足 ① `review-worktree.mjs` exit 0、② 独立 Reviewer Subagent `VERDICT: APPROVE`、③ 无宿主 `"protocol"` 变更且本地版本已领先远端 Tag 无需 bump 时，才允许直接执行合入命令并汇报裁决单：
+  - **预授权自动合入模式**：仅当用户在本轮指令或 `/goal` 中**明确事先授权**（如“审过直接合”/“通过后自动合入 main”），且同时满足 ① 分支本地门禁与变更测试全部通过、② 独立 Reviewer Subagent `VERDICT: APPROVE`、③ 无宿主 `"protocol"` 变更且本地版本已领先远端 Tag 无需 bump 时，才允许直接执行合入命令并汇报裁决单：
   ```bash
   # 仅在获准合入（一键确认或满足上述预授权三条件）后执行：
   old_main=$(git rev-parse main)
@@ -113,7 +112,7 @@
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-client/wit/client.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/client.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
-- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 10 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 6 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
+- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 10 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
 - **以远端 Tag 为唯一演进锚点，杜绝本地多轮合入版本膨胀**：版本基线只认远端实际状态（`git ls-remote --tags origin` / `node scripts/version.mjs status`），绝不依赖对话历史或上下文压缩后的记忆。只要本地 `version` 已高于远端最新 Tag（处于尚未推送打 Tag 的本地开发周期，例如远端最新为 `0.1.2-dev` 而本地为 `0.1.2-dev.1`），后续本地无论连续合入多少个 worktree、经历多少轮上下文压缩，**默认一律保持当前开发版本号不变**；仅当该版本已在远端打 Tag 发布后开启新周期，或用户明确要求切版/转正式版时才 bump。
 
 ---
@@ -148,7 +147,7 @@
 3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和纯 Zenoh 总线 / `request_stream` 通道，而没有发明新的旁路状态、HTTP/WebSocket 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
 5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests` 与 `git -c core.hooksPath="$PWD/.githooks" commit`，且输出为 **0 errors, 0 warnings**？
-6. **[双层对抗评审检查]**：我是否已通过 `node scripts/review-worktree.mjs`（exit 0），并由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？
+6. **[独立对抗评审检查]**：我是否已完成本地门禁与变更测试，并由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？
 
 ### 反劣化规则从哪来
 

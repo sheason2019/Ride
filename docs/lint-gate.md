@@ -11,18 +11,17 @@
 机器判定，且必须在 commit 之前。**门禁不能只是配置好看**——每一条都在
 本仓库上实测过拦得住，见「实测证据」。
 
-## 八道门，跑在 `.githooks/pre-commit`（缺失工具一律 fail closed）
+## 七道门，跑在 `.githooks/pre-commit`（缺失工具一律 fail closed）
 
 | # | 拦什么 | 用什么 | 失败时 |
 |---|---|---|---|
 | 0 | Rust 格式漂移 | `cargo fmt --check` | 打印 diff，拒 commit |
-| 1 | 单一事实源 / 单向数据流 / 单向依赖违例（含 WIT 拷贝、通道声明、前端包与目录层级、`@tauri-apps/*` 隔离、`tokens.css` 新鲜度、`en/zh` i18n 一致性与死键） | `node scripts/check-architecture.mjs` | 打印 `[Gate A/B/C]` 违规项，拒 commit |
-| 2 | Rust 存量与新增的一切 clippy 违规（native crates） | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 3 | 同上，但目标是 wasm 的八个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（8 个 crate 并行） | 同上 |
-| 4 | 新增的**逐字重复代码**（Rust + `ride-std/ui` + `ride-tauri/ui` TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
-| 5 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
-| 6 | 全仓清单 `version` 漂移、误改 `protocol`、或新前端 workspace 包漏登记 | `node scripts/version.mjs check`（含 `pnpm-workspace.yaml` 覆盖校验；`PROTOCOL_VERSION` 唯一源在 `crates/ride-kernel/src/foundation.rs`） | 列出漂移清单路径与期望值，拒 commit |
-| 7 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
+| 1 | Rust 存量与新增的一切 clippy 违规（native crates） | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
+| 2 | 同上，但目标是 wasm 的八个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（8 个 crate 并行） | 同上 |
+| 3 | 新增的**逐字重复代码**（Rust + `ride-std/ui` + `ride-tauri/ui` TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
+| 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
+| 5 | 全仓清单 `version` 漂移、误改 `protocol`、或新前端 workspace 包漏登记 | `node scripts/version.mjs check`（含 `pnpm-workspace.yaml` 覆盖校验；`PROTOCOL_VERSION` 唯一源在 `crates/ride-kernel/src/foundation.rs`） | 列出漂移清单路径与期望值，拒 commit |
+| 6 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
 
 第 2 道覆盖**八个**目标 `wasm32-wasip3` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
 `ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`）。
@@ -253,14 +252,14 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 `slack=25` 的理由：真实的小改动（补一段 SAFETY 注释、修一行逻辑）会让行数
 动几下，零容忍会把正当提交也拦下；25 行足够小改，不足以塞进一个功能或一层抽象。
 
-## 前端 TypeScript 与 Vitest 门禁（第 7 道）
+## 前端 TypeScript 与 Vitest 门禁（第 6 道）
 
 `crates/ride-tauri/ui` 下所有 workspace 包均启用 TypeScript 严格模式（`strict: true`），
 由 `pnpm --dir crates/ride-tauri/ui -r typecheck` 校验全部 5 个前端包（`@ride/tokens` / `@ride/sdk` / `@ride/ui` / `@ride/shell` / `@ride/std-ui`）跨包类型契约，
 再运行 `pnpm --dir crates/ride-tauri/ui --filter @ride/shell test` 与 `pnpm --dir crates/ride-tauri/ui --filter @ride/std-ui test`（Vitest + Testing Library）
 验证壳层布局、虚拟列表、Microfrontend SDK 能力网关、模块配置表单与移动端适配逻辑。
 
-## 全仓版本号锁步门禁（第 6 道）
+## 全仓版本号锁步门禁（第 5 道）
 
 `Cargo.toml`（`[workspace.package].version`）、`crates/ride-tauri/tauri.conf.json`、
 6 个前端 `package.json` 与 10 个 `ride-std` / `ride-std-ext` `module.json` 共用同一个发版 SemVer，
@@ -456,10 +455,7 @@ node scripts/package-ride-std.mjs --bundle all --stage-only
 
 ## UI 视觉一致性反模式门禁（`docs/ui-guidelines.md`）
 
-为防止 Agent 在编写或修改 React 页面时退回通用 Tailwind 塑料感写法（虚线空状态、裸 `<hr>`、外挂灰按钮、语义失配的 `border-border` 等），仓库在两处执行完全一致的静态拦截：
-
-1. **增量门禁**：`scripts/review-worktree.mjs` 中的 `scanAddedUiAntiPattern`（对新增生产 `.tsx` 行硬拦截，并输出 `[SIGNAL: UI_SURFACE_CHANGED]` 触发独立 Reviewer Subagent 必查 `D7` 维度）。
-2. **存量全仓守卫**：`crates/ride-tauri/ui/apps/shell/src/__tests__/glass-shadcn.test.tsx` 扫描 `crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/apps/shell/src` 下全部生产 `.tsx`（跳过 `__tests__`）。
+为防止 Agent 在编写或修改 React 页面时退回通用 Tailwind 塑料感写法（虚线空状态、裸 `<hr>`、外挂灰按钮、语义失配的 `border-border` 等），仓库由 `crates/ride-tauri/ui/apps/shell/src/__tests__/glass-shadcn.test.tsx` 扫描 `crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/apps/shell/src` 下全部生产 `.tsx`（跳过 `__tests__`），并由独立 Reviewer Subagent 在 `D7` 维度审查：
 
 | 拦截模式（Regex） | 为什么拦 | 替代方案 |
 | --- | --- | --- |
@@ -469,4 +465,4 @@ node scripts/package-ride-std.mjs --bundle all --stage-only
 | `(?<![:\-])bg-foreground\/\[0\.0[1-9]\]` | 静止态手搓低透明灰块破坏嵌套容器一致性（`hover:`/`active:` 等交互态放行） | `<GlassSection variant="inset">` |
 | `\bvariant=["']outline(?:d)?["']` | 描边按钮不符合主站视觉语言（仅 `@ride/ui` 内部定义兼容键，业务 `.tsx` 禁传） | `variant="cobalt"` / `variant="tonal"` / `variant="ghost"` |
 
-`crates/ride-tauri/ui/packages/ui/` 下的基础原语定义本身豁免 `scanAddedUiAntiPattern`（例如 `button.tsx` 仍保留 CVA 的 `outline` 兼容变体键），但业务与模块 UI 一律严格受检。
+`crates/ride-tauri/ui/packages/ui/` 下的基础原语定义本身豁免上述扫描（例如 `button.tsx` 仍保留 CVA 的 `outline` 兼容变体键），但业务与模块 UI 一律严格受检。

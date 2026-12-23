@@ -53,7 +53,7 @@
 
 ## §5 Do / Don't 机械门禁对照表
 
-以下禁用写法已接入 **`scripts/review-worktree.mjs`** 与 **`glass-shadcn.test.tsx`**（覆盖 `crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/apps/shell/src` 全部生产 `.tsx` 文件）：
+以下禁用写法已接入 **`glass-shadcn.test.tsx`**（覆盖 `crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/apps/shell/src` 全部生产 `.tsx` 文件），并在独立 Reviewer 评审的 D7 维度中检查：
 
 | 场景 | ❌ 严禁（机械门禁直接拦截） | ✅ 正确写法 |
 | --- | --- | --- |

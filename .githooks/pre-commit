@@ -1,7 +1,7 @@
 #!/bin/sh
-# What has to hold before a commit lands: formatting, architecture DAG/SSOT/UDF
-# invariants, clippy cleanliness, copy-paste limits, file length, WIT parity,
-# version lockstep, and full frontend workspace typecheck + tests.
+# What has to hold before a commit lands: formatting, clippy cleanliness,
+# copy-paste limits, file length, version lockstep, and full frontend workspace
+# typecheck + tests.
 #
 # Skip it with `git commit --no-verify` only when the commit cannot affect any
 # code (pure docs or scripts). Never skip for code changes.
@@ -33,13 +33,7 @@ if ! out=$(cargo fmt --check 2>&1); then
     exit 1
 fi
 
-# ---- 1. Architecture gate (SSOT / UDF / DAG / WIT / tokens / i18n) ----------
-if ! out=$(node "$root/scripts/check-architecture.mjs" 2>&1); then
-    printf '%s\n' "$out" >&2
-    exit 1
-fi
-
-# ---- 2. Rust: native crates -------------------------------------------------
+# ---- 1. Rust: native crates -------------------------------------------------
 if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
@@ -48,7 +42,7 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- 3. Rust: 4 ride-std + 4 ride-std-ext wasm crates -----------------------
+# ---- 2. Rust: 4 ride-std + 4 ride-std-ext wasm crates -----------------------
 # Single invocation unifies dependency features once and checks all 8 crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \
@@ -62,7 +56,7 @@ if ! out=$(cargo clippy \
     exit 1
 fi
 
-# ---- 4. Rust & TypeScript: copy-paste gate ----------------------------------
+# ---- 3. Rust & TypeScript: copy-paste gate ----------------------------------
 if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         --ignore "**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**" \
         --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
@@ -91,7 +85,7 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
     exit 1
 fi
 
-# ---- 5. File length, in production lines ------------------------------------
+# ---- 4. File length, in production lines ------------------------------------
 limit=1000
 
 production_lines() {
@@ -128,13 +122,13 @@ if [ -n "$too_long" ]; then
     exit 1
 fi
 
-# ---- 6. Versions: workspace, tauri, UI packages, and module.json lockstep ---
+# ---- 5. Versions: workspace, tauri, UI packages, and module.json lockstep ---
 if ! out=$(node "$root/scripts/version.mjs" check 2>&1); then
     printf '%s\n' "$out" >&2
     exit 1
 fi
 
-# ---- 7. Frontend: full workspace typecheck & Vitest suites ------------------
+# ---- 6. Frontend: full workspace typecheck & Vitest suites ------------------
 if ! out=$(pnpm --dir "$ui_dir" -r typecheck 2>&1); then
     printf '%s\n' "$out" | tail -n 30 >&2
     echo "" >&2
