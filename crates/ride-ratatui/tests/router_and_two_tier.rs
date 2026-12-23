@@ -27,7 +27,7 @@ async fn assert_disconnected_daemon_list(area: Rect) {
     let disconnected_home = TempDir::new().unwrap();
     let (reg, ext) = create_tui_extension();
     let disconnected_client = KernelRuntime::start(
-        KernelConfig::peer("tcp/127.0.0.1:1")
+        KernelConfig::peer("http://127.0.0.1:1")
             .with_paths(RidePaths::new(disconnected_home.path()))
             .with_extensions(vec![ext]),
     )
@@ -79,7 +79,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
 
     // Add a remote daemon on Page 1, return to List via Esc, and remove it via 'x'.
     host.handle_input(HostInput::Key(char_key('a')), area).await;
-    for ch in "tls/saved.example:17433".chars() {
+    for ch in "https://saved.example:17433".chars() {
         host.handle_input(HostInput::Key(char_key(ch)), area).await;
     }
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -133,7 +133,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     host.handle_input(HostInput::Key(char_key('c')), area).await;
     assert!(host.is_layer1_active());
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
-    let (after_c, _) = render_frame_text(&mut host, 100, 26).await;
+    let (after_c, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         after_c.contains("进入工作区（无可用路由）")
             && !after_c.contains("连接节点")

@@ -352,7 +352,7 @@ export function L2SandboxHost({
               }}
               data-testid={`l2-sandbox-iframe-${slot.mod.storage_key}`}
               title={slot.mod.id}
-              src={slot.src}
+              src={slot.src || undefined}
               allow="clipboard-write"
               sandbox={
                 slot.remoteUiUrl

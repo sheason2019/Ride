@@ -1,5 +1,6 @@
-//! Peer-synced bundle manifest generation, content-addressed blob lookup,
-//! and guest preparation for peer nodes pulling modules from center.
+//! Peer-synced bundle manifest generation, content-addressed `.wasm` blob lookup,
+//! live module assets root resolution for HTTP `/mods/{ticket}/{storage_key}/*`,
+//! and guest preparation for peer nodes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -7,9 +8,11 @@ use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use sha2::{Digest, Sha256};
 use tar::Builder;
 
 use super::archive;
+use super::cache::{assets_cache_dir, has_cached_assets, write_cached_assets};
 use super::cas::{BlobCas, OciAssetIndex};
 use super::identity::storage_key;
 use super::install::ModuleLoader;
@@ -24,9 +27,9 @@ use crate::wasm::{DangerousPermission, ModuleManifest, NodeRole};
 pub(super) struct PeerManifestCache {
     generation: u64,
     manifest: PeerBundleManifest,
-    assets_blobs: HashMap<String, Vec<u8>>,
     cas_digests: HashSet<String>,
     blob_paths: HashMap<String, PathBuf>,
+    assets_roots: HashMap<String, PathBuf>,
 }
 
 struct PeerModuleSource {
@@ -36,14 +39,50 @@ struct PeerModuleSource {
 }
 
 struct CacheBuildState<'a> {
+    loader: &'a ModuleLoader,
     cas: &'a BlobCas,
-    assets_cache: BTreeMap<PathBuf, Vec<u8>>,
-    assets_blobs: HashMap<String, Vec<u8>>,
     cas_digests: HashSet<String>,
     blob_paths: HashMap<String, PathBuf>,
+    assets_roots: HashMap<String, PathBuf>,
 }
 
 impl ModuleLoader {
+    /// Resolves a module's on-disk assets directory and deterministic content
+    /// fingerprint (`sha256` hex) for either OCI-installed bundles (unpacked
+    /// once into `<home>/blobs/assets/<sha256>/`) or plain directory installs
+    /// (`<code>/<assets>`).
+    pub(super) fn resolve_module_assets_root(
+        &self,
+        code_dir: &Path,
+        module: &ModuleManifest,
+        oci_index: Option<&OciAssetIndex>,
+    ) -> Result<Option<(PathBuf, String)>, String> {
+        let Some(assets_str) = module.normalized_assets() else {
+            return Ok(None);
+        };
+        if let Some(blob) = oci_index.and_then(|idx| idx.assets_layer.as_ref()) {
+            let root = self.context().paths.root().join("blobs").join("assets");
+            if let Some(dir) = assets_cache_dir(&root, &blob.sha256)
+                && has_cached_assets(&root, &blob.sha256)
+            {
+                return Ok(Some((dir, blob.sha256.clone())));
+            }
+            if let Some(bytes) =
+                BlobCas::new(self.context().paths.blob_cache()).read_verified(&blob.sha256)?
+            {
+                let dir = write_cached_assets(&root, &blob.sha256, &bytes)?;
+                return Ok(Some((dir, blob.sha256.clone())));
+            }
+        }
+        let assets_rel = archive::safe_relative(&assets_str)?;
+        let assets_dir = code_dir.join(&assets_rel);
+        if !assets_dir.is_dir() {
+            return Ok(None);
+        }
+        let (canon_assets, digest) = hash_confined_assets_dir(code_dir, &assets_dir)?;
+        Ok(Some((canon_assets, digest)))
+    }
+
     fn collect_peer_sources(&self) -> Result<Vec<PeerModuleSource>, String> {
         let mut out = Vec::new();
         for state in self.list()? {
@@ -85,11 +124,11 @@ impl ModuleLoader {
         }
         let cas = BlobCas::new(self.context().paths.blob_cache());
         let mut state = CacheBuildState {
+            loader: self,
             cas: &cas,
-            assets_cache: BTreeMap::new(),
-            assets_blobs: HashMap::new(),
             cas_digests: HashSet::new(),
             blob_paths: HashMap::new(),
+            assets_roots: HashMap::new(),
         };
         let mut modules = Vec::new();
         for src in self.collect_peer_sources()? {
@@ -102,11 +141,12 @@ impl ModuleLoader {
             generation,
             manifest: PeerBundleManifest {
                 generation,
+                asset_ticket: self.context().asset_ticket.clone(),
                 modules,
             },
-            assets_blobs: state.assets_blobs,
             cas_digests: state.cas_digests,
             blob_paths: state.blob_paths,
+            assets_roots: state.assets_roots,
         };
         if self.generation() == generation {
             *self
@@ -121,14 +161,12 @@ impl ModuleLoader {
         Ok(self.build_peer_manifest_cache()?.manifest)
     }
 
+    /// Returns the raw `.wasm` bytes for a peer module blob served by HTTP `GET /blobs/{sha256}`.
     pub fn peer_blob(&self, sha256: &str) -> Result<Option<Vec<u8>>, String> {
         if !is_valid_sha256_hex(sha256) {
             return Ok(None);
         }
         let cached = self.build_peer_manifest_cache()?;
-        if let Some(bytes) = cached.assets_blobs.get(sha256) {
-            return Ok(Some(bytes.clone()));
-        }
         if cached.cas_digests.contains(sha256) {
             let cas = BlobCas::new(self.context().paths.blob_cache());
             if let Some(bytes) = cas.read_verified(sha256)? {
@@ -144,11 +182,17 @@ impl ModuleLoader {
         Ok(None)
     }
 
+    /// Returns the on-disk static assets root for an enabled peer module,
+    /// served directly by HTTP `GET /mods/{ticket}/{storage_key}/*`.
+    pub fn peer_assets_root(&self, module_storage_key: &str) -> Result<Option<PathBuf>, String> {
+        let cached = self.build_peer_manifest_cache()?;
+        Ok(cached.assets_roots.get(module_storage_key).cloned())
+    }
+
     pub fn prepare_peer_module<F>(
         &self,
         manifest: &ModuleManifest,
         approved: &[DangerousPermission],
-        assets_dir: Option<PathBuf>,
         wasm_sha256: &str,
         load_bytes: F,
     ) -> Result<Arc<dyn crate::wasm::BusModule>, String>
@@ -158,7 +202,7 @@ impl ModuleLoader {
         let effective = manifest.effective_permissions(approved);
         let context = self
             .context()
-            .bundle_context(&manifest.id, assets_dir, &effective.dangerous);
+            .bundle_context(&manifest.id, None, &effective.dangerous);
         Ok(Arc::new(self.context().runtime.prepare_module_cached(
             manifest.clone(),
             context,
@@ -191,43 +235,77 @@ fn build_peer_module_entry(
         state.blob_paths.entry(digest.clone()).or_insert(path);
         (digest, bytes.len() as u64)
     };
-    let (assets_sha256, assets_size) = if let Some(assets_str) = module.normalized_assets() {
-        let assets_rel = archive::safe_relative(&assets_str)?;
-        if let Some(blob_ref) = oci_index.as_ref().and_then(|idx| idx.assets_layer.as_ref())
-            && state.cas.has_blob(&blob_ref.sha256, Some(blob_ref.size))
-        {
-            state.cas_digests.insert(blob_ref.sha256.clone());
-            (Some(blob_ref.sha256.clone()), Some(blob_ref.size))
-        } else {
-            let assets_dir = src.code_dir.join(&assets_rel);
-            let blob = match state.assets_cache.get(&assets_dir) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let packed = pack_assets_tar_gz(&src.code_dir, &assets_dir)?;
-                    state.assets_cache.insert(assets_dir, packed.clone());
-                    packed
-                }
-            };
-            let digest = sha256_hex(&blob);
-            let len = blob.len() as u64;
-            state.assets_blobs.entry(digest.clone()).or_insert(blob);
-            (Some(digest), Some(len))
-        }
+    let sk = storage_key(&module.id);
+    let assets_sha256 = if let Some((assets_root, digest)) = state
+        .loader
+        .resolve_module_assets_root(&src.code_dir, module, oci_index)?
+    {
+        state.assets_roots.insert(sk.clone(), assets_root);
+        Some(digest)
     } else {
-        (None, None)
+        None
     };
     let approved = module_approved_permissions(module, &src.state);
     Ok(Some(PeerBundleModuleEntry {
         id: module.id.clone(),
-        storage_key: storage_key(&module.id),
+        storage_key: sk,
         version: module.version.clone(),
         manifest: module.clone(),
         approved,
         wasm_sha256,
         wasm_size,
         assets_sha256,
-        assets_size,
     }))
+}
+
+fn collect_confined_assets(
+    code_dir: &Path,
+    assets_dir: &Path,
+) -> Result<(PathBuf, BTreeMap<String, Vec<u8>>), String> {
+    let canon_root = code_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", code_dir.display()))?;
+    let dir_meta = std::fs::symlink_metadata(assets_dir)
+        .map_err(|err| format!("{}: {err}", assets_dir.display()))?;
+    if dir_meta.file_type().is_symlink() {
+        return Err(format!(
+            "symlink `{}` is not permitted in assets",
+            assets_dir.display()
+        ));
+    }
+    let canon_assets = assets_dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", assets_dir.display()))?;
+    if !canon_assets.starts_with(&canon_root) || !canon_assets.is_dir() {
+        return Err(format!(
+            "assets `{}` escape bundle root",
+            assets_dir.display()
+        ));
+    }
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    collect_asset_files(&canon_assets, &canon_assets, &mut files)?;
+    Ok((canon_assets, files))
+}
+
+fn hash_confined_assets_dir(
+    code_dir: &Path,
+    assets_dir: &Path,
+) -> Result<(PathBuf, String), String> {
+    let (canon_assets, files) = collect_confined_assets(code_dir, assets_dir)?;
+    let mut hasher = Sha256::new();
+    for (rel, bytes) in &files {
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok((canon_assets, hex))
 }
 
 pub(super) fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u8>, String> {
@@ -255,28 +333,7 @@ pub(super) fn read_confined_file(code_dir: &Path, target: &Path) -> Result<Vec<u
 }
 
 pub(crate) fn pack_assets_tar_gz(code_dir: &Path, assets_dir: &Path) -> Result<Vec<u8>, String> {
-    let canon_root = code_dir
-        .canonicalize()
-        .map_err(|err| format!("{}: {err}", code_dir.display()))?;
-    let dir_meta = std::fs::symlink_metadata(assets_dir)
-        .map_err(|err| format!("{}: {err}", assets_dir.display()))?;
-    if dir_meta.file_type().is_symlink() {
-        return Err(format!(
-            "symlink `{}` is not permitted in assets",
-            assets_dir.display()
-        ));
-    }
-    let canon_assets = assets_dir
-        .canonicalize()
-        .map_err(|err| format!("{}: {err}", assets_dir.display()))?;
-    if !canon_assets.starts_with(&canon_root) || !canon_assets.is_dir() {
-        return Err(format!(
-            "assets `{}` escape bundle root",
-            assets_dir.display()
-        ));
-    }
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    collect_asset_files(&canon_assets, &canon_assets, &mut files)?;
+    let (_canon_assets, files) = collect_confined_assets(code_dir, assets_dir)?;
     let mut gz = Vec::new();
     {
         let encoder = GzEncoder::new(&mut gz, Compression::default());
@@ -364,15 +421,13 @@ mod tests {
         let state = BundleState::new(id, "0.2.0");
         state.save(&dirs.state()).expect("state");
         let runtime = WasmRuntime::new().expect("runtime");
-        Arc::new(ModuleLoader::new(LoaderContext::new(
-            runtime,
-            paths,
-            NodeRole::Center,
-        )))
+        Arc::new(ModuleLoader::new(
+            LoaderContext::new(runtime, paths, NodeRole::Center).with_asset_ticket("test-ticket"),
+        ))
     }
 
     #[test]
-    fn peer_manifest_serves_every_enabled_module_wasm_and_assets() {
+    fn peer_manifest_exposes_wasm_blob_and_live_assets_root_without_packing_tar_gz() {
         let home = tempfile::tempdir().expect("temp home");
         let paths = RidePaths::new(home.path());
         let dirs = BundleDirs::new(&paths, "local/demo-mod");
@@ -394,10 +449,10 @@ mod tests {
         let loader = loader_for_test_bundle(paths, &dirs, "local/demo-mod", manifest);
 
         let peer_manifest = loader.peer_manifest().expect("peer manifest");
+        assert_eq!(peer_manifest.asset_ticket, "test-ticket");
         assert_eq!(peer_manifest.modules.len(), 1);
         let entry = &peer_manifest.modules[0];
         assert_eq!(entry.id, "local/demo-mod");
-        assert_eq!(entry.manifest.id, "local/demo-mod");
         assert_eq!(entry.wasm_sha256, expected_sha);
         assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
         assert!(entry.assets_sha256.is_some());
@@ -407,62 +462,12 @@ mod tests {
             .expect("peer_blob")
             .expect("wasm present");
         assert_eq!(blob, wasm_bytes);
-    }
 
-    #[test]
-    fn oci_cas_serves_assets_tar_gz_without_recompression() {
-        use crate::bundle::cas::{BlobCas, OciAssetIndex, OciBlobRef};
-
-        let home = tempfile::tempdir().expect("temp home");
-        let paths = RidePaths::new(home.path());
-        let cas = BlobCas::new(paths.blob_cache());
-        let dirs = BundleDirs::new(&paths, "local/oci-assets-mod");
-        std::fs::create_dir_all(dirs.code().join("ui/demo")).expect("assets dir");
-        std::fs::write(dirs.code().join("ui/demo/entry.js"), b"export default 1;").expect("entry");
-
-        let tar_gz_bytes =
-            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03fake-deterministic-targz".to_vec();
-        let assets_sha = crate::bundle::sha256_hex(&tar_gz_bytes);
-        cas.write_verified(&assets_sha, &tar_gz_bytes).unwrap();
-        let wasm_bytes = b"\x00asm\x01\x00\x00\x00peer".to_vec();
-        let wasm_sha = crate::bundle::sha256_hex(&wasm_bytes);
-        cas.write_verified(&wasm_sha, &wasm_bytes).unwrap();
-
-        let index = OciAssetIndex {
-            wasm_blob: Some(OciBlobRef {
-                sha256: wasm_sha,
-                size: wasm_bytes.len() as u64,
-            }),
-            assets_prefix: Some("ui/demo".into()),
-            assets_layer: Some(OciBlobRef {
-                sha256: assets_sha.clone(),
-                size: tar_gz_bytes.len() as u64,
-            }),
-        };
-        index.save(&dirs.code()).unwrap();
-
-        let manifest = serde_json::json!({
-            "id": "local/oci-assets-mod",
-            "version": "0.2.0",
-            "protocol": crate::wasm::PROTOCOL_VERSION,
-            "wasm": "peer.wasm",
-            "assets": "ui/demo"
-        });
-        let loader = loader_for_test_bundle(paths, &dirs, "local/oci-assets-mod", manifest);
-        let peer_manifest = loader.peer_manifest().unwrap();
-        assert_eq!(peer_manifest.modules.len(), 1);
-        assert_eq!(
-            peer_manifest.modules[0].assets_sha256.as_deref(),
-            Some(assets_sha.as_str())
-        );
-        assert_eq!(
-            peer_manifest.modules[0].assets_size,
-            Some(tar_gz_bytes.len() as u64)
-        );
-        assert_eq!(
-            loader.peer_blob(&assets_sha).unwrap().unwrap(),
-            tar_gz_bytes
-        );
+        let root = loader
+            .peer_assets_root(&entry.storage_key)
+            .expect("peer_assets_root ok")
+            .expect("assets root present");
+        assert!(root.join("index.html").is_file());
     }
 
     #[test]
@@ -471,13 +476,15 @@ mod tests {
         let paths = RidePaths::new(home.path());
         for (id, disabled) in [("local/mod-a", false), ("local/mod-b", false)] {
             let dirs = BundleDirs::new(&paths, id);
-            std::fs::create_dir_all(dirs.code()).unwrap();
+            std::fs::create_dir_all(dirs.code().join("ui")).unwrap();
             std::fs::write(dirs.code().join("mod.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+            std::fs::write(dirs.code().join("ui/index.html"), b"<html/>").unwrap();
             let manifest = serde_json::json!({
                 "id": id,
                 "version": "0.2.0",
                 "protocol": crate::wasm::PROTOCOL_VERSION,
                 "wasm": "mod.wasm",
+                "assets": "ui",
             });
             std::fs::write(dirs.code().join("module.json"), manifest.to_string()).unwrap();
             let mut state = BundleState::new(id, "0.2.0");
@@ -499,6 +506,8 @@ mod tests {
             ids(loader.peer_manifest().unwrap()),
             vec!["local/mod-a", "local/mod-b"]
         );
+        let sk_a = crate::bundle::storage_key("local/mod-a");
+        assert!(loader.peer_assets_root(&sk_a).unwrap().is_some());
 
         let dirs_a = BundleDirs::new(&paths, "local/mod-a");
         let mut state_a = BundleState::load(&dirs_a.state()).unwrap().unwrap();
@@ -507,6 +516,7 @@ mod tests {
         loader.bump_generation();
 
         assert_eq!(ids(loader.peer_manifest().unwrap()), vec!["local/mod-b"]);
+        assert!(loader.peer_assets_root(&sk_a).unwrap().is_none());
     }
 
     #[test]
@@ -549,22 +559,15 @@ mod tests {
         peer_ids.sort();
         assert_eq!(peer_ids, vec!["local/iso", "local/peer-only"]);
 
-        // Center mount_installed skips `local/peer-only` without attempting to compile its invalid bytes.
         let orch = crate::wasm::Orchestrator::for_role(NodeRole::Center);
         let err = loader
             .mount_installed(&orch)
             .expect_err("invalid center/iso wasm fails");
-        assert!(
-            !err.contains("local/peer-only"),
-            "peer-only must be skipped: {err}"
-        );
+        assert!(!err.contains("local/peer-only"), "peer-only skipped: {err}");
         assert!(
             err.contains("local/center-only"),
-            "center-only must be attempted: {err}"
+            "center-only tried: {err}"
         );
-        assert!(
-            err.contains("local/iso"),
-            "isomorphic must be attempted: {err}"
-        );
+        assert!(err.contains("local/iso"), "isomorphic tried: {err}");
     }
 }

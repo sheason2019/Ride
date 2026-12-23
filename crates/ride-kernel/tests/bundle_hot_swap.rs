@@ -98,7 +98,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     )
     .await
     .expect("daemon boots");
-    let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
+    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
     let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
         .await
@@ -177,7 +177,16 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     assert_eq!(manifest_a.generation, 3);
     assert_eq!(manifest_a, manifest_b);
     let assets_sha = manifest_a.modules[0].assets_sha256.clone().unwrap();
-    assert!(loader.peer_blob(&assets_sha).unwrap().is_some());
+    assert!(!assets_sha.is_empty());
+    assert!(
+        loader.peer_blob(&assets_sha).unwrap().is_none(),
+        "static assets are served directly via HTTP /mods, not repacked into peer_blob"
+    );
+    let assets_root = loader
+        .peer_assets_root(&manifest_a.modules[0].storage_key)
+        .expect("peer_assets_root ok")
+        .expect("enabled UI module resolves HTTP assets root");
+    assert!(assets_root.join("entry.js").is_file());
 
     // 5. Disable & remove each bump generation cleanly and broadcast Changed.
     channel
@@ -191,6 +200,13 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         .unwrap();
     assert_eq!(notice.generation, 4);
     assert!(channel.peer_manifest().await.unwrap().modules.is_empty());
+    assert!(
+        loader
+            .peer_assets_root(&manifest_a.modules[0].storage_key)
+            .expect("peer_assets_root ok")
+            .is_none(),
+        "disabled module must no longer expose HTTP assets root"
+    );
 
     channel.remove("local/hot-test", true).await.unwrap();
     assert_eq!(loader.generation(), 5);
@@ -219,7 +235,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .await
         .expect("mount producer");
 
-    let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
+    let url = format!("http://127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
     let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
         .await

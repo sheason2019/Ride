@@ -29,7 +29,7 @@ pub struct MountedModule {
     pub approved: Vec<DangerousPermission>,
     pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
-    pub assets_dir: Option<PathBuf>,
+    pub assets_base_url: Option<String>,
     pub peer_entry: PeerBundleModuleEntry,
 }
 
@@ -78,7 +78,11 @@ impl PeerState {
             .collect()
     }
 
-    pub(crate) fn matches_entry(&self, entry: &PeerBundleModuleEntry) -> bool {
+    pub(crate) fn matches_entry(
+        &self,
+        entry: &PeerBundleModuleEntry,
+        assets_base_url: Option<&str>,
+    ) -> bool {
         self.mounted
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -86,6 +90,7 @@ impl PeerState {
             .is_some_and(|mounted| {
                 mounted.wasm_sha256 == entry.wasm_sha256
                     && mounted.assets_sha256 == entry.assets_sha256
+                    && mounted.assets_base_url.as_deref() == assets_base_url
                     && mounted.approved == entry.approved
                     && mounted.capabilities == entry.manifest.capabilities
                     && mounted.provides == entry.manifest.provides
@@ -102,25 +107,23 @@ impl PeerState {
     }
 
     /// Loads or hot-swaps a peer WASM module inside its isolated
-    /// per-module sandbox directory with its optional unpacked `assets_dir`.
-    /// When the compiled component hits memory or `.cwasm` disk cache, the
-    /// raw `.wasm` blob is never read from CAS.
+    /// per-module sandbox directory. When the compiled component hits memory
+    /// or `.cwasm` disk cache, the raw `.wasm` blob is never read from CAS.
     pub(crate) async fn load_or_reload(
         &self,
         bus: &Bus,
         paths: &RidePaths,
         loader: &Arc<ModuleLoader>,
         entry: &PeerBundleModuleEntry,
-        assets_dir: Option<PathBuf>,
+        assets_base_url: Option<String>,
         prefetched_bytes: Option<Vec<u8>>,
-    ) -> Result<(PathBuf, Option<PathBuf>), KernelError> {
+    ) -> Result<PathBuf, KernelError> {
         let sk = storage_key(&entry.id);
         let sandbox_dir = paths.module_sandbox(&entry.id);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
         let loader_bg = Arc::clone(loader);
         let entry_bg = entry.clone();
-        let assets_bg = assets_dir.clone();
         let paths_bg = paths.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             let mut prefetched = prefetched_bytes;
@@ -129,7 +132,6 @@ impl PeerState {
             loader_bg.prepare_peer_module(
                 &entry_bg.manifest,
                 &entry_bg.approved,
-                assets_bg,
                 &entry_bg.wasm_sha256,
                 move || match prefetched.take() {
                     Some(bytes) => Ok(bytes),
@@ -167,11 +169,11 @@ impl PeerState {
                     approved: entry.approved.clone(),
                     capabilities: entry.manifest.capabilities.clone(),
                     sandbox_dir: resolved_sandbox.clone(),
-                    assets_dir: assets_dir.clone(),
+                    assets_base_url,
                     peer_entry: entry.clone(),
                 },
             );
-        Ok((resolved_sandbox, assets_dir))
+        Ok(resolved_sandbox)
     }
 
     /// Unmounts a peer module and removes its runtime tracking entry while
@@ -257,7 +259,7 @@ pub(crate) async fn start_peer(
     let peer_bus = bus.clone();
     let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
-        urls: vec![locator],
+        url: locator,
         paths: config.paths,
         orchestrator,
         bus,

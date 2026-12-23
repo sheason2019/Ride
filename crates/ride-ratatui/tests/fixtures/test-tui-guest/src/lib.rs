@@ -145,15 +145,46 @@ struct Component;
 impl Guest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let info = ctx.node_info();
-        if info.role != NodeRole::Peer || !ctx.has_extension("ride:ratatui@0.1.2") {
+        let config_channel = format!("{}#test-config", ctx.origin());
+        if info.role == NodeRole::Center {
+            let mut sub = ctx.subscribe(config_channel).await?;
+            spawn_local(async move {
+                while let Some(d) = sub.next().await {
+                    let body = std::fs::read("/assets/tui-test.json")
+                        .unwrap_or_else(|_| b"{}".to_vec());
+                    d.reply(&body);
+                }
+            });
+            ctx.ready();
+            ctx.wait_teardown().await;
             return Ok(());
         }
-        let cfg: TestConfig = if info.assets_dir.is_some()
+        if !ctx.has_extension("ride:ratatui@0.1.2") {
+            return Ok(());
+        }
+        let raw_cfg: Option<String> = if info.assets_dir.is_some()
             && let Ok(raw) = std::fs::read_to_string("/assets/tui-test.json")
         {
-            serde_json::from_str(&raw).map_err(|err| format!("invalid tui-test.json: {err}"))?
+            Some(raw)
         } else {
-            TestConfig::default()
+            bus::request(
+                config_channel,
+                Vec::new(),
+                RequestOptions {
+                    node: RequestNode::Center,
+                    allow_draining: false,
+                    target: None,
+                    timeout_ms: Some(5_000),
+                },
+            )
+            .await
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+        };
+        let cfg: TestConfig = match raw_cfg {
+            Some(raw) => serde_json::from_str(&raw)
+                .map_err(|err| format!("invalid tui-test.json: {err}"))?,
+            None => TestConfig::default(),
         };
         for cmd in cfg.commands {
             host::register_command(&cmd.into())?;

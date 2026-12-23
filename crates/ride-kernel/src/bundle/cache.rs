@@ -1,15 +1,14 @@
-//! Partitioned peer-side content-addressed `.wasm` and unpacked `assets` caches.
+//! Partitioned peer-side content-addressed `.wasm` cache and center-side
+//! unpacked OCI assets cache helpers.
 //!
-//! Peer caches live strictly under `<home>/client-cache/{blobs,ui}` and never
-//! read or share Center's `<home>/blobs/sha256` store, preserving strict role
-//! isolation even when both nodes share a `RidePaths` root.
+//! Peer `.wasm` caches live strictly under `<home>/client-cache/blobs/` and
+//! never read or share Center's `<home>/blobs/sha256` store, preserving strict
+//! role isolation even when both nodes share a `RidePaths` root.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{
-    PeerBundleModuleEntry, cas::BlobCas, is_valid_sha256_hex, sha256_hex, unpack_assets_tar_gz,
-};
+use super::{cas::BlobCas, is_valid_sha256_hex, sha256_hex, unpack_assets_tar_gz};
 use crate::host::RidePaths;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -32,17 +31,6 @@ pub(crate) fn has_cached_assets(assets_cache_root: &Path, sha256: &str) -> bool 
         return false;
     };
     dir.join(ASSETS_READY_MARKER).is_file()
-}
-
-pub(crate) fn resolve_cached_assets_dir(
-    assets_cache_root: &Path,
-    entry: &PeerBundleModuleEntry,
-) -> Option<PathBuf> {
-    entry
-        .assets_sha256
-        .as_deref()
-        .filter(|sha| has_cached_assets(assets_cache_root, sha))
-        .and_then(|sha| assets_cache_dir(assets_cache_root, sha))
 }
 
 /// Verifies `sha256`, unpacks the assets `.tar.gz` archive safely into a staging

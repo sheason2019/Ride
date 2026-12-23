@@ -12,9 +12,7 @@ use zenoh::query::{ConsolidationMode, Query};
 use zenoh::sample::SampleKind;
 
 use crate::auth::{ClientAuth, RouterAuth};
-use crate::foundation::{
-    KernelError, ModuleKey, ensure_rustls_provider, is_valid_sha256_hex, sha256_hex,
-};
+use crate::foundation::{KernelError, ModuleKey, ensure_rustls_provider};
 use crate::host::host_machine_code;
 use crate::identity::{decode_channel_tail, decode_seg, encode_channel_tail, encode_seg};
 
@@ -23,7 +21,6 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CENTER_NODE_SEG: &str = "center";
 pub const KEY_INFO: &str = "ride/v1/info";
 pub const KEY_BUS_PUB_PREFIX: &str = "ride/v1/bus/pub/";
-pub const KEY_BLOBS_SUB: &str = "ride/v1/blobs/*";
 pub const KEY_LIVELINESS_PREFIX: &str = "ride/v1/liveliness/";
 
 /// Stream of reply chunks yielded by `request-stream` / `deliver_stream`.
@@ -219,14 +216,6 @@ pub fn decode_guest_liveliness_key(key_expr: &str) -> Result<(String, String, St
     Ok((node_id, caller, channel))
 }
 
-pub fn blob_key(sha256: &str) -> String {
-    format!("ride/v1/blobs/{sha256}")
-}
-
-pub fn trailing_segment(key_expr: &str) -> Option<&str> {
-    key_expr.rsplit('/').next().filter(|seg| !seg.is_empty())
-}
-
 pub fn map_congestion(c: BusCongestion) -> zenoh::qos::CongestionControl {
     match c {
         BusCongestion::Drop => zenoh::qos::CongestionControl::Drop,
@@ -411,41 +400,12 @@ pub async fn classify_zenoh_connect_error(locator: &str, err_msg: &str) -> Kerne
 
 async fn endpoint_reachable(locator: &str) -> bool {
     let probe_timeout = Duration::from_millis(250);
-    #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
-    if let Some(path) = locator.strip_prefix("unixsock-stream/") {
-        return matches!(
-            tokio::time::timeout(probe_timeout, tokio::net::UnixStream::connect(path)).await,
-            Ok(Ok(_))
-        );
-    }
-    let Some((_, rest)) = locator.split_once('/') else {
+    let Ok(parsed) = url::Url::parse(locator) else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() {
-        return false;
-    }
-    matches!(
-        tokio::time::timeout(probe_timeout, tokio::net::TcpStream::connect(authority)).await,
-        Ok(Ok(_))
-    )
-}
-
-pub async fn fetch_verified_blob(
-    session: &zenoh::Session,
-    sha256: &str,
-    timeout: Duration,
-) -> Result<Vec<u8>, KernelError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(KernelError::invalid("invalid sha256 digest"));
-    }
-    let bytes = query_once(session, &blob_key(sha256), None, None, timeout).await?;
-    if sha256_hex(&bytes) != sha256 {
-        return Err(KernelError::Internal(format!(
-            "bundle blob {sha256} failed sha256 verification"
-        )));
-    }
-    Ok(bytes)
+    crate::zenoh_net::ws_tunnel::connect_url_tcp(&parsed, probe_timeout)
+        .await
+        .is_ok()
 }
 
 fn build_req_attachment(

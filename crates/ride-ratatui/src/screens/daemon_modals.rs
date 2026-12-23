@@ -38,7 +38,7 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             single_input_body(
                 "节点地址 URL",
                 editor,
-                "tcp/127.0.0.1:17433",
+                "http://127.0.0.1:17433",
                 error.as_deref(),
                 "↵ 连接",
                 w,
@@ -135,7 +135,7 @@ fn add_daemon_body(
         &url_editor.input,
         Some(url_editor.cursor_byte()),
         !focus_secret,
-        "tls/host:17433",
+        "https://ride.example.com",
         w,
     );
     rows.push(blank_row(w, SurfaceTone::Modal));

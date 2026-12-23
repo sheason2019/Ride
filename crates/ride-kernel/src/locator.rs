@@ -1,101 +1,115 @@
-//! Zenoh locator normalization, loopback checks, and ephemeral port allocation.
+//! Canonical HTTP(S) daemon URL normalization, loopback checks, and ephemeral port allocation.
 
-use std::net::{SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+
+use url::Url;
 
 use crate::foundation::DEFAULT_PORT;
 
-const NETWORK_PREFIXES: &[&str] = &["tcp/", "tls/", "quic/", "ws/"];
-const UNIX_PREFIX: &str = "unixsock-stream/";
-
 pub fn local_locator(port: u16) -> String {
-    format!("tcp/127.0.0.1:{port}")
+    format!("http://127.0.0.1:{port}")
 }
 
 pub fn socket_addr_to_locator(addr: SocketAddr) -> String {
-    format!("tcp/{addr}")
+    format!("http://{addr}")
 }
 
+/// Converts a bound `SocketAddr` into a client-dialable HTTP URL, turning
+/// wildcard addresses (`0.0.0.0` / `::`) into loopback.
+pub fn connectable_http_url(addr: SocketAddr) -> String {
+    let ip = match addr.ip() {
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        other => other,
+    };
+    format!("http://{}", SocketAddr::new(ip, addr.port()))
+}
+
+/// Normalizes a user-supplied daemon address into a canonical `http://` or
+/// `https://` base URL without a trailing slash.
+///
+/// Bare hosts/IPs without a scheme default to `http://<host>:17433` when no
+/// port is specified. Explicit `http://` and `https://` URLs preserve their
+/// scheme and standard default port when omitted.
 pub fn normalize_locator(typed: &str) -> Result<String, String> {
     let trimmed = typed.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("The locator is empty.".into());
+        return Err("The daemon URL is empty.".into());
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return Err(
-            "http:// and https:// URLs are not supported; use a Zenoh locator such as tcp/host:17433, tls/host:17433, or ws/host:17434"
-                .into(),
-        );
-    }
-    let candidate = if let Some(rest) = trimmed.strip_prefix(UNIX_PREFIX) {
-        if rest.is_empty() {
-            return Err("unixsock-stream/ locator is missing a socket path".into());
+    for legacy in ["tcp/", "tls/", "quic/", "ws/", "wss/", "unixsock-stream/"] {
+        if lower.starts_with(legacy) {
+            return Err(format!(
+                "legacy locator `{trimmed}` is not supported; use http:// or https:// (for example http://127.0.0.1:{DEFAULT_PORT} or https://ride.example.com)"
+            ));
         }
+    }
+    let candidate = if lower.starts_with("http://") || lower.starts_with("https://") {
         trimmed.to_string()
-    } else if let Some((prefix, rest)) = split_prefix(trimmed, NETWORK_PREFIXES) {
-        format!("{prefix}{}", ensure_port(rest))
-    } else if trimmed.contains("://") || trimmed.contains('/') {
+    } else if trimmed.contains("://") {
         return Err(format!(
-            "unsupported locator scheme in `{trimmed}`; use tcp/, tls/, quic/, ws/, or unixsock-stream/"
+            "unsupported daemon URL scheme in `{trimmed}`; use http:// or https://"
+        ));
+    } else if trimmed.contains('/') {
+        return Err(format!(
+            "invalid daemon URL `{trimmed}`; include http:// or https:// when specifying a path"
         ));
     } else {
-        format!("tcp/{}", ensure_port(trimmed))
+        format!("http://{}", ensure_default_port(trimmed))
     };
-    candidate
-        .parse::<zenoh::config::EndPoint>()
-        .map_err(|err| format!("invalid Zenoh locator `{trimmed}`: {err}"))?;
-    Ok(candidate)
-}
 
-/// Validates a daemon listen locator (`tcp/`, `ws/`, or `unixsock-stream/`).
-/// TLS/QUIC are terminated by an external gateway rather than the daemon.
-pub fn normalize_listen_locator(typed: &str) -> Result<String, String> {
-    let loc = normalize_locator(typed)?;
-    if loc.starts_with("tls/") || loc.starts_with("quic/") {
+    let parsed =
+        Url::parse(&candidate).map_err(|err| format!("invalid daemon URL `{trimmed}`: {err}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!(
-            "daemon listen locator `{loc}` does not terminate TLS/QUIC; use tcp/, ws/, or unixsock-stream/ behind a TLS gateway"
+            "unsupported daemon URL scheme in `{trimmed}`; use http:// or https://"
         ));
     }
-    Ok(loc)
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("daemon URL `{trimmed}` must not embed credentials"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!(
+            "daemon URL `{trimmed}` must not contain a query string or fragment"
+        ));
+    }
+    if parsed.host_str().filter(|h| !h.is_empty()).is_none() {
+        return Err(format!("daemon URL `{trimmed}` is missing a host"));
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// Resolves an ephemeral `:0` port in a normalized listen locator into a free
-/// port and returns `(resolved_locator, bound_port)`.
-pub fn resolve_listen_locator(locator: &str) -> Result<(String, Option<u16>), String> {
-    let Some((prefix, rest)) = split_prefix(locator, &["tcp/", "ws/"]) else {
-        return Ok((locator.to_string(), None));
+/// Derives the daemon's `/zenoh` WebSocket URL (`ws://.../zenoh` or `wss://.../zenoh`)
+/// from a normalized HTTP(S) base URL.
+pub fn zenoh_ws_url(base_http_url: &str) -> Result<String, String> {
+    let normalized = normalize_locator(base_http_url)?;
+    let ws = if let Some(rest) = normalized.strip_prefix("https://") {
+        format!("wss://{rest}/zenoh")
+    } else if let Some(rest) = normalized.strip_prefix("http://") {
+        format!("ws://{rest}/zenoh")
+    } else {
+        return Err(format!("invalid daemon HTTP URL `{base_http_url}`"));
     };
-    let split_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, suffix) = rest.split_at(split_at);
-    let Ok(addr) = authority.parse::<SocketAddr>() else {
-        return Ok((
-            locator.to_string(),
-            authority.rsplit_once(':').and_then(|(_, p)| p.parse().ok()),
-        ));
-    };
-    if addr.port() != 0 {
-        return Ok((locator.to_string(), Some(addr.port())));
-    }
-    let bound = allocate_bind_addr(addr).map_err(|err| format!("bind {addr}: {err}"))?;
-    Ok((format!("{prefix}{bound}{suffix}"), Some(bound.port())))
+    Ok(ws)
 }
 
 pub fn locator_is_loopback(locator: &str) -> bool {
-    let trimmed = locator.trim();
-    if trimmed.starts_with(UNIX_PREFIX) {
-        return true;
-    }
-    let Some((_, rest)) = split_prefix(trimmed, NETWORK_PREFIXES) else {
+    let Ok(normalized) = normalize_locator(locator) else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = extract_host(authority);
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+    let Ok(parsed) = Url::parse(&normalized) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
 }
 
-/// Resolves port `0` into an explicit free TCP port before calling `zenoh::open`
-/// because `Session::info().locators()` calls `get_locators_noloopback()`,
-/// which omits `127.0.0.1` listeners.
+/// Allocates a free local port when `requested.port() == 0`.
 pub fn allocate_bind_addr(requested: SocketAddr) -> std::io::Result<SocketAddr> {
     if requested.port() != 0 {
         return Ok(requested);
@@ -104,21 +118,13 @@ pub fn allocate_bind_addr(requested: SocketAddr) -> std::io::Result<SocketAddr> 
     listener.local_addr()
 }
 
-fn split_prefix<'a>(raw: &'a str, prefixes: &[&'static str]) -> Option<(&'static str, &'a str)> {
-    prefixes
-        .iter()
-        .find_map(|&prefix| raw.strip_prefix(prefix).map(|rest| (prefix, rest)))
-}
-
-fn ensure_port(rest: &str) -> String {
-    let split_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, suffix) = rest.split_at(split_at);
+fn ensure_default_port(authority: &str) -> String {
     if has_port(authority) {
-        rest.to_string()
+        authority.to_string()
     } else if authority.contains(':') && !authority.starts_with('[') {
-        format!("[{authority}]:{DEFAULT_PORT}{suffix}")
+        format!("[{authority}]:{DEFAULT_PORT}")
     } else {
-        format!("{authority}:{DEFAULT_PORT}{suffix}")
+        format!("{authority}:{DEFAULT_PORT}")
     }
 }
 
@@ -133,15 +139,6 @@ fn has_port(authority: &str) -> bool {
         .is_some_and(|(host, port)| !host.is_empty() && !host.contains(':') && !port.is_empty())
 }
 
-fn extract_host(authority: &str) -> &str {
-    if let Some(end) = authority.find(']') {
-        return &authority[..=end];
-    }
-    authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _)| host)
-}
-
 pub fn local_url(port: u16) -> String {
     local_locator(port)
 }
@@ -151,8 +148,5 @@ pub fn daemon_url(typed: &str) -> Result<String, String> {
 }
 
 pub fn is_loopback(typed: &str) -> bool {
-    normalize_locator(typed).map_or_else(
-        |_| locator_is_loopback(typed),
-        |loc| locator_is_loopback(&loc),
-    )
+    locator_is_loopback(typed)
 }

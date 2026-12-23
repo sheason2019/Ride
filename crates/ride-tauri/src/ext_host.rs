@@ -1,7 +1,6 @@
 //! `ride:tauri@0.1.2` WIT host extension and live GUI route/slot registry.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -63,7 +62,7 @@ pub struct TauriUiModuleDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_dir: Option<PathBuf>,
+    pub assets_base_url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -265,7 +264,7 @@ impl TauriRouteRegistry {
                     capabilities: meta.capabilities.clone(),
                 },
                 ui_sha256: meta.assets_sha256.clone(),
-                cache_dir: meta.assets_dir.clone(),
+                assets_base_url: meta.assets_base_url.clone(),
             });
         }
         out
@@ -301,7 +300,7 @@ pub fn validate_remote_web_url(raw: &str) -> Result<String, String> {
         .to_ascii_lowercase();
     if matches!(
         host.as_str(),
-        "tauri.localhost" | "ride-mod.localhost" | "asset.localhost" | "ipc.localhost"
+        "tauri.localhost" | "asset.localhost" | "ipc.localhost"
     ) || host.ends_with(".tauri.localhost")
     {
         return Err(format!(
@@ -403,9 +402,9 @@ mod tests {
             provides: Vec::new(),
             wasm_sha256: "0".repeat(64),
             assets_sha256: None,
-            assets_dir: None,
+            assets_base_url: None,
             capabilities: Vec::new(),
-            sandbox_dir: PathBuf::new(),
+            sandbox_dir: std::path::PathBuf::new(),
         }
     }
 
@@ -485,7 +484,6 @@ mod tests {
             "http://127.0.0.1:5173/#frag",
             "https://tauri.localhost",
             "http://tauri.localhost:1420",
-            "https://ride-mod.localhost",
             "https://asset.localhost",
             "http://ipc.localhost",
             "https://sub.tauri.localhost",

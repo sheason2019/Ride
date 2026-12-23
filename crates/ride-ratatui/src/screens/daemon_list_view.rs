@@ -248,10 +248,6 @@ fn probe_badge(status: Option<DaemonProbeStatus>, has_token: bool) -> (BadgeTone
 
 pub(super) fn format_endpoint_label(url: &str) -> String {
     url.trim()
-        .trim_start_matches("tls/")
-        .trim_start_matches("tcp/")
-        .trim_start_matches("quic/")
-        .trim_start_matches("ws/")
         .trim_start_matches("https://")
         .trim_start_matches("http://")
         .trim_end_matches('/')

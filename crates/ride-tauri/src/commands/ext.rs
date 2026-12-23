@@ -216,7 +216,7 @@ mod tests {
             provides: provides.iter().map(|s| (*s).to_string()).collect(),
             wasm_sha256: "0".repeat(64),
             assets_sha256: None,
-            assets_dir: None,
+            assets_base_url: None,
             capabilities: capabilities.iter().map(|s| (*s).to_string()).collect(),
             sandbox_dir: PathBuf::new(),
         }
@@ -358,7 +358,7 @@ mod tests {
         )
         .await
         .expect("center boots");
-        let url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
+        let url = server.url().to_string();
         let peer = KernelRuntime::start(
             ride_kernel::KernelConfig::peer(url).with_paths(ride_kernel::RidePaths::new(home)),
         )

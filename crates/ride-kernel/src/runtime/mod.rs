@@ -42,7 +42,6 @@ pub struct KernelConfig {
     pub paths: RidePaths,
     pub remote_url: Option<String>,
     pub bind: SocketAddr,
-    pub listen: Vec<String>,
     pub initial_config: Option<Value>,
     pub remote_secret: Option<String>,
     pub exclusive_lock: bool,
@@ -66,7 +65,6 @@ impl KernelConfig {
             paths: RidePaths::new(home),
             remote_url: None,
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT),
-            listen: Vec::new(),
             initial_config: None,
             remote_secret: None,
             exclusive_lock: false,
@@ -104,7 +102,6 @@ impl KernelConfig {
             paths: RidePaths::default(),
             remote_url: Some(remote_url.into()),
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT),
-            listen: Vec::new(),
             initial_config: None,
             remote_secret: None,
             exclusive_lock: false,
@@ -145,11 +142,6 @@ impl KernelConfig {
 
     pub fn with_port(mut self, port: u16) -> Self {
         self.bind.set_port(port);
-        self
-    }
-
-    pub fn with_listen(mut self, listen: Vec<String>) -> Self {
-        self.listen = listen;
         self
     }
 
@@ -259,7 +251,7 @@ pub(crate) enum RuntimeMode {
 
 pub(crate) struct KernelRuntimeInner {
     pub(crate) role: NodeRole,
-    pub(crate) urls: Vec<String>,
+    pub(crate) url: String,
     pub(crate) paths: RidePaths,
     pub(crate) orchestrator: Orchestrator,
     pub(crate) bus: Bus,
@@ -321,11 +313,11 @@ pub(crate) async fn boot_orchestrator(
         .clone()
         .with_cache_dir_override(paths.cwasm_cache())
         .with_extensions(extensions);
-    let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
-        wasm,
-        paths.clone(),
-        role,
-    )));
+    let mut loader_ctx = LoaderContext::new(wasm, paths.clone(), role);
+    if let Some(auth) = &center_auth {
+        loader_ctx = loader_ctx.with_asset_ticket(auth.asset_ticket());
+    }
+    let loader = Arc::new(ModuleLoader::new(loader_ctx));
     let orchestrator = Orchestrator::with_session(
         role,
         boot_session.session,
@@ -412,11 +404,16 @@ impl KernelRuntime {
     }
 
     pub fn url(&self) -> &str {
-        &self.inner.urls[0]
+        &self.inner.url
     }
 
-    pub fn urls(&self) -> &[String] {
-        &self.inner.urls
+    /// Returns the client-dialable HTTP(S) URL for this runtime (mapping wildcard
+    /// center binds like `0.0.0.0` to loopback `127.0.0.1` / `[::1]`).
+    pub fn connectable_url(&self) -> &str {
+        match &self.inner.mode {
+            RuntimeMode::Center(center) => &center.connectable_url,
+            RuntimeMode::Peer(_) => &self.inner.url,
+        }
     }
 
     pub fn orchestrator(&self) -> &Orchestrator {
@@ -537,7 +534,7 @@ impl KernelRuntime {
             &self.inner.paths,
             &loader,
             &mounted.peer_entry,
-            mounted.assets_dir,
+            mounted.assets_base_url,
             None,
         )
         .await?;
@@ -767,7 +764,7 @@ mod tests {
     fn kernel_config_role_depends_solely_on_remote_url() {
         let center = KernelConfig::center("/tmp/center");
         assert_eq!(center.role(), NodeRole::Center);
-        let peer = KernelConfig::peer("tcp/127.0.0.1:17433");
+        let peer = KernelConfig::peer("http://127.0.0.1:17433");
         assert_eq!(peer.role(), NodeRole::Peer);
     }
 
@@ -775,7 +772,7 @@ mod tests {
     async fn peer_boots_without_panic_when_home_has_no_bundles() {
         let dir = tempfile::tempdir().unwrap();
         let peer = KernelRuntime::start(
-            KernelConfig::peer("tcp/127.0.0.1:1").with_paths(RidePaths::new(dir.path())),
+            KernelConfig::peer("http://127.0.0.1:1").with_paths(RidePaths::new(dir.path())),
         )
         .await
         .expect("peer boots");
@@ -799,7 +796,7 @@ mod tests {
     async fn thin_peer_syncs_empty_daemon_to_connected_state() {
         let (dir, server) = start_empty_daemon().await;
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(RidePaths::new(dir.path())),
         )
         .await
@@ -820,7 +817,7 @@ mod tests {
     async fn thin_peer_reports_sync_error_when_daemon_rejects_auth() {
         let (_dir, server) = start_empty_daemon().await;
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_token("invalid-token"),
         )
         .await
@@ -933,7 +930,7 @@ mod tests {
         .await;
 
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", env.server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
                 .with_paths(env.client_paths.clone()),
         )
         .await
@@ -952,12 +949,15 @@ mod tests {
                 .is_file(),
             "peer wasm must be stored in partitioned client_blob_cache"
         );
-        let assets_dir = modules[0]
-            .assets_dir
+        let assets_base_url = modules[0]
+            .assets_base_url
             .as_ref()
-            .expect("assets cached on peer");
-        assert!(assets_dir.starts_with(env.client_paths.client_ui_cache()));
-        assert!(assets_dir.join("entry.js").is_file());
+            .expect("assets_base_url populated");
+        let resp = reqwest::get(format!("{assets_base_url}/entry.js"))
+            .await
+            .expect("GET entry.js");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "export function mount() {}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1000,7 +1000,7 @@ mod tests {
         let client_sandbox = env.client_paths.module_sandbox("local/notes-client");
 
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", env.server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
                 .with_paths(env.client_paths.clone()),
         )
         .await
@@ -1018,12 +1018,15 @@ mod tests {
         assert_eq!(synced.len(), 1);
         assert_eq!(synced[0].id, "local/notes-client");
         assert_eq!(synced[0].sandbox_dir, client_sandbox);
-        assert!(
-            synced[0]
-                .assets_dir
-                .as_ref()
-                .is_some_and(|d| d.join("index.html").is_file())
-        );
+        let assets_url = synced[0]
+            .assets_base_url
+            .as_deref()
+            .expect("assets_base_url present");
+        let html = reqwest::get(format!("{assets_url}/index.html"))
+            .await
+            .expect("GET notes index.html");
+        assert_eq!(html.status(), reqwest::StatusCode::OK);
+        assert_eq!(html.text().await.unwrap(), "<html>notes</html>");
 
         // Generic flush invokes peer WASM inside its sandbox.
         peer.flush().await;
@@ -1093,7 +1096,7 @@ mod tests {
             .expect("copy local auth");
 
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(client_paths),
         )
         .await

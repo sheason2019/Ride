@@ -31,6 +31,7 @@ function makeMod(id: string): SyncedUiModule {
     id,
     storage_key: id,
     version: '0.1.0',
+    assets_base_url: `http://127.0.0.1:17433/mods/ticket-test/${id}`,
     ui: {
       assets: 'ui',
       entry: 'ui/index.html',

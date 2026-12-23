@@ -175,7 +175,7 @@ export interface SyncedUiModule {
   provides?: string[];
   ui: ModuleUiManifest;
   ui_sha256?: string | null;
-  cache_dir?: string | null;
+  assets_base_url?: string | null;
 }
 
 export type SyncReason = 'initial_connect' | 'reconnect' | 'hot_reload' | 'manual';

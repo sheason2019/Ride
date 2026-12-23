@@ -2,12 +2,9 @@ pub mod commands;
 pub mod error;
 pub mod events;
 pub mod ext_host;
-pub mod protocol;
 pub mod vibrancy;
 
 use commands::HostState;
-use protocol::mod_scheme::handle_mod_request_with_modules;
-use ride_kernel::RidePaths;
 #[cfg(desktop)]
 use tauri::Emitter;
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -55,18 +52,6 @@ pub fn run() {
             }
         });
         Ok(())
-    })
-    .register_asynchronous_uri_scheme_protocol("ride-mod", |ctx, request, responder| {
-        let client = ctx
-            .app_handle()
-            .try_state::<HostState>()
-            .and_then(|state| state.optional_client());
-        let (paths, modules) = client
-            .map(|c| (c.paths().clone(), c.current_modules()))
-            .unwrap_or_else(|| (RidePaths::default(), Vec::new()));
-        tauri::async_runtime::spawn_blocking(move || {
-            responder.respond(handle_mod_request_with_modules(&paths, &modules, &request));
-        });
     })
     .invoke_handler(tauri::generate_handler![
         commands::boot::boot_status,

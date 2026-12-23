@@ -108,13 +108,16 @@
 | 前端静态包 `crates/ride-tauri/ui/apps/shell/dist/` | `crates/ride-tauri/ui/` | `pnpm --dir crates/ride-tauri/ui --filter @ride/shell build`（不提交到 git） |
 | `crates/ride-tauri/gen/android/` 源码骨架（`MainActivity.kt` 等） | 同目录源码 | 直接维护源码，构建产物与 `.so` 已在 `.gitignore` 中忽略 |
 
-### 3. 单一事实源与单一通信通道 (One truth, one channel)
+### 3. 单一事实源与单一端口通信架构 (One truth, one port)
 - **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-api/agent#events/stream` / `ghcr.io/sheason2019/ride-api/client#stream`）增量同步给客户端副本**：
   - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`）**全部在这个 `Conversation` 文档里**。
-  - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**重新引入内部 HTTP / WebSocket 同步接口。
-- **所有跨节点调用、事件流与活跃探测统一走纯 Zenoh 总线（`tcp/<host>:17433`，`WireQueryMode::{Unary, Stream, Gather}`）**：
-  - 活跃性由原生 Zenoh Session liveliness token 与传输层 keepalive + 自动重连退避维护。
-  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个服务一律暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`）。
+  - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**用 HTTP 轮询或 SSE 旁路同步会话业务状态。
+- **单端口 HTTP(S) 承载静态分发 + `/zenoh` WebSocket 承载纯 Zenoh 消息总线（`http(s)://<host>:17433`）**：
+  - Daemon 对外只暴露单个 HTTP(S) 端口，统一路由：
+    - `GET /zenoh`（WebSocket 升级）：桥接回环 Zenoh 路由器，承载所有跨节点调用、事件流（`WireQueryMode::{Unary, Stream, Gather}`）与原生 Zenoh Session liveliness 活跃探测；
+    - `GET /blobs/{sha256}`（Bearer Token 鉴权）：下发 `.wasm` CAS 构件；
+    - `GET/HEAD /mods/<ticket>/<storage_key>/*`（每次启动随机不透明访问令牌 + 严格每模块 CSP）：直接为客户端 WebView `<iframe>` 提供模块静态资源，客户端不再本地缓存或注册 `ride-mod://` 自定义协议。
+  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`）。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-client/wit/client.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/client.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
 
@@ -152,7 +155,7 @@
 
 1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保未经 `VERDICT: APPROVE` 与合入许可（或预授权三条件）**不触碰 `main` 分支**？
 2. **[真减法与零垫片检查]**：我的改动是否把旧函数、参数、枚举变体、字段及只剩旧单测调用的死代码彻底删干净（无 `#[allow(dead_code)]`）？是否确认没有把业务逻辑转嫁到新的直通 `Adapter`/`Bridge`/`Wrapper`、同边界 Mirror DTO 或单实现内部 `trait` 里？
-3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和纯 Zenoh 总线 / `request_stream` 通道，而没有发明新的旁路状态、HTTP/WebSocket 旁路、通用复用通道或重复的包装函数？
+3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和单端口 HTTP(S) 静态分发 + `/zenoh` WS 总线 / `request_stream` 通道，而没有发明新的旁路状态、业务 HTTP/SSE 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
 5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests` 与 `git -c core.hooksPath="$PWD/.githooks" commit`，且输出为 **0 errors, 0 warnings**？
 6. **[独立对抗评审检查]**：我是否已完成本地门禁与变更测试，并由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？

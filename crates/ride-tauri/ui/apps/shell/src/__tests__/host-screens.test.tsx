@@ -34,7 +34,7 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
       ],
     },
     ui_sha256: 'sha-chat',
-    cache_dir: null,
+    assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/ride-std-chat',
   },
 ];
 

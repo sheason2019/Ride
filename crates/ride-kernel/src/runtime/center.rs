@@ -21,6 +21,7 @@ static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 
 pub(crate) struct CenterState {
     pub(crate) port: Option<u16>,
+    pub(crate) connectable_url: String,
     /// Router handle is declared BEFORE `_claim` so dropping `CenterState`
     /// shuts down the Zenoh router before releasing the `daemon.lock` file lock.
     pub(crate) center: Arc<ZenohCenter>,
@@ -127,15 +128,15 @@ pub(crate) async fn start_center(
         AuthGate::open(&config.paths).map_err(|err| KernelBootError::Wasm(err.to_string()))?;
     auth.admit(remote_secret)
         .map_err(|err| KernelBootError::Wasm(err.to_string()))?;
-    let opened = ZenohCenter::open_router(config.bind, &config.listen, &auth)
+    let opened = ZenohCenter::open_router(config.bind, &auth)
         .await
         .map_err(|message| KernelBootError::Bind {
             addr: config.bind,
             message,
         })?;
     let port = opened.port;
-    let urls = opened.locators.clone();
-    let primary_url = urls[0].clone();
+    let url = opened.url.clone();
+    let connectable_url = opened.connectable_url.clone();
     let connect_id = config
         .connect_id
         .filter(|s| !s.trim().is_empty())
@@ -158,31 +159,43 @@ pub(crate) async fn start_center(
     .map_err(KernelBootError::Wasm)?;
 
     let blob_orch = orchestrator.clone();
-    let center = ZenohCenter::attach_with_blobs(orchestrator.clone(), opened, move |sha| {
-        let Some(loader) = crate::bundle::bus_loader(&blob_orch.bus()) else {
-            return Err("bundle loader unavailable".into());
-        };
-        loader.peer_blob(sha)
-    })
+    let assets_orch = orchestrator.clone();
+    let center = ZenohCenter::attach_with_http(
+        orchestrator.clone(),
+        opened,
+        move |sha| {
+            let Some(loader) = crate::bundle::bus_loader(&blob_orch.bus()) else {
+                return Err("bundle loader unavailable".into());
+            };
+            loader.peer_blob(sha)
+        },
+        move |storage_key| {
+            let Some(loader) = crate::bundle::bus_loader(&assets_orch.bus()) else {
+                return Err("bundle loader unavailable".into());
+            };
+            loader.peer_assets_root(storage_key)
+        },
+    )
     .await
     .map_err(|message| KernelBootError::Bind {
         addr: config.bind,
         message,
     })?;
     if config.exclusive_lock {
-        record_holder(&config.paths.daemon_holder(), Some(&primary_url));
+        record_holder(&config.paths.daemon_holder(), Some(&connectable_url));
     }
     let bus = orchestrator.bus();
     Ok(KernelRuntime {
         inner: Arc::new(KernelRuntimeInner {
             role: NodeRole::Center,
-            urls,
+            url,
             paths: config.paths,
             orchestrator,
             bus,
             shared_state: config.shared_state,
             mode: RuntimeMode::Center(CenterState {
-                port,
+                port: Some(port),
+                connectable_url,
                 center,
                 _claim: claim,
             }),
@@ -235,7 +248,7 @@ pub(crate) async fn ensure_embedded_in(paths: &RidePaths) -> Result<String, Kern
     };
     match started {
         Ok(runtime) => {
-            let url = runtime.url().to_string();
+            let url = runtime.connectable_url().to_string();
             *EMBEDDED_RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
             Ok(url)
         }
@@ -285,7 +298,7 @@ mod tests {
             "daemon Zenoh router must be open even with zero bundles installed"
         );
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(paths.clone()),
         )
         .await
@@ -335,7 +348,7 @@ mod tests {
         )
         .await
         .expect("daemon starts");
-        let base_url = format!("tcp/127.0.0.1:{}", server.port().unwrap());
+        let base_url = format!("http://127.0.0.1:{}", server.port().unwrap());
         let cred = ClientCredential::key(&paths).expect("key");
         let peer = KernelRuntime::start(
             KernelConfig::peer(base_url.clone())
@@ -354,7 +367,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn daemon_serves_peer_manifest_and_authenticated_blobs() {
+    async fn daemon_serves_peer_manifest_and_authenticated_http_blobs() {
         let wasm_bytes = crate::bundle::test_network_listener_wasm();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
@@ -375,6 +388,7 @@ mod tests {
             .peer_manifest()
             .await
             .expect("peer manifest over daemon link");
+        assert!(!peer_manifest.asset_ticket.is_empty());
         assert_eq!(peer_manifest.modules.len(), 1);
         let entry = &peer_manifest.modules[0];
         assert_eq!(entry.id, "local/demo-ui");
@@ -385,7 +399,7 @@ mod tests {
         let fetched = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
             .fetch_blob(&expected_sha)
             .await
-            .expect("authenticated blob fetch");
+            .expect("authenticated http blob fetch");
         assert_eq!(fetched, wasm_bytes);
 
         let unauth = crate::zenoh_net::ZenohRpcClient::new(
@@ -396,6 +410,19 @@ mod tests {
         .await
         .expect_err("unauth blob fetch rejected");
         assert!(unauth.is_unauthorized(), "expected 401, got {unauth:?}");
+
+        let wrong_token = crate::auth::derive_remote_token("wrong-secret").unwrap();
+        let unauth_valid_fmt = crate::zenoh_net::ZenohRpcClient::new(
+            h.base_url.clone(),
+            crate::auth::ClientCredential::Token(Arc::from(wrong_token)),
+        )
+        .fetch_blob(&expected_sha)
+        .await
+        .expect_err("wrong bearer token rejected");
+        assert!(
+            unauth_valid_fmt.is_unauthorized(),
+            "expected 401, got {unauth_valid_fmt:?}"
+        );
 
         let unknown_sha = "0".repeat(64);
         let missing = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
@@ -412,7 +439,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn daemon_serves_assets_and_wasm_blobs_over_zenoh() {
+    async fn daemon_serves_ticket_gated_module_assets_over_http_with_csp() {
         let wasm_bytes = crate::bundle::test_network_listener_wasm();
         let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
@@ -428,7 +455,8 @@ mod tests {
             manifest,
             &[
                 ("view.wasm", &wasm_bytes),
-                ("assets/index.html", b"<html/>"),
+                ("assets/index.html", b"<html>hello-mod</html>"),
+                ("assets/app.js", b"export const ok = 1;"),
             ],
         )
         .await;
@@ -443,14 +471,84 @@ mod tests {
         assert_eq!(peer_manifest.modules.len(), 1);
         let entry = &peer_manifest.modules[0];
         assert_eq!(entry.wasm_sha256, expected_sha);
-        assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
         assert!(entry.assets_sha256.is_some());
 
-        let fetched = crate::zenoh_net::ZenohRpcClient::new(h.base_url.clone(), h.cred.clone())
-            .fetch_blob(&expected_sha)
+        let ticket = &peer_manifest.asset_ticket;
+        let sk = &entry.storage_key;
+        let http = reqwest::Client::new();
+
+        // Valid ticket serves HTML with strict per-module CSP and wildcard CORS.
+        let html_resp = http
+            .get(format!("{}/mods/{ticket}/{sk}/index.html", h.base_url))
+            .send()
             .await
-            .expect("wasm blob fetch over zenoh");
-        assert_eq!(fetched, wasm_bytes);
+            .expect("GET index.html");
+        assert_eq!(html_resp.status(), reqwest::StatusCode::OK);
+        let csp = html_resp
+            .headers()
+            .get("content-security-policy")
+            .expect("CSP header")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(csp.contains("default-src 'none'"), "csp={csp}");
+        assert!(csp.contains("connect-src 'none'"), "csp={csp}");
+        assert!(csp.contains(&format!("/mods/{ticket}/{sk}/")), "csp={csp}");
+        assert_eq!(
+            html_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "*"
+        );
+        assert_eq!(html_resp.text().await.unwrap(), "<html>hello-mod</html>");
+
+        // JS subresource served with JS MIME type.
+        let js_resp = http
+            .get(format!("{}/mods/{ticket}/{sk}/app.js", h.base_url))
+            .send()
+            .await
+            .expect("GET app.js");
+        assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            js_resp
+                .headers()
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+
+        // Wrong ticket rejected with 403.
+        let bad_ticket = http
+            .get(format!("{}/mods/wrong-ticket/{sk}/index.html", h.base_url))
+            .send()
+            .await
+            .expect("wrong ticket");
+        assert_eq!(bad_ticket.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Path traversal rejected by server confinement (percent-encoded slash prevents client-side URL normalization).
+        let traversal = http
+            .get(format!(
+                "{}/mods/{ticket}/{sk}/%2e%2e%2fmodule.json",
+                h.base_url
+            ))
+            .send()
+            .await
+            .expect("traversal");
+        assert_eq!(traversal.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Peer SyncedModule carries the exact ticket-gated assets_base_url.
+        h.peer.sync_bundles().await.expect("peer sync");
+        let synced = h.peer.current_modules();
+        assert_eq!(synced.len(), 1);
+        assert_eq!(
+            synced[0].assets_base_url.as_deref(),
+            Some(format!("{}/mods/{ticket}/{sk}", h.base_url).as_str())
+        );
     }
 
     struct MockInitModule {
@@ -488,7 +586,7 @@ mod tests {
         .await
         .expect("daemon still starts when an installed bundle is corrupt");
         let peer = KernelRuntime::start(
-            KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(paths),
         )
         .await
@@ -631,5 +729,53 @@ mod tests {
             remote_items[0].outcome.as_deref(),
             Ok(&b"caller=host/host;seed=from-peer"[..])
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wildcard_center_and_ensure_embedded_return_loopback_connectable_url() {
+        let home = tempfile::tempdir().expect("temp home");
+        let paths = RidePaths::new(home.path());
+        let center = start_center(
+            KernelConfig::center(home.path())
+                .with_bind("0.0.0.0:0".parse().unwrap())
+                .with_exclusive_lock(true)
+                .with_initial_config(serde_json::json!({})),
+        )
+        .await
+        .expect("wildcard center boots");
+        let port = center.port().expect("assigned port");
+        assert_eq!(center.connectable_url(), format!("http://127.0.0.1:{port}"));
+        assert!(!center.connectable_url().contains("0.0.0.0"));
+        assert_eq!(
+            running_daemon_url(&paths).as_deref(),
+            Some(center.connectable_url())
+        );
+        // ensure_embedded_in against the running home returns the loopback URL, never 0.0.0.0.
+        let embedded_url = ensure_embedded_in(&paths)
+            .await
+            .expect("ensure_embedded_in");
+        assert_eq!(embedded_url, format!("http://127.0.0.1:{port}"));
+        center.shutdown();
+        drop(center);
+
+        // Cold-start ensure_embedded_in (binding default wildcard 0.0.0.0) also returns loopback.
+        let cold_home = tempfile::tempdir().expect("cold home");
+        let cold_paths = RidePaths::new(cold_home.path());
+        let cold_url = ensure_embedded_in(&cold_paths)
+            .await
+            .expect("cold ensure_embedded_in");
+        assert!(
+            cold_url.starts_with("http://127.0.0.1:"),
+            "expected loopback connectable_url on cold start, got {cold_url}"
+        );
+        assert!(!cold_url.contains("0.0.0.0"));
+        if let Some(rt) = EMBEDDED_RUNTIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            rt.shutdown();
+            drop(rt);
+        }
     }
 }

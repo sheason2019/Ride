@@ -114,7 +114,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-provider',
-      cache_dir: null,
+      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
     };
 
     const bootDef = deferred<BootStatus>();
@@ -234,7 +234,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-threads',
-      cache_dir: null,
+      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
     };
     const bridge = makePersistedBridge({
       uiModulesList: vi.fn().mockResolvedValue([mod]),
@@ -332,7 +332,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-provider',
-      cache_dir: null,
+      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
     };
     const pendingList = deferred<SyncedUiModule[]>();
     const bridge = makePersistedBridge({
@@ -380,7 +380,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-provider',
-      cache_dir: null,
+      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
     };
 
     let emit: ((frame: HostEventFrame) => void) | null = null;

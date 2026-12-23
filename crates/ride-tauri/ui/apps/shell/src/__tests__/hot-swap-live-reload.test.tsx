@@ -26,12 +26,15 @@ function makeMod(
   title: string,
   extra: Partial<SyncedUiModule['ui']> = {},
   storageKey?: string,
+  assetsBaseUrl?: string,
 ): SyncedUiModule {
+  const key = storageKey ?? (id.includes('/') ? id.split('/').pop()! : id);
   return {
     id,
-    storage_key: storageKey ?? (id.includes('/') ? id.split('/').pop()! : id),
+    storage_key: key,
     version,
     ui_sha256: uiSha,
+    assets_base_url: assetsBaseUrl ?? `http://127.0.0.1:17433/mods/ticket-test/${key}`,
     ui: {
       assets: 'ui',
       entry: 'ui/index.html',
@@ -98,19 +101,40 @@ function makeBridge(
 
 describe('UI hot-swap & cache busting', () => {
   it('appends ?v=<ui_sha256> to iframeSrc for cache isolation', () => {
-    const modV1 = makeMod('ghcr.io/sheason2019/ride-std-ext-notes', '0.1.0', 'sha256-v1', 'Notes', {}, 'ride-std-ext-notes--abc123');
-    expect(resolveL2ModuleEntry(modV1, 'macos').iframeSrc).toBe(
-      'ride-mod://ride-std-ext-notes--abc123/index.html?v=sha256-v1',
+    const modV1 = makeMod(
+      'ghcr.io/sheason2019/ride-std-ext-notes',
+      '0.1.0',
+      'sha256-v1',
+      'Notes',
+      {},
+      'ride-std-ext-notes--abc123',
+      'http://127.0.0.1:17433/mods/ticket-abc/ride-std-ext-notes--abc123',
     );
-    expect(resolveL2ModuleEntry(modV1, 'windows').iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
+    expect(resolveL2ModuleEntry(modV1).iframeSrc).toBe(
+      'http://127.0.0.1:17433/mods/ticket-abc/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
     );
-    expect(resolveL2ModuleEntry(modV1, 'android', 'http://tauri.localhost').iframeSrc).toBe(
-      'http://ride-mod.localhost/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
+    const modRemote = makeMod(
+      'ghcr.io/sheason2019/ride-std-ext-notes',
+      '0.1.0',
+      'sha256-v1',
+      'Notes',
+      {},
+      'ride-std-ext-notes--abc123',
+      'https://ride.example.com/mods/ticket-abc/ride-std-ext-notes--abc123/',
     );
-    expect(resolveL2ModuleEntry(modV1, 'android', 'https://tauri.localhost').iframeSrc).toBe(
-      'https://ride-mod.localhost/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
+    expect(resolveL2ModuleEntry(modRemote, 'https://tauri.localhost').iframeSrc).toBe(
+      'https://ride.example.com/mods/ticket-abc/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
     );
+    const modNoBase = makeMod(
+      'ghcr.io/sheason2019/ride-std-ext-notes',
+      '0.1.0',
+      'sha256-v1',
+      'Notes',
+      {},
+      'ride-std-ext-notes--abc123',
+      '',
+    );
+    expect(resolveL2ModuleEntry(modNoBase).iframeSrc).toBe('');
   });
 
   it('partially hot-replaces only changed module slots', () => {
@@ -181,6 +205,61 @@ describe('UI hot-swap & cache busting', () => {
     expect(slotA2.mountSeq).toBeGreaterThan(slotA1.mountSeq);
     expect(slotA2.src).toContain('?v=sha-a-2');
 
+    manager.resetForDaemonSwitch();
+  });
+
+  it('evicts and disposes warm slots when assets_base_url rotates ticket with identical version and ui_sha256', () => {
+    const manager = new SandboxPoolManager(4, {
+      themeSnapshot: { mode: 'light', nativeVibrancy: false },
+      locale: 'en',
+      platform: 'macos',
+      baseContext: {
+        daemonConnected: true,
+        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
+        routePath: '/main',
+        routeParams: {},
+        theme: 'light',
+        locale: 'en',
+        nativeVibrancy: false,
+      },
+    });
+    const modTicketA = makeMod(
+      'alpha-bundle/alpha',
+      '0.1.0',
+      'sha-same',
+      'Alpha',
+      {},
+      'alpha',
+      'http://127.0.0.1:17433/mods/ticket-a/alpha',
+    );
+    const slot = manager.activate({ mod: modTicketA, subPath: '/main' });
+    const dispose = vi.fn();
+    slot.channel = {
+      pushContext: vi.fn(),
+      pushTheme: vi.fn(),
+      pushSubPath: vi.fn(),
+      pushInsets: vi.fn(),
+      pushNavigationState: vi.fn(),
+      pushSharedState: vi.fn(),
+      dispose,
+    };
+
+    const modTicketB = makeMod(
+      'alpha-bundle/alpha',
+      '0.1.0',
+      'sha-same',
+      'Alpha',
+      {},
+      'alpha',
+      'http://127.0.0.1:17433/mods/ticket-b/alpha',
+    );
+    manager.reconcileModules([modTicketB]);
+
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(manager.getSlots()).toHaveLength(0);
+
+    const nextSlot = manager.activate({ mod: modTicketB, subPath: '/main' });
+    expect(nextSlot.src).toBe('http://127.0.0.1:17433/mods/ticket-b/alpha/index.html?v=sha-same');
     manager.resetForDaemonSwitch();
   });
 
@@ -673,14 +752,14 @@ describe('UI hot-swap & cache busting', () => {
   it('resolves remote_url, blocks internal tauri origins, and preserves remote iframe across backend hot-swaps', () => {
     expect(isAllowedRemoteUiUrl('http://127.0.0.1:5173')).toBe(true);
     expect(isAllowedRemoteUiUrl('https://tauri.localhost')).toBe(false);
-    expect(isAllowedRemoteUiUrl('https://ride-mod.localhost')).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://asset.localhost')).toBe(false);
 
     const remoteIframeMod: SyncedUiModule = makeMod('local/live-iframe', '0.1.0', '', 'Live Iframe', {
       assets: '',
       entry: '',
       remote_url: 'http://127.0.0.1:5173',
     });
-    const resolvedIframe = resolveL2ModuleEntry(remoteIframeMod, 'macos', 'tauri://localhost');
+    const resolvedIframe = resolveL2ModuleEntry(remoteIframeMod, 'tauri://localhost');
     expect(resolvedIframe.iframeSrc).toBe('http://127.0.0.1:5173');
 
     const blockedRemoteMod: SyncedUiModule = {
@@ -691,8 +770,8 @@ describe('UI hot-swap & cache busting', () => {
         remote_url: 'https://tauri.localhost',
       },
     };
-    expect(resolveL2ModuleEntry(blockedRemoteMod, 'macos', 'tauri://localhost').iframeSrc).toBe(
-      'ride-mod://live-iframe/index.html',
+    expect(resolveL2ModuleEntry(blockedRemoteMod, 'tauri://localhost').iframeSrc).toBe(
+      'http://127.0.0.1:17433/mods/ticket-test/live-iframe/index.html',
     );
 
     const manager = new SandboxPoolManager(4, {

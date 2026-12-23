@@ -67,5 +67,5 @@ pub fn running_daemon_url(paths: &super::RidePaths) -> Option<String> {
 
 pub fn last_daemon_port(paths: &super::RidePaths) -> Option<u16> {
     let url = read_holder(&paths.daemon_holder())?.url?;
-    url.rsplit_once(':')?.1.parse().ok()
+    url::Url::parse(&url).ok()?.port_or_known_default()
 }

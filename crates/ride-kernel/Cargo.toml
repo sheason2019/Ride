@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 chrono = { workspace = true }
 ed25519-dalek = "3"
@@ -17,6 +18,7 @@ http-body-util = "0.1"
 oci-client = { version = "0.18", default-features = false, features = ["rustls-tls-no-provider"] }
 oci-spec = { version = "0.10", default-features = false, features = ["image"] }
 rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rusqlite = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
@@ -26,26 +28,24 @@ sha2 = "0.11"
 tar = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "time", "sync", "process", "io-util", "net"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = "0.24"
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 wasmparser = "0.264"
 wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "parallel-compilation", "async", "wat", "component-model", "component-model-async", "component-model-bytes", "std"] }
 wasmtime-wasi = { version = "52", default-features = false, features = ["p3"] }
 wasmtime-wasi-http = { version = "52", default-features = false, features = ["p3", "default-send-request", "component-model-async"] }
+webpki-roots = "1"
 zenoh = { version = "1.10.2", default-features = false, features = [
     "auth_usrpwd",
     "transport_compression",
-    "transport_quic",
-    "transport_tcp",
-    "transport_tls",
     "transport_ws",
     "unstable",
 ] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))'.dependencies]
-zenoh = { version = "1.10.2", default-features = false, features = ["transport_unixsock-stream"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 docker_credential = "1.4"
@@ -57,7 +57,6 @@ wasmtime = { version = "52", default-features = false, features = ["pulley"] }
 webpki-root-certs = "1"
 
 [dev-dependencies]
-axum = "0.8"
 tempfile = "3"
 
 [lints]

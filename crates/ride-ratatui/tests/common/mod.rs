@@ -212,7 +212,7 @@ pub async fn boot_isolated_daemon() -> (KernelRuntime, KernelRuntime, Arc<TuiRou
     .await
     .expect("center runtime boots");
     let port = server.port().unwrap();
-    let url = format!("tcp/127.0.0.1:{port}");
+    let url = format!("http://127.0.0.1:{port}");
     for _ in 0..50 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await

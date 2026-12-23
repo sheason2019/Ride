@@ -129,12 +129,32 @@ impl std::fmt::Debug for AuthGate {
     }
 }
 
-/// The daemon's Zenoh `auth_usrpwd` application-authentication authority.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn fresh_asset_ticket() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// The daemon's application-authentication authority (Zenoh `auth_usrpwd`,
+/// HTTP Bearer token verification for `/blobs/*`, and per-boot opaque ticket
+/// for `/mods/<ticket>/<storage_key>/*`).
 #[derive(Clone)]
 pub struct AuthGate {
     paths: RidePaths,
     home_token: Arc<str>,
     remote_token: Arc<RwLock<Option<Arc<str>>>>,
+    asset_ticket: Arc<str>,
 }
 
 impl AuthGate {
@@ -144,11 +164,38 @@ impl AuthGate {
             paths: paths.clone(),
             home_token: Arc::from(home_token),
             remote_token: Arc::default(),
+            asset_ticket: Arc::from(fresh_asset_ticket()),
         })
     }
 
     pub fn home_token(&self) -> &str {
         &self.home_token
+    }
+
+    pub fn asset_ticket(&self) -> &str {
+        &self.asset_ticket
+    }
+
+    pub fn verify_asset_ticket(&self, candidate: &str) -> bool {
+        ct_eq(candidate.as_bytes(), self.asset_ticket.as_bytes())
+    }
+
+    pub fn verify_bearer(&self, token: &str) -> bool {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if ct_eq(trimmed.as_bytes(), self.home_token.as_bytes()) {
+            return true;
+        }
+        let remote = self
+            .remote_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        remote
+            .as_deref()
+            .is_some_and(|rt| ct_eq(trimmed.as_bytes(), rt.as_bytes()))
     }
 
     pub fn admit(&self, secret: Option<String>) -> Result<(), CredentialError> {
@@ -183,7 +230,8 @@ impl AuthGate {
     }
 }
 
-/// The credential a client dialer presents during Zenoh `auth_usrpwd` handshake.
+/// The credential a client dialer presents during Zenoh `auth_usrpwd` handshake
+/// and authenticated HTTP `/blobs/*` downloads.
 #[derive(Clone)]
 pub enum ClientCredential {
     /// Local home secret (`<ride_home>/secret`).
@@ -205,6 +253,18 @@ impl ClientCredential {
     pub fn key(paths: &RidePaths) -> Result<Self, CredentialError> {
         let _ = read_or_create_home_token(&paths.auth_secret())?;
         Ok(Self::Home(paths.clone()))
+    }
+
+    pub fn bearer_token(&self) -> Result<String, KernelError> {
+        match self {
+            Self::Home(paths) => read_or_create_home_token(&paths.auth_secret())
+                .map_err(|err| KernelError::Unauthorized(err.to_string())),
+            Self::Token(raw) => {
+                let _ = parse_token_bytes(raw)
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                Ok(raw.trim().to_string())
+            }
+        }
     }
 
     pub fn client_auth(&self) -> Result<ClientAuth, KernelError> {

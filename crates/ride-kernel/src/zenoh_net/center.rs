@@ -1,23 +1,25 @@
-//! Center (daemon) embedded Zenoh router hosting `auth_usrpwd`,
-//! `ride/v1/info` probe endpoint, and CAS blob reads. Bus RPC, gather,
-//! pub/sub, and liveliness all run directly on `Bus`'s single router session.
+//! Center (daemon) single-port HTTP server + embedded private loopback Zenoh
+//! router hosting `auth_usrpwd` and `ride/v1/info`. External clients connect
+//! over a single HTTP(S) port (`/zenoh` WebSocket, `/blobs/{sha256}`, `/mods/...`).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 
 use crate::auth::{AuthGate, RouterAuth};
 use crate::build_info::BUILD_INFO;
-use crate::foundation::{KernelError, PROTOCOL_VERSION, is_valid_sha256_hex};
-use crate::locator::{normalize_listen_locator, resolve_listen_locator, socket_addr_to_locator};
+use crate::foundation::{KernelError, PROTOCOL_VERSION};
+use crate::locator::{allocate_bind_addr, connectable_http_url, socket_addr_to_locator};
 use crate::wasm::Orchestrator;
 use crate::zenoh_proto::{
-    KEY_BLOBS_SUB, KEY_INFO, NetworkLink, ProbeReply, ZenohGuard, blob_key, build_router_config,
-    reply_kernel_err, reply_ok_json, spawn_queryable, trailing_segment,
+    KEY_INFO, NetworkLink, ProbeReply, ZenohGuard, build_router_config, reply_ok_json,
+    spawn_queryable,
 };
 
-type BlobReader = Arc<dyn Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync>;
+use super::http_server::{AssetsRootResolver, BlobReader, DaemonHttpServer};
 
 struct CenterTasks {
     handles: Vec<AbortHandle>,
@@ -33,58 +35,65 @@ impl Drop for CenterTasks {
 
 pub struct OpenedRouter {
     pub session: zenoh::Session,
-    pub port: Option<u16>,
-    pub locators: Vec<String>,
+    pub port: u16,
+    pub url: String,
+    pub connectable_url: String,
+    listener: TcpListener,
+    auth: AuthGate,
+    internal_ws_url: String,
 }
 
 pub struct ZenohCenter {
     session: ZenohGuard<zenoh::Session>,
-    locators: Vec<String>,
+    url: String,
     tasks: Mutex<CenterTasks>,
+    http_server: Mutex<Option<DaemonHttpServer>>,
 }
 
 impl ZenohCenter {
-    pub async fn open_router(
-        bind: SocketAddr,
-        listen: &[String],
-        auth: &AuthGate,
-    ) -> Result<OpenedRouter, String> {
+    pub async fn open_router(bind: SocketAddr, auth: &AuthGate) -> Result<OpenedRouter, String> {
         let router_auth = auth.router_auth().map_err(|err| err.to_string())?;
-        let mut requested = Vec::with_capacity(listen.len().max(1));
-        if listen.is_empty() {
-            requested.push(socket_addr_to_locator(bind));
-        } else {
-            for raw in listen {
-                let loc = normalize_listen_locator(raw)?;
-                if !requested.contains(&loc) {
-                    requested.push(loc);
-                }
-            }
-        }
-        let (session, port, locators) = open_router_with_retry(&requested, &router_auth).await?;
+        let listener = TcpListener::bind(bind)
+            .await
+            .map_err(|err| format!("failed to bind {bind}: {err}"))?;
+        let bound_addr = listener
+            .local_addr()
+            .map_err(|err| format!("failed to inspect bound addr {bind}: {err}"))?;
+        let (session, internal_ws_addr) = open_internal_ws_router(&router_auth).await?;
         Ok(OpenedRouter {
             session,
-            port,
-            locators,
+            port: bound_addr.port(),
+            url: socket_addr_to_locator(bound_addr),
+            connectable_url: connectable_http_url(bound_addr),
+            listener,
+            auth: auth.clone(),
+            internal_ws_url: format!("ws://{internal_ws_addr}"),
         })
     }
 
-    pub async fn attach_with_blobs<F>(
+    pub async fn attach_with_http<FB, FA>(
         orchestrator: Orchestrator,
         opened: OpenedRouter,
-        read_blob: F,
+        read_blob: FB,
+        resolve_assets_root: FA,
     ) -> Result<Arc<Self>, String>
     where
-        F: Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
+        FB: Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
+        FA: Fn(&str) -> Result<Option<PathBuf>, String> + Send + Sync + 'static,
     {
-        let handles = vec![
-            spawn_info(&opened.session).await?,
-            spawn_blobs(&opened.session, Arc::new(read_blob)).await?,
-        ];
+        let handles = vec![spawn_info(&opened.session).await?];
+        let http_server = DaemonHttpServer::spawn(
+            opened.listener,
+            opened.auth,
+            opened.internal_ws_url,
+            Arc::new(read_blob) as BlobReader,
+            Arc::new(resolve_assets_root) as AssetsRootResolver,
+        );
         let center = Arc::new(Self {
             session: ZenohGuard::new(opened.session),
-            locators: opened.locators,
+            url: opened.url,
             tasks: Mutex::new(CenterTasks { handles }),
+            http_server: Mutex::new(Some(http_server)),
         });
         let link: Arc<dyn NetworkLink> = center.clone();
         orchestrator.attach_link(Arc::downgrade(&link));
@@ -95,18 +104,22 @@ impl ZenohCenter {
         orchestrator: Orchestrator,
         opened: OpenedRouter,
     ) -> Result<Arc<Self>, String> {
-        Self::attach_with_blobs(orchestrator, opened, |_| Ok(None)).await
+        Self::attach_with_http(orchestrator, opened, |_| Ok(None), |_| Ok(None)).await
     }
 
     pub fn locator(&self) -> &str {
-        &self.locators[0]
-    }
-
-    pub fn locators(&self) -> &[String] {
-        &self.locators
+        &self.url
     }
 
     pub async fn shutdown(&self) {
+        if let Some(mut server) = self
+            .http_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            server.shutdown();
+        }
         let handles =
             std::mem::take(&mut self.tasks.lock().unwrap_or_else(|e| e.into_inner()).handles);
         for handle in handles {
@@ -116,33 +129,21 @@ impl ZenohCenter {
     }
 }
 
-async fn open_router_with_retry(
-    requested: &[String],
+async fn open_internal_ws_router(
     auth: &RouterAuth,
-) -> Result<(zenoh::Session, Option<u16>, Vec<String>), String> {
+) -> Result<(zenoh::Session, SocketAddr), String> {
     let mut last_err = String::new();
-    for attempt in 0..3 {
-        let mut resolved = Vec::with_capacity(requested.len());
-        let mut first_port = None;
-        for loc in requested {
-            let (r, port) = resolve_listen_locator(loc)?;
-            first_port = first_port.or(port);
-            resolved.push(r);
-        }
-        let cfg = build_router_config(&resolved, auth)?;
+    for _ in 0..3 {
+        let addr = allocate_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .map_err(|err| format!("allocate internal Zenoh WS port: {err}"))?;
+        let loc = format!("ws/{addr}");
+        let cfg = build_router_config(&[loc], auth)?;
         match zenoh::open(cfg).await {
-            Ok(session) => return Ok((session, first_port, resolved)),
-            Err(err) if attempt < 2 && resolved != requested => last_err = err.to_string(),
-            Err(err) => {
-                last_err = err.to_string();
-                break;
-            }
+            Ok(session) => return Ok((session, addr)),
+            Err(err) => last_err = err.to_string(),
         }
     }
-    Err(format!(
-        "failed to open Zenoh router on {}: {last_err}",
-        requested.join(", ")
-    ))
+    Err(format!("failed to open internal Zenoh router: {last_err}"))
 }
 
 async fn spawn_info(session: &zenoh::Session) -> Result<AbortHandle, String> {
@@ -184,35 +185,4 @@ impl NetworkLink for ZenohCenter {
     ) -> futures::future::BoxFuture<'_, Result<(), KernelError>> {
         Box::pin(async { Ok(()) })
     }
-}
-
-async fn spawn_blobs(
-    session: &zenoh::Session,
-    read_blob: BlobReader,
-) -> Result<AbortHandle, String> {
-    spawn_queryable(session, KEY_BLOBS_SUB, move |query| {
-        let read_blob = Arc::clone(&read_blob);
-        async move {
-            let Some(sha) = trailing_segment(query.key_expr().as_str()) else {
-                reply_kernel_err(&query, &KernelError::invalid("missing blob digest")).await;
-                return;
-            };
-            if !is_valid_sha256_hex(sha) {
-                reply_kernel_err(&query, &KernelError::invalid("invalid sha256 digest")).await;
-                return;
-            }
-            match read_blob(sha) {
-                Ok(Some(bytes)) => {
-                    let _ = query.reply(blob_key(sha), bytes).await;
-                }
-                Ok(None) => {
-                    reply_kernel_err(&query, &KernelError::not_found(format!("blob {sha}"))).await;
-                }
-                Err(err) => {
-                    reply_kernel_err(&query, &KernelError::internal(err)).await;
-                }
-            }
-        }
-    })
-    .await
 }

@@ -151,7 +151,7 @@ export class SandboxPoolManager {
   }): SandboxSlot {
     const key = opts.mod.id;
     const routeParams = opts.routeParams ?? {};
-    const resolved = resolveL2ModuleEntry(opts.mod, this.env.platform);
+    const resolved = resolveL2ModuleEntry(opts.mod);
     const remoteUiUrl = isAllowedRemoteUiUrl(opts.mod.ui.remote_url)
       ? opts.mod.ui.remote_url!.trim()
       : undefined;
@@ -205,6 +205,7 @@ export class SandboxPoolManager {
       const codeUnchanged =
         found.version === slot.mod.version &&
         found.ui_sha256 === slot.mod.ui_sha256 &&
+        (found.assets_base_url ?? null) === (slot.mod.assets_base_url ?? null) &&
         (found.ui.remote_url ?? null) === (slot.mod.ui.remote_url ?? null) &&
         found.ui.entry === slot.mod.ui.entry;
       if (!codeUnchanged) {

@@ -1,12 +1,11 @@
 use std::path::PathBuf;
 
+use ride_kernel::zenoh_net::resolve_confined_file;
 use ride_kernel::{KernelRuntime, ModuleAddress};
 use serde_json::{Value, json};
-use tauri::http::StatusCode;
 use tauri::{Manager, State};
 
 use crate::error::Failure;
-use crate::protocol::resolve_confined_file;
 
 use super::HostState;
 
@@ -61,7 +60,7 @@ async fn resolve_media_file_for_provider(
         .ok_or_else(|| Failure::internal("media provider returned invalid path payload"))?;
     let sandbox_root = client.module_sandbox_for(provider.as_str());
     resolve_confined_file(&sandbox_root, sandbox_rel).map_err(|status| Failure {
-        code: if status == StatusCode::FORBIDDEN {
+        code: if status.as_u16() == 403 {
             "forbidden"
         } else {
             "not_found"

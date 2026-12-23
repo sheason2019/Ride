@@ -10,7 +10,6 @@ import {
   resolveMediaAssetUrl,
   setMediaUrlResolver,
 } from '@ride/sdk';
-import { modAssetUrl } from '../state/hostApi';
 
 afterEach(() => {
   setMediaUrlResolver(null);
@@ -53,37 +52,21 @@ describe('Media asset URL schemes & ImageLightbox', () => {
     expect(resolver).toHaveBeenCalledTimes(1);
   });
 
-  it('follows the tauri.localhost page protocol for custom-scheme URLs (http dev vs https release)', () => {
+  it('follows the tauri.localhost page protocol for custom-scheme asset URLs (http dev vs https release)', () => {
     expect(
       fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', 'http://tauri.localhost'),
     ).toBe('http://asset.localhost/agent-1/images/demo.mp4');
     expect(
-      modAssetUrl('ride-std-chat_key', 'index.html', 'android', 'v1', 'http://tauri.localhost'),
-    ).toBe('http://ride-mod.localhost/ride-std-chat_key/index.html?v=v1');
-    expect(
       fallbackMediaAssetUrl('agent-1', 'asset:images/demo.mp4', 'android', 'https://tauri.localhost'),
     ).toBe('https://asset.localhost/agent-1/images/demo.mp4');
     expect(
-      modAssetUrl(
-        'ride-std-workspace_key',
-        'index.html',
-        'windows',
-        null,
-        'https://tauri.localhost',
-      ),
-    ).toBe('https://ride-mod.localhost/ride-std-workspace_key/index.html');
-    expect(
-      modAssetUrl('ride-std-chat_key', 'index.html', 'macos', null, 'http://tauri.localhost'),
-    ).toBe('ride-mod://ride-std-chat_key/index.html');
-    expect(
-      modAssetUrl(
-        'ride-std-chat_key',
-        'index.html',
+      fallbackMediaAssetUrl(
+        'agent-1',
+        'asset:images/demo.mp4',
         'android',
-        null,
         'http://tauri.localhost.evil.example',
       ),
-    ).toBe('https://ride-mod.localhost/ride-std-chat_key/index.html');
+    ).toBe('https://asset.localhost/agent-1/images/demo.mp4');
   });
 
   it('supports ImageLightbox zoom controls, keyboard +/-/0 shortcuts, and Esc dismissal', async () => {

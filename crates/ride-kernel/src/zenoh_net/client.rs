@@ -1,5 +1,5 @@
-//! Short-lived authenticated Zenoh RPC client helpers for daemon probing,
-//! remote secret verification, CLI commands, and CAS blob reads.
+//! Short-lived authenticated Zenoh RPC client helpers (over `/zenoh` WS)
+//! for daemon probing, remote secret verification, CLI commands, and HTTP blob reads.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,23 +11,33 @@ use crate::host::lock::running_daemon_url;
 use crate::locator::{local_locator, normalize_locator};
 use crate::zenoh_proto::{
     CENTER_NODE_SEG, KEY_INFO, ProbeReply, RemoteQuery, RequestOptions, ZenohGuard,
-    build_client_config, classify_zenoh_connect_error, fetch_verified_blob, node_query_key,
-    query_once, query_remote_unary,
+    build_client_config, classify_zenoh_connect_error, node_query_key, query_once,
+    query_remote_unary,
 };
+
+use super::ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
 
 const ONESHOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const RPC_TIMEOUT: Duration = Duration::from_secs(180);
 const BLOB_TIMEOUT: Duration = Duration::from_secs(180);
 
+struct CachedSession {
+    session: ZenohGuard<zenoh::Session>,
+    _tunnel: WsZenohTunnel,
+}
+
 pub async fn open_oneshot_client(
     locator: &str,
     credential: &ClientCredential,
     connect_timeout: Duration,
-) -> Result<(zenoh::Session, String), KernelError> {
+) -> Result<(zenoh::Session, WsZenohTunnel, String), KernelError> {
     let normalized = normalize_locator(locator).map_err(KernelError::Invalid)?;
     let auth = credential.client_auth()?;
-    let cfg = build_client_config(&normalized, &auth, 0, true, 150, 1_000)
+    let tunnel = WsZenohTunnel::start(&normalized)
+        .await
+        .map_err(KernelError::Transport)?;
+    let cfg = build_client_config(tunnel.local_locator(), &auth, 0, true, 150, 1_000)
         .map_err(KernelError::Transport)?;
     let opened = tokio::time::timeout(connect_timeout, zenoh::open(cfg))
         .await
@@ -38,7 +48,7 @@ pub async fn open_oneshot_client(
             return Err(classify_zenoh_connect_error(&normalized, &err.to_string()).await);
         }
     };
-    Ok((session, normalized))
+    Ok((session, tunnel, normalized))
 }
 
 pub async fn probe(locator: &str, token: Option<&str>) -> Result<ProbeReply, KernelError> {
@@ -49,7 +59,8 @@ pub async fn probe(locator: &str, token: Option<&str>) -> Result<ProbeReply, Ker
         None => ClientCredential::key(&default_paths)
             .map_err(|err| KernelError::Unauthorized(err.to_string()))?,
     };
-    let (session, _) = open_oneshot_client(&target, &credential, ONESHOT_CONNECT_TIMEOUT).await?;
+    let (session, _tunnel, _) =
+        open_oneshot_client(&target, &credential, ONESHOT_CONNECT_TIMEOUT).await?;
     let result = query_once(&session, KEY_INFO, None, None, AUTH_TIMEOUT).await;
     let _ = session.close().await;
     let bytes = result?;
@@ -66,7 +77,7 @@ pub async fn login(locator: &str, secret: &str) -> Result<String, KernelError> {
 pub struct ZenohRpcClient {
     locator: String,
     credential: ClientCredential,
-    session: tokio::sync::Mutex<Option<ZenohGuard<zenoh::Session>>>,
+    session: tokio::sync::Mutex<Option<CachedSession>>,
 }
 
 impl ZenohRpcClient {
@@ -95,14 +106,17 @@ impl ZenohRpcClient {
     async fn ensure_session(&self) -> Result<zenoh::Session, KernelError> {
         let mut guard = self.session.lock().await;
         if let Some(existing) = guard.as_ref()
-            && !existing.is_closed()
+            && !existing.session.is_closed()
         {
-            return Ok((**existing).clone());
+            return Ok((*existing.session).clone());
         }
-        let (session, _) =
+        let (session, tunnel, _) =
             open_oneshot_client(&self.locator, &self.credential, ONESHOT_CONNECT_TIMEOUT).await?;
         let cloned = session.clone();
-        *guard = Some(ZenohGuard::new(session));
+        *guard = Some(CachedSession {
+            session: ZenohGuard::new(session),
+            _tunnel: tunnel,
+        });
         Ok(cloned)
     }
 
@@ -153,8 +167,7 @@ impl ZenohRpcClient {
     }
 
     pub async fn fetch_blob(&self, sha256: &str) -> Result<Vec<u8>, KernelError> {
-        let session = self.ensure_session().await?;
-        let result = fetch_verified_blob(&session, sha256, BLOB_TIMEOUT).await;
-        self.clear_if_transport_err(result).await
+        let token = self.credential.bearer_token()?;
+        fetch_verified_http_blob(&self.locator, &token, sha256, BLOB_TIMEOUT).await
     }
 }

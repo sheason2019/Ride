@@ -1,6 +1,5 @@
-//! Peer-side Zenoh client managing `auth_usrpwd` link monitoring,
-//! automatic reconnect, and CAS blob fetches.
-//! `Bus` owns the single `zenoh::Session` for RPC, gather, pub/sub, and liveliness.
+//! Peer-side Zenoh client managing `/zenoh` WebSocket tunnel, `auth_usrpwd`
+//! link monitoring, automatic reconnect, and Bearer-authenticated HTTP blob fetches.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,8 +16,9 @@ use crate::locator::{locator_is_loopback, normalize_locator};
 use crate::wasm::{Bus, PublishOptions};
 use crate::zenoh_proto::{
     NetworkLink, PublishTarget, ZenohGuard, build_client_config, classify_zenoh_connect_error,
-    fetch_verified_blob,
 };
+
+use super::ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
 
 pub(crate) type TakeoverHook = Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>;
 
@@ -32,6 +32,8 @@ pub struct OpenedPeerSession {
     pub session: Option<zenoh::Session>,
     pub initial_err: Option<KernelError>,
     pub locator: String,
+    pub credential: ClientCredential,
+    tunnel: Option<WsZenohTunnel>,
 }
 
 struct PeerTasks {
@@ -48,7 +50,9 @@ impl Drop for PeerTasks {
 
 pub struct ZenohPeer {
     session: Option<ZenohGuard<zenoh::Session>>,
+    _tunnel: Option<WsZenohTunnel>,
     locator: String,
+    credential: ClientCredential,
     peer_uid: String,
     takeover: Option<TakeoverHook>,
     linked_tx: watch::Sender<bool>,
@@ -58,12 +62,8 @@ pub struct ZenohPeer {
 }
 
 impl ZenohPeer {
-    /// Opens the single client `zenoh::Session` for a Peer node before `Bus` is constructed.
-    ///
-    /// Probes once with `exit_on_failure = true` so invalid credentials surface as
-    /// `KernelError::Unauthorized` immediately; if the daemon is merely offline,
-    /// opens a background-retrying client session (`exit_on_failure = false`) so
-    /// Zenoh automatically connects once the daemon (or embedded takeover) boots.
+    /// Opens the single client `zenoh::Session` for a Peer node over a local
+    /// `/zenoh` WebSocket tunnel before `Bus` is constructed.
     pub async fn open_session(
         locator: &str,
         credential: &ClientCredential,
@@ -76,21 +76,32 @@ impl ZenohPeer {
                     session: None,
                     initial_err: Some(err),
                     locator: normalized,
+                    credential: credential.clone(),
+                    tunnel: None,
                 });
             }
         };
+        let tunnel = WsZenohTunnel::start(&normalized).await?;
         let retry_max_ms = if locator_is_loopback(&normalized) {
             LOOPBACK_RETRY_MAX_MS
         } else {
             RETRY_MAX_MS
         };
-        let cfg_probe =
-            build_client_config(&normalized, &auth, 0, true, RETRY_INIT_MS, retry_max_ms)?;
+        let cfg_probe = build_client_config(
+            tunnel.local_locator(),
+            &auth,
+            0,
+            true,
+            RETRY_INIT_MS,
+            retry_max_ms,
+        )?;
         match zenoh::open(cfg_probe).await {
             Ok(session) => Ok(OpenedPeerSession {
                 session: Some(session),
                 initial_err: None,
                 locator: normalized,
+                credential: credential.clone(),
+                tunnel: Some(tunnel),
             }),
             Err(err) => {
                 let classified = classify_zenoh_connect_error(&normalized, &err.to_string()).await;
@@ -99,15 +110,25 @@ impl ZenohPeer {
                         session: None,
                         initial_err: Some(classified),
                         locator: normalized,
+                        credential: credential.clone(),
+                        tunnel: None,
                     });
                 }
-                let cfg_bg =
-                    build_client_config(&normalized, &auth, 0, false, RETRY_INIT_MS, retry_max_ms)?;
+                let cfg_bg = build_client_config(
+                    tunnel.local_locator(),
+                    &auth,
+                    0,
+                    false,
+                    RETRY_INIT_MS,
+                    retry_max_ms,
+                )?;
                 let session = zenoh::open(cfg_bg).await.ok();
                 Ok(OpenedPeerSession {
                     session,
                     initial_err: None,
                     locator: normalized,
+                    credential: credential.clone(),
+                    tunnel: Some(tunnel),
                 })
             }
         }
@@ -124,7 +145,9 @@ impl ZenohPeer {
         let (error_tx, _) = watch::channel(initial_err.clone());
         let peer = Arc::new(Self {
             session: opened.session.map(ZenohGuard::new),
+            _tunnel: opened.tunnel,
             locator: opened.locator,
+            credential: opened.credential,
             peer_uid,
             takeover,
             linked_tx,
@@ -232,10 +255,8 @@ impl ZenohPeer {
 
     pub async fn fetch_blob(&self, sha256: &str) -> Result<Vec<u8>, KernelError> {
         self.wait_linked(LINK_WAIT_TIMEOUT).await?;
-        let session = self
-            .current_session()
-            .ok_or_else(|| KernelError::Unavailable("peer link is offline".into()))?;
-        fetch_verified_blob(&session, sha256, BLOB_TIMEOUT).await
+        let token = self.credential.bearer_token()?;
+        fetch_verified_http_blob(&self.locator, &token, sha256, BLOB_TIMEOUT).await
     }
 
     pub async fn shutdown(&self) {

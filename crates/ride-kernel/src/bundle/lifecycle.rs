@@ -314,33 +314,9 @@ impl ModuleLoader {
             return Ok(None);
         };
         let oci_index = OciAssetIndex::load(code);
-        let assets_dir =
-            if let Some(blob) = oci_index.as_ref().and_then(|idx| idx.assets_layer.as_ref()) {
-                let root = self.context.paths.root().join("blobs").join("assets");
-                if let Some(dir) = super::cache::assets_cache_dir(&root, &blob.sha256)
-                    && super::cache::has_cached_assets(&root, &blob.sha256)
-                {
-                    Some(dir)
-                } else if let Some(bytes) =
-                    BlobCas::new(self.context.paths.blob_cache()).read_verified(&blob.sha256)?
-                {
-                    Some(super::cache::write_cached_assets(
-                        &root,
-                        &blob.sha256,
-                        &bytes,
-                    )?)
-                } else {
-                    module
-                        .normalized_assets()
-                        .map(|rel| code.join(rel))
-                        .filter(|dir| dir.is_dir())
-                }
-            } else {
-                module
-                    .normalized_assets()
-                    .map(|rel| code.join(rel))
-                    .filter(|dir| dir.is_dir())
-            };
+        let assets_dir = self
+            .resolve_module_assets_root(code, module, oci_index.as_ref())?
+            .map(|(dir, _)| dir);
         let perms = module.effective_permissions(module_approved);
         let context = self
             .context

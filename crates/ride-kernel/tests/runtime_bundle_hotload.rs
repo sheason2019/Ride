@@ -66,7 +66,7 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         .expect("copy local auth");
 
     let client = KernelRuntime::start(
-        KernelConfig::peer(format!("tcp/127.0.0.1:{}", hosted.port().unwrap()))
+        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
             .with_paths(client_paths.clone()),
     )
     .await
@@ -93,14 +93,22 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         .find(|m| m.id == "local/hello")
         .expect("hello module synced from runtime install");
     let first_sha = hello.assets_sha256.clone().expect("hello has assets sha");
-    let cache_dir = hello.assets_dir.clone().expect("hello unpacked to cache");
-    assert!(cache_dir.join(".assets-ready").is_file());
+    let base_url = hello
+        .assets_base_url
+        .clone()
+        .expect("hello has HTTP assets_base_url");
+    let v1_body = reqwest::get(format!("{base_url}/entry.js"))
+        .await
+        .expect("GET v1 entry.js")
+        .bytes()
+        .await
+        .unwrap();
     assert_eq!(
-        std::fs::read(cache_dir.join("entry.js")).unwrap(),
+        v1_body.as_ref(),
         b"export function mount() { return 'v1'; }"
     );
 
-    // Editing the plain directory and reinstalling hot-swaps the UI cache.
+    // Editing the plain directory and reinstalling hot-swaps the served assets.
     std::fs::write(
         plain_dir.join("ui/entry.js"),
         b"export function mount() { return 'v2'; }",
@@ -122,9 +130,15 @@ async fn runtime_installed_pure_ui_bundle_syncs_without_restart_and_respects_app
         Some(first_sha.as_str()),
         "assets content change must move the cache key"
     );
-    let cache_dir = hello.assets_dir.clone().expect("hello cache dir");
+    let base_url = hello.assets_base_url.clone().expect("hello assets url");
+    let v2_body = reqwest::get(format!("{base_url}/entry.js"))
+        .await
+        .expect("GET v2 entry.js")
+        .bytes()
+        .await
+        .unwrap();
     assert_eq!(
-        std::fs::read(cache_dir.join("entry.js")).unwrap(),
+        v2_body.as_ref(),
         b"export function mount() { return 'v2'; }"
     );
 
@@ -182,7 +196,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
     daemon_paths
         .copy_local_auth_to(&client_paths)
         .expect("copy local auth");
-    let url = format!("tcp/127.0.0.1:{}", hosted.port().unwrap());
+    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
 
     let client =
         KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths.clone()))
@@ -222,9 +236,18 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         .iter()
         .find(|m| m.id == "local/pushed")
         .expect("event carries pushed module");
-    let cache_dir = pushed.assets_dir.clone().expect("pushed assets unpacked");
+    let pushed_url = pushed
+        .assets_base_url
+        .clone()
+        .expect("pushed assets_base_url");
     let sha_v1 = pushed.assets_sha256.clone().expect("pushed assets sha v1");
-    assert!(cache_dir.join(".assets-ready").is_file());
+    let pushed_body = reqwest::get(format!("{pushed_url}/entry.js"))
+        .await
+        .expect("GET pushed entry.js")
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(pushed_body, "export function mount() { return 'pushed'; }");
     assert!(
         client
             .current_modules()
@@ -282,7 +305,7 @@ async fn start_daemon_and_client() -> (
     daemon_paths
         .copy_local_auth_to(&client_paths)
         .expect("copy local auth");
-    let url = format!("tcp/127.0.0.1:{}", hosted.port().unwrap());
+    let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
     let client = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths))
         .await
         .expect("peer starts");
@@ -353,7 +376,10 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         .assets_sha256
         .clone()
         .expect("mod-a has an assets sha");
-    let cache_before = mod_a.assets_dir.clone().expect("mod-a unpacked");
+    let url_before = mod_a
+        .assets_base_url
+        .clone()
+        .expect("mod-a has HTTP assets_base_url");
 
     let report = installer
         .set_enabled("local/mod-a", false, &[])
@@ -371,6 +397,14 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
             .iter()
             .all(|m| m.id != "local/mod-a"),
         "mod-a is gone from the peer inventory"
+    );
+    let disabled_resp = reqwest::get(format!("{url_before}/entry.js"))
+        .await
+        .expect("GET disabled module");
+    assert_eq!(
+        disabled_resp.status(),
+        reqwest::StatusCode::NOT_FOUND,
+        "disabled module assets must immediately return 404"
     );
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -404,7 +438,14 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         .find(|m| m.id == "local/mod-a")
         .expect("mod-a is back");
     assert_eq!(restored.assets_sha256.as_deref(), Some(sha_before.as_str()));
-    assert_eq!(restored.assets_dir.as_deref(), Some(cache_before.as_path()));
+    assert_eq!(
+        restored.assets_base_url.as_deref(),
+        Some(url_before.as_str())
+    );
+    let restored_resp = reqwest::get(format!("{url_before}/entry.js"))
+        .await
+        .expect("GET restored module");
+    assert_eq!(restored_resp.status(), reqwest::StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]

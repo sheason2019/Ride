@@ -61,28 +61,17 @@ struct DaemonArgs {
     #[arg(long)]
     bind: Option<IpAddr>,
 
-    /// Zenoh listen locator (repeatable: tcp/..., ws/..., unixsock-stream/...).
-    /// Replaces the default TCP listener unless --bind or --port is also set.
-    #[arg(long = "listen", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-    listen: Vec<String>,
-
     /// Workspace home to serve [default: ~/.ride]
     #[arg(long)]
     home: Option<PathBuf>,
 }
 
-fn resolve_daemon_endpoints(args: &DaemonArgs) -> (std::net::SocketAddr, Vec<String>) {
-    let bind = std::net::SocketAddr::new(
+fn resolve_daemon_bind(args: &DaemonArgs) -> std::net::SocketAddr {
+    std::net::SocketAddr::new(
         args.bind
             .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
         args.port.unwrap_or(ride_kernel::DEFAULT_PORT),
-    );
-    let mut listen = Vec::new();
-    if args.listen.is_empty() || args.bind.is_some() || args.port.is_some() {
-        listen.push(ride_kernel::zenoh_net::socket_addr_to_locator(bind));
-    }
-    listen.extend(args.listen.iter().cloned());
-    (bind, listen)
+    )
 }
 
 impl Cli {
@@ -174,18 +163,17 @@ impl Cli {
     }
 
     async fn daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {
-        let (bind, listen) = resolve_daemon_endpoints(&args);
+        let bind = resolve_daemon_bind(&args);
         let home = args
             .home
             .unwrap_or_else(|| ride_kernel::RidePaths::default().root().to_path_buf());
         let config = ride_kernel::KernelConfig::center_from_home(home.clone())?
             .with_bind(bind)
-            .with_listen(listen)
             .with_exclusive_lock(true);
         let daemon = ride_kernel::KernelRuntime::start(config).await?;
         println!(
             "listening on {}, workspace {}",
-            daemon.urls().join(", "),
+            daemon.url(),
             home.display()
         );
         wait_for_shutdown().await?;
@@ -224,36 +212,21 @@ mod tests {
     }
 
     #[test]
-    fn daemon_endpoints_default_to_tcp_and_support_multi_listen() {
-        let (_, default_listen) = resolve_daemon_endpoints(&parse_daemon(&["ride", "daemon"]));
-        assert_eq!(default_listen, vec!["tcp/0.0.0.0:17433"]);
-
-        let (_, ws_only) = resolve_daemon_endpoints(&parse_daemon(&[
-            "ride",
-            "daemon",
-            "--listen",
-            "ws/127.0.0.1:17434",
-        ]));
-        assert_eq!(ws_only, vec!["ws/127.0.0.1:17434"]);
-
-        let (_, combined) = resolve_daemon_endpoints(&parse_daemon(&[
-            "ride",
-            "daemon",
-            "--bind",
-            "127.0.0.1",
-            "--listen",
-            "ws/127.0.0.1:17434",
-        ]));
-        assert_eq!(combined, vec!["tcp/127.0.0.1:17433", "ws/127.0.0.1:17434"]);
-
-        let (_, multi) = resolve_daemon_endpoints(&parse_daemon(&[
-            "ride",
-            "daemon",
-            "--listen",
-            "tcp/127.0.0.1:17433",
-            "--listen",
-            "ws/127.0.0.1:17434",
-        ]));
-        assert_eq!(multi, vec!["tcp/127.0.0.1:17433", "ws/127.0.0.1:17434"]);
+    fn daemon_bind_defaults_and_overrides() {
+        assert_eq!(
+            resolve_daemon_bind(&parse_daemon(&["ride", "daemon"])),
+            "0.0.0.0:17433".parse().unwrap()
+        );
+        assert_eq!(
+            resolve_daemon_bind(&parse_daemon(&[
+                "ride",
+                "daemon",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "18080",
+            ])),
+            "127.0.0.1:18080".parse().unwrap()
+        );
     }
 }

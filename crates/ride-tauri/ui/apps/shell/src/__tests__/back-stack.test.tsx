@@ -90,7 +90,7 @@ function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
       ],
     },
     ui_sha256: `sha-${module}`,
-    cache_dir: null,
+    assets_base_url: `http://127.0.0.1:17433/mods/ticket-test/local_${module}`,
   };
 }
 

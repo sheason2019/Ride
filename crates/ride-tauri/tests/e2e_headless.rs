@@ -1,14 +1,10 @@
 use std::sync::Arc;
 
-use ride_kernel::{
-    BundleSyncState, KernelConfig, KernelRuntime, ModuleAddress, RidePaths, SyncedModule,
-};
+use ride_kernel::zenoh_net::resolve_confined_file;
+use ride_kernel::{BundleSyncState, KernelConfig, KernelRuntime, ModuleAddress, RidePaths};
 use ride_tauri_lib::commands::HostState;
 use ride_tauri_lib::commands::ext::dispatch_module_rpc;
 use ride_tauri_lib::ext_host::{TauriHostExtension, TauriRouteRegistry};
-use ride_tauri_lib::protocol::mod_scheme::handle_mod_request_with_modules;
-use ride_tauri_lib::protocol::resolve_confined_file;
-use tauri::http::{Request, StatusCode};
 
 #[test]
 fn host_state_tracks_window_dedup_and_suspend_flush() {
@@ -29,53 +25,20 @@ fn host_state_tracks_window_dedup_and_suspend_flush() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn host_state_connects_client_serves_staged_mod_ui_and_flushes() {
+async fn host_state_connects_client_and_reports_http_url() {
     let tmp = std::env::temp_dir().join(format!("ride-tauri-e2e-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp);
     let paths = RidePaths::new(&tmp);
-    let ui_cache = tmp.join("ui-cache/notes");
-    std::fs::create_dir_all(&ui_cache).unwrap();
-    std::fs::write(ui_cache.join("entry.js"), b"export function mount() {}").unwrap();
 
     let client =
-        KernelRuntime::start(KernelConfig::peer("tcp/127.0.0.1:1").with_paths(paths.clone()))
+        KernelRuntime::start(KernelConfig::peer("http://127.0.0.1:1").with_paths(paths.clone()))
             .await
             .unwrap();
     let state = HostState::default();
     state.replace_client(client, Arc::new(TauriRouteRegistry::new()));
     let snap = state.boot_status_snapshot();
     assert!(snap.ready);
-    assert_eq!(snap.url, "tls/127.0.0.1:1");
-
-    // Serve cached assets via ride-mod:// and reject traversal outside module cache.
-    let notes_id = "ghcr.io/sheason2019/ride-std-notes";
-    let notes_sk = ride_kernel::storage_key(notes_id);
-    let mods = vec![SyncedModule {
-        id: notes_id.into(),
-        storage_key: notes_sk.clone(),
-        version: "0.2.0".into(),
-        provides: Vec::new(),
-        wasm_sha256: "b".repeat(64),
-        assets_sha256: Some("a".repeat(64)),
-        assets_dir: Some(ui_cache.clone()),
-        capabilities: vec!["context.read".into(), "rpc:self".into()],
-        sandbox_dir: tmp.join("sandbox"),
-    }];
-
-    let ok_req = Request::builder()
-        .uri(format!("ride-mod://{notes_sk}/entry.js"))
-        .body(Vec::new())
-        .unwrap();
-    let ok_resp = handle_mod_request_with_modules(&paths, &mods, &ok_req);
-    assert_eq!(ok_resp.status(), StatusCode::OK);
-    assert_eq!(ok_resp.body(), b"export function mount() {}");
-
-    let evil_req = Request::builder()
-        .uri(format!("ride-mod://{notes_sk}/../secret.txt"))
-        .body(Vec::new())
-        .unwrap();
-    let evil_resp = handle_mod_request_with_modules(&paths, &mods, &evil_req);
-    assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(snap.url, "http://127.0.0.1:1");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -91,16 +54,22 @@ fn resolve_confined_file_enforces_sandbox_and_rejects_traversal() {
     let ok = resolve_confined_file(&tmp, "agent-1/media/clip.mp4").expect("valid file resolves");
     assert_eq!(std::fs::read(&ok).unwrap(), b"video-bytes");
     assert_eq!(
-        resolve_confined_file(&tmp, "agent-1/../../secret.txt"),
-        Err(StatusCode::FORBIDDEN)
+        resolve_confined_file(&tmp, "agent-1/../../secret.txt")
+            .unwrap_err()
+            .as_u16(),
+        403
     );
     assert_eq!(
-        resolve_confined_file(&tmp, "/etc/passwd"),
-        Err(StatusCode::FORBIDDEN)
+        resolve_confined_file(&tmp, "/etc/passwd")
+            .unwrap_err()
+            .as_u16(),
+        403
     );
     assert_eq!(
-        resolve_confined_file(&tmp, "agent-1/media/missing.mp4"),
-        Err(StatusCode::NOT_FOUND)
+        resolve_confined_file(&tmp, "agent-1/media/missing.mp4")
+            .unwrap_err()
+            .as_u16(),
+        404
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -170,7 +139,7 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let client = KernelRuntime::start(
-        KernelConfig::peer(format!("tcp/127.0.0.1:{}", hosted.port().unwrap()))
+        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
             .with_paths(client_paths)
             .with_extensions(vec![ext]),
     )

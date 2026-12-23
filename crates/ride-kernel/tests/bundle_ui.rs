@@ -7,7 +7,7 @@ mod oci_tar;
 
 use std::sync::Arc;
 
-use oci_tar::{assets_layer, oci_tar_bytes, read_tar_gz_entries, wasm_layer};
+use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 use ride_kernel::bundle::ModuleLoader;
 use ride_kernel::wasm::{ModuleManifest, PROTOCOL_VERSION};
 use ride_kernel::{NodeRole, Orchestrator, RidePaths, WasmRuntime};
@@ -170,16 +170,14 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
         .assets_sha256
         .as_ref()
         .expect("assets_sha256 present");
-    assert!(ui_entry.assets_size.unwrap_or(0) > 0);
+    assert_eq!(assets_sha.len(), 64);
 
-    let blob = loader
-        .peer_blob(assets_sha)
-        .expect("peer_blob succeeds")
-        .expect("assets blob found");
-    assert!(blob.starts_with(b"\x1f\x8b"), "assets blob is a tar.gz");
-    let entries = read_tar_gz_entries(&blob);
-    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, vec!["assets/app.js", "index.html"]);
+    let assets_root = loader
+        .peer_assets_root(&ui_entry.storage_key)
+        .expect("peer_assets_root ok")
+        .expect("assets root resolved on center");
+    assert!(assets_root.join("index.html").is_file());
+    assert!(assets_root.join("assets/app.js").is_file());
 
     let headless_entry = peer_manifest
         .modules

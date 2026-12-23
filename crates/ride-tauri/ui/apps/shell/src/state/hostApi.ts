@@ -2,10 +2,7 @@ import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
-  customSchemeUrlBase,
-  detectPlatform,
   type ModuleStreamEvent,
-  type PlatformName,
   type SharedStateMap,
   type SystemInsets,
 } from '@ride/sdk';
@@ -24,20 +21,6 @@ export type * from './hostTypes';
 
 export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-export function modAssetUrl(
-  storageKey: string,
-  entryRelPath: string,
-  platform: PlatformName = detectPlatform(),
-  versionTag?: string | null,
-  pageOrigin?: string,
-): string {
-  const cleanRel = entryRelPath.replace(/^\/+/, '');
-  const k = encodeURIComponent(storageKey);
-  const base = `${customSchemeUrlBase('ride-mod', platform, pageOrigin)}${k}/${cleanRel}`;
-  const v = versionTag?.trim();
-  return v ? `${base}?v=${encodeURIComponent(v)}` : base;
 }
 
 export function entryRelToAssets(assets: string, entry: string): string {
@@ -64,7 +47,6 @@ export function isAllowedRemoteUiUrl(
     const host = parsed.hostname.toLowerCase();
     if (
       host === 'tauri.localhost' ||
-      host === 'ride-mod.localhost' ||
       host === 'asset.localhost' ||
       host === 'ipc.localhost' ||
       host.endsWith('.tauri.localhost')
@@ -84,16 +66,20 @@ export function isAllowedRemoteUiUrl(
 
 export function resolveL2ModuleEntry(
   mod: SyncedUiModule,
-  platform: PlatformName = detectPlatform(),
   pageOrigin?: string,
 ): { iframeSrc: string } {
   if (isAllowedRemoteUiUrl(mod.ui.remote_url, pageOrigin)) {
     return { iframeSrc: mod.ui.remote_url!.trim() };
   }
-  const rel = entryRelToAssets(mod.ui.assets, mod.ui.entry) || 'index.html';
-  const versionTag = mod.ui_sha256?.trim() || undefined;
+  const baseUrl = mod.assets_base_url?.trim().replace(/\/+$/, '');
+  if (!baseUrl || !isAllowedRemoteUiUrl(baseUrl, pageOrigin)) {
+    return { iframeSrc: '' };
+  }
+  const rel = (entryRelToAssets(mod.ui.assets, mod.ui.entry) || 'index.html').replace(/^\/+/, '');
+  const url = `${baseUrl}/${rel}`;
+  const v = mod.ui_sha256?.trim();
   return {
-    iframeSrc: modAssetUrl(mod.storage_key, rel, platform, versionTag, pageOrigin),
+    iframeSrc: v ? `${url}?v=${encodeURIComponent(v)}` : url,
   };
 }
 

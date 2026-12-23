@@ -209,7 +209,7 @@ mod tests {
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 
         let client = ride_kernel::KernelRuntime::start(
-            ride_kernel::KernelConfig::peer("tcp/127.0.0.1:1").with_paths(paths),
+            ride_kernel::KernelConfig::peer("http://127.0.0.1:1").with_paths(paths),
         )
         .await
         .unwrap();

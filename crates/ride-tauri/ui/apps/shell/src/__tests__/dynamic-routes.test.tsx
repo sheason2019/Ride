@@ -121,7 +121,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
           ],
         },
         ui_sha256: 'sha-alpha',
-        cache_dir: null,
+        assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name',
       },
       {
         id: 'beta/shared-name',
@@ -153,7 +153,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
           ],
         },
         ui_sha256: 'sha-beta',
-        cache_dir: null,
+        assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/beta-shared-name',
       },
     ];
 
@@ -181,7 +181,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     const betaIframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://beta-shared-name/index.html?v=sha-beta',
+        'http://127.0.0.1:17433/mods/ticket-test/beta-shared-name/index.html?v=sha-beta',
       );
       expect(el.getAttribute('sandbox')).toBe(
         'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
@@ -212,7 +212,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
+        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -228,7 +228,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
+        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -243,7 +243,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
+        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -258,7 +258,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
+        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -283,7 +283,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://alpha-shared-name/index.html?v=sha-alpha',
+        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
       );
     });
 
@@ -404,6 +404,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
       version: '0.2.0',
       provides: ['ghcr.io/sheason2019/ride-api/workspace@0.1.0'],
       ui_sha256: 'sha-ws',
+      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/ride-std-workspace',
       ui: {
         assets: 'ui/workspace',
         entry: 'ui/workspace/index.html',
@@ -450,7 +451,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     const iframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-ride-std-workspace') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'ride-mod://ride-std-workspace/index.html?v=sha-ws',
+        'http://127.0.0.1:17433/mods/ticket-test/ride-std-workspace/index.html?v=sha-ws',
       );
       return el;
     });

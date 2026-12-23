@@ -49,7 +49,7 @@ function makeSandboxMod(module: string, capabilities: string[]): SyncedUiModule 
       routes: [{ path: `/${module}`, title: module, placement: 'sidebar', icon: null }],
     },
     ui_sha256: `sha-${module}`,
-    cache_dir: null,
+    assets_base_url: `http://127.0.0.1:17433/mods/ticket-1/${module}`,
   };
 }
 
@@ -220,7 +220,7 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
         routes: [{ path: '/notes', title: 'Notes', placement: 'sidebar', order: 30 }],
       },
       ui_sha256: 'abc',
-      cache_dir: null,
+      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-1/esm-notes',
     };
 
     const guestMount = (container: HTMLElement, sdk: RideModuleSdk) => {
@@ -270,7 +270,9 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
     expect(iframe.getAttribute('sandbox')).toBe(
       'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
     );
-    expect(iframe.getAttribute('src')).toBe('ride-mod://esm-notes/index.html?v=abc');
+    expect(iframe.getAttribute('src')).toBe(
+      'http://127.0.0.1:17433/mods/ticket-1/esm-notes/index.html?v=abc',
+    );
 
     const guestSdkPromise = createSandboxClientSdk();
     Object.defineProperty(iframe, 'contentWindow', {
@@ -450,7 +452,6 @@ describe('Microfrontend Uniform L2 Loader & @ride/sdk Sandbox Gateway', () => {
       'attachSandboxChannel',
       'formatSandboxError',
       'SandboxLruPool',
-      'modAssetUrl',
       'entryRelToAssets',
       'isAllowedRemoteUiUrl',
       'resolveL2ModuleEntry',

@@ -103,9 +103,7 @@ const ADD_FORM_TRANSITION = {
 
 function formatEndpoint(rawUrl: string): string {
   if (!rawUrl) return '127.0.0.1';
-  return rawUrl
-    .replace(/^(?:(?:tcp|tls|quic|ws)\/|https?:\/\/)/i, '')
-    .replace(/\/+$/, '');
+  return rawUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 }
 
 export function DaemonScreen({
@@ -597,7 +595,7 @@ export function DaemonScreen({
                             <TextField
                               ref={addUrlInputRef}
                               label="URL"
-                              placeholder="tls/ride.example.com:17433"
+                              placeholder="https://ride.example.com"
                               data-testid="daemon-add-url-input"
                               aria-invalid={addFailure ? true : undefined}
                               containerClassName={cn(

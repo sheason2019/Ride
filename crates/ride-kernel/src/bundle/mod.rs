@@ -72,14 +72,14 @@ pub struct PeerBundleModuleEntry {
     pub wasm_size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assets_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PeerBundleManifest {
     #[serde(default)]
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asset_ticket: String,
     pub modules: Vec<PeerBundleModuleEntry>,
 }
 
@@ -374,6 +374,7 @@ pub struct LoaderContext {
     pub runtime: WasmRuntime,
     pub paths: RidePaths,
     pub role: NodeRole,
+    pub asset_ticket: String,
 }
 
 impl LoaderContext {
@@ -382,7 +383,13 @@ impl LoaderContext {
             runtime,
             paths,
             role,
+            asset_ticket: String::new(),
         }
+    }
+
+    pub fn with_asset_ticket(mut self, ticket: impl Into<String>) -> Self {
+        self.asset_ticket = ticket.into();
+        self
     }
 
     /// Build a sandboxed [`BundleContext`] for executing `module_id`.

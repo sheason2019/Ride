@@ -198,10 +198,6 @@ impl RidePaths {
         self.root.join("client-cache").join("blobs")
     }
 
-    pub fn client_ui_cache(&self) -> PathBuf {
-        self.root.join("client-cache").join("ui")
-    }
-
     pub fn blob_cache(&self) -> PathBuf {
         self.root.join("blobs").join("sha256")
     }

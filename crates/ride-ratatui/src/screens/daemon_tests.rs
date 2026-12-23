@@ -137,7 +137,7 @@ fn connect_local(screen: &mut DaemonScreen) {
     let mut counts = HashMap::new();
     counts.insert("local/中文扩展包".to_string(), 4);
     screen.set_connection(
-        "tcp/127.0.0.1:17433",
+        "http://127.0.0.1:17433",
         true,
         ConnectionState::Connected { module_count: 11 },
         BundleSyncState::Ready { module_count: 11 },
@@ -154,18 +154,18 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.set_paths("/tmp/ride-home", "/tmp/ride-home/logs/tui.log");
     screen.set_saved_daemons(vec![
         DaemonEntry {
-            url: "tls/remote.example:17433".to_string(),
+            url: "https://remote.example:17433".to_string(),
             token: "tok".to_string(),
             last_used: "2026-01-01T00:00:00Z".to_string(),
         },
         DaemonEntry {
-            url: "tcp/10.0.2.15:17433".to_string(),
+            url: "http://10.0.2.15:17433".to_string(),
             token: String::new(),
             last_used: "2026-01-01T00:00:00Z".to_string(),
         },
     ]);
-    screen.set_probe_status("tls/remote.example:17433", DaemonProbeStatus::Online);
-    screen.set_probe_status("tcp/10.0.2.15:17433", DaemonProbeStatus::Offline);
+    screen.set_probe_status("https://remote.example:17433", DaemonProbeStatus::Online);
+    screen.set_probe_status("http://10.0.2.15:17433", DaemonProbeStatus::Offline);
 
     let theme = SurfaceTheme::dark(None);
     assert_eq!(screen.sub_view(), DaemonSubView::List);
@@ -197,7 +197,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.handle_key(key(KeyCode::Down), false);
     assert_eq!(
         screen.handle_key(ch('x'), false),
-        DaemonAction::ForgetDaemon("tls/remote.example:17433".to_string())
+        DaemonAction::ForgetDaemon("https://remote.example:17433".to_string())
     );
 
     screen.handle_key(ch('s'), false);
@@ -211,7 +211,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     screen.handle_key(key(KeyCode::Esc), false);
 
     screen.handle_key(ch('a'), false);
-    for c in "tls/other.example:17433".chars() {
+    for c in "https://other.example:17433".chars() {
         screen.handle_key(ch(c), false);
     }
     screen.handle_key(key(KeyCode::Tab), false);
@@ -222,7 +222,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
     assert_eq!(
         act,
         DaemonAction::AddDaemon {
-            url: "tls/other.example:17433".to_string(),
+            url: "https://other.example:17433".to_string(),
             secret: Some("sec".to_string()),
         }
     );
@@ -367,7 +367,7 @@ fn light_and_dark_surfaces_shadows_scrim_and_cjk_safety() {
         let mut screen = DaemonScreen::default();
         connect_local(&mut screen);
         screen.set_saved_daemons(vec![DaemonEntry {
-            url: "tls/节点.example:17433".to_string(),
+            url: "https://节点.example:17433".to_string(),
             token: "tok".to_string(),
             last_used: "2026-01-01T00:00:00Z".to_string(),
         }]);

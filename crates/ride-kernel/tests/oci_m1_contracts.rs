@@ -233,7 +233,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         .expect("mount greeter-one");
 
     let peer = KernelRuntime::start(
-        KernelConfig::peer(format!("tcp/127.0.0.1:{}", server.port().unwrap()))
+        KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
             .with_paths(client_paths),
     )
     .await
