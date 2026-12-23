@@ -1,8 +1,10 @@
 //! Zero-permission `ride-std-ext-time` extension module.
 //!
-//! - On `NodeRole::Center`: tracks thinking/tool stopwatches from `agent#event`,
-//!   attaches write-time `[time: ...]` `ContentBlock::Info` annotations for LLM
-//!   prompts and tool results, persists `thinking_elapsed_ms` via
+//! - On `NodeRole::Center`: tracks turn/thinking/tool stopwatches from
+//!   `agent#event`, provides a static `agent#ext/instruction` legend, attaches
+//!   compact write-time `[time: ...]` `ContentBlock::Info` annotations for LLM
+//!   prompts (including previous turn duration) and tool results (omitting
+//!   redundant same-day dates), and persists `thinking_elapsed_ms` via
 //!   `agent#ext/assistant-annotate`.
 //! - On `NodeRole::Peer`: progressively decorates chat rows using ONLY
 //!   annotations stamped by `ride-std-ext-time` and live in-flight streaming
@@ -14,13 +16,13 @@ use std::sync::{LazyLock, Mutex};
 use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use crate::ride::std_agent::api::AgentView;
-use crate::ride::std_agent::events::{AgentEvent, RecordEntry, State};
+use crate::ride::std_agent::events::{AgentEvent, RecordEntry, State, Status};
 use crate::ride::std_agent::ext::{
-    AssistantAnnotateRequest, AssistantAnnotateResponse, PromptIngestRequest, PromptIngestResponse,
-    ToolAnnotateRequest, ToolAnnotateResponse,
+    AssistantAnnotateRequest, AssistantAnnotateResponse, InstructionResponse, InstructionSection,
+    PromptIngestRequest, PromptIngestResponse, ToolAnnotateRequest, ToolAnnotateResponse,
 };
 use crate::ride::std_provider::types::{ContentBlock, Role, ToolResult, ToolResultBlock};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use wit_bindgen::rt::async_support::spawn_local;
@@ -34,6 +36,7 @@ wit_bindgen::generate!({
 });
 
 const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
+const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
 const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
 const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
@@ -42,11 +45,25 @@ const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/client#ext/
 const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
 
 const THINKING_ELAPSED_KEY: &str = "thinking_elapsed_ms";
+const TIME_INSTRUCTION: &str = "消息与工具结果开头可能带有 `[time: ...]` 运行时元数据：用户消息为 UTC 发送时间（附 `prev=<耗时>` 表示上一轮总耗时，非紧接发送时带 `@<结束时间>`）；工具结果为结束时间与执行耗时（同日省略日期）。据此可还原完整工作时间线，勿在回复中模仿输出。";
 
 #[derive(Debug, Clone, Copy)]
 enum LiveThinking {
     Running(i64),
     Ended(i64),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveTurn {
+    started: DateTime<Utc>,
+    prompt_time: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FinishedTurn {
+    ended: DateTime<Utc>,
+    elapsed_ms: i64,
+    anchored_to_prompt: bool,
 }
 
 type ThinkingSpan = (DateTime<Utc>, Option<DateTime<Utc>>);
@@ -55,6 +72,12 @@ type ToolKey = (String, String);
 static ACTIVE_THINKING: LazyLock<Mutex<HashMap<String, ThinkingSpan>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ACTIVE_TOOLS: LazyLock<Mutex<HashMap<ToolKey, DateTime<Utc>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static ACTIVE_TURNS: LazyLock<Mutex<HashMap<String, ActiveTurn>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAST_TURNS: LazyLock<Mutex<HashMap<String, FinishedTurn>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAST_ANCHOR_DATE: LazyLock<Mutex<HashMap<String, NaiveDate>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static LIVE_THINKING: LazyLock<Mutex<HashMap<String, LiveThinking>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -108,6 +131,93 @@ fn format_rfc3339(ts: DateTime<Utc>) -> String {
     ts.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn format_timestamp(ts: DateTime<Utc>, anchor_date: Option<NaiveDate>) -> String {
+    if anchor_date == Some(ts.date_naive()) {
+        ts.format("%H:%M:%SZ").to_string()
+    } else {
+        format_rfc3339(ts)
+    }
+}
+
+fn format_compact_elapsed(ms: i64) -> String {
+    let ms = ms.max(0);
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    let tenths = (ms + 50) / 100;
+    if tenths < 600 {
+        let secs = tenths / 10;
+        let frac = tenths % 10;
+        return if frac == 0 {
+            format!("{secs}s")
+        } else {
+            format!("{secs}.{frac}s")
+        };
+    }
+    let total_secs = (ms + 500) / 1000;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    let mut out = String::new();
+    if hours > 0 {
+        out.push_str(&format!("{hours}h"));
+    }
+    if mins > 0 {
+        out.push_str(&format!("{mins}m"));
+    }
+    if secs > 0 {
+        out.push_str(&format!("{secs}s"));
+    }
+    out
+}
+
+fn parse_compact_elapsed(raw: &str) -> Option<i64> {
+    if let Some(ms_str) = raw.strip_suffix("ms") {
+        return ms_str.parse::<i64>().ok().filter(|ms| *ms >= 0);
+    }
+    let mut rest = raw;
+    let mut total_ms: i64 = 0;
+    let mut matched = false;
+    if let Some((h, tail)) = rest.split_once('h') {
+        let hours = h.parse::<i64>().ok().filter(|v| *v >= 0)?;
+        total_ms = total_ms.checked_add(hours.checked_mul(3_600_000)?)?;
+        rest = tail;
+        matched = true;
+    }
+    if let Some((m, tail)) = rest.split_once('m') {
+        let mins = m.parse::<i64>().ok().filter(|v| *v >= 0)?;
+        total_ms = total_ms.checked_add(mins.checked_mul(60_000)?)?;
+        rest = tail;
+        matched = true;
+    }
+    if let Some(s_str) = rest.strip_suffix('s') {
+        let secs_ms = if let Some((whole, frac)) = s_str.split_once('.') {
+            if frac.len() != 1 {
+                return None;
+            }
+            let w = whole.parse::<i64>().ok().filter(|v| *v >= 0)?;
+            let f = frac.parse::<i64>().ok().filter(|v| (0..=9).contains(v))?;
+            w.checked_mul(1000)?.checked_add(f * 100)?
+        } else {
+            s_str
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v >= 0)?
+                .checked_mul(1000)?
+        };
+        total_ms = total_ms.checked_add(secs_ms)?;
+        rest = "";
+        matched = true;
+    }
+    (matched && rest.is_empty()).then_some(total_ms)
+}
+
 fn has_time_info(blocks: &[ContentBlock]) -> bool {
     blocks
         .iter()
@@ -119,35 +229,24 @@ fn extract_prompt_time(blocks: &[ContentBlock]) -> Option<&str> {
         ContentBlock::Info(text) => text
             .strip_prefix("[time:")
             .and_then(|rest| rest.strip_suffix(']'))
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
+            .and_then(|inner| inner.split_whitespace().next()),
         _ => None,
     })
 }
 
 fn parse_elapsed_from_tool_info(blocks: &[ToolResultBlock]) -> Option<i64> {
-    for block in blocks {
+    blocks.iter().find_map(|block| {
         let ToolResultBlock::Info(text) = block else {
-            continue;
+            return None;
         };
-        let Some(inner) = text
+        let inner = text
             .strip_prefix("[time:")
-            .and_then(|rest| rest.strip_suffix(']'))
-        else {
-            continue;
-        };
-        for part in inner.split_whitespace() {
-            if let Some(raw_ms) = part
-                .strip_prefix("elapsed=")
-                .and_then(|v| v.strip_suffix("ms"))
-                && let Ok(ms) = raw_ms.parse::<i64>()
-                && ms >= 0
-            {
-                return Some(ms);
-            }
-        }
-    }
-    None
+            .and_then(|rest| rest.strip_suffix(']'))?;
+        inner
+            .split_whitespace()
+            .nth(1)
+            .and_then(parse_compact_elapsed)
+    })
 }
 
 fn format_elapsed_ms(ms: i64) -> String {
@@ -162,7 +261,7 @@ fn format_elapsed_ms(ms: i64) -> String {
 }
 
 fn format_time_label(at: &str) -> Option<String> {
-    let dt = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
+    let dt = parse_rfc3339_utc(at)?;
     let label = if dt.date_naive() == Utc::now().date_naive() {
         dt.format("%H:%M").to_string()
     } else {
@@ -306,20 +405,20 @@ fn decorate_agents(req: &AgentsDecorateRequest) -> AgentsDecorateResponse {
     resp
 }
 
-fn time_tool_block(started: DateTime<Utc>, ended: DateTime<Utc>) -> ContentBlock {
-    let elapsed_ms = ended
-        .signed_duration_since(started)
-        .num_milliseconds()
-        .max(0);
-    ContentBlock::Info(format!(
-        "[time: started={} ended={} elapsed={}ms]",
-        format_rfc3339(started),
-        format_rfc3339(ended),
-        elapsed_ms
-    ))
+fn instruction_response() -> InstructionResponse {
+    InstructionResponse {
+        sections: vec![InstructionSection {
+            id: "time".into(),
+            priority: 25,
+            content: TIME_INSTRUCTION.into(),
+        }],
+    }
 }
 
-fn ingest_timestamp(req: &PromptIngestRequest) -> String {
+fn ingest_timestamp(
+    req: &PromptIngestRequest,
+    now: DateTime<Utc>,
+) -> (String, Option<DateTime<Utc>>) {
     if let Some(raw_extra) = req.extra_json.as_deref()
         && let Ok(extra) = serde_json::from_str::<Value>(raw_extra)
         && let Some(ts) = extra
@@ -328,12 +427,58 @@ fn ingest_timestamp(req: &PromptIngestRequest) -> String {
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
-        return ts.to_string();
+        return (ts.to_string(), parse_rfc3339_utc(ts));
     }
-    format_rfc3339(Utc::now())
+    (format_rfc3339(now), Some(now))
 }
 
-fn clear_agent_timers(agent_id: &str) {
+fn ingest_prompt(req: &PromptIngestRequest, now: DateTime<Utc>) -> Option<ContentBlock> {
+    if has_time_info(&req.content) {
+        return None;
+    }
+    let (ts, dt) = ingest_timestamp(req, now);
+    let prev = LAST_TURNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&req.agent_id);
+    let label = match prev {
+        None => format!("[time: {ts}]"),
+        Some(turn) => {
+            let dur = format_compact_elapsed(turn.elapsed_ms);
+            if turn.anchored_to_prompt {
+                format!("[time: {ts} prev={dur}]")
+            } else {
+                let end_ts = format_timestamp(turn.ended, dt.map(|d| d.date_naive()));
+                format!("[time: {ts} prev={dur}@{end_ts}]")
+            }
+        }
+    };
+    Some(ContentBlock::Info(label))
+}
+
+fn annotate_tool(agent_id: &str, call_id: &str, ended: DateTime<Utc>) -> ContentBlock {
+    let started = ACTIVE_TOOLS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(agent_id.to_string(), call_id.to_string()))
+        .unwrap_or(ended);
+    let elapsed_ms = ended
+        .signed_duration_since(started)
+        .num_milliseconds()
+        .max(0);
+    let mut anchors = LAST_ANCHOR_DATE.lock().unwrap_or_else(|e| e.into_inner());
+    let anchor = anchors.get(agent_id).copied();
+    let ts = format_timestamp(ended, anchor);
+    if anchor != Some(ended.date_naive()) {
+        anchors.insert(agent_id.to_string(), ended.date_naive());
+    }
+    ContentBlock::Info(format!(
+        "[time: {ts} {}]",
+        format_compact_elapsed(elapsed_ms)
+    ))
+}
+
+fn clear_turn_timers(agent_id: &str) {
     ACTIVE_THINKING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -344,8 +489,57 @@ fn clear_agent_timers(agent_id: &str) {
         .retain(|(id, _), _| id != agent_id);
 }
 
+fn clear_agent_state(agent_id: &str) {
+    clear_turn_timers(agent_id);
+    ACTIVE_TURNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(agent_id);
+    LAST_TURNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(agent_id);
+    LAST_ANCHOR_DATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(agent_id);
+}
+
 fn record_agent_event(event: &AgentEvent, now: DateTime<Utc>) {
     match event {
+        AgentEvent::UserPrompt(ev) => {
+            let prompt_time = extract_prompt_time(&ev.prompt.content).and_then(parse_rfc3339_utc);
+            if let Some(pt) = prompt_time {
+                LAST_ANCHOR_DATE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(ev.agent_id.clone(), pt.date_naive());
+            }
+            ACTIVE_TURNS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    ev.agent_id.clone(),
+                    ActiveTurn {
+                        started: now,
+                        prompt_time,
+                    },
+                );
+            LAST_TURNS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ev.agent_id);
+        }
+        AgentEvent::AssistantStarted(ev) => {
+            ACTIVE_TURNS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(ev.agent_id.clone())
+                .or_insert(ActiveTurn {
+                    started: now,
+                    prompt_time: None,
+                });
+        }
         AgentEvent::ThinkingMarked(ev) => {
             let mut map = ACTIVE_THINKING.lock().unwrap_or_else(|e| e.into_inner());
             if !ev.ended {
@@ -360,14 +554,64 @@ fn record_agent_event(event: &AgentEvent, now: DateTime<Utc>) {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert((ev.agent_id.clone(), ev.call_id.clone()), now);
         }
+        AgentEvent::StatusChanged(ev)
+            if matches!(
+                ev.status,
+                Status::Idle | Status::Interrupted | Status::Failed(_)
+            ) =>
+        {
+            clear_turn_timers(&ev.agent_id);
+            if let Some(turn) = ACTIVE_TURNS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ev.agent_id)
+            {
+                let elapsed_ms = now
+                    .signed_duration_since(turn.started)
+                    .num_milliseconds()
+                    .max(0);
+                let anchored_to_prompt = turn
+                    .prompt_time
+                    .is_some_and(|pt| (turn.started - pt).num_seconds().abs() < 2);
+                LAST_TURNS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    ev.agent_id.clone(),
+                    FinishedTurn {
+                        ended: now,
+                        elapsed_ms,
+                        anchored_to_prompt,
+                    },
+                );
+            }
+        }
+        AgentEvent::Compacted(ev) => {
+            LAST_ANCHOR_DATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ev.agent_id);
+            LAST_TURNS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ev.agent_id);
+            if let Some(turn) = ACTIVE_TURNS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&ev.agent_id)
+            {
+                turn.prompt_time = None;
+            }
+        }
         AgentEvent::RecordCut(ev) => {
-            clear_agent_timers(&ev.agent_id);
+            clear_turn_timers(&ev.agent_id);
         }
         AgentEvent::AgentDeleted(id) | AgentEvent::TurnDetached(id) => {
-            clear_agent_timers(id);
+            clear_agent_state(id);
         }
         _ => {}
     }
+}
+
+fn handle_instruction() -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&instruction_response()).map_err(|err| err.to_string())
 }
 
 fn handle_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
@@ -377,12 +621,11 @@ fn handle_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
     }
     let req: PromptIngestRequest =
         serde_json::from_slice(&req_raw).map_err(|err| err.to_string())?;
-    let ts = ingest_timestamp(&req);
-    if has_time_info(&req.content) {
+    let Some(block) = ingest_prompt(&req, Utc::now()) else {
         return Ok(Vec::new());
-    }
+    };
     let reply = PromptIngestResponse {
-        content: vec![ContentBlock::Info(format!("[time: {ts}]"))],
+        content: vec![block],
     };
     serde_json::to_vec(&reply).map_err(|err| err.to_string())
 }
@@ -393,14 +636,8 @@ fn handle_tool_annotate(d: &Delivery) -> Result<Vec<u8>, String> {
         return Ok(Vec::new());
     }
     let info: ToolAnnotateRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
-    let ended = Utc::now();
-    let started = ACTIVE_TOOLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&(info.agent_id, info.call_id))
-        .unwrap_or(ended);
     let response = ToolAnnotateResponse {
-        content: vec![time_tool_block(started, ended)],
+        content: vec![annotate_tool(&info.agent_id, &info.call_id, Utc::now())],
     };
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
@@ -462,34 +699,29 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         match ctx.node_info().role {
             NodeRole::Center => {
-                let mut ingest_sub = ctx.subscribe(PROMPT_INGEST.to_string()).await?;
-                let mut tool_sub = ctx.subscribe(TOOL_ANNOTATE.to_string()).await?;
-                let mut asst_sub = ctx.subscribe(ASSISTANT_ANNOTATE.to_string()).await?;
+                for ch in [
+                    INSTRUCTION,
+                    PROMPT_INGEST,
+                    TOOL_ANNOTATE,
+                    ASSISTANT_ANNOTATE,
+                ] {
+                    let mut sub = ctx.subscribe(ch.to_string()).await?;
+                    spawn_local(async move {
+                        while let Some(d) = sub.next().await {
+                            let res = match ch {
+                                INSTRUCTION => handle_instruction(),
+                                PROMPT_INGEST => handle_ingest(&d),
+                                TOOL_ANNOTATE => handle_tool_annotate(&d),
+                                _ => handle_assistant_annotate(&d),
+                            };
+                            match res {
+                                Ok(bytes) => d.reply(&bytes),
+                                Err(err) => d.fail(&err),
+                            }
+                        }
+                    });
+                }
                 let mut event_sub = ctx.subscribe(AGENT_EVENT.to_string()).await?;
-                spawn_local(async move {
-                    while let Some(d) = ingest_sub.next().await {
-                        match handle_ingest(&d) {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
-                        }
-                    }
-                });
-                spawn_local(async move {
-                    while let Some(d) = tool_sub.next().await {
-                        match handle_tool_annotate(&d) {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
-                        }
-                    }
-                });
-                spawn_local(async move {
-                    while let Some(d) = asst_sub.next().await {
-                        match handle_assistant_annotate(&d) {
-                            Ok(bytes) => d.reply(&bytes),
-                            Err(err) => d.fail(&err),
-                        }
-                    }
-                });
                 spawn_local(async move {
                     while let Some(d) = event_sub.next().await {
                         handle_agent_event(&d);
@@ -678,9 +910,7 @@ mod tests {
                 tool_results: vec![ToolResult {
                     tool_use_id: "c-ann".into(),
                     name: "bash".into(),
-                    content: vec![ToolResultBlock::Info(
-                        "[time: started=2026-12-18T11:35:01Z ended=2026-12-18T11:35:02Z elapsed=1200ms]".into(),
-                    )],
+                    content: vec![ToolResultBlock::Info("[time: 11:35:02Z 1.2s]".into())],
                     is_error: false,
                 }],
                 running_tool_ids: vec!["c-live".into()],
@@ -695,6 +925,30 @@ mod tests {
         assert_eq!(
             resp.tool_patches["c-live"].badges[0].live_since_ms,
             Some(20_000)
+        );
+
+        let user_with_prev = decorate_row_at(
+            &RowDecorateRequest {
+                agent_id: "a1".into(),
+                record: base_record(
+                    "u-prev",
+                    Role::User,
+                    State::Done,
+                    vec![
+                        ContentBlock::Info("[time: 2026-12-18T11:35:00Z prev=22s]".into()),
+                        ContentBlock::Text("hello".into()),
+                    ],
+                    Some(r#"{"source":"agent:worker"}"#.into()),
+                    None,
+                ),
+                tool_results: Vec::new(),
+                running_tool_ids: Vec::new(),
+            },
+            20_000,
+        );
+        assert_eq!(
+            user_with_prev.header_badges[0].text.as_deref(),
+            Some("12-18 11:35")
         );
 
         let live_resp = decorate_row_at(
@@ -745,22 +999,456 @@ mod tests {
         assert!(agents_resp.agent_badges["a-ann"][0].text.is_some());
     }
 
+    fn utc(raw: &str) -> DateTime<Utc> {
+        parse_rfc3339_utc(raw).expect("valid rfc3339")
+    }
+
     #[test]
     fn ingest_timestamp_prefers_explicit_extra_time() {
+        let now = utc("2026-05-01T12:00:00Z");
         let with_explicit = PromptIngestRequest {
-            agent_id: "a1".into(),
+            agent_id: "a-ts".into(),
             content: vec![],
             extra_json: Some(r#"{"time":"2026-05-01T10:20:30Z"}"#.into()),
             notification: false,
         };
-        assert_eq!(ingest_timestamp(&with_explicit), "2026-05-01T10:20:30Z");
+        assert_eq!(
+            ingest_timestamp(&with_explicit, now).0,
+            "2026-05-01T10:20:30Z"
+        );
 
         let fallback = PromptIngestRequest {
-            agent_id: "a1".into(),
+            agent_id: "a-ts".into(),
             content: vec![],
             extra_json: None,
             notification: false,
         };
-        assert!(DateTime::parse_from_rfc3339(&ingest_timestamp(&fallback)).is_ok());
+        assert_eq!(ingest_timestamp(&fallback, now).0, "2026-05-01T12:00:00Z");
+    }
+
+    #[test]
+    fn compact_elapsed_round_trips_and_rejects_invalid() {
+        let cases = [
+            (0, "0ms", 0),
+            (350, "350ms", 350),
+            (1000, "1s", 1000),
+            (1200, "1.2s", 1200),
+            (59_940, "59.9s", 59_900),
+            (59_960, "1m", 60_000),
+            (125_000, "2m5s", 125_000),
+            (3_600_000, "1h", 3_600_000),
+            (3_665_000, "1h1m5s", 3_665_000),
+        ];
+        for (input, formatted, parsed) in cases {
+            assert_eq!(format_compact_elapsed(input), formatted);
+            assert_eq!(parse_compact_elapsed(formatted), Some(parsed));
+        }
+        for bad in ["", "ms", "-5s", "12:30:07Z", "1.23s", "1m2m"] {
+            assert_eq!(parse_compact_elapsed(bad), None, "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn full_timeline_tracks_tools_turn_duration_and_midnight() {
+        use crate::ride::std_agent::events::{
+            StatusChangedEvent, ToolStartedEvent, UserPromptEvent,
+        };
+
+        let agent = "timeline-full";
+        let t0 = utc("2026-12-23T23:59:40Z");
+        let turn1_block = ingest_prompt(
+            &PromptIngestRequest {
+                agent_id: agent.into(),
+                content: vec![ContentBlock::Text("run build".into())],
+                extra_json: None,
+                notification: false,
+            },
+            t0,
+        );
+        assert_eq!(
+            turn1_block,
+            Some(ContentBlock::Info("[time: 2026-12-23T23:59:40Z]".into()))
+        );
+
+        record_agent_event(
+            &AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: agent.into(),
+                id: "u1".into(),
+                prompt: Prompt {
+                    role: Role::User,
+                    content: vec![turn1_block.unwrap(), ContentBlock::Text("run build".into())],
+                    extra_json: None,
+                },
+                created_at: format_rfc3339(t0),
+                inbox_id: None,
+            }),
+            t0,
+        );
+
+        // Same-day tool call omits date.
+        record_agent_event(
+            &AgentEvent::ToolStarted(ToolStartedEvent {
+                agent_id: agent.into(),
+                id: "tr1".into(),
+                call_id: "c1".into(),
+                name: "bash".into(),
+                created_at: "2026-12-23T23:59:45Z".into(),
+            }),
+            utc("2026-12-23T23:59:45Z"),
+        );
+        assert_eq!(
+            annotate_tool(agent, "c1", utc("2026-12-23T23:59:46.200Z")),
+            ContentBlock::Info("[time: 23:59:46Z 1.2s]".into())
+        );
+
+        // Crossing UTC midnight re-anchors full date automatically.
+        record_agent_event(
+            &AgentEvent::ToolStarted(ToolStartedEvent {
+                agent_id: agent.into(),
+                id: "tr2".into(),
+                call_id: "c2".into(),
+                name: "bash".into(),
+                created_at: "2026-12-23T23:59:55Z".into(),
+            }),
+            utc("2026-12-23T23:59:55Z"),
+        );
+        assert_eq!(
+            annotate_tool(agent, "c2", utc("2026-12-24T00:00:05Z")),
+            ContentBlock::Info("[time: 2026-12-24T00:00:05Z 10s]".into())
+        );
+
+        // Turn 1 (uncompacted) finishes at 00:00:20Z -> 40s total duration, anchored to prompt.
+        record_agent_event(
+            &AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent.into(),
+                status: Status::Idle,
+                inbox_id: None,
+            }),
+            utc("2026-12-24T00:00:20Z"),
+        );
+
+        // Duplicate ingest on already-stamped content must not consume prev turn.
+        assert_eq!(
+            ingest_prompt(
+                &PromptIngestRequest {
+                    agent_id: agent.into(),
+                    content: vec![ContentBlock::Info("[time: 2026-12-24T00:01:00Z]".into())],
+                    extra_json: None,
+                    notification: false,
+                },
+                utc("2026-12-24T00:01:00Z"),
+            ),
+            None
+        );
+
+        // Next user prompt carries prev=40s once.
+        let turn2_block = ingest_prompt(
+            &PromptIngestRequest {
+                agent_id: agent.into(),
+                content: vec![ContentBlock::Text("next".into())],
+                extra_json: None,
+                notification: false,
+            },
+            utc("2026-12-24T00:01:00Z"),
+        );
+        assert_eq!(
+            turn2_block,
+            Some(ContentBlock::Info(
+                "[time: 2026-12-24T00:01:00Z prev=40s]".into()
+            ))
+        );
+
+        clear_agent_state(agent);
+    }
+
+    #[test]
+    fn mid_turn_compaction_reanchors_tool_date_and_prev_end() {
+        use crate::ride::std_agent::events::{
+            CompactedEvent, StatusChangedEvent, ToolStartedEvent, UserPromptEvent,
+        };
+
+        let agent = "timeline-compact";
+        let t2 = utc("2026-12-24T00:01:00Z");
+        record_agent_event(
+            &AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: agent.into(),
+                id: "u2".into(),
+                prompt: Prompt {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Info("[time: 2026-12-24T00:01:00Z]".into()),
+                        ContentBlock::Text("next".into()),
+                    ],
+                    extra_json: None,
+                },
+                created_at: format_rfc3339(t2),
+                inbox_id: None,
+            }),
+            t2,
+        );
+        record_agent_event(
+            &AgentEvent::Compacted(CompactedEvent {
+                agent_id: agent.into(),
+                id: "cmp1".into(),
+                content: vec![],
+                kept_from: None,
+                usage: None,
+                created_at: "2026-12-24T00:01:05Z".into(),
+            }),
+            utc("2026-12-24T00:01:05Z"),
+        );
+        record_agent_event(
+            &AgentEvent::ToolStarted(ToolStartedEvent {
+                agent_id: agent.into(),
+                id: "tr3".into(),
+                call_id: "c3".into(),
+                name: "read".into(),
+                created_at: "2026-12-24T00:01:07Z".into(),
+            }),
+            utc("2026-12-24T00:01:07Z"),
+        );
+        assert_eq!(
+            annotate_tool(agent, "c3", utc("2026-12-24T00:01:07.350Z")),
+            ContentBlock::Info("[time: 2026-12-24T00:01:07Z 350ms]".into())
+        );
+        record_agent_event(
+            &AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent.into(),
+                status: Status::Idle,
+                inbox_id: None,
+            }),
+            utc("2026-12-24T00:01:20Z"),
+        );
+        assert_eq!(
+            ingest_prompt(
+                &PromptIngestRequest {
+                    agent_id: agent.into(),
+                    content: vec![ContentBlock::Text("after compact".into())],
+                    extra_json: None,
+                    notification: false,
+                },
+                utc("2026-12-24T00:02:00Z"),
+            ),
+            Some(ContentBlock::Info(
+                "[time: 2026-12-24T00:02:00Z prev=20s@00:01:20Z]".into()
+            ))
+        );
+        clear_agent_state(agent);
+    }
+
+    #[test]
+    fn queued_ingest_across_midnight_does_not_corrupt_active_turn_date_anchor() {
+        use crate::ride::std_agent::events::{ToolStartedEvent, UserPromptEvent};
+
+        let agent = "timeline-midnight-queue";
+        let t0 = utc("2026-12-23T23:59:30Z");
+        record_agent_event(
+            &AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: agent.into(),
+                id: "u1".into(),
+                prompt: Prompt {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Info("[time: 2026-12-23T23:59:30Z]".into()),
+                        ContentBlock::Text("work".into()),
+                    ],
+                    extra_json: None,
+                },
+                created_at: format_rfc3339(t0),
+                inbox_id: None,
+            }),
+            t0,
+        );
+
+        // A queued follow-up is ingested after UTC midnight before UserPrompt is committed.
+        assert_eq!(
+            ingest_prompt(
+                &PromptIngestRequest {
+                    agent_id: agent.into(),
+                    content: vec![ContentBlock::Text("queued follow-up".into())],
+                    extra_json: None,
+                    notification: false,
+                },
+                utc("2026-12-24T00:00:05Z"),
+            ),
+            Some(ContentBlock::Info("[time: 2026-12-24T00:00:05Z]".into()))
+        );
+
+        // Turn 1's active tool finishing on 2026-12-24 must still emit the full date anchor.
+        record_agent_event(
+            &AgentEvent::ToolStarted(ToolStartedEvent {
+                agent_id: agent.into(),
+                id: "tr1".into(),
+                call_id: "c1".into(),
+                name: "bash".into(),
+                created_at: "2026-12-24T00:00:05Z".into(),
+            }),
+            utc("2026-12-24T00:00:05Z"),
+        );
+        assert_eq!(
+            annotate_tool(agent, "c1", utc("2026-12-24T00:00:10Z")),
+            ContentBlock::Info("[time: 2026-12-24T00:00:10Z 5s]".into())
+        );
+        clear_agent_state(agent);
+    }
+
+    #[test]
+    fn queued_interrupted_and_resumed_turns_preserve_prev_and_static_instruction() {
+        use crate::ride::std_agent::events::{
+            AssistantStartedEvent, RecordCutEvent, StatusChangedEvent, UserPromptEvent,
+        };
+
+        let agent = "timeline-queued";
+        // Prompt was sent at 12:30:00Z, queued until 12:30:50Z, ended at 12:31:00Z (10s).
+        record_agent_event(
+            &AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: agent.into(),
+                id: "uq1".into(),
+                prompt: Prompt {
+                    role: Role::User,
+                    content: vec![
+                        ContentBlock::Info("[time: 2026-12-23T12:30:00Z]".into()),
+                        ContentBlock::Text("queued".into()),
+                    ],
+                    extra_json: None,
+                },
+                created_at: "2026-12-23T12:30:00Z".into(),
+                inbox_id: None,
+            }),
+            utc("2026-12-23T12:30:50Z"),
+        );
+        record_agent_event(
+            &AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent.into(),
+                status: Status::Idle,
+                inbox_id: None,
+            }),
+            utc("2026-12-23T12:31:00Z"),
+        );
+        let same_day_next = ingest_prompt(
+            &PromptIngestRequest {
+                agent_id: agent.into(),
+                content: vec![ContentBlock::Text("after queue".into())],
+                extra_json: None,
+                notification: false,
+            },
+            utc("2026-12-23T12:32:00Z"),
+        );
+        assert_eq!(
+            same_day_next,
+            Some(ContentBlock::Info(
+                "[time: 2026-12-23T12:32:00Z prev=10s@12:31:00Z]".into()
+            ))
+        );
+
+        // Real user interrupt sequence: UserPrompt -> AssistantStarted -> StatusChanged(Interrupted) -> RecordCut.
+        let ti = utc("2026-12-23T12:32:00Z");
+        record_agent_event(
+            &AgentEvent::UserPrompt(UserPromptEvent {
+                agent_id: agent.into(),
+                id: "ui1".into(),
+                prompt: Prompt {
+                    role: Role::User,
+                    content: vec![
+                        same_day_next.unwrap(),
+                        ContentBlock::Text("after queue".into()),
+                    ],
+                    extra_json: None,
+                },
+                created_at: format_rfc3339(ti),
+                inbox_id: None,
+            }),
+            ti,
+        );
+        record_agent_event(
+            &AgentEvent::AssistantStarted(AssistantStartedEvent {
+                agent_id: agent.into(),
+                id: "ai1".into(),
+                created_at: "2026-12-23T12:32:01Z".into(),
+            }),
+            utc("2026-12-23T12:32:01Z"),
+        );
+        record_agent_event(
+            &AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent.into(),
+                status: Status::Interrupted,
+                inbox_id: None,
+            }),
+            utc("2026-12-23T12:32:15Z"),
+        );
+        record_agent_event(
+            &AgentEvent::RecordCut(RecordCutEvent {
+                agent_id: agent.into(),
+                id: "ai1".into(),
+                content: None,
+                ended_at: "2026-12-23T12:32:15Z".into(),
+            }),
+            utc("2026-12-23T12:32:15Z"),
+        );
+        assert_eq!(
+            ingest_prompt(
+                &PromptIngestRequest {
+                    agent_id: agent.into(),
+                    content: vec![ContentBlock::Text("retry".into())],
+                    extra_json: None,
+                    notification: false,
+                },
+                utc("2026-12-23T12:33:00Z"),
+            ),
+            Some(ContentBlock::Info(
+                "[time: 2026-12-23T12:33:00Z prev=15s]".into()
+            ))
+        );
+
+        // Resumed turn without UserPrompt interrupted across UTC midnight (with RecordCut)
+        // carries full end timestamp.
+        record_agent_event(
+            &AgentEvent::AssistantStarted(AssistantStartedEvent {
+                agent_id: agent.into(),
+                id: "ra1".into(),
+                created_at: "2026-12-23T23:59:45Z".into(),
+            }),
+            utc("2026-12-23T23:59:45Z"),
+        );
+        record_agent_event(
+            &AgentEvent::StatusChanged(StatusChangedEvent {
+                agent_id: agent.into(),
+                status: Status::Interrupted,
+                inbox_id: None,
+            }),
+            utc("2026-12-23T23:59:55Z"),
+        );
+        record_agent_event(
+            &AgentEvent::RecordCut(RecordCutEvent {
+                agent_id: agent.into(),
+                id: "ra1".into(),
+                content: None,
+                ended_at: "2026-12-23T23:59:55Z".into(),
+            }),
+            utc("2026-12-23T23:59:55Z"),
+        );
+        let next_day = ingest_prompt(
+            &PromptIngestRequest {
+                agent_id: agent.into(),
+                content: vec![ContentBlock::Text("morning".into())],
+                extra_json: None,
+                notification: false,
+            },
+            utc("2026-12-24T08:00:00Z"),
+        );
+        assert_eq!(
+            next_day,
+            Some(ContentBlock::Info(
+                "[time: 2026-12-24T08:00:00Z prev=10s@2026-12-23T23:59:55Z]".into()
+            ))
+        );
+
+        // Instruction is static and deterministic for prefix cache stability.
+        let inst = instruction_response();
+        assert_eq!(inst.sections.len(), 1);
+        assert_eq!(inst.sections[0].id, "time");
+        assert_eq!(inst.sections[0].priority, 25);
+        assert_eq!(inst.sections[0].content, TIME_INSTRUCTION);
+        clear_agent_state(agent);
     }
 }

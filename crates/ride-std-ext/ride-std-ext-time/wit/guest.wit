@@ -1,8 +1,8 @@
 package ride:std-ext-time@0.1.0;
 
-/// Time annotation extension: stamps write-time `[time: ...]` `info` blocks
-/// onto incoming prompts (`ride-std::ext::prompt-ingest`) and tool results
-/// (`ride-std::ext::tool-execute`). Zero dangerous permissions.
+/// Time annotation extension: stamps compact write-time `[time: ...]` `info`
+/// blocks onto incoming prompts and tool results, tracks turn/thinking/tool
+/// durations, and provides a static system-prompt legend. Zero dangerous permissions.
 world time-guest {
     include ride:kernel/ride-module@0.1.2;
     import ride:std-provider/types@0.1.0;
