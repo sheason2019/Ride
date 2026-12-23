@@ -970,6 +970,10 @@ async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
         )
         .await
         .expect("version bump swaps module");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while harness.proofs().len() < 2 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert!(
         harness.proofs().len() >= 2,
         "changed module triggers teardown + init: {:?}",

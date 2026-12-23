@@ -57,7 +57,7 @@ node scripts/package-ride-std.mjs --bundle all --format oci --tag dev
 |---|---|---|
 | 全部 | Rust + `wasm32-wasip3` target | `cargo --version`、`rustup target list --installed`（缺则 `rustup target add wasm32-wasip3`） |
 | 全部 | Node.js 20+（打包 `ride-std`；桌面/移动端 GUI 另需 `pnpm` 9+） | `node -v`、`pnpm -v` |
-| 跑库的 wasm 单元测试（§4.1，可选） | `wasmtime` 命令行，与内核用的 wasmtime 同一版本（现为 50.0.1） | `wasmtime --version`；缺则从 wasmtime 的 GitHub release 取同版本的预编译包，放进 PATH |
+| 跑库的 wasm 单元测试（§4.1，可选） | `wasmtime` 命令行，与内核用的 wasmtime 同一版本（现为 52.0.1） | `wasmtime --version`；缺则从 wasmtime 的 GitHub release 取同版本的预编译包，放进 PATH |
 | Linux GUI 系统库 | WebKitGTK 4.1 & libappindicator | `pkg-config --modversion webkit2gtk-4.1` |
 | Android 打包 | JDK 17+（非 JRE）、Android SDK 35、NDK `27.3.13750724` | `javac -version`、`$ANDROID_HOME/ndk/27.3.13750724` |
 | iOS 打包 | macOS Xcode + `aarch64-apple-ios{,-sim}` target | `xcodebuild -version` |

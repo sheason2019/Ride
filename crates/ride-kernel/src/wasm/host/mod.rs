@@ -1,4 +1,4 @@
-//! The Wasmtime 51 WASIp3 Component Model host: the `ride-module` bindgen
+//! The Wasmtime 52 WASIp3 Component Model host: the `ride-module` bindgen
 //! world, the per-store `HostState` with typed host extension slots, and the
 //! WASIp3 stream bus implementation (`delivery`, `request`/`gather`/`publish`, `module-context`).
 

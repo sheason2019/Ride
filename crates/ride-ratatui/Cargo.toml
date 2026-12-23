@@ -21,7 +21,7 @@ terminal-colorsaurus = "1.0"
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "time", "macros", "rt", "rt-multi-thread", "signal"] }
 unicode-width = "0.2"
-wasmtime = { version = "51", default-features = false, features = ["component-model", "component-model-async", "std"] }
+wasmtime = { version = "52", default-features = false, features = ["component-model", "component-model-async", "std"] }
 
 [dev-dependencies]
 flate2 = "1"

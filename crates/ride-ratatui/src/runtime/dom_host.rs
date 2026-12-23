@@ -1,4 +1,4 @@
-//! Wasmtime 51 `ride:ratatui/dom` resource host implementation (`HostSurface`, `HostNode`).
+//! Wasmtime 52 `ride:ratatui/dom` resource host implementation (`HostSurface`, `HostNode`).
 
 use std::sync::Arc;
 

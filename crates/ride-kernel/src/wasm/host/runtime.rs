@@ -1,10 +1,10 @@
-//! The Wasmtime 51 WASIp3 Component Model runtime: engine, `.cwasm` cache,
+//! The Wasmtime 52 WASIp3 Component Model runtime: engine, `.cwasm` cache,
 //! host extensions, unknown-import trap stubs, and single `start` export resolution.
 
 use super::*;
 use std::sync::RwLock;
 
-/// The Wasmtime 51 WASIp3 Component Model runtime that loads declarative
+/// The Wasmtime 52 WASIp3 Component Model runtime that loads declarative
 /// `ride:kernel/module-guest@0.1.2` components.
 #[derive(Clone)]
 pub struct WasmRuntime {
@@ -161,7 +161,7 @@ impl WasmRuntime {
 
     fn cwasm_path(&self, hash: u64) -> std::path::PathBuf {
         self.cache_dir.join(format!(
-            "ride-wasm-v51-{}-{hash:016x}.cwasm",
+            "ride-wasm-v52-{}-{hash:016x}.cwasm",
             cwasm_arch_tag()
         ))
     }
@@ -260,6 +260,14 @@ mod tests {
             .expect("initial compile writes cwasm");
         drop(first);
         let cwasm_path = runtime.cwasm_path(hash);
+        assert!(
+            cwasm_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("ride-wasm-v52-")),
+            "expected v52 cwasm cache filename, got {}",
+            cwasm_path.display()
+        );
         assert!(cwasm_path.is_file(), "expected cwasm cache file on disk");
 
         let second = runtime

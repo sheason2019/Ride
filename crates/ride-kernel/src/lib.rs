@@ -1,6 +1,6 @@
 //! The pure WASIp3 microkernel (`ride:kernel@0.1.2`): isomorphic
 //! [`KernelRuntime`] (Center or Peer via `KernelConfig::remote_url`),
-//! flat in-memory pub/sub/request/gather [`Bus`] / [`Orchestrator`], Wasmtime 51
+//! flat in-memory pub/sub/request/gather [`Bus`] / [`Orchestrator`], Wasmtime 52
 //! Component Model execution, and native host OS/HTTP/WebSocket capabilities
 //! ([`host`]).
 

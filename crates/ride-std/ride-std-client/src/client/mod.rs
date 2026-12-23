@@ -1,5 +1,5 @@
 //! Complete Wasm client runtime (`ModuleTarget::Client`) executing inside
-//! `ride-kernel` (Wasmtime 50).
+//! `ride-kernel` (Wasmtime 52).
 //!
 //! Hosts `DaemonClient`, the `Cache` of what this side has read, `row::row`
 //! semantic projection, `/slash` command resolution, and client-side tool

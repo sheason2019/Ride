@@ -1,5 +1,5 @@
 //! Minimal WASIp3 protocol `ride:kernel@0.1.2`: WIT-generated typed
-//! records, Wasmtime 51 Component Model sandbox ([`WasmRuntime`]), and an
+//! records, Wasmtime 52 Component Model sandbox ([`WasmRuntime`]), and an
 //! in-memory NATS-Core-style message bus (`request` / `gather` / `publish`).
 
 use futures::StreamExt;
