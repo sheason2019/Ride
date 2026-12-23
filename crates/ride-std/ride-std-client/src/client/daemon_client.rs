@@ -13,11 +13,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::client::cache::Cache;
 use crate::client::conversation::{self, Snapshot};
-use crate::client::domains::{AGENTS_LIVE_CHANNEL, Agents, MODELS_LIVE_CHANNEL, Media};
+use crate::client::domains::{self, AGENTS_LIVE_CHANNEL, MODELS_LIVE_CHANNEL, Media};
 use crate::client::media::MediaCache;
-use crate::client::session::Session;
 use crate::network::sleep;
-use crate::protocol::ApiError;
 use crate::protocol::wire::Failure;
 use crate::ride::kernel::bus;
 use crate::ride::std_client::view::{ConversationMove, RowsMove};
@@ -35,7 +33,6 @@ type RowWrites = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
 
 #[derive(Clone)]
 pub struct DaemonClient {
-    pub agents: Agents,
     pub media: Media,
     /// What the pictures this client keeps came to, read once per file.
     pub(crate) media_cache: MediaCache,
@@ -59,14 +56,9 @@ impl Drop for Running {
 
 impl DaemonClient {
     pub fn new(base_url: impl Into<String>) -> Self {
-        let session = Arc::new(Session::new(base_url));
-        let url = session.base_url().to_string();
-        let cache = Cache::of(&url);
+        let cache = Cache::of(&base_url.into());
         crate::sync::point_at(cache.root().display().to_string());
-        let (agents, media) = (
-            Agents::new(session.clone()),
-            Media::new(session.clone(), cache.clone()),
-        );
+        let media = Media::new(cache.clone());
         let state = State {
             cache: Some(cache.clone()),
             ..State::default()
@@ -75,13 +67,11 @@ impl DaemonClient {
         let state = Arc::new(state);
         let (events, heard) = mpsc::unbounded_channel();
         sync::set_persist_sink(Some(events));
-        let follow = follow(state.clone(), agents.clone(), heard);
         let running = Running {
-            state,
-            streams: Mutex::new(spawn_local(follow)),
+            state: state.clone(),
+            streams: Mutex::new(spawn_local(follow(state, heard))),
         };
         Self {
-            agents,
             media,
             media_cache: MediaCache::new(cache),
             running: Arc::new(running),
@@ -112,7 +102,7 @@ impl DaemonClient {
 
     /// Selects `agent_id`: the module opens its copy, subscribes it, and this
     /// side reads the conversation as it stands.
-    pub async fn select(&self, agent_id: &str) -> Result<(), ApiError> {
+    pub fn select(&self, agent_id: &str) -> Result<(), Failure> {
         if sync::selected().as_deref() == Some(agent_id) {
             return Ok(());
         }
@@ -121,19 +111,18 @@ impl DaemonClient {
             self.running.state.select(None);
             return Err(err);
         }
-        self.running.state.land(agent_id).await;
+        self.running.state.land(agent_id);
         Ok(())
     }
 
-    pub async fn unselect(&self) -> Result<(), ApiError> {
+    pub fn unselect(&self) {
         self.running.state.select(None);
         sync::unselect();
-        Ok(())
     }
 
     /// Forgets this agent's cached replica copy; the authoritative agent list
     /// update arrives over `#agents/live`.
-    pub async fn forget(&self, agent_id: &str) {
+    pub fn forget(&self, agent_id: &str) {
         self.running.state.evict(agent_id);
     }
 
@@ -207,8 +196,8 @@ impl State {
 
     /// The conversation as the module holds it now, said whole: a selection
     /// opened on it, or another document stands here.
-    async fn land(&self, agent_id: &str) {
-        let Ok((snapshot, stamp)) = conversation::snapshot(agent_id).await else {
+    fn land(&self, agent_id: &str) {
+        let Ok((snapshot, stamp)) = conversation::snapshot(agent_id) else {
             return;
         };
         if !self.listening(agent_id) {
@@ -222,7 +211,7 @@ impl State {
     /// Reads the live state — the inbox, the length, the status — and says so
     /// when it moved. When `pre_stamp` is already carried by `PersistEvent::Moved`,
     /// an unchanged stamp returns without any bus call.
-    async fn refresh(&self, agent_id: &str, pre_stamp: Option<&str>) {
+    fn refresh(&self, agent_id: &str, pre_stamp: Option<&str>) {
         if !self.listening(agent_id) {
             return;
         }
@@ -233,7 +222,7 @@ impl State {
             }
             *sent = Some(stamp.to_string());
         }
-        let Ok((snapshot, stamp)) = conversation::snapshot(agent_id).await else {
+        let Ok((snapshot, stamp)) = conversation::snapshot(agent_id) else {
             return;
         };
         if !self.listening(agent_id) {
@@ -252,7 +241,7 @@ impl State {
 
     /// What the persistence module announced: the document moved, or its
     /// stream broke.
-    async fn heard_event(&self, event: PersistEvent) {
+    fn heard_event(&self, event: PersistEvent) {
         match event {
             PersistEvent::Moved(MovedEvent {
                 agent_id,
@@ -269,7 +258,7 @@ impl State {
                     // names is the one a screen draws now, and one it already
                     // drew is not said again.
                     let before = self.conversation.borrow().clone();
-                    let Ok((snapshot, stamp)) = conversation::snapshot(&agent_id).await else {
+                    let Ok((snapshot, stamp)) = conversation::snapshot(&agent_id) else {
                         return;
                     };
                     if before.as_ref() == Some(&snapshot) {
@@ -285,7 +274,7 @@ impl State {
                 if listing.is_some() || !changed.is_empty() {
                     self.deliver(ConversationMove::Rows(RowsMove { listing, changed }));
                 }
-                self.refresh(&agent_id, Some(&live_stamp)).await;
+                self.refresh(&agent_id, Some(&live_stamp));
             }
             PersistEvent::SyncFailed(SyncFailedEvent { agent_id, failure }) => {
                 if self.listening(&agent_id) {
@@ -424,13 +413,13 @@ impl State {
         });
     }
 
-    fn heard<T>(&self, slot: Slot, heard: Result<T, ApiError>, apply: impl FnOnce(T)) {
+    fn heard<T>(&self, slot: Slot, heard: Result<T, Failure>, apply: impl FnOnce(T)) {
         match heard {
             Ok(item) => {
                 apply(item);
                 self.clear_daemon_errors();
             }
-            Err(err) => self.set_error(slot, Some(err.failure())),
+            Err(err) => self.set_error(slot, Some(err)),
         }
     }
 }
@@ -439,7 +428,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn apply_models(state: &Arc<State>, models: Result<Vec<PublicModel>, ApiError>) {
+fn apply_models(state: &Arc<State>, models: Result<Vec<PublicModel>, Failure>) {
     state.heard(
         |e| &mut e.models,
         models,
@@ -460,26 +449,22 @@ fn apply_models(state: &Arc<State>, models: Result<Vec<PublicModel>, ApiError>) 
     );
 }
 
-async fn refresh_snapshots(state: &Arc<State>, agents: &Agents) {
-    match agents.list().await {
+async fn refresh_snapshots(state: &Arc<State>) {
+    match domains::list_agents().await {
         Ok(list) => {
             state.apply_change(&AgentChange::Snapshot(list));
             state.clear_daemon_errors();
         }
-        Err(err) => state.set_error(|e| &mut e.agents, Some(err.failure())),
+        Err(err) => state.set_error(|e| &mut e.agents, Some(err)),
     }
-    apply_models(state, agents.models().await);
+    apply_models(state, domains::models().await);
 }
 
-async fn follow(
-    state: Arc<State>,
-    agents: Agents,
-    mut events: mpsc::UnboundedReceiver<PersistEvent>,
-) {
+async fn follow(state: Arc<State>, mut events: mpsc::UnboundedReceiver<PersistEvent>) {
     let mut agent_sub = bus::subscribe(AGENTS_LIVE_CHANNEL.to_string()).await.ok();
     let mut model_sub = bus::subscribe(MODELS_LIVE_CHANNEL.to_string()).await.ok();
     let link = crate::network::link_up();
-    refresh_snapshots(&state, &agents).await;
+    refresh_snapshots(&state).await;
     loop {
         let agent_next = async {
             match agent_sub.as_mut() {
@@ -505,9 +490,9 @@ async fn follow(
                 }
             },
             _ = link.notified() => {
-                refresh_snapshots(&state, &agents).await;
+                refresh_snapshots(&state).await;
             },
-            Some(event) = events.recv() => state.heard_event(event).await,
+            Some(event) = events.recv() => state.heard_event(event),
         }
     }
 }

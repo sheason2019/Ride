@@ -27,7 +27,6 @@ export interface HostBridge {
   bundleInstallPath?(path: string, approve?: string[]): Promise<BundleReport>;
   bundleUpgrade?(id: string, approve?: string[]): Promise<BundleReport>;
   bundleRollback?(id: string): Promise<BundleReport>;
-  bundleGc?(): Promise<{ kept_blobs: number; removed_blobs: number; freed_bytes: number }>;
   bundleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
   bundleRemove?(id: string, purge?: boolean): Promise<unknown>;
   bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;

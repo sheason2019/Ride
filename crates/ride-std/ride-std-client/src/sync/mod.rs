@@ -6,9 +6,7 @@ mod sqlite;
 pub(crate) mod stream;
 
 use crate::protocol::wire::Failure;
-pub(crate) use crate::protocol::{
-    AgentEvent, ApiError, InboxEntry, PersistStatus, Record, Spent, State,
-};
+pub(crate) use crate::protocol::{AgentEvent, InboxEntry, PersistStatus, Record, Spent, State};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
@@ -192,25 +190,25 @@ pub(crate) fn point_at(cache_root: String) {
     *ROOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(cache_root);
 }
 
-fn ensure_ready() -> Result<(), ApiError> {
+fn ensure_ready() -> Result<(), Failure> {
     let mut opened = READY.lock().unwrap_or_else(|e| e.into_inner());
     let root = ROOT
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .ok_or_else(|| ApiError::Other("the client has no cache root yet".into()))?;
+        .ok_or_else(|| Failure::other("the client has no cache root yet"))?;
     if opened.as_deref() == Some(root.as_str()) {
         return Ok(());
     }
-    set_cache_root(&root).map_err(ApiError::from)?;
+    set_cache_root(&root)?;
     replica::clear_replicas();
     *opened = Some(root);
     Ok(())
 }
 
-pub(crate) fn select(agent_id: &str) -> Result<(), ApiError> {
+pub(crate) fn select(agent_id: &str) -> Result<(), Failure> {
     ensure_ready()?;
-    replica::select(agent_id).map_err(ApiError::from)
+    replica::select(agent_id)
 }
 
 pub(crate) fn unselect() {
@@ -222,9 +220,9 @@ pub(crate) fn forget(agent_id: &str) {
     replica::forget(agent_id);
 }
 
-pub(crate) fn rows(agent_id: &str, index: u64) -> Result<RowsReply, ApiError> {
+pub(crate) fn rows(agent_id: &str, index: u64) -> Result<RowsReply, Failure> {
     ensure_ready()?;
-    let held = replica::get_held(agent_id).map_err(ApiError::from)?;
+    let held = replica::get_held(agent_id)?;
     let (entry, results, row_count) = held.row_slice(index as usize);
     if entry.is_none() && index < row_count {
         let start = (index / u64::from(FETCH_PAGE_SIZE)) * u64::from(FETCH_PAGE_SIZE);
@@ -237,9 +235,9 @@ pub(crate) fn rows(agent_id: &str, index: u64) -> Result<RowsReply, ApiError> {
     })
 }
 
-pub(crate) fn snapshot(agent_id: &str) -> Result<SnapshotReply, ApiError> {
+pub(crate) fn snapshot(agent_id: &str) -> Result<SnapshotReply, Failure> {
     ensure_ready()?;
-    let held = replica::get_held(agent_id).map_err(ApiError::from)?;
+    let held = replica::get_held(agent_id)?;
     let (doc_id, row_count, inbox, status, stamp) = held.snapshot_meta();
     Ok(SnapshotReply {
         doc_id,

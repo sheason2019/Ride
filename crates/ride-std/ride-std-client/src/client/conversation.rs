@@ -6,7 +6,7 @@
 //! hears what moved through the event channel it announces on.
 
 use crate::client::media::MediaCache;
-use crate::protocol::{ApiError, MessageDraft};
+use crate::protocol::wire::Failure;
 use crate::ride::std_provider::types::Role;
 use crate::sync::{self, InboxEntry, PersistStatus, RowsReply};
 use crate::view::row::{PromptView, media_paths};
@@ -47,18 +47,8 @@ pub(crate) async fn row_view(
     Some(view)
 }
 
-/// The draft a withdrawn entry puts back in the composer.
-pub(crate) fn take_back(entry: &InboxEntry) -> MessageDraft {
-    crate::view::row::inbox_draft(entry)
-}
-
-/// The rows of the conversation at `index`, as one ask.
-pub(crate) async fn rows(agent_id: &str, index: usize) -> Result<RowsReply, ApiError> {
-    sync::rows(agent_id, index as u64)
-}
-
-/// The conversation as it stands and its live stamp, as one ask.
-pub(crate) async fn snapshot(agent_id: &str) -> Result<(Snapshot, Option<String>), ApiError> {
+/// The conversation as it stands and its live stamp.
+pub(crate) fn snapshot(agent_id: &str) -> Result<(Snapshot, Option<String>), Failure> {
     let snap = sync::snapshot(agent_id)?;
     Ok((
         Snapshot {

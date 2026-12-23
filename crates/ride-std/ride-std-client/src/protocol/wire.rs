@@ -30,10 +30,49 @@ impl Failure {
         self
     }
 
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::new("other", message)
+    }
+
+    pub fn from_bus_error(err: String) -> Self {
+        if let Some(msg) = err.strip_prefix("unauthorized: ") {
+            return Self::new("unauthorized", msg).with_status(401);
+        }
+        if let Some(rest) = err.strip_prefix("http ")
+            && let Some((code_str, msg)) = rest.split_once(": ")
+            && let Ok(status) = code_str.parse::<u16>()
+        {
+            let code = if status == 401 || status == 403 {
+                "unauthorized"
+            } else {
+                "api"
+            };
+            return Self::new(code, msg).with_status(status);
+        }
+        Self::other(err)
+    }
+
     #[cfg(test)]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+}
+
+impl From<serde_json::Error> for Failure {
+    fn from(err: serde_json::Error) -> Self {
+        use std::error::Error as _;
+        let mut text = err.to_string();
+        let mut source = err.source();
+        while let Some(cause) = source {
+            let part = cause.to_string();
+            if !part.is_empty() && !text.contains(&part) {
+                text.push_str(": ");
+                text.push_str(&part);
+            }
+            source = cause.source();
+        }
+        Self::new("json", text)
     }
 }
 

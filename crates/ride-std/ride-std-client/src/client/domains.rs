@@ -1,234 +1,225 @@
-//! Client-side domain dialers: agents, bundles, media, and health.
+//! Client-side domain dialers: agents, models, and media over the kernel bus.
+
+use std::path::PathBuf;
+
+use base64::Engine;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::client::cache::Cache;
-use crate::client::session::Session;
-use crate::protocol::ApiError;
-use crate::protocol::wire::content_path;
+use crate::protocol::wire::{Failure, content_path};
+use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::std_agent::api::{
-    ApiReply, ApiRequest, CreateRequest, FieldPatch, GetRequest, PostRequest, PutRequest,
-    SendNowRequest, WithdrawRequest,
+    ApiReply, ApiRequest, ApiResponse, CreateRequest, FieldPatch, GetRequest, PostRequest,
+    PutRequest, SendNowRequest, WithdrawRequest,
 };
-use crate::ride::std_agent::events::Failure;
 use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::sync::InboxEntry;
 use crate::view::{AgentInfo, CatalogResponse, PublicModel};
-use base64::Engine;
-use std::path::PathBuf;
-use std::sync::Arc;
 
+pub(crate) const AGENT_API_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#api";
 pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents/live";
 pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/write";
 pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/read";
 pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
 pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models/live";
 pub(crate) const PROVIDER_RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#reload";
+const RPC_TIMEOUT_MS: u64 = 60_000;
 
-#[derive(Debug, Clone)]
-pub struct Agents {
-    session: Arc<Session>,
+async fn request_center_raw(channel: &str, payload: Vec<u8>) -> Result<Vec<u8>, Failure> {
+    bus::request(
+        channel.to_string(),
+        payload,
+        RequestOptions {
+            node: RequestNode::Center,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(RPC_TIMEOUT_MS),
+        },
+    )
+    .await
+    .map_err(Failure::from_bus_error)
 }
 
-impl Agents {
-    pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session }
-    }
+async fn request_center_json<Req: Serialize, Resp: DeserializeOwned>(
+    channel: &str,
+    req: &Req,
+) -> Result<Resp, Failure> {
+    let payload = serde_json::to_vec(req)?;
+    let bytes = request_center_raw(channel, payload).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
 
-    pub async fn create(
-        &self,
-        name: &str,
-        model: Option<&str>,
-        effort: Option<&str>,
-    ) -> Result<AgentInfo, ApiError> {
-        match self
-            .session
-            .agent_call(ApiRequest::Create(CreateRequest {
-                name: name.to_string(),
-                model: model.map(str::to_string),
-                effort: effort.map(str::to_string),
-                group: None,
-                extra_json: None,
-            }))
-            .await?
-        {
-            ApiReply::View(view) => Ok(view),
-            _ => Err(ApiError::Other("unexpected reply to agent create".into())),
-        }
+async fn agent_call(request: ApiRequest) -> Result<ApiReply, Failure> {
+    let payload = serde_json::to_vec(&request)?;
+    let bytes = request_center_raw(AGENT_API_CHANNEL, payload).await?;
+    match serde_json::from_slice::<ApiResponse>(&bytes)? {
+        ApiResponse::Ok(reply) => Ok(reply),
+        ApiResponse::Err(failure) => Err(failure),
     }
+}
 
-    pub async fn get(&self, agent_id: &str) -> Result<AgentInfo, ApiError> {
-        match self
-            .session
-            .agent_call(ApiRequest::Get(GetRequest {
-                id: agent_id.to_string(),
-                open: true,
-            }))
-            .await?
-        {
-            ApiReply::View(view) => Ok(view),
-            _ => Err(ApiError::Other("unexpected reply to agent get".into())),
-        }
+pub async fn create_agent(
+    name: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<AgentInfo, Failure> {
+    match agent_call(ApiRequest::Create(CreateRequest {
+        name: name.to_string(),
+        model: model.map(str::to_string),
+        effort: effort.map(str::to_string),
+        group: None,
+        extra_json: None,
+    }))
+    .await?
+    {
+        ApiReply::View(view) => Ok(view),
+        _ => Err(Failure::other("unexpected reply to agent create")),
     }
+}
 
-    pub async fn delete(&self, agent_id: &str) -> Result<String, ApiError> {
-        match self
-            .session
-            .agent_call(ApiRequest::Delete(agent_id.to_string()))
-            .await?
-        {
-            ApiReply::Deleted(removed) => Ok(removed),
-            _ => Err(ApiError::Other("unexpected reply to agent delete".into())),
-        }
+pub async fn get_agent(agent_id: &str) -> Result<AgentInfo, Failure> {
+    match agent_call(ApiRequest::Get(GetRequest {
+        id: agent_id.to_string(),
+        open: true,
+    }))
+    .await?
+    {
+        ApiReply::View(view) => Ok(view),
+        _ => Err(Failure::other("unexpected reply to agent get")),
     }
+}
 
-    pub async fn send_message(
-        &self,
-        agent_id: &str,
-        content: &[ContentBlock],
-    ) -> Result<(), ApiError> {
-        self.session
-            .agent_call(ApiRequest::Post(PostRequest {
-                id: agent_id.to_string(),
-                content: content.to_vec(),
-                extra_json: None,
-                notification: false,
-            }))
-            .await?;
-        Ok(())
+pub async fn delete_agent(agent_id: &str) -> Result<String, Failure> {
+    match agent_call(ApiRequest::Delete(agent_id.to_string())).await? {
+        ApiReply::Deleted(removed) => Ok(removed),
+        _ => Err(Failure::other("unexpected reply to agent delete")),
     }
+}
 
-    pub async fn withdraw(
-        &self,
-        agent_id: &str,
-        item_id: Option<&str>,
-    ) -> Result<Option<InboxEntry>, ApiError> {
-        match self
-            .session
-            .agent_call(ApiRequest::Withdraw(WithdrawRequest {
-                agent_id: agent_id.to_string(),
-                item_id: item_id.map(str::to_string),
-            }))
-            .await?
-        {
-            ApiReply::Withdrawn(entry) => Ok(entry),
-            _ => Err(ApiError::Other("unexpected reply to agent withdraw".into())),
-        }
-    }
+pub async fn send_message(agent_id: &str, content: &[ContentBlock]) -> Result<(), Failure> {
+    agent_call(ApiRequest::Post(PostRequest {
+        id: agent_id.to_string(),
+        content: content.to_vec(),
+        extra_json: None,
+        notification: false,
+    }))
+    .await?;
+    Ok(())
+}
 
-    pub async fn send_now(&self, agent_id: &str, item_id: &str) -> Result<(), ApiError> {
-        self.session
-            .agent_call(ApiRequest::SendNow(SendNowRequest {
-                agent_id: agent_id.to_string(),
-                item_id: item_id.to_string(),
-            }))
-            .await?;
-        Ok(())
+pub async fn withdraw(
+    agent_id: &str,
+    item_id: Option<&str>,
+) -> Result<Option<InboxEntry>, Failure> {
+    match agent_call(ApiRequest::Withdraw(WithdrawRequest {
+        agent_id: agent_id.to_string(),
+        item_id: item_id.map(str::to_string),
+    }))
+    .await?
+    {
+        ApiReply::Withdrawn(entry) => Ok(entry),
+        _ => Err(Failure::other("unexpected reply to agent withdraw")),
     }
+}
 
-    pub async fn interrupt(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.session
-            .agent_call(ApiRequest::Interrupt(agent_id.to_string()))
-            .await?;
-        Ok(())
-    }
+pub async fn send_now(agent_id: &str, item_id: &str) -> Result<(), Failure> {
+    agent_call(ApiRequest::SendNow(SendNowRequest {
+        agent_id: agent_id.to_string(),
+        item_id: item_id.to_string(),
+    }))
+    .await?;
+    Ok(())
+}
 
-    pub async fn compact(&self, agent_id: &str) -> Result<(), ApiError> {
-        self.session
-            .agent_call(ApiRequest::Compact(agent_id.to_string()))
-            .await?;
-        Ok(())
-    }
+pub async fn interrupt(agent_id: &str) -> Result<(), Failure> {
+    agent_call(ApiRequest::Interrupt(agent_id.to_string())).await?;
+    Ok(())
+}
 
-    pub async fn set_model(&self, agent_id: &str, model: &str) -> Result<(), ApiError> {
-        self.session
-            .agent_call(ApiRequest::Put(PutRequest {
-                id: agent_id.to_string(),
-                name: None,
-                model: Some(FieldPatch::Set(model.to_string())),
-                effort: None,
-                description: None,
-                avatar: None,
-                group: None,
-                extra_json: None,
-            }))
-            .await?;
-        Ok(())
-    }
+pub async fn compact(agent_id: &str) -> Result<(), Failure> {
+    agent_call(ApiRequest::Compact(agent_id.to_string())).await?;
+    Ok(())
+}
 
-    pub async fn set_effort(&self, agent_id: &str, effort: Option<&str>) -> Result<(), ApiError> {
-        let patch = match effort {
-            Some(value) => FieldPatch::Set(value.to_string()),
-            None => FieldPatch::Clear,
-        };
-        self.session
-            .agent_call(ApiRequest::Put(PutRequest {
-                id: agent_id.to_string(),
-                name: None,
-                model: None,
-                effort: Some(patch),
-                description: None,
-                avatar: None,
-                group: None,
-                extra_json: None,
-            }))
-            .await?;
-        Ok(())
-    }
+pub async fn set_model(agent_id: &str, model: &str) -> Result<(), Failure> {
+    agent_call(ApiRequest::Put(PutRequest {
+        id: agent_id.to_string(),
+        name: None,
+        model: Some(FieldPatch::Set(model.to_string())),
+        effort: None,
+        description: None,
+        avatar: None,
+        group: None,
+        extra_json: None,
+    }))
+    .await?;
+    Ok(())
+}
 
-    pub async fn list(&self) -> Result<Vec<AgentInfo>, ApiError> {
-        match self.session.agent_call(ApiRequest::ListAgents).await? {
-            ApiReply::Views(views) => Ok(views),
-            _ => Err(ApiError::Other("unexpected reply to agent list".into())),
-        }
-    }
+pub async fn set_effort(agent_id: &str, effort: Option<&str>) -> Result<(), Failure> {
+    let patch = match effort {
+        Some(value) => FieldPatch::Set(value.to_string()),
+        None => FieldPatch::Clear,
+    };
+    agent_call(ApiRequest::Put(PutRequest {
+        id: agent_id.to_string(),
+        name: None,
+        model: None,
+        effort: Some(patch),
+        description: None,
+        avatar: None,
+        group: None,
+        extra_json: None,
+    }))
+    .await?;
+    Ok(())
+}
 
-    pub async fn models(&self) -> Result<Vec<PublicModel>, ApiError> {
-        let catalog: CatalogResponse = self
-            .session
-            .request_center_json(CATALOG_CHANNEL, &())
-            .await?;
-        Ok(catalog.models)
+pub async fn list_agents() -> Result<Vec<AgentInfo>, Failure> {
+    match agent_call(ApiRequest::ListAgents).await? {
+        ApiReply::Views(views) => Ok(views),
+        _ => Err(Failure::other("unexpected reply to agent list")),
     }
+}
 
-    pub async fn reload(&self) -> Result<Vec<PublicModel>, ApiError> {
-        let catalog: CatalogResponse = self
-            .session
-            .request_center_json(PROVIDER_RELOAD_CHANNEL, &())
-            .await?;
-        Ok(catalog.models)
-    }
+pub async fn models() -> Result<Vec<PublicModel>, Failure> {
+    let catalog: CatalogResponse = request_center_json(CATALOG_CHANNEL, &()).await?;
+    Ok(catalog.models)
+}
+
+pub async fn reload_models() -> Result<Vec<PublicModel>, Failure> {
+    let catalog: CatalogResponse = request_center_json(PROVIDER_RELOAD_CHANNEL, &()).await?;
+    Ok(catalog.models)
 }
 
 #[derive(Debug, Clone)]
 pub struct Media {
-    session: Arc<Session>,
     cache: Cache,
 }
 
 impl Media {
-    pub(crate) fn new(session: Arc<Session>, cache: Cache) -> Self {
-        Self { session, cache }
+    pub(crate) fn new(cache: Cache) -> Self {
+        Self { cache }
     }
 
     /// Stage bytes already in memory. A shell uses this instead of writing a
     /// decoded attachment to a host temp file just to upload it.
-    pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, ApiError> {
+    pub async fn upload_bytes(&self, scope: &str, bytes: Vec<u8>) -> Result<String, Failure> {
         let relative = content_path(&bytes);
         let frame = encode_media_write_frame(scope, &relative, &bytes)?;
-        let raw = self
-            .session
-            .request_center_raw(MEDIA_WRITE_CHANNEL, frame)
-            .await?;
+        let raw = request_center_raw(MEDIA_WRITE_CHANNEL, frame).await?;
         let reply: Result<(), Failure> = serde_json::from_slice(&raw)?;
-        reply.map_err(ApiError::from)?;
+        reply?;
         Ok(format!("asset:{relative}"))
     }
 
-    pub async fn path(&self, context: &str, path: &str) -> Result<PathBuf, ApiError> {
+    pub async fn path(&self, context: &str, path: &str) -> Result<PathBuf, Failure> {
         let relative = path.trim_start_matches('/');
         let kept = self
             .cache
             .media(context, relative)
-            .ok_or_else(|| ApiError::Other(format!("not a media path: {path}")))?;
+            .ok_or_else(|| Failure::other(format!("not a media path: {path}")))?;
         if std::fs::metadata(&kept).is_ok() {
             return Ok(kept);
         }
@@ -236,12 +227,12 @@ impl Media {
             "owner": context,
             "relative": relative,
         }))?;
-        let raw = self
-            .session
-            .request_center_raw(MEDIA_READ_CHANNEL, req)
-            .await?;
+        let raw = request_center_raw(MEDIA_READ_CHANNEL, req).await?;
         let bytes = decode_media_read_reply(&raw)?;
-        Session::write_file(&kept, bytes)?;
+        self.cache
+            .write(&kept, bytes)
+            .await
+            .map_err(|err| Failure::other(format!("{}: {err}", kept.display())))?;
         Ok(kept)
     }
 
@@ -263,17 +254,13 @@ impl Media {
     }
 }
 
-fn encode_media_write_frame(
-    owner: &str,
-    relative: &str,
-    bytes: &[u8],
-) -> Result<Vec<u8>, ApiError> {
+fn encode_media_write_frame(owner: &str, relative: &str, bytes: &[u8]) -> Result<Vec<u8>, Failure> {
     let header = serde_json::to_vec(&serde_json::json!({
         "owner": owner,
         "relative": relative,
     }))?;
     let len = u32::try_from(header.len())
-        .map_err(|_| ApiError::Other("media write header exceeds u32::MAX".into()))?;
+        .map_err(|_| Failure::other("media write header exceeds u32::MAX"))?;
     let mut frame = Vec::with_capacity(4 + header.len() + bytes.len());
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(&header);
@@ -281,17 +268,17 @@ fn encode_media_write_frame(
     Ok(frame)
 }
 
-fn decode_media_read_reply(raw: &[u8]) -> Result<&[u8], ApiError> {
+fn decode_media_read_reply(raw: &[u8]) -> Result<&[u8], Failure> {
     match raw.split_first() {
         Some((0x00, bytes)) => Ok(bytes),
         Some((0x01, err_bytes)) => {
             let failure: Failure = serde_json::from_slice(err_bytes)?;
-            Err(ApiError::from(failure))
+            Err(failure)
         }
-        Some((tag, _)) => Err(ApiError::Other(format!(
+        Some((tag, _)) => Err(Failure::other(format!(
             "unexpected media read frame tag 0x{tag:02x}"
         ))),
-        None => Err(ApiError::Other("empty media read reply".into())),
+        None => Err(Failure::other("empty media read reply")),
     }
 }
 
@@ -317,7 +304,7 @@ mod tests {
             &serde_json::to_vec(&Failure::new("not_found", "missing").with_status(404)).unwrap(),
         );
         let err = decode_media_read_reply(&err_reply).unwrap_err();
-        assert_eq!(err.failure().status, Some(404));
+        assert_eq!(err.status, Some(404));
         assert!(decode_media_read_reply(&[]).is_err());
         assert!(decode_media_read_reply(&[0x09]).is_err());
     }

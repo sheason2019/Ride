@@ -15,7 +15,6 @@ import type {
   BundleSyncState,
   BundleView,
   DaemonPrefsSnapshot,
-  GcReport,
   HostEventFrame,
   RemoteBundlePreview,
   SyncedUiModule,
@@ -158,7 +157,6 @@ export const hostApi = {
     invoke<BundleReport>('bundle_upgrade', { id, approve }),
   bundleRollback: (id: string) =>
     invoke<BundleReport>('bundle_rollback', { id }),
-  bundleGc: () => invoke<GcReport>('bundle_gc'),
   bundleSetEnabled: (id: string, enabled: boolean, approve: string[] = []) =>
     invoke<BundleReport>('bundle_set_enabled', { id, enabled, approve }),
   bundleRemove: (id: string, purge = false) =>

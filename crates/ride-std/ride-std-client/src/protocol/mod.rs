@@ -1,7 +1,6 @@
 //! Client-side protocol vocabulary: wire frames, agent status records, error
 //! types, and re-exports over `ride:std-client/view` and `ride:std-agent/events`.
 
-pub mod api_error;
 pub mod status;
 pub mod types_ext;
 pub mod wire;
@@ -17,7 +16,6 @@ pub use crate::ride::std_client::view::{
     RowsMove, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart,
     ToolSection, ToolStatus, VideoPart,
 };
-pub use api_error::ApiError;
 
 impl Record {
     pub(crate) fn extra(&self) -> types_ext::Extra {

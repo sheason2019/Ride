@@ -192,7 +192,7 @@ async fn catchup_until_ready(
                 }
             }
             Err(err) => {
-                let failure = crate::protocol::ApiError::from_bus_error(err).failure();
+                let failure = Failure::from_bus_error(err);
                 let terminal = is_terminal(&failure);
                 replica::failed(agent_id, failure);
                 if terminal {

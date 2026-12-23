@@ -12,8 +12,8 @@ use tokio::sync::broadcast;
 
 use crate::protocol::Record;
 use crate::protocol::{
-    AgentView, ChatPart, ChromeSlotItem, ClientError, CommandAction, CommandScope, FoldedPart,
-    PanelSlotRow, PromptRole, PromptView, SlashCommand, SlotBadge, ToolSection, ToolStatus,
+    AgentView, ChatPart, ChromeSlotItem, CommandAction, CommandScope, FoldedPart, PanelSlotRow,
+    PromptRole, PromptView, SlashCommand, SlotBadge, ToolSection, ToolStatus,
 };
 use crate::ride::kernel::bus;
 use crate::ride::std_provider::types::{ContentBlock, ToolResult};
@@ -303,18 +303,14 @@ pub async fn gather_panels(selected_id: Option<&str>, raw: &[AgentInfo]) -> Vec<
     responses.into_iter().flat_map(|r| r.rows).collect()
 }
 
-pub async fn run_panel_action(
-    selected_id: Option<&str>,
-    row_id: &str,
-    action: &str,
-) -> Result<bool, ClientError> {
+pub async fn run_panel_action(selected_id: Option<&str>, row_id: &str, action: &str) -> bool {
     let req = PanelActionRequest {
         selected_agent_id: selected_id,
         row_id,
         action,
     };
     let responses: Vec<PanelActionResponse> = gather_json(CHAT_EXT_PANEL_ACTION, &req).await;
-    Ok(responses.iter().any(|r| r.handled))
+    responses.iter().any(|r| r.handled)
 }
 
 pub async fn gather_chrome(selected_id: Option<&str>, raw: &[AgentInfo]) -> Vec<ChromeSlotItem> {
@@ -344,12 +340,7 @@ pub async fn gather_commands() -> Vec<SlashCommand> {
     out
 }
 
-pub async fn run_ext_command(
-    agent_id: Option<&str>,
-    name: &str,
-    args: &str,
-    line: &str,
-) -> Result<bool, ClientError> {
+pub async fn run_ext_command(agent_id: Option<&str>, name: &str, args: &str, line: &str) -> bool {
     let req = CommandRunRequest {
         agent_id,
         name,
@@ -357,7 +348,7 @@ pub async fn run_ext_command(
         line,
     };
     let responses: Vec<CommandRunResponse> = gather_json(CHAT_EXT_COMMAND_RUN, &req).await;
-    Ok(responses.iter().any(|r| r.handled))
+    responses.iter().any(|r| r.handled)
 }
 
 #[cfg(test)]

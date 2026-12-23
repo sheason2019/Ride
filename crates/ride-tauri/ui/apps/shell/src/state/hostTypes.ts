@@ -148,12 +148,6 @@ export interface RemoteBundlePreview {
   signed: boolean;
 }
 
-export interface GcReport {
-  kept_blobs: number;
-  removed_blobs: number;
-  freed_bytes: number;
-}
-
 export type ModuleUiPlacement = 'sidebar' | 'settings_tab' | 'hidden';
 
 export interface ModuleUiRoute {

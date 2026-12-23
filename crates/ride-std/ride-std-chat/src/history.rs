@@ -26,6 +26,23 @@ struct WitVirtualDom<'a> {
     missing: Vec<usize>,
 }
 
+impl<'a> WitVirtualDom<'a> {
+    fn new(
+        surface: &'a Surface,
+        container: &'a Node,
+        row_cache: &'a HashMap<usize, PromptView>,
+        open_activity: &'a HashMap<String, bool>,
+    ) -> Self {
+        Self {
+            surface,
+            container,
+            row_cache,
+            open_activity,
+            missing: Vec::new(),
+        }
+    }
+}
+
 impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
     fn mount_item(&mut self, idx: usize) -> Option<SlotEntry> {
         let Some(view) = self.row_cache.get(&idx).cloned() else {
@@ -73,16 +90,33 @@ impl HistoryState {
         self.scroll.stick_to_bottom
     }
 
+    fn replace_row(
+        &mut self,
+        surface: &Surface,
+        container: &Node,
+        width: u16,
+        idx: usize,
+        view: PromptView,
+    ) {
+        let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
+        let mut dom = WitVirtualDom::new(surface, container, &self.row_cache, &self.open_activity);
+        self.scroll.replace_mounted(
+            idx,
+            SlotEntry {
+                node,
+                view,
+                md_nodes,
+            },
+            width,
+            &mut dom,
+        );
+    }
+
     async fn sync_and_fill(&mut self, surface: &Surface, container: &Node, agent_id: Option<&str>) {
         let sz = container.client_size();
         for _ in 0..MAX_FILL_ROUNDS {
-            let mut dom = WitVirtualDom {
-                surface,
-                container,
-                row_cache: &self.row_cache,
-                open_activity: &self.open_activity,
-                missing: Vec::new(),
-            };
+            let mut dom =
+                WitVirtualDom::new(surface, container, &self.row_cache, &self.open_activity);
             self.scroll.sync(sz.width, sz.height, &mut dom);
             let mut missing = dom.missing;
             missing.sort_unstable();
@@ -114,16 +148,9 @@ impl HistoryState {
         self.row_count = row_count;
         self.row_cache.clear();
         if let Some(box_node) = container {
-            {
-                let mut dom = WitVirtualDom {
-                    surface,
-                    container: box_node,
-                    row_cache: &self.row_cache,
-                    open_activity: &self.open_activity,
-                    missing: Vec::new(),
-                };
-                self.scroll.reset(row_count, true, &mut dom);
-            }
+            let mut dom =
+                WitVirtualDom::new(surface, box_node, &self.row_cache, &self.open_activity);
+            self.scroll.reset(row_count, true, &mut dom);
             self.sync_and_fill(surface, box_node, agent_id).await;
         } else {
             self.scroll.mounted.clear();
@@ -158,13 +185,8 @@ impl HistoryState {
         };
         let sz = box_node.client_size();
         {
-            let mut dom = WitVirtualDom {
-                surface,
-                container: box_node,
-                row_cache: &self.row_cache,
-                open_activity: &self.open_activity,
-                missing: Vec::new(),
-            };
+            let mut dom =
+                WitVirtualDom::new(surface, box_node, &self.row_cache, &self.open_activity);
             self.scroll.scroll_by(delta, sz.width, sz.height, &mut dom);
         }
         self.sync_and_fill(surface, box_node, agent_id).await;
@@ -181,13 +203,8 @@ impl HistoryState {
         };
         let sz = box_node.client_size();
         {
-            let mut dom = WitVirtualDom {
-                surface,
-                container: box_node,
-                row_cache: &self.row_cache,
-                open_activity: &self.open_activity,
-                missing: Vec::new(),
-            };
+            let mut dom =
+                WitVirtualDom::new(surface, box_node, &self.row_cache, &self.open_activity);
             self.scroll.scroll_to_bottom(sz.width, sz.height, &mut dom);
         }
         self.sync_and_fill(surface, box_node, agent_id).await;
@@ -211,13 +228,12 @@ impl HistoryState {
                 self.row_count = row_count;
                 if let Some(box_node) = container {
                     {
-                        let mut dom = WitVirtualDom {
+                        let mut dom = WitVirtualDom::new(
                             surface,
-                            container: box_node,
-                            row_cache: &self.row_cache,
-                            open_activity: &self.open_activity,
-                            missing: Vec::new(),
-                        };
+                            box_node,
+                            &self.row_cache,
+                            &self.open_activity,
+                        );
                         self.scroll.set_total(row_count, &mut dom);
                     }
                     if count_changed {
@@ -237,13 +253,8 @@ impl HistoryState {
                 };
                 let sz = box_node.client_size();
                 {
-                    let mut dom = WitVirtualDom {
-                        surface,
-                        container: box_node,
-                        row_cache: &self.row_cache,
-                        open_activity: &self.open_activity,
-                        missing: Vec::new(),
-                    };
+                    let mut dom =
+                        WitVirtualDom::new(surface, box_node, &self.row_cache, &self.open_activity);
                     self.scroll.set_total(row_count, &mut dom);
                 }
 
@@ -274,40 +285,20 @@ impl HistoryState {
                 }
 
                 let mut mutated = false;
-                {
-                    let mut dom = WitVirtualDom {
-                        surface,
-                        container: box_node,
-                        row_cache: &self.row_cache,
-                        open_activity: &self.open_activity,
-                        missing: Vec::new(),
-                    };
-                    for (idx, fresh) in refreshed {
-                        if let Some(slot) = self.scroll.mounted.get_mut(&idx)
-                            && let Some((part_idx, delta)) =
-                                streaming_text_delta(&slot.item.view, &fresh)
-                            && let Some(md) = slot.item.md_nodes.get(&part_idx)
-                        {
-                            md.append_markdown(delta);
-                            slot.item.view = fresh;
-                            slot.height = slot.item.node.measure(sz.width.max(1)).height.max(1);
-                            mutated = true;
-                            continue;
-                        }
-                        let (node, md_nodes) =
-                            build_prompt_row(surface, &fresh, &self.open_activity);
-                        self.scroll.replace_mounted(
-                            idx,
-                            SlotEntry {
-                                node,
-                                view: fresh,
-                                md_nodes,
-                            },
-                            sz.width,
-                            &mut dom,
-                        );
+                for (idx, fresh) in refreshed {
+                    if let Some(slot) = self.scroll.mounted.get_mut(&idx)
+                        && let Some((part_idx, delta)) =
+                            streaming_text_delta(&slot.item.view, &fresh)
+                        && let Some(md) = slot.item.md_nodes.get(&part_idx)
+                    {
+                        md.append_markdown(delta);
+                        slot.item.view = fresh;
+                        slot.height = slot.item.node.measure(sz.width.max(1)).height.max(1);
                         mutated = true;
+                        continue;
                     }
+                    self.replace_row(surface, box_node, sz.width, idx, fresh);
+                    mutated = true;
                 }
                 if count_changed || mutated {
                     self.sync_and_fill(surface, box_node, agent_id).await;
@@ -339,29 +330,9 @@ impl HistoryState {
             .filter(|(_, s)| s.item.view.id == row_id)
             .map(|(&idx, _)| idx)
             .collect();
-        {
-            let mut dom = WitVirtualDom {
-                surface,
-                container: box_node,
-                row_cache: &self.row_cache,
-                open_activity: &self.open_activity,
-                missing: Vec::new(),
-            };
-            for idx in affected {
-                if let Some(slot) = self.scroll.mounted.get(&idx) {
-                    let view = slot.item.view.clone();
-                    let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
-                    self.scroll.replace_mounted(
-                        idx,
-                        SlotEntry {
-                            node,
-                            view,
-                            md_nodes,
-                        },
-                        sz.width,
-                        &mut dom,
-                    );
-                }
+        for idx in affected {
+            if let Some(view) = self.scroll.mounted.get(&idx).map(|s| s.item.view.clone()) {
+                self.replace_row(surface, box_node, sz.width, idx, view);
             }
         }
         self.sync_and_fill(surface, box_node, agent_id).await;
@@ -391,30 +362,10 @@ impl HistoryState {
                 let next_open = !self.open_activity.get(&k).copied().unwrap_or(false);
                 self.open_activity.insert(k, next_open);
                 if let Some(box_node) = container
-                    && let Some(slot) = self.scroll.mounted.get(&idx)
+                    && let Some(view) = self.scroll.mounted.get(&idx).map(|s| s.item.view.clone())
                 {
                     let sz = box_node.client_size();
-                    let view = slot.item.view.clone();
-                    let (node, md_nodes) = build_prompt_row(surface, &view, &self.open_activity);
-                    {
-                        let mut dom = WitVirtualDom {
-                            surface,
-                            container: box_node,
-                            row_cache: &self.row_cache,
-                            open_activity: &self.open_activity,
-                            missing: Vec::new(),
-                        };
-                        self.scroll.replace_mounted(
-                            idx,
-                            SlotEntry {
-                                node,
-                                view,
-                                md_nodes,
-                            },
-                            sz.width,
-                            &mut dom,
-                        );
-                    }
+                    self.replace_row(surface, box_node, sz.width, idx, view);
                     self.sync_and_fill(surface, box_node, agent_id).await;
                 }
                 return true;

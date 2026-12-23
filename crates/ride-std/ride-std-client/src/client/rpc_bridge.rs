@@ -12,15 +12,16 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
+use crate::client::domains;
 use crate::client::{
-    CLIENT, current_conversation, from_api_err, prompt_at, resolve_slash, run_slash, send_chat,
-    start_agent,
+    CLIENT, current_conversation, prompt_at, resolve_slash, run_slash, send_chat, start_agent,
+    to_client_error,
 };
-use crate::protocol::wire::decode_bytes;
+use crate::protocol::wire::{Failure, decode_bytes};
 use crate::ride::kernel::bus::Delivery;
 use crate::ride::std_client::view::{
-    ClientSnapshot, ConversationMove, CreateAgentRequest, LiveState, MessageDraft, ModelView,
-    RowsMove, StartAgentRequest,
+    ClientSnapshot, ConversationMove, LiveState, MessageDraft, ModelView, RowsMove,
+    StartAgentRequest,
 };
 use crate::view::slash::catalog;
 use crate::view::{PublicModel, models_summary};
@@ -188,7 +189,8 @@ fn user_draft(text: String, media: Vec<String>) -> MessageDraft {
     }
 }
 
-fn err_str(err: crate::protocol::ClientError) -> String {
+fn err_str(failure: Failure) -> String {
+    let err = to_client_error(failure);
     serde_json::to_string(&err).unwrap_or_else(|_| format!("{err:?}"))
 }
 
@@ -216,7 +218,7 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
         | ClientRpc::DeleteAgent { .. }
         | ClientRpc::SetModel { .. }
         | ClientRpc::SetEffort { .. } => run_agent_rpc(&client, req).await,
-        ClientRpc::ReloadConfig => run_config_rpc(&client).await,
+        ClientRpc::ReloadConfig => run_config_rpc().await,
         ClientRpc::UploadMediaBytes { .. }
         | ClientRpc::MediaSize { .. }
         | ClientRpc::MediaPath { .. }
@@ -256,17 +258,11 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             Ok(json!(snap))
         }
         ClientRpc::Select { agent_id } => {
-            client
-                .select(&agent_id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            client.select(&agent_id).map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::Unselect => {
-            client
-                .unselect()
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            client.unselect();
             Ok(json!({ "ok": true }))
         }
         ClientRpc::Selected => Ok(json!(client.selected())),
@@ -276,8 +272,7 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
                 &row_id,
                 &action,
             )
-            .await
-            .map_err(err_str)?;
+            .await;
             Ok(json!({ "handled": handled }))
         }
         ClientRpc::RowCount { agent_id } => {
@@ -291,7 +286,7 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             Ok(json!(count))
         }
         ClientRpc::PromptAt { agent_id, index } => {
-            let row = prompt_at(agent_id, index).await.map_err(err_str)?;
+            let row = prompt_at(client, agent_id, index).await.map_err(err_str)?;
             Ok(json!(row))
         }
         ClientRpc::LiveState => Ok(json!(build_live_state(
@@ -302,46 +297,32 @@ async fn run_session_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value,
             text,
             media,
         } => {
-            send_chat(agent_id, user_draft(text, media))
+            send_chat(client, agent_id, user_draft(text, media))
                 .await
                 .map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::Interrupt { agent_id } => {
             let id = require_agent(client, agent_id)?;
-            client
-                .agents
-                .interrupt(&id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            domains::interrupt(&id).await.map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::Compact { agent_id } => {
             let id = require_agent(client, agent_id)?;
-            client
-                .agents
-                .compact(&id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            domains::compact(&id).await.map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::Withdraw { agent_id, item_id } => {
             let id = require_agent(client, agent_id)?;
-            let item = client
-                .agents
-                .withdraw(&id, item_id.as_deref())
+            let item = domains::withdraw(&id, item_id.as_deref())
                 .await
-                .map_err(|e| err_str(from_api_err(e)))?;
-            let withdrawn = item.as_ref().map(crate::client::conversation::take_back);
+                .map_err(err_str)?;
+            let withdrawn = item.as_ref().map(crate::view::row::inbox_draft);
             Ok(json!(withdrawn))
         }
         ClientRpc::SendInboxNow { agent_id, item_id } => {
             let id = require_agent(client, agent_id)?;
-            client
-                .agents
-                .send_now(&id, &item_id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            domains::send_now(&id, &item_id).await.map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::RunSlash { agent_id, line } => {
@@ -368,7 +349,7 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
                 effort,
                 draft: user_draft(text, media),
             };
-            let agent = start_agent(req).await.map_err(err_str)?;
+            let agent = start_agent(client, req).await.map_err(err_str)?;
             Ok(json!(agent))
         }
         ClientRpc::CreateAgent {
@@ -376,24 +357,13 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
             model,
             effort,
         } => {
-            let req = CreateAgentRequest {
-                name,
-                model,
-                effort,
-            };
-            let info = client
-                .agents
-                .create(&req.name, req.model.as_deref(), req.effort.as_deref())
+            let info = domains::create_agent(&name, model.as_deref(), effort.as_deref())
                 .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+                .map_err(err_str)?;
             Ok(json!(crate::view::agent_view(&info)))
         }
         ClientRpc::GetAgent { id } => {
-            let info = client
-                .agents
-                .get(&id)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            let info = domains::get_agent(&id).await.map_err(err_str)?;
             Ok(json!(crate::view::agent_view(&info)))
         }
         ClientRpc::DeleteAgent { id } => {
@@ -404,32 +374,22 @@ async fn run_agent_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
         }
         ClientRpc::SetModel { agent_id, model } => {
             let id = require_agent(client, agent_id)?;
-            client
-                .agents
-                .set_model(&id, &model)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            domains::set_model(&id, &model).await.map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         ClientRpc::SetEffort { agent_id, effort } => {
             let id = require_agent(client, agent_id)?;
-            client
-                .agents
-                .set_effort(&id, effort.as_deref())
+            domains::set_effort(&id, effort.as_deref())
                 .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+                .map_err(err_str)?;
             Ok(json!({ "ok": true }))
         }
         _ => unreachable!(),
     }
 }
 
-async fn run_config_rpc(client: &DaemonClient) -> Result<Value, String> {
-    let models = client
-        .agents
-        .reload()
-        .await
-        .map_err(|e| err_str(from_api_err(e)))?;
+async fn run_config_rpc() -> Result<Value, String> {
+    let models = domains::reload_models().await.map_err(err_str)?;
     let views: Vec<ModelView> = models.iter().map(crate::view::model_view).collect();
     Ok(json!({
         "summary": models_summary(&models),
@@ -448,16 +408,12 @@ async fn run_media_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
                 .media
                 .upload_bytes(&scope, bytes)
                 .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+                .map_err(err_str)?;
             Ok(json!({ "handle": handle }))
         }
         ClientRpc::MediaSize { scope, path } => Ok(json!(client.media_cache.size(&scope, &path))),
         ClientRpc::MediaPath { scope, path } => {
-            let kept = client
-                .media
-                .path(&scope, &path)
-                .await
-                .map_err(|e| err_str(from_api_err(e)))?;
+            let kept = client.media.path(&scope, &path).await.map_err(err_str)?;
             let text = kept.to_string_lossy();
             let sandbox_rel = text
                 .strip_prefix("/bundle/")

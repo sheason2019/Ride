@@ -1,4 +1,4 @@
-use ride_kernel::bundle::{BundleReport, BundleView, GcReport, RemoteBundlePreview};
+use ride_kernel::bundle::{BundleReport, BundleView, RemoteBundlePreview};
 use ride_kernel::{BundleRpcExt, BundleSyncState};
 use serde_json::{Value, json};
 use tauri::State;
@@ -112,16 +112,6 @@ pub async fn bundle_rollback(
     state
         .client()?
         .bundles_rollback(&id)
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
-pub async fn bundle_gc(state: State<'_, HostState>) -> Result<GcReport, Failure> {
-    state
-        .client()?
-        .bundle_channel()?
-        .gc()
         .await
         .map_err(Failure::from)
 }

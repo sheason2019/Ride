@@ -1,13 +1,9 @@
 //! Complete Wasm client runtime (`ModuleTarget::Client`) executing inside
 //! `ride-kernel` (Wasmtime 52).
 //!
-//! Hosts `DaemonClient`, the `Cache` of what this side has read, `row::row`
-//! semantic projection, `/slash` command resolution, and client-side tool
-//! dispatch without any native linkage in TUI (`ride-ratatui`) or GUI
-//! (`ride-tauri`). The conversation itself is the persistence module's copy,
-//! The Peer conversation replica lives in `crate::sync`. A screen drives all of it
-//! through the typed `ride:std-client/{session,api,view}` interfaces — no JSON
-//! envelope, no slice channel.
+//! Hosts `DaemonClient`, the local `Cache`, `row::row` semantic projection,
+//! `/slash` command resolution, and RPC/stream handlers (`rpc_bridge`) over the
+//! kernel bus. The Peer conversation replica lives in `crate::sync`.
 
 pub mod cache;
 pub mod conversation;
@@ -15,12 +11,11 @@ pub mod daemon_client;
 pub mod domains;
 pub mod media;
 pub mod rpc_bridge;
-pub mod session;
 
 use crate::client::conversation::Snapshot;
 use crate::client::daemon_client::DaemonClient;
 use crate::protocol::wire::Failure;
-use crate::protocol::{ApiError, ClientApiError, ClientError, ExternalError};
+use crate::protocol::{ClientApiError, ClientError, ExternalError};
 use crate::ride::std_client::view::{
     CommandAction, ConversationSnapshot, MessageDraft, PromptView, SlashAnswer, StartAgentRequest,
 };
@@ -31,21 +26,11 @@ use std::sync::{LazyLock, RwLock};
 pub(crate) static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> =
     LazyLock::new(|| RwLock::new(None));
 
-fn current_client() -> Result<DaemonClient, ClientError> {
-    CLIENT
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .ok_or_else(|| {
-            ClientError::Uninitialized("client Wasm instance has not been initialized".into())
-        })
-}
-
 /// The wire failure vocabulary has many codes; the typed client contract has
 /// one variant per code a screen handles. A code nobody here owns — a third
 /// party bundle's, or a future daemon's — is preserved whole in `Other`, with
 /// its status and detail, rather than flattened to a message.
-fn to_client_error(f: Failure) -> ClientError {
+pub(crate) fn to_client_error(f: Failure) -> ClientError {
     if f.status == Some(401) {
         return ClientError::Unauthorized(f.message);
     }
@@ -89,31 +74,21 @@ fn to_client_error(f: Failure) -> ClientError {
     }
 }
 
-pub(crate) fn from_api_err(err: ApiError) -> ClientError {
-    to_client_error(err.failure())
-}
-
-fn invalid_err(msg: impl Into<String>) -> ClientError {
-    ClientError::InvalidRequest(msg.into())
-}
-
 /// The row at `index` of `agent_id`'s conversation, projected for a screen:
 /// one record read from the copy the persistence module holds, and the results
 /// its calls answered. `None` at an index that holds an absorbed tool-result
 /// record.
 pub(crate) async fn prompt_at(
+    client: &DaemonClient,
     agent_id: String,
     index: u64,
-) -> Result<Option<PromptView>, ClientError> {
-    let client = current_client()?;
+) -> Result<Option<PromptView>, Failure> {
     let agent_id = if agent_id.is_empty() {
         client.selected().unwrap_or_default()
     } else {
         agent_id
     };
-    let reply = conversation::rows(&agent_id, index as usize)
-        .await
-        .map_err(from_api_err)?;
+    let reply = crate::sync::rows(&agent_id, index)?;
     Ok(conversation::row_view(&client.media_cache, &agent_id, index as usize, reply).await)
 }
 
@@ -189,21 +164,15 @@ pub(crate) async fn resolve_slash(line: &str, selected: u32) -> Option<SlashAnsw
 
 /// Run a local slash command against the active agent. The catalog owns the
 /// action, so a shell never matches on display names.
-async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
+async fn run_slash(agent_id: String, line: String) -> Result<(), Failure> {
     let Some((name, args)) = slash::parse(&line) else {
         return Ok(());
     };
     let first = slash::first_arg(args);
-    let client = current_client()?;
     match name.as_str() {
-        "compact" => client.agents.compact(&agent_id).await.map_err(from_api_err),
+        "compact" => domains::compact(&agent_id).await,
         "models" => match first {
-            Some(model) => client
-                .agents
-                .set_model(&agent_id, model)
-                .await
-                .map(|_| ())
-                .map_err(from_api_err),
+            Some(model) => domains::set_model(&agent_id, model).await,
             None => Ok(()),
         },
         "effort" => {
@@ -211,24 +180,14 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
                 Some("default") | None => None,
                 other => other,
             };
-            client
-                .agents
-                .set_effort(&agent_id, effort)
-                .await
-                .map(|_| ())
-                .map_err(from_api_err)
+            domains::set_effort(&agent_id, effort).await
         }
         "new" => {
-            client
-                .agents
-                .create(first.unwrap_or("agent"), None, None)
-                .await
-                .map_err(from_api_err)?;
+            domains::create_agent(first.unwrap_or("agent"), None, None).await?;
             Ok(())
         }
         other => {
-            let _ =
-                crate::view::slots::run_ext_command(Some(&agent_id), other, args, &line).await?;
+            let _ = crate::view::slots::run_ext_command(Some(&agent_id), other, args, &line).await;
             Ok(())
         }
     }
@@ -237,36 +196,33 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), ClientError> {
 /// Start an agent from a draft: create it, stage any local files, then send the
 /// first message. A failed send rolls the new agent back.
 pub(crate) async fn start_agent(
+    client: &DaemonClient,
     req: StartAgentRequest,
-) -> Result<crate::ride::std_client::view::AgentView, ClientError> {
-    let client = current_client()?;
-    let info = client
-        .agents
-        .create(&req.name, req.model.as_deref(), req.effort.as_deref())
-        .await
-        .map_err(from_api_err)?;
+) -> Result<crate::ride::std_client::view::AgentView, Failure> {
+    let info =
+        domains::create_agent(&req.name, req.model.as_deref(), req.effort.as_deref()).await?;
     let agent = crate::view::agent_view(&info);
-    let draft = staged(&agent.id, req.draft).await?;
+    let draft = staged(client, &agent.id, req.draft).await?;
     if (!draft.text.trim().is_empty() || !draft.media.is_empty())
-        && let Err(err) = send_chat(agent.id.clone(), draft).await
+        && let Err(err) = send_chat(client, agent.id.clone(), draft).await
     {
-        let _ = delete_agent_by_id(&client, agent.id.clone()).await;
+        let _ = delete_agent_by_id(client, agent.id.clone()).await;
         return Err(err);
     }
-    let _ = client.select(&agent.id).await;
+    let _ = client.select(&agent.id);
     Ok(agent)
 }
 
 /// Sends the draft and answers the selected conversation as it stands once
 /// the message is in this client's copy.
 pub(crate) async fn send_chat(
+    client: &DaemonClient,
     agent_id: String,
     draft: MessageDraft,
-) -> Result<Option<ConversationSnapshot>, ClientError> {
-    let client = current_client()?;
-    let draft = staged(&agent_id, draft).await?;
+) -> Result<Option<ConversationSnapshot>, Failure> {
+    let draft = staged(client, &agent_id, draft).await?;
     let content = draft_blocks(&draft);
-    chat(&client, &agent_id, content).await?;
+    chat(client, &agent_id, content).await?;
     Ok(current_conversation(
         client.conversation().borrow().as_ref(),
     ))
@@ -278,9 +234,8 @@ pub(crate) async fn send_chat(
 async fn chat(
     client: &DaemonClient,
     agent_id: &str,
-    content: Vec<ContentBlock>,
-) -> Result<(), ClientError> {
-    let mut content = content;
+    mut content: Vec<ContentBlock>,
+) -> Result<(), Failure> {
     for block in &mut content {
         if let ContentBlock::Image(source) = block
             && let Some(kept) = client.media.keep(agent_id, source).await
@@ -289,12 +244,7 @@ async fn chat(
         }
     }
     let content = ingested(agent_id, content).await;
-    client
-        .agents
-        .send_message(agent_id, &content)
-        .await
-        .map_err(from_api_err)?;
-    Ok(())
+    domains::send_message(agent_id, &content).await
 }
 
 /// Offers the outgoing client turn to `ride-std::ext::prompt-ingest` so client
@@ -341,8 +291,11 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
 
 /// Stage any inline `data:` attachments into `agent_id`'s media store; reject raw paths
 /// so the client module stays free of host filesystem permissions.
-async fn staged(agent_id: &str, mut draft: MessageDraft) -> Result<MessageDraft, ClientError> {
-    let client = current_client()?;
+async fn staged(
+    client: &DaemonClient,
+    agent_id: &str,
+    mut draft: MessageDraft,
+) -> Result<MessageDraft, Failure> {
     let mut urls = Vec::with_capacity(draft.media.len());
     for item in draft.media {
         if item.starts_with("asset:") || item.starts_with("http://") || item.starts_with("https://")
@@ -352,20 +305,12 @@ async fn staged(agent_id: &str, mut draft: MessageDraft) -> Result<MessageDraft,
             .strip_prefix("data:")
             .and_then(|rest| rest.split_once(";base64,"))
         {
-            let bytes = crate::protocol::wire::decode_bytes(payload).map_err(|failure| {
-                from_api_err(ApiError::Api {
-                    status: 400,
-                    failure,
-                })
-            })?;
-            let uploaded = client
-                .media
-                .upload_bytes(agent_id, bytes)
-                .await
-                .map_err(from_api_err)?;
+            let bytes = crate::protocol::wire::decode_bytes(payload)?;
+            let uploaded = client.media.upload_bytes(agent_id, bytes).await?;
             urls.push(uploaded);
         } else {
-            return Err(invalid_err(
+            return Err(Failure::new(
+                "invalid_request",
                 "local attachment paths must be uploaded by the host shell",
             ));
         }
@@ -377,15 +322,15 @@ async fn staged(agent_id: &str, mut draft: MessageDraft) -> Result<MessageDraft,
 pub(crate) async fn delete_agent_by_id(
     client: &DaemonClient,
     id: String,
-) -> Result<String, ClientError> {
-    let removed = match client.agents.delete(&id).await.map_err(from_api_err) {
+) -> Result<String, Failure> {
+    let removed = match domains::delete_agent(&id).await {
         Ok(removed) => removed,
-        Err(ClientError::UnknownAgent(_)) => id.clone(),
+        Err(ref err) if err.code == "unknown_agent" => id.clone(),
         Err(err) => return Err(err),
     };
-    client.forget(&removed).await;
+    client.forget(&removed);
     if removed != id {
-        client.forget(&id).await;
+        client.forget(&id);
     }
     Ok(removed)
 }
