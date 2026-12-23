@@ -16,7 +16,7 @@ permissions:
   attestations: write
 
 jobs:
-  meta:
+  prepare:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.info.outputs.tag }}
@@ -32,106 +32,44 @@ jobs:
           echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "git_sha=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
 
-  cli:
-    needs: meta
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm and Node.js
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
+
+      - name: Verify frontend UI
+        run: |
+          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
+          pnpm --dir crates/ride-tauri/ui -r typecheck
+          pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
+
+  desktop:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            targets: x86_64-unknown-linux-gnu
-            pairs: "x86_64-unknown-linux-gnu:linux-x86_64"
-            suffix: linux-x86_64
-            ext: ""
           - os: macos-latest
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            pairs: "aarch64-apple-darwin:macos-arm64 x86_64-apple-darwin:macos-x86_64"
-            suffix: macos
+            target: aarch64-apple-darwin
+            suffix: macos-arm64
             ext: ""
           - os: windows-latest
-            targets: x86_64-pc-windows-msvc
-            pairs: "x86_64-pc-windows-msvc:windows-x86_64"
+            target: x86_64-pc-windows-msvc
             suffix: windows-x86_64
             ext: ".exe"
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.targets }}
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: cli-${{ matrix.suffix }}
-
-      - name: Build, verify, and archive ride CLI
-        shell: bash
-        env:
-          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          for pair in ${{ matrix.pairs }}; do
-            target="${pair%%:*}"
-            arch_suffix="${pair##*:}"
-            cargo build --release --target "$target" -p ride-cli
-            bin="./target/${target}/release/ride${{ matrix.ext }}"
-            if [ "$target" = "x86_64-apple-darwin" ] && [ "$(uname -m)" = "arm64" ]; then
-              file "$bin"
-            else
-              "$bin" --version
-            fi
-            if [ "${{ runner.os }}" = "Windows" ]; then
-              pwsh -NoLogo -NoProfile -Command "Compress-Archive -Path 'target/${target}/release/ride.exe' -DestinationPath 'dist/ride-${RELEASE_TAG}-${arch_suffix}.zip' -Force"
-            else
-              COPYFILE_DISABLE=1 tar -C "target/${target}/release" -czf "dist/ride-${RELEASE_TAG}-${arch_suffix}.tar.gz" "ride"
-            fi
-          done
-          ls -lh dist/
-
-      - name: Upload CLI artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: cli-${{ matrix.suffix }}
-          path: dist/*
-
-  tauri-desktop:
-    needs: meta
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            targets: x86_64-unknown-linux-gnu
-            suffix: linux-x86_64
-          - os: macos-latest
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            suffix: macos
-          - os: windows-latest
-            targets: x86_64-pc-windows-msvc
-            suffix: windows-x86_64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux WebKitGTK dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libssl-dev \
-            pkg-config
 
       - name: Setup pnpm and Node.js
         uses: pnpm/action-setup@v4
@@ -147,47 +85,52 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.targets }}
+          targets: ${{ matrix.target }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: tauri-desktop-${{ matrix.suffix }}
+          key: desktop-${{ matrix.suffix }}
 
-      - name: Install frontend dependencies & verify UI
-        run: |
-          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-          pnpm --dir crates/ride-tauri/ui -r typecheck
-          pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
+      - name: Install frontend dependencies
+        run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
 
-      - name: Build Tauri desktop bundle (Linux)
-        if: runner.os == 'Linux'
-        working-directory: crates/ride-tauri
+      - name: Build, verify, and archive ride CLI
+        shell: bash
         env:
-          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-          NO_STRIP: "true"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-unknown-linux-gnu --bundles deb,appimage
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          target="${{ matrix.target }}"
+          suffix="${{ matrix.suffix }}"
+          cargo build --release --target "$target" -p ride-cli
+          bin="./target/${target}/release/ride${{ matrix.ext }}"
+          "$bin" --version
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            pwsh -NoLogo -NoProfile -Command "Compress-Archive -Path 'target/${target}/release/ride.exe' -DestinationPath 'dist/ride-${RELEASE_TAG}-${suffix}.zip' -Force"
+          else
+            COPYFILE_DISABLE=1 tar -C "target/${target}/release" -czf "dist/ride-${RELEASE_TAG}-${suffix}.tar.gz" "ride"
+          fi
+          ls -lh dist/
 
-      - name: Build Tauri desktop bundles (macOS arm64 + x64)
+      - name: Build Tauri desktop bundle (macOS arm64)
         if: runner.os == 'macOS'
         working-directory: crates/ride-tauri
         env:
-          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-        run: |
-          set -euo pipefail
-          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin
-          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-apple-darwin
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin
 
-      - name: Build Tauri desktop bundle (Windows)
+      - name: Build Tauri desktop bundle (Windows x86_64)
         if: runner.os == 'Windows'
         shell: bash
         working-directory: crates/ride-tauri
         env:
-          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
         run: |
           set -euo pipefail
           VER=$(node -p "require('./tauri.conf.json').version")
@@ -201,21 +144,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
-          for target in $(printf '%s' "${{ matrix.targets }}" | tr ',' ' '); do
-            find "target/${target}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.msi' -o -name '*.exe' \) ! -name 'linuxdeploy*' -exec cp {} dist/ \;
-          done
-          test -n "$(ls -A dist)"
+          mkdir -p dist dist-desktop
+          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist-desktop/ \;
+          test -n "$(ls -A dist-desktop)"
+          mv dist-desktop/* dist/
+          rmdir dist-desktop
           ls -lh dist/
 
-      - name: Upload desktop artifact
+      - name: Upload desktop and CLI artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.suffix }}
           path: dist/*
 
   tauri-android:
-    needs: meta
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -251,15 +194,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
 
-      - name: Install Rust Android targets
+      - name: Install Rust Android target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: tauri-android
+          key: tauri-android-aarch64
 
       - name: Install frontend dependencies
         run: pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
@@ -270,13 +213,13 @@ jobs:
           ANDROID_COMPILE_SDK: "36"
           NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.3.13750724
-          RIDE_BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          RIDE_GIT_SHA: ${{ needs.meta.outputs.git_sha }}
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --ci --apk --target aarch64 armv7
+          RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js android build --ci --apk --target aarch64
 
       - name: Sign and collect Android APK
         env:
-          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -299,7 +242,7 @@ jobs:
             ks_pass="$ANDROID_KEYSTORE_PASSWORD"
             key_alias="$ANDROID_KEY_ALIAS"
             key_pass="$ANDROID_KEY_PASSWORD"
-            out_apk="dist/Ride-${RELEASE_TAG}-android-universal.apk"
+            out_apk="dist/Ride-${RELEASE_TAG}-android-arm64.apk"
           else
             ks_path="/tmp/ride-debug.keystore"
             ks_pass="android"
@@ -314,7 +257,7 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Ride CI Test Key,O=Ride,C=US"
-            out_apk="dist/Ride-${RELEASE_TAG}-android-universal-debugsigned.apk"
+            out_apk="dist/Ride-${RELEASE_TAG}-android-arm64-debugsigned.apk"
           fi
 
           "$build_tools/apksigner" sign \
@@ -338,43 +281,8 @@ jobs:
           name: android-apk
           path: dist/*
 
-  tauri-ios:
-    needs: [meta, tauri-desktop]
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm and Node.js
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: crates/ride-tauri/ui/pnpm-lock.yaml
-
-      - name: Install Rust iOS targets
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: tauri-ios
-
-      - name: Build frontend and verify iOS compilation
-        run: |
-          pnpm --dir crates/ride-tauri/ui install --frozen-lockfile
-          pnpm --dir crates/ride-tauri/ui --filter @ride/shell build
-          cargo check -p ride-tauri --target aarch64-apple-ios-sim
-          cargo check -p ride-tauri --target aarch64-apple-ios
-
   publish:
-    needs: [meta, cli, tauri-desktop, tauri-android]
+    needs: [prepare, desktop, tauri-android]
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts
@@ -401,9 +309,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
-          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
-          GIT_SHA: ${{ needs.meta.outputs.git_sha }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
         run: |
           set -euo pipefail
           {
