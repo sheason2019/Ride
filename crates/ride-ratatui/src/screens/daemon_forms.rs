@@ -3,7 +3,7 @@
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::DangerousPermission;
-use ride_kernel::bundle::{BundleView, permission_name};
+use ride_kernel::module::{ModuleView, permission_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApprovalItem {
@@ -60,7 +60,7 @@ pub enum Panel {
         error: Option<String>,
     },
     Approve {
-        bundle: String,
+        module: String,
         version: String,
         pending: Vec<PendingApprovalItem>,
         checked: Vec<bool>,
@@ -70,16 +70,16 @@ pub enum Panel {
         error: Option<String>,
     },
     ConfirmDisable {
-        bundle: String,
+        module: String,
         confirm: bool,
     },
     ConfirmRemove {
-        bundle: String,
+        module: String,
         essential: bool,
         choice: usize,
     },
-    BundleInspect {
-        view: Box<BundleView>,
+    ModuleInspect {
+        view: Box<ModuleView>,
         tui_count: usize,
     },
     Help,
@@ -98,15 +98,15 @@ pub enum PanelOutcome {
     },
     Install(String),
     Approve {
-        bundle: String,
+        module: String,
         approve: Vec<String>,
         remote_spec: Option<String>,
     },
-    ToggleBundle(BundleView),
-    OpenBundleApprove(BundleView),
+    ToggleModule(ModuleView),
+    OpenModuleApprove(ModuleView),
     Disable(String),
     Remove {
-        bundle: String,
+        module: String,
         purge: bool,
     },
 }
@@ -164,7 +164,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q' | 'Q') => PanelOutcome::Close,
             _ => PanelOutcome::Stay,
         },
-        Panel::BundleInspect { view, .. } => handle_inspect_key(view, key),
+        Panel::ModuleInspect { view, .. } => handle_inspect_key(view, key),
         Panel::Install { editor, error } => {
             *error = None;
             if key.code == KeyCode::Esc {
@@ -184,7 +184,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             PanelOutcome::Stay
         }
         Panel::Approve { .. } => handle_approve_key(panel, key),
-        Panel::ConfirmDisable { bundle, confirm } => match key.code {
+        Panel::ConfirmDisable { module, confirm } => match key.code {
             KeyCode::Up
             | KeyCode::Down
             | KeyCode::Left
@@ -195,12 +195,12 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                 *confirm = !*confirm;
                 PanelOutcome::Stay
             }
-            KeyCode::Enter if *confirm => PanelOutcome::Disable(bundle.clone()),
+            KeyCode::Enter if *confirm => PanelOutcome::Disable(module.clone()),
             KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') => PanelOutcome::Close,
-            KeyCode::Char('y' | 'Y') => PanelOutcome::Disable(bundle.clone()),
+            KeyCode::Char('y' | 'Y') => PanelOutcome::Disable(module.clone()),
             _ => PanelOutcome::Stay,
         },
-        Panel::ConfirmRemove { bundle, choice, .. } => match key.code {
+        Panel::ConfirmRemove { module, choice, .. } => match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
                 *choice = choice.saturating_sub(1);
                 PanelOutcome::Stay
@@ -211,11 +211,11 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             }
             KeyCode::Enter => match *choice {
                 1 => PanelOutcome::Remove {
-                    bundle: bundle.clone(),
+                    module: module.clone(),
                     purge: false,
                 },
                 2 => PanelOutcome::Remove {
-                    bundle: bundle.clone(),
+                    module: module.clone(),
                     purge: true,
                 },
                 _ => PanelOutcome::Close,
@@ -264,21 +264,21 @@ fn handle_add_daemon_key(
     }
 }
 
-fn handle_inspect_key(view: &BundleView, key: KeyEvent) -> PanelOutcome {
+fn handle_inspect_key(view: &ModuleView, key: KeyEvent) -> PanelOutcome {
     let has_pending = !view.pending_permissions.is_empty();
     match key.code {
         KeyCode::Esc | KeyCode::Char('v' | 'V' | 'q' | 'Q') => PanelOutcome::Close,
         KeyCode::Enter | KeyCode::Char(' ' | 'p' | 'P') if has_pending => {
-            PanelOutcome::OpenBundleApprove(view.clone())
+            PanelOutcome::OpenModuleApprove(view.clone())
         }
-        KeyCode::Enter | KeyCode::Char(' ') => PanelOutcome::ToggleBundle(view.clone()),
+        KeyCode::Enter | KeyCode::Char(' ') => PanelOutcome::ToggleModule(view.clone()),
         _ => PanelOutcome::Stay,
     }
 }
 
 fn handle_approve_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
     let Panel::Approve {
-        bundle,
+        module,
         pending,
         checked,
         cursor,
@@ -323,7 +323,7 @@ fn handle_approve_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                 PanelOutcome::Stay
             } else {
                 PanelOutcome::Approve {
-                    bundle: bundle.clone(),
+                    module: module.clone(),
                     approve,
                     remote_spec: remote_spec.clone(),
                 }
@@ -366,7 +366,7 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
         | Panel::Approve { .. }
         | Panel::ConfirmDisable { .. }
         | Panel::ConfirmRemove { .. }
-        | Panel::BundleInspect { .. }
+        | Panel::ModuleInspect { .. }
         | Panel::Help => {}
     }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ChevronRight, Package, Plus, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronRight, Package, Plus, RefreshCw, Store } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
@@ -12,47 +12,47 @@ import {
   TextField,
   cn,
 } from '@ride/ui';
-import type { BundleSyncState, BundleView } from '../../state/hostTypes';
-import { getBundleStatus } from '../../components/BundleManagement';
+import type { ModuleSyncState, ModuleView } from '../../state/hostTypes';
+import { getModuleStatus } from '../../components/ModuleManagement';
 import {
   hasPendingApprovals,
-  type BundleManagerState,
-} from '../../state/useBundleManager';
+  type ModuleManagerState,
+} from '../../state/useModuleManager';
 import { useBackHandler } from '../../state/backStack';
 import { findPendingDependencies } from './ModuleDetailView';
 
 export const INCOMPATIBLE_MESSAGE_PATTERN =
   /abi|mismatch|version|incompatib|protocol|state format|outdated/i;
 
-export function findIncompatibleBundleNames(
-  bundles: BundleView[],
+export function findIncompatibleModuleNames(
+  modules: ModuleView[],
   ready: boolean,
-  bundleSync: BundleSyncState,
+  moduleSync: ModuleSyncState,
 ): Set<string> {
   const incompatible = new Set<string>();
-  for (const bundle of bundles) {
-    if (bundle.last_error && INCOMPATIBLE_MESSAGE_PATTERN.test(bundle.last_error)) {
-      incompatible.add(bundle.id);
+  for (const module of modules) {
+    if (module.last_error && INCOMPATIBLE_MESSAGE_PATTERN.test(module.last_error)) {
+      incompatible.add(module.id);
     }
   }
-  if (!ready || bundleSync.phase !== 'error' || !INCOMPATIBLE_MESSAGE_PATTERN.test(bundleSync.message)) {
+  if (!ready || moduleSync.phase !== 'error' || !INCOMPATIBLE_MESSAGE_PATTERN.test(moduleSync.message)) {
     return incompatible;
   }
-  const msg = bundleSync.message.toLowerCase();
+  const msg = moduleSync.message.toLowerCase();
   let matchedByName = false;
-  for (const bundle of bundles) {
+  for (const module of modules) {
     if (
-      msg.includes(bundle.id.toLowerCase()) ||
-      (bundle.provides ?? []).some((p) => msg.includes(p.toLowerCase()))
+      msg.includes(module.id.toLowerCase()) ||
+      (module.provides ?? []).some((p) => msg.includes(p.toLowerCase()))
     ) {
-      incompatible.add(bundle.id);
+      incompatible.add(module.id);
       matchedByName = true;
     }
   }
   if (!matchedByName) {
-    for (const bundle of bundles) {
-      if (bundle.enabled && bundle.has_wasm) {
-        incompatible.add(bundle.id);
+    for (const module of modules) {
+      if (module.enabled && module.has_wasm) {
+        incompatible.add(module.id);
       }
     }
   }
@@ -61,36 +61,36 @@ export function findIncompatibleBundleNames(
 
 export function DaemonExtensionsSection({
   ready,
-  bundles,
-  bundleSync,
-  canUpgrade,
+  modules,
+  moduleSync,
   canRemove,
   actionBusy,
   manager,
   onSelectModule,
-  onRefreshBundles,
+  onOpenCandidates,
+  onRefreshModules,
   onRetrySync,
 }: {
   ready: boolean;
-  bundles: BundleView[];
-  bundleSync: BundleSyncState;
-  canUpgrade: boolean;
+  modules: ModuleView[];
+  moduleSync: ModuleSyncState;
   canRemove: boolean;
   actionBusy: boolean;
-  manager: BundleManagerState;
+  manager: ModuleManagerState;
   onSelectModule: (id: string) => void;
-  onRefreshBundles: () => Promise<void>;
+  onOpenCandidates?: () => void;
+  onRefreshModules: () => Promise<void>;
   onRetrySync: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [incompatibleBundleName, setIncompatibleBundleName] = useState<string | null>(null);
+  const [incompatibleModuleName, setIncompatibleModuleName] = useState<string | null>(null);
   const [incompatibleDetailsOpen, setIncompatibleDetailsOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const installInputRef = useRef<HTMLInputElement | null>(null);
   const installBusy = manager.busyName === '__install__';
   const installEmpty = !manager.specInput.trim();
-  const explicitBundles = bundles.filter((b) => b.explicit !== false);
-  const hiddenDepsCount = Math.max(0, bundles.length - explicitBundles.length);
+  const explicitModules = modules.filter((b) => b.explicit !== false);
+  const hiddenDepsCount = Math.max(0, modules.length - explicitModules.length);
 
   useEffect(() => {
     if (!installOpen) return;
@@ -119,27 +119,27 @@ export function DaemonExtensionsSection({
     }
   };
 
-  const syncErrorMessage = bundleSync.phase === 'error' ? bundleSync.message : '';
-  const incompatibleBundles = findIncompatibleBundleNames(bundles, ready, bundleSync);
-  const incompatibleBundle = incompatibleBundleName
-    ? (bundles.find(
-        (b) => b.id === incompatibleBundleName && incompatibleBundles.has(b.id),
+  const syncErrorMessage = moduleSync.phase === 'error' ? moduleSync.message : '';
+  const incompatibleModules = findIncompatibleModuleNames(modules, ready, moduleSync);
+  const incompatibleModule = incompatibleModuleName
+    ? (modules.find(
+        (b) => b.id === incompatibleModuleName && incompatibleModules.has(b.id),
       ) ?? null)
     : null;
-  const incompatibleDetailText = incompatibleBundle
-    ? incompatibleBundle.last_error || syncErrorMessage
+  const incompatibleDetailText = incompatibleModule
+    ? incompatibleModule.last_error || syncErrorMessage
     : '';
-  const isIncompatibleBusy = incompatibleBundle
-    ? manager.busyName === incompatibleBundle.id
+  const isIncompatibleBusy = incompatibleModule
+    ? manager.busyName === incompatibleModule.id
     : false;
 
-  const openIncompatibleDialog = (bundleName: string) => {
+  const openIncompatibleDialog = (moduleName: string) => {
     setIncompatibleDetailsOpen(false);
-    setIncompatibleBundleName(bundleName);
+    setIncompatibleModuleName(moduleName);
   };
 
   const closeIncompatibleDialog = () => {
-    setIncompatibleBundleName(null);
+    setIncompatibleModuleName(null);
     setIncompatibleDetailsOpen(false);
   };
 
@@ -158,13 +158,13 @@ export function DaemonExtensionsSection({
       closeIncompatibleDialog();
       return true;
     },
-    incompatibleBundle !== null,
+    incompatibleModule !== null,
   );
 
   return (
     <>
       <section
-        aria-label={t('bundlesTitle')}
+        aria-label={t('modulesTitle')}
         data-testid="daemon-extensions-card"
         className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
       >
@@ -173,11 +173,11 @@ export function DaemonExtensionsSection({
           className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4 py-3"
         >
           <div className="flex min-w-0 items-baseline gap-2">
-            <h2 className="m-0 text-sm font-medium text-foreground">{t('bundlesTitle')}</h2>
+            <h2 className="m-0 text-sm font-medium text-foreground">{t('modulesTitle')}</h2>
             {ready && (
               <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                {explicitBundles.length}
-                {hiddenDepsCount > 0 ? ` · ${t('bundleDepsCount', { count: hiddenDepsCount })}` : ''}
+                {explicitModules.length}
+                {hiddenDepsCount > 0 ? ` · ${t('moduleDepsCount', { count: hiddenDepsCount })}` : ''}
               </span>
             )}
           </div>
@@ -186,12 +186,23 @@ export function DaemonExtensionsSection({
               <IconButton
                 variant="tonal"
                 size="sm"
-                label={t('bundlesRefresh')}
-                data-testid="daemon-bundles-refresh-btn"
-                onClick={() => void onRefreshBundles()}
+                label={t('modulesRefresh')}
+                data-testid="daemon-modules-refresh-btn"
+                onClick={() => void onRefreshModules()}
               >
                 <RefreshCw size={14} />
               </IconButton>
+              {onOpenCandidates && (
+                <Button
+                  variant="tonal"
+                  size="sm"
+                  data-testid="daemon-candidates-open-btn"
+                  onClick={onOpenCandidates}
+                >
+                  <Store size={13} />
+                  <span>{t('candidateStoreTrigger')}</span>
+                </Button>
+              )}
               <Button
                 variant="cobalt"
                 size="sm"
@@ -199,7 +210,7 @@ export function DaemonExtensionsSection({
                 onClick={openInstallDialog}
               >
                 <Plus size={13} />
-                <span>{t('bundleInstallTrigger')}</span>
+                <span>{t('moduleInstallTrigger')}</span>
               </Button>
             </div>
           )}
@@ -207,13 +218,13 @@ export function DaemonExtensionsSection({
 
         {!ready ? (
           <div className="px-4 py-6 text-xs text-muted-foreground">
-            {t('daemonConnectBundlesHint')}
+            {t('daemonConnectModulesHint')}
           </div>
         ) : (
           <>
-            {explicitBundles.length === 0 ? (
+            {explicitModules.length === 0 ? (
               <div className="flex flex-col items-center gap-3 px-4 py-7 text-center">
-                <span className="text-xs text-muted-foreground">{t('bundlesEmpty')}</span>
+                <span className="text-xs text-muted-foreground">{t('modulesEmpty')}</span>
                 <Button
                   variant="cobalt"
                   size="sm"
@@ -221,46 +232,46 @@ export function DaemonExtensionsSection({
                   onClick={openInstallDialog}
                 >
                   <Plus size={13} />
-                  <span>{t('bundleInstallTrigger')}</span>
+                  <span>{t('moduleInstallTrigger')}</span>
                 </Button>
               </div>
             ) : (
-              explicitBundles.map((bundle) => {
-                const isBusy = manager.busyName === bundle.id;
-                const isIncompatible = incompatibleBundles.has(bundle.id);
-                const status = getBundleStatus(t, bundle, isIncompatible);
-                const pendingDeps = findPendingDependencies(bundle, bundles);
-                const approvalTarget = hasPendingApprovals(bundle)
-                  ? bundle
+              explicitModules.map((module) => {
+                const isBusy = manager.busyName === module.id;
+                const isIncompatible = incompatibleModules.has(module.id);
+                const status = getModuleStatus(t, module, isIncompatible);
+                const pendingDeps = findPendingDependencies(module, modules);
+                const approvalTarget = hasPendingApprovals(module)
+                  ? module
                   : (pendingDeps[0] ?? null);
                 const rowStatus =
                   !isIncompatible &&
-                  !hasPendingApprovals(bundle) &&
-                  !bundle.last_error &&
+                  !hasPendingApprovals(module) &&
+                  !module.last_error &&
                   pendingDeps.length > 0
-                    ? { ...status, dotClass: 'bg-amber-500', label: t('bundleApprovalNeeded') }
+                    ? { ...status, dotClass: 'bg-amber-500', label: t('moduleApprovalNeeded') }
                     : status;
 
                 return (
                   <div
-                    key={bundle.id}
-                    data-testid={`daemon-bundle-row-${bundle.id}`}
+                    key={module.id}
+                    data-testid={`daemon-module-row-${module.id}`}
                     className="flex flex-col"
                   >
                     <div className="ride-pressable-row relative flex min-h-[52px] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5">
                       <button
                         type="button"
-                        data-testid={`daemon-bundle-toggle-${bundle.id}`}
-                        onClick={() => onSelectModule(bundle.id)}
+                        data-testid={`daemon-module-toggle-${module.id}`}
+                        onClick={() => onSelectModule(module.id)}
                         className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
                       >
                         <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
                         <Package size={15} className="shrink-0 text-muted-foreground" />
                         <span className="min-w-0 truncate text-sm font-medium text-foreground">
-                          {bundle.id}
+                          {module.id}
                         </span>
                         <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                          {bundle.version}
+                          {module.version}
                         </span>
                       </button>
 
@@ -268,9 +279,9 @@ export function DaemonExtensionsSection({
                         {isIncompatible ? (
                           <button
                             type="button"
-                            data-testid={`bundle-incompatible-btn-${bundle.id}`}
-                            aria-label={t('bundleIncompatibleActionLabel', { name: bundle.id })}
-                            onClick={() => openIncompatibleDialog(bundle.id)}
+                            data-testid={`module-incompatible-btn-${module.id}`}
+                            aria-label={t('moduleIncompatibleActionLabel', { name: module.id })}
+                            onClick={() => openIncompatibleDialog(module.id)}
                             className="pointer-events-auto ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                           >
                             <span
@@ -299,24 +310,24 @@ export function DaemonExtensionsSection({
                           <Button
                             variant="cobalt"
                             size="sm"
-                            data-testid={`bundle-approve-row-btn-${bundle.id}`}
+                            data-testid={`module-approve-row-btn-${module.id}`}
                             className="pointer-events-auto"
-                            onClick={() => manager.setApprovalBundle(approvalTarget)}
+                            onClick={() => manager.setApprovalModule(approvalTarget)}
                           >
-                            {t('bundleApprove')}
+                            {t('moduleApprove')}
                           </Button>
                         )}
-                        {isIncompatible && !bundle.enabled ? (
+                        {isIncompatible && !module.enabled ? (
                           canRemove && (
                             <Button
                               variant="destructive"
                               size="sm"
                               disabled={isBusy}
-                              data-testid={`bundle-remove-row-btn-${bundle.id}`}
+                              data-testid={`module-remove-row-btn-${module.id}`}
                               className="pointer-events-auto"
-                              onClick={() => manager.setRemoveTarget(bundle)}
+                              onClick={() => manager.setRemoveTarget(module)}
                             >
-                              {t('bundleRemove')}
+                              {t('moduleRemove')}
                             </Button>
                           )
                         ) : (
@@ -325,9 +336,9 @@ export function DaemonExtensionsSection({
                             size="sm"
                             disabled={isBusy}
                             className="pointer-events-auto text-muted-foreground"
-                            onClick={() => void manager.handleToggle(bundle)}
+                            onClick={() => void manager.handleToggle(module)}
                           >
-                            {bundle.enabled ? t('bundleDisable') : t('bundleEnable')}
+                            {module.enabled ? t('moduleDisable') : t('moduleEnable')}
                           </Button>
                         )}
                       </div>
@@ -347,14 +358,14 @@ export function DaemonExtensionsSection({
           setInstallOpen(open);
         }}
         dismissible={!installBusy}
-        title={t('bundleInstallTrigger')}
-        description={t('bundlesDescription')}
+        title={t('moduleInstallTrigger')}
+        description={t('modulesDescription')}
         actions={
           <>
             <Button
               variant="tonal"
               disabled={installBusy}
-              data-testid="daemon-bundle-install-cancel-btn"
+              data-testid="daemon-module-install-cancel-btn"
               onClick={() => setInstallOpen(false)}
             >
               {t('cancel')}
@@ -363,24 +374,24 @@ export function DaemonExtensionsSection({
               variant="default"
               size="default"
               disabled={installEmpty || installBusy}
-              data-testid="bundle-install-url-btn"
+              data-testid="module-install-url-btn"
               leadingIcon={installBusy ? <ProgressRing size={14} /> : undefined}
               onClick={() => void submitInstall()}
             >
-              {t('bundleInstallAction')}
+              {t('moduleInstallAction')}
             </Button>
           </>
         }
       >
         <div
-          data-testid="daemon-bundle-install-dialog"
+          data-testid="daemon-module-install-dialog"
           className="flex w-full min-w-0 flex-col gap-3"
         >
           <TextField
             ref={installInputRef}
-            label={t('bundleInstallSpecLabel')}
-            placeholder={t('bundleInstallSpecHint')}
-            data-testid="daemon-bundle-install-input"
+            label={t('moduleInstallSpecLabel')}
+            placeholder={t('moduleInstallSpecHint')}
+            data-testid="daemon-module-install-input"
             value={manager.specInput}
             disabled={installBusy}
             errorText={manager.installError || undefined}
@@ -396,33 +407,33 @@ export function DaemonExtensionsSection({
           <Button
             variant="tonal"
             disabled={installBusy}
-            data-testid="daemon-bundle-install-archive-btn"
+            data-testid="daemon-module-install-archive-btn"
             className="w-full"
             onClick={() => void pickInstallArchive()}
           >
-            {t('bundleChooseLocalArchive')}
+            {t('moduleChooseLocalArchive')}
           </Button>
         </div>
       </Dialog>
 
       <Dialog
-        open={incompatibleBundle !== null}
+        open={incompatibleModule !== null}
         onOpenChange={(open) => {
           if (!open) closeIncompatibleDialog();
         }}
         icon={<AlertCircle size={22} className="text-amber-600 dark:text-amber-400" />}
         title={
-          incompatibleBundle
-            ? t('bundleIncompatibleDialogTitle', { name: incompatibleBundle.id })
+          incompatibleModule
+            ? t('moduleIncompatibleDialogTitle', { name: incompatibleModule.id })
             : ''
         }
         description={
-          incompatibleBundle
-            ? t('bundleIncompatibleTitle', { name: incompatibleBundle.id })
+          incompatibleModule
+            ? t('moduleIncompatibleTitle', { name: incompatibleModule.id })
             : undefined
         }
         actions={
-          incompatibleBundle ? (
+          incompatibleModule ? (
             <>
               <Button variant="tonal" onClick={closeIncompatibleDialog}>
                 {t('close')}
@@ -438,37 +449,40 @@ export function DaemonExtensionsSection({
                 <Button
                   variant="destructive"
                   size="sm"
-                  data-testid="daemon-remove-incompatible-bundle-btn"
+                  data-testid="daemon-remove-incompatible-module-btn"
                   disabled={isIncompatibleBusy || actionBusy}
                   onClick={() => {
                     closeIncompatibleDialog();
-                    manager.setRemoveTarget(incompatibleBundle);
+                    manager.setRemoveTarget(incompatibleModule);
                   }}
                 >
-                  {t('bundleRemove')}
+                  {t('moduleRemove')}
                 </Button>
               )}
-              {canUpgrade && (
+              {onOpenCandidates && (
                 <Button
-                  variant="default"
+                  variant="cobalt"
                   size="default"
-                  data-testid="daemon-upgrade-bundle-btn"
+                  data-testid="daemon-open-candidates-upgrade-btn"
                   disabled={isIncompatibleBusy || actionBusy}
-                  onClick={() => void manager.handleUpgrade(incompatibleBundle)}
+                  onClick={() => {
+                    closeIncompatibleDialog();
+                    onOpenCandidates();
+                  }}
                 >
-                  {t('bundleUpgradeNamed', { name: incompatibleBundle.id })}
+                  {t('candidateOpenStoreUpgrade')}
                 </Button>
               )}
             </>
           ) : undefined
         }
       >
-        {incompatibleBundle && (
-          <div data-testid="bundle-incompatible-dialog" className="flex flex-col gap-2.5">
+        {incompatibleModule && (
+          <div data-testid="module-incompatible-dialog" className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between rounded-xl bg-glass-inset px-3 py-2 text-xs">
-              <span className="font-medium text-foreground">{incompatibleBundle.id}</span>
+              <span className="font-medium text-foreground">{incompatibleModule.id}</span>
               <span className="font-mono text-muted-foreground tabular-nums">
-                {incompatibleBundle.version}
+                {incompatibleModule.version}
               </span>
             </div>
 

@@ -11,8 +11,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use crate::foundation::{
-    BundlePermissions, DangerousPermission, KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE,
-    ModuleKey, NodeRole, PROTOCOL_VERSION, WIT_DEFINITION,
+    DangerousPermission, KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE, ModuleKey,
+    ModulePermissions, NodeRole, PROTOCOL_VERSION, WIT_DEFINITION,
 };
 pub use crate::zenoh_proto::wasm_executor;
 pub use crate::zenoh_proto::{
@@ -77,8 +77,8 @@ pub struct PublishOptions {
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
-    fn permissions(&self) -> BundlePermissions {
-        BundlePermissions::default()
+    fn permissions(&self) -> ModulePermissions {
+        ModulePermissions::default()
     }
 
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
@@ -163,7 +163,7 @@ pub mod manifest;
 
 pub(crate) use bus::Lifecycle;
 pub use bus::{Bus, Orchestrator, WeakBus};
-pub use manifest::{BundleContext, ModuleManifest, wit_interface_matches};
+pub use manifest::{ModuleContext, ModuleManifest, wit_interface_matches};
 
 #[cfg(test)]
 mod tests;

@@ -7,7 +7,7 @@ import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import { createSandboxClientSdk, type RideModuleSdk } from '@ride/sdk';
 import type {
-  BundleView,
+  ModuleView,
   HostEventFrame,
   SyncedUiModule,
 } from '../state/hostTypes';
@@ -22,46 +22,42 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       connection_ready: true,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({
+    moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'local/custom-notes',
       version: '0.1.0',
       enabled: true,
       pending: [],
     }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({
+    moduleInstallBytes: vi.fn().mockResolvedValue({
       id: 'local/custom-notes',
       version: '0.1.0',
       enabled: true,
       pending: [],
     }),
-    bundleUpgrade: vi.fn().mockResolvedValue({
-      id: 'local/custom-notes',
-      version: '0.2.0',
-      enabled: true,
-      pending: [],
-    }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({
+    candidateList: vi.fn().mockResolvedValue({ sources: [], modules: [] }),
+    candidateUpgrade: vi.fn().mockResolvedValue({ results: [], succeeded: 0, failed: 0 }),
+    moduleSetEnabled: vi.fn().mockResolvedValue({
       id: 'local/custom-notes',
       version: '0.1.0',
       enabled: true,
       pending: [],
     }),
-    bundleRemove: vi.fn().mockResolvedValue({}),
-    bundlesList: vi.fn().mockResolvedValue([]),
+    moduleRemove: vi.fn().mockResolvedValue({}),
+    modulesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
+    syncModules: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleArchive: vi.fn().mockResolvedValue(null),
+    pickModuleArchive: vi.fn().mockResolvedValue(null),
     moduleRpc: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   };
@@ -300,7 +296,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
   it('opens generic Stained Glass incompatibility Dialog for any incompatible non-ride-std extension', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const bundles: BundleView[] = [
+    const modules: ModuleView[] = [
       {
         id: 'local/custom-notes',
         storage_key: 'local_custom-notes',
@@ -322,18 +318,12 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         connection_ready: false,
         ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        bundle_sync: {
+        module_sync: {
           phase: 'error',
           message: 'local/custom-notes ABI mismatch: host expects 0.1.0',
         },
       }),
-      bundlesList: vi.fn().mockResolvedValue(bundles),
-      bundleUpgrade: vi.fn().mockResolvedValue({
-        id: 'local/custom-notes',
-        version: '0.2.0',
-        enabled: true,
-        pending: [],
-      }),
+      modulesList: vi.fn().mockResolvedValue(modules),
     });
 
     render(<App bridge={bridge} />);
@@ -345,21 +335,21 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
 
     await user.click(screen.getByTestId('daemon-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-incompatible-btn-local/custom-notes')).toHaveTextContent(
+      expect(screen.getByTestId('module-incompatible-btn-local/custom-notes')).toHaveTextContent(
         'Incompatible',
       );
     });
-    expect(screen.queryByTestId('bundle-incompatible-banner-local/custom-notes')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('module-incompatible-banner-local/custom-notes')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('bundle-incompatible-btn-local/custom-notes'));
+    await user.click(screen.getByTestId('module-incompatible-btn-local/custom-notes'));
     const dialog = await screen.findByRole('dialog');
     const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
     expect(dialogSurface.className).toContain('glass-pane-elevated');
     expect(dialog).toHaveTextContent('local/custom-notes is incompatible');
     expect(dialog).toHaveTextContent('local/custom-notes on this daemon is incompatible with this client');
-    expect(within(dialog).getByTestId('daemon-upgrade-bundle-btn')).toHaveTextContent(
-      'Upgrade local/custom-notes',
+    expect(within(dialog).getByTestId('daemon-open-candidates-upgrade-btn')).toHaveTextContent(
+      'Upgrade in Store',
     );
     expect(within(dialog).getByRole('button', { name: 'Retry sync' })).toBeInTheDocument();
 
@@ -370,9 +360,9 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
       );
     });
 
-    await user.click(within(dialog).getByTestId('daemon-upgrade-bundle-btn'));
+    await user.click(within(dialog).getByTestId('daemon-open-candidates-upgrade-btn'));
     await waitFor(() => {
-      expect(bridge.bundleUpgrade).toHaveBeenCalledWith('local/custom-notes', []);
+      expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
     });
   });
 

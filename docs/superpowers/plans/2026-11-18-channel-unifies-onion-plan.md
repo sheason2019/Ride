@@ -254,7 +254,7 @@ All must pass. Migrate/fix any onion-specific tests (Task 5) and slice tests (Ta
 
 ## Self-Review Notes
 
-- **Spec coverage:** all 8 spec sections covered — T1 (WIT simplification/3.1/3.3), T2+T3 (3.2 channel_call→deliver/emit, guest dispatch), T4 (3.5 upper API), T5 (3.6 host prune), T6 (3.7 session-stream S2), T7 (4 tests), section 6 scope respected (auth/bundle/view untouched; models/agents/agent-events/rpc untouched).
+- **Spec coverage:** all 8 spec sections covered — T1 (WIT simplification/3.1/3.3), T2+T3 (3.2 channel_call→deliver/emit, guest dispatch), T4 (3.5 upper API), T5 (3.6 host prune), T6 (3.7 session-stream S2), T7 (4 tests), section 6 scope respected (auth/module/view untouched; models/agents/agent-events/rpc untouched).
 - **Big-bang adjustment:** the spec's "delete onion entirely, no dual-track" is incompatible with per-step compilation; plan uses one-shot switch with final verification (Task 7), per user's explicit decision.
 - **Open risk:** the `round_trip` generic in Task 3 may need to become explicit match arms; documented inline.
 - **Invariant to re-check before coding:** `ctx.next` and `onion_hops` are SHARED between typed onion and network listener chaining — Task 5 Step 1 flags this explicitly. Deleting them wholesale would break `emit`'s onion behavior (the very thing this plan relies on).

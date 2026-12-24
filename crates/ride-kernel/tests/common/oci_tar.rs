@@ -7,7 +7,7 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use ride_kernel::bundle::{
+use ride_kernel::module::{
     OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, RIDE_ASSETS_LAYER_MEDIA_TYPE,
     RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
     inspect_wasm_component_meta, sha256_hex,
@@ -208,7 +208,7 @@ pub fn oci_tar_gz_bytes(module_json: &str, layers: &[OciLayerSpec]) -> Vec<u8> {
     gzip(&oci_tar_bytes(module_json, layers))
 }
 
-pub fn bundle_dir_oci_tar(dir: &Path) -> Vec<u8> {
-    ride_kernel::bundle::pack_module_dir_to_oci_tar(dir)
+pub fn module_dir_oci_tar(dir: &Path) -> Vec<u8> {
+    ride_kernel::module::pack_module_dir_to_oci_tar(dir)
         .unwrap_or_else(|err| panic!("pack module dir {}: {err}", dir.display()))
 }

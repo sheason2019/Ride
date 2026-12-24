@@ -1,6 +1,0 @@
-{
-  "id": "local/hello-bundle",
-  "version": "0.1.2",
-  "protocol": "0.1.2",
-  "wasm": "hello_bundle.wasm"
-}

@@ -43,7 +43,7 @@ impl SlashCommand {
     }
 }
 
-/// The catalog a client offers: help, the daemon's commands, then bundles,
+/// The catalog a client offers: help, the daemon's commands, then modules,
 /// reload and exit.
 pub fn catalog() -> Vec<SlashCommand> {
     let daemon = AGENT_COMMANDS
@@ -70,9 +70,9 @@ pub fn catalog() -> Vec<SlashCommand> {
             action: CommandAction::Config,
         },
         SlashCommand::local(
-            "bundles",
-            "Manage installed code bundles",
-            CommandAction::Bundles,
+            "modules",
+            "Manage installed code modules",
+            CommandAction::Modules,
         ),
         SlashCommand::local(
             "reload",

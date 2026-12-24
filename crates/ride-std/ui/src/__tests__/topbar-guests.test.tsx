@@ -66,7 +66,7 @@ function makeNavState(): NavigationStateSnapshot {
     daemonLabel: 'This device',
     daemonReady: true,
     connectionReady: true,
-    pendingBundleCount: 2,
+    pendingModuleCount: 2,
   };
 }
 

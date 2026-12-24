@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use ride_kernel::bundle::{
+use ride_kernel::module::{
     LoaderContext, ModuleLoader, OCI_MANIFEST_MEDIA_TYPE, RIDE_ASSETS_LAYER_MEDIA_TYPE,
     RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
     inspect_wasm_component_meta, sha256_hex,
@@ -38,25 +38,25 @@ pub struct MockState {
     pub cdn_saw_auth: AtomicUsize,
 }
 
-pub struct BundleRevision {
+pub struct ModuleRevision {
     pub manifest_digest: String,
     pub wasm_digest: String,
     pub assets_digest: String,
 }
 
 fn fixture_wasm() -> Vec<u8> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
     if !artifact.is_file() {
         let out = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
-            .expect("cargo runs for hello-bundle");
+            .expect("cargo runs for hello-module");
         assert!(out.status.success());
     }
-    std::fs::read(&artifact).expect("read hello_bundle.wasm")
+    std::fs::read(&artifact).expect("read hello_module.wasm")
 }
 
 fn build_assets_tar_gz(js: &[u8]) -> Vec<u8> {
@@ -82,14 +82,32 @@ pub fn publish_module(
     version: &str,
     protocol: &str,
     ui_js: &[u8],
-) -> BundleRevision {
+) -> ModuleRevision {
+    publish_module_with_perms(
+        state,
+        repo,
+        module_id,
+        (tag, version, protocol),
+        ui_js,
+        &["host_fs"],
+    )
+}
+
+pub fn publish_module_with_perms(
+    state: &MockState,
+    repo: &str,
+    module_id: &str,
+    (tag, version, protocol): (&str, &str, &str),
+    ui_js: &[u8],
+    dangerous_perms: &[&str],
+) -> ModuleRevision {
     let wasm = fixture_wasm();
     let assets_gz = build_assets_tar_gz(ui_js);
     let metadata = json!({
         "id": module_id,
         "version": version,
         "protocol": protocol,
-        "permissions": { "dangerous": ["host_fs"] },
+        "permissions": { "dangerous": dangerous_perms },
         "wasm": "hello.wasm",
         "assets": "ui/hello"
     });
@@ -161,13 +179,118 @@ pub fn publish_module(
     manifests.insert(format!("{repo}:{tag}"), entry.clone());
     manifests.insert(format!("{repo}@sha256:{manifest_hex}"), entry);
 
-    BundleRevision {
+    ModuleRevision {
         manifest_digest: format!("sha256:{manifest_hex}"),
         wasm_digest: format!("sha256:{wasm_hex}"),
         assets_digest: format!("sha256:{assets_hex}"),
     }
 }
 
+pub fn publish_candidate_catalog(
+    state: &MockState,
+    repo: &str,
+    tag: &str,
+    catalog_json: &serde_json::Value,
+) -> String {
+    let layer_bytes = serde_json::to_vec(catalog_json).unwrap();
+    let layer_hex = sha256_hex(&layer_bytes);
+    let empty_cfg = b"{}".to_vec();
+    let empty_cfg_hex = sha256_hex(&empty_cfg);
+
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
+        "artifactType": ride_kernel::module::RIDE_CANDIDATE_MEDIA_TYPE,
+        "config": {
+            "mediaType": ride_kernel::module::OCI_EMPTY_CONFIG_MEDIA_TYPE,
+            "digest": format!("sha256:{empty_cfg_hex}"),
+            "size": empty_cfg.len(),
+        },
+        "layers": [{
+            "mediaType": ride_kernel::module::RIDE_CANDIDATE_MEDIA_TYPE,
+            "digest": format!("sha256:{layer_hex}"),
+            "size": layer_bytes.len(),
+            "annotations": {
+                "org.opencontainers.image.title": "candidates.json"
+            }
+        }]
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let manifest_hex = sha256_hex(&manifest_bytes);
+
+    let mut blobs = state.blobs.lock().unwrap();
+    blobs.insert(format!("sha256:{empty_cfg_hex}"), empty_cfg);
+    blobs.insert(format!("sha256:{layer_hex}"), layer_bytes);
+
+    let entry = ManifestEntry {
+        media_type: OCI_MANIFEST_MEDIA_TYPE.into(),
+        bytes: manifest_bytes,
+    };
+    let mut manifests = state.manifests.lock().unwrap();
+    manifests.insert(format!("{repo}:{tag}"), entry.clone());
+    manifests.insert(format!("{repo}@sha256:{manifest_hex}"), entry);
+    format!("sha256:{manifest_hex}")
+}
+
+pub fn publish_meta_package(
+    state: &MockState,
+    repo: &str,
+    module_id: &str,
+    tag: &str,
+    version: &str,
+    dependencies: serde_json::Value,
+) -> String {
+    let metadata = json!({
+        "id": module_id,
+        "version": version,
+        "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
+        "dependencies": dependencies,
+        "permissions": { "dangerous": [] }
+    });
+    let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
+    let meta_hex = sha256_hex(&metadata_bytes);
+    let wasm_cfg = WasmOciConfig {
+        created: None,
+        architecture: "wasm".to_string(),
+        os: "wasip3".to_string(),
+        layer_digests: Vec::new(),
+        component: None,
+    };
+    let cfg_bytes = serde_json::to_vec(&wasm_cfg).unwrap();
+    let cfg_hex = sha256_hex(&cfg_bytes);
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
+        "config": {
+            "mediaType": WASM_CONFIG_MEDIA_TYPE,
+            "digest": format!("sha256:{cfg_hex}"),
+            "size": cfg_bytes.len(),
+        },
+        "layers": [{
+            "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
+            "digest": format!("sha256:{meta_hex}"),
+            "size": metadata_bytes.len(),
+            "annotations": {
+                "org.opencontainers.image.title": "module.json"
+            }
+        }]
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let manifest_hex = sha256_hex(&manifest_bytes);
+
+    let mut blobs = state.blobs.lock().unwrap();
+    blobs.insert(format!("sha256:{cfg_hex}"), cfg_bytes);
+    blobs.insert(format!("sha256:{meta_hex}"), metadata_bytes);
+
+    let entry = ManifestEntry {
+        media_type: OCI_MANIFEST_MEDIA_TYPE.into(),
+        bytes: manifest_bytes,
+    };
+    let mut manifests = state.manifests.lock().unwrap();
+    manifests.insert(format!("{repo}:{tag}"), entry.clone());
+    manifests.insert(format!("{repo}@sha256:{manifest_hex}"), entry);
+    format!("sha256:{manifest_hex}")
+}
 pub async fn start_mock_servers() -> (
     Arc<MockState>,
     String,

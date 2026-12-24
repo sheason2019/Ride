@@ -25,7 +25,7 @@ pub(crate) fn instruction() -> Result<Vec<u8>, String> {
 fn workspace_context() -> (Option<String>, Option<String>) {
     let cwd = crate::ride::kernel::sys::env().cwd;
     let trimmed = cwd.trim();
-    if trimmed.is_empty() || trimmed == "/bundle" {
+    if trimmed.is_empty() || trimmed == "/module" {
         return (None, None);
     }
     let dir = trimmed.to_string();

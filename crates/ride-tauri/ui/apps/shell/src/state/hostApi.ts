@@ -7,13 +7,16 @@ import {
   type SystemInsets,
 } from '@ride/sdk';
 import type {
+  BatchInstallReport,
   BootStatus,
-  BundleReport,
-  BundleSyncState,
-  BundleView,
+  ModuleReport,
+  ModuleSyncState,
+  ModuleView,
+  CandidateCatalogSnapshot,
+  CandidateSourceView,
   DaemonPrefsSnapshot,
   HostEventFrame,
-  RemoteBundlePreview,
+  RemoteModulePreview,
   SyncedUiModule,
 } from './hostTypes';
 
@@ -128,26 +131,37 @@ export const hostApi = {
   daemonReconnect: () => invoke<void>('daemon_reconnect'),
   daemonForget: (url: string) => invoke<DaemonPrefsSnapshot['daemons']>('daemon_forget', { url }),
 
-  syncBundles: () => invoke<BundleSyncState>('sync_bundles'),
-  bundlesList: () => invoke<BundleView[]>('bundles_list'),
+  syncModules: () => invoke<ModuleSyncState>('sync_modules'),
+  modulesList: () => invoke<ModuleView[]>('modules_list'),
   uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
-  bundleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
-    invoke<BundleReport>('bundle_install_bytes', { bytes: Array.from(bytes), approve }),
-  bundleInstallPath: (path: string, approve: string[] = []) =>
-    invoke<BundleReport>('bundle_install_path', { path, approve }),
-  bundleInspectRemote: (spec: string) =>
-    invoke<RemoteBundlePreview>('bundle_inspect_remote', { spec }),
-  bundleInstallUrl: (spec: string, approve: string[] = []) =>
-    invoke<BundleReport>('bundle_install_url', { spec, approve }),
-  bundleUpgrade: (id: string, approve: string[] = []) =>
-    invoke<BundleReport>('bundle_upgrade', { id, approve }),
-  bundleRollback: (id: string) =>
-    invoke<BundleReport>('bundle_rollback', { id }),
-  bundleSetEnabled: (id: string, enabled: boolean, approve: string[] = []) =>
-    invoke<BundleReport>('bundle_set_enabled', { id, enabled, approve }),
-  bundleRemove: (id: string, purge = false) =>
-    invoke<unknown>('bundle_remove', { id, purge }),
-  bundleVersion: () => invoke<{ client: unknown; daemon: unknown }>('bundle_version'),
+  moduleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
+    invoke<ModuleReport>('module_install_bytes', { bytes: Array.from(bytes), approve }),
+  moduleInstallPath: (path: string, approve: string[] = []) =>
+    invoke<ModuleReport>('module_install_path', { path, approve }),
+  moduleInspectRemote: (spec: string) =>
+    invoke<RemoteModulePreview>('module_inspect_remote', { spec }),
+  moduleInstallUrl: (spec: string, approve: string[] = []) =>
+    invoke<ModuleReport>('module_install_url', { spec, approve }),
+  moduleInstallBatch: (specs: string[]) =>
+    invoke<BatchInstallReport>('module_install_batch', { specs }),
+  candidateList: () => invoke<CandidateCatalogSnapshot>('candidate_list'),
+  candidateSubscribe: (reference: string) =>
+    invoke<CandidateSourceView>('candidate_subscribe', { reference }),
+  candidateUnsubscribe: (reference: string) =>
+    invoke<{ removed?: string }>('candidate_unsubscribe', { reference }),
+  candidateSetEnabled: (reference: string, enabled: boolean) =>
+    invoke<CandidateSourceView>('candidate_set_enabled', { reference, enabled }),
+  candidateRefresh: (reference?: string | null) =>
+    invoke<CandidateCatalogSnapshot>('candidate_refresh', { reference: reference ?? null }),
+  candidateUpgrade: (refresh = true) =>
+    invoke<BatchInstallReport>('candidate_upgrade', { refresh }),
+  moduleRollback: (id: string) =>
+    invoke<ModuleReport>('module_rollback', { id }),
+  moduleSetEnabled: (id: string, enabled: boolean, approve: string[] = []) =>
+    invoke<ModuleReport>('module_set_enabled', { id, enabled, approve }),
+  moduleRemove: (id: string, purge = false) =>
+    invoke<unknown>('module_remove', { id, purge }),
+  moduleVersion: () => invoke<{ client: unknown; daemon: unknown }>('module_version'),
 
   subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
     const channel = new Channel<ArrayBuffer>();
@@ -157,10 +171,10 @@ export const hostApi = {
     await invoke<void>('subscribe_host_events', { onEvent: channel });
   },
 
-  async pickBundleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null> {
+  async pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null> {
     const selected = await open({
       multiple: false,
-      filters: [{ name: 'Ride OCI Bundle', extensions: ['tar', 'gz'] }],
+      filters: [{ name: 'Ride OCI Module', extensions: ['tar', 'gz'] }],
     });
     if (!selected || Array.isArray(selected)) return null;
     return { path: selected };

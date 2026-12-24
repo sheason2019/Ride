@@ -1,0 +1,6 @@
+{
+  "id": "local/hello-module",
+  "version": "0.1.2",
+  "protocol": "0.1.2",
+  "wasm": "hello_module.wasm"
+}

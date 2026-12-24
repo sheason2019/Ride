@@ -24,7 +24,7 @@ crates/ride-tauri/gen/apple/
 
 # The lifecycle fixture is an independent crate too: its build output stays out.
 /crates/ride-kernel/tests/fixtures/lifecycle-module/target
-# So is the code-bundle fixture: a real bundle whose wasm the tests zip.
-/crates/ride-kernel/tests/fixtures/hello-bundle/target
+# So is the code-module fixture: a real module whose wasm the tests zip.
+/crates/ride-kernel/tests/fixtures/hello-module/target
 /crates/ride-ratatui/tests/fixtures/test-tui-guest/target
 /crates/ride-ratatui/tests/fixtures/test-tui-guest/Cargo.lock

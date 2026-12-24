@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::{broadcast, watch};
 
-use super::sync::{BundleModulesUpdated, BundleSyncState, SyncedModule, spawn_sync_loop};
+use super::sync::{ModuleSyncState, ModulesUpdated, SyncedModule, spawn_sync_loop};
 use super::{
     AbortGuard, BootSession, ConnectionState, KernelBootError, KernelConfig, KernelRuntime,
     KernelRuntimeInner, RuntimeMode, boot_orchestrator,
 };
 use crate::auth::ClientCredential;
-use crate::bundle::channel::BundleChannelState;
-use crate::bundle::{ModuleLoader, PeerBundleModuleEntry, storage_key};
 use crate::host::RidePaths;
+use crate::module::channel::ModuleChannelState;
+use crate::module::{ModuleLoader, PeerModuleEntry, storage_key};
 use crate::wasm::{Bus, DangerousPermission, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,18 +30,18 @@ pub struct MountedModule {
     pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
     pub assets_base_url: Option<String>,
-    pub peer_entry: PeerBundleModuleEntry,
+    pub peer_entry: PeerModuleEntry,
 }
 
 pub(crate) struct PeerState {
     pub(crate) mounted: Mutex<HashMap<String, MountedModule>>,
-    pub(crate) bundle_state: Arc<BundleChannelState>,
+    pub(crate) module_state: Arc<ModuleChannelState>,
     pub(crate) connection_state: watch::Sender<ConnectionState>,
-    pub(crate) sync_state: watch::Sender<BundleSyncState>,
+    pub(crate) sync_state: watch::Sender<ModuleSyncState>,
     pub(crate) modules: watch::Receiver<Vec<SyncedModule>>,
     pub(crate) modules_tx: watch::Sender<Vec<SyncedModule>>,
     pub(crate) applied_generation: AtomicU64,
-    pub(crate) modules_updated_tx: broadcast::Sender<BundleModulesUpdated>,
+    pub(crate) modules_updated_tx: broadcast::Sender<ModulesUpdated>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
@@ -49,14 +49,14 @@ pub(crate) struct PeerState {
 
 impl PeerState {
     pub(crate) fn new(bus: &Bus) -> Self {
-        let bundle_state = Arc::new(BundleChannelState::new(bus));
+        let module_state = Arc::new(ModuleChannelState::new(bus));
         let (connection_state, _) = watch::channel(ConnectionState::Connecting);
-        let (sync_state, _) = watch::channel(BundleSyncState::Connecting);
+        let (sync_state, _) = watch::channel(ModuleSyncState::Connecting);
         let (modules_tx, modules) = watch::channel(Vec::new());
         let (modules_updated_tx, _) = broadcast::channel(32);
         Self {
             mounted: Mutex::new(HashMap::new()),
-            bundle_state,
+            module_state,
             connection_state,
             sync_state,
             modules,
@@ -80,7 +80,7 @@ impl PeerState {
 
     pub(crate) fn matches_entry(
         &self,
-        entry: &PeerBundleModuleEntry,
+        entry: &PeerModuleEntry,
         assets_base_url: Option<&str>,
     ) -> bool {
         self.mounted
@@ -114,7 +114,7 @@ impl PeerState {
         bus: &Bus,
         paths: &RidePaths,
         loader: &Arc<ModuleLoader>,
-        entry: &PeerBundleModuleEntry,
+        entry: &PeerModuleEntry,
         assets_base_url: Option<String>,
         prefetched_bytes: Option<Vec<u8>>,
     ) -> Result<PathBuf, KernelError> {
@@ -135,7 +135,7 @@ impl PeerState {
                 &entry_bg.wasm_sha256,
                 move || match prefetched.take() {
                     Some(bytes) => Ok(bytes),
-                    None => crate::bundle::cache::peer_blob_cas(&paths_bg)
+                    None => crate::module::cache::peer_blob_cas(&paths_bg)
                         .read_verified(&sha)?
                         .ok_or_else(|| format!("cached wasm blob `{sha}` missing for `{id}`")),
                 },

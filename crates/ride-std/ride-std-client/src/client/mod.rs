@@ -28,7 +28,7 @@ pub(crate) static CLIENT: LazyLock<RwLock<Option<DaemonClient>>> =
 
 /// The wire failure vocabulary has many codes; the typed client contract has
 /// one variant per code a screen handles. A code nobody here owns — a third
-/// party bundle's, or a future daemon's — is preserved whole in `Other`, with
+/// party module's, or a future daemon's — is preserved whole in `Other`, with
 /// its status and detail, rather than flattened to a message.
 pub(crate) fn to_client_error(f: Failure) -> ClientError {
     if f.status == Some(401) {
@@ -366,14 +366,14 @@ mod tests {
     #[test]
     fn an_unknown_code_keeps_its_status_and_detail() {
         let error = to_client_error(
-            Failure::new("third_party_bundle", "refused")
+            Failure::new("third_party_module", "refused")
                 .with_status(418)
                 .with_detail("peer-7"),
         );
         assert_eq!(
             error,
             ClientError::Other(ExternalError {
-                code: "third_party_bundle".into(),
+                code: "third_party_module".into(),
                 message: "refused".into(),
                 status: Some(418),
                 detail: Some("peer-7".into()),

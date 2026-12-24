@@ -29,9 +29,9 @@ enum Command {
     /// Have this machine's daemon read config.json again, its remote_secret
     /// included
     Reload,
-    /// Install, switch, or remove code bundles
-    Bundle(crate::bundle::BundleArgs),
-    /// Check that this daemon and its bundles are well, as a program reads it
+    /// Install, switch, or remove code modules
+    Module(crate::module::ModuleArgs),
+    /// Check that this daemon and its modules are well, as a program reads it
     Doctor(crate::doctor::DoctorArgs),
 }
 
@@ -80,7 +80,7 @@ impl Cli {
             Command::Connect(args) => Self::connect(args).await,
             Command::Daemon(args) => Self::daemon(args).await,
             Command::Reload => Self::reload().await,
-            Command::Bundle(args) => {
+            Command::Module(args) => {
                 if let Some(watch) = args.run().await? {
                     crate::live::dev_push_loop(
                         &watch.client,

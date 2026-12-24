@@ -12,7 +12,7 @@ import {
 } from '@ride/sdk';
 import type {
   BootStatus,
-  BundleView,
+  ModuleView,
   HostEventFrame,
   SyncedUiModule,
 } from '../state/hostTypes';
@@ -37,39 +37,39 @@ function makePersistedBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       connection_ready: true,
       ui_module_count: 1,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+      module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({
+    moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'local/demo',
       version: '0.1.0',
       enabled: true,
       pending: [],
     }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({
+    moduleInstallBytes: vi.fn().mockResolvedValue({
       id: 'local/demo',
       version: '0.1.0',
       enabled: true,
       pending: [],
     }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({
+    moduleSetEnabled: vi.fn().mockResolvedValue({
       id: 'local/demo',
       version: '0.1.0',
       enabled: true,
       pending: [],
     }),
-    bundlesList: vi.fn().mockResolvedValue([]),
+    modulesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
+    syncModules: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleArchive: vi.fn().mockResolvedValue(null),
+    pickModuleArchive: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
@@ -140,7 +140,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         connection_ready: true,
         ui_module_count: 1,
         url: 'http://127.0.0.1:17433',
-        bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+        module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
     });
 
@@ -172,10 +172,10 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
   it('restores Tier-1 daemon detail and module detail routes on reload and unwinds via back clicks', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const bundles: BundleView[] = [
+    const modules: ModuleView[] = [
       {
-        id: 'local/demo-bundle',
-        storage_key: 'local_demo-bundle',
+        id: 'local/demo-module',
+        storage_key: 'local_demo-module',
         version: '0.1.0',
         enabled: true,
         explicit: true,
@@ -189,16 +189,16 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       },
     ];
     const bridge = makePersistedBridge({
-      bundlesList: vi.fn().mockResolvedValue(bundles),
+      modulesList: vi.fn().mockResolvedValue(modules),
     });
 
-    window.location.hash = '#/daemon/modules/local%2Fdemo-bundle';
+    window.location.hash = '#/daemon/modules/local%2Fdemo-module';
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('module-detail-view')).toHaveTextContent('local/demo-bundle');
+    expect(screen.getByTestId('module-detail-view')).toHaveTextContent('local/demo-module');
 
     await user.click(screen.getByTestId('module-detail-back-btn'));
     await waitFor(() => {
@@ -341,9 +341,9 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         connection_ready: true,
         ui_module_count: 1,
         url: 'http://127.0.0.1:17433',
-        bundle_sync: { phase: 'ready', module_count: 3, ui_module_count: 1 },
+        module_sync: { phase: 'ready', module_count: 3, ui_module_count: 1 },
         ui_modules: [providerMod],
-        bundles: [],
+        modules: [],
       }),
       uiModulesList: vi.fn().mockReturnValue(pendingList.promise),
     });
@@ -360,7 +360,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     pendingList.resolve([providerMod]);
   });
 
-  it('holds Tier-2 URL across initial connecting boot_status and empty pre-sync ui_modules until async peer bundle sync completes', async () => {
+  it('holds Tier-2 URL across initial connecting boot_status and empty pre-sync ui_modules until async peer module sync completes', async () => {
     await i18n.changeLanguage('en');
     const providerMod: SyncedUiModule = {
       id: 'ghcr.io/example/demo-provider',
@@ -392,7 +392,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         connection_ready: false,
         ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        bundle_sync: { phase: 'connecting' },
+        module_sync: { phase: 'connecting' },
       }),
       uiModulesList,
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -411,7 +411,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
 
     // Real ride-tauri immediately pushes initial watch snapshots before peer sync finishes.
     act(() => {
-      emit?.({ type: 'bundle_sync', data: { phase: 'connecting' } });
+      emit?.({ type: 'module_sync', data: { phase: 'connecting' } });
       emit?.({ type: 'connection_state', data: { phase: 'connecting' } });
       emit?.({ type: 'ui_modules', data: [] });
     });
@@ -422,10 +422,10 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
 
     act(() => {
-      emit?.({ type: 'bundle_sync', data: { phase: 'fetching_manifest' } });
+      emit?.({ type: 'module_sync', data: { phase: 'fetching_manifest' } });
       emit?.({ type: 'connection_state', data: { phase: 'syncing' } });
       emit?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'mounting', completed: 1, total: 3, current: 'provider' },
       });
     });
@@ -434,11 +434,11 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
     expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
 
-    // Now sync finishes: bundle_sync: ready arrives slightly ahead of ui_modules.
+    // Now sync finishes: module_sync: ready arrives slightly ahead of ui_modules.
     currentUiModules = [providerMod];
     act(() => {
       emit?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'ready', module_count: 3, ui_module_count: 1 },
       });
     });

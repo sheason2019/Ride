@@ -110,7 +110,7 @@ function PageTransitionLayer({
 }
 
 /**
- * Bundle-agnostic keyed view swap that never lets the host scroll
+ * Module-agnostic keyed view swap that never lets the host scroll
  * container breathe between legs. `view` cross-fades with popLayout:
  * the entering page mounts immediately — defining the container's
  * scroll height from the first frame — while the exiting page is

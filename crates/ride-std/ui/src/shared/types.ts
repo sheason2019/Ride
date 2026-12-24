@@ -125,7 +125,7 @@ export type CommandAction =
   | 'Reload'
   | 'Exit'
   | 'Config'
-  | 'Bundles'
+  | 'Modules'
   | 'NewAgent'
   | 'Models'
   | 'Agent'

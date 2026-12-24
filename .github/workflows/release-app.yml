@@ -319,7 +319,7 @@ jobs:
             echo ""
             echo "- Commit: \`${GIT_SHA}\`"
             echo "- Build time: \`${BUILD_TIME}\`"
-            echo "- Default bundle catalog: \`ghcr.io/sheason2019/ride-std:protocol-0.1.0\` (embedded in \`ride-tauri\`)"
+            echo "- Official OCI module catalog: \`ghcr.io/sheason2019/ride-candidates\`"
             echo ""
             echo "### Installation Notes"
             echo "- **macOS**: Unsigned \`.dmg\` builds trigger Gatekeeper on first launch. After dragging \`Ride.app\` to \`/Applications\`, clear the quarantine attribute via \`xattr -cr /Applications/Ride.app\`."

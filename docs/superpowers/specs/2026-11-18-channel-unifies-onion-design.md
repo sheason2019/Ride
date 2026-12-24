@@ -31,9 +31,9 @@
 **关键事实**：9 个 slice 是 `Ctx → Ctx` 同构形状，便于 channel 化；`session-stream` 返回 WIT `stream`，需单独处理。
 
 ### 2.3 扩展点现状
-第三方 bundle 通过两种机制扩展：
+第三方 module 通过两种机制扩展：
 - typed onion：export 同名 WIT 接口，被 `onion_steps` 串进链（当前无 fixture 实际使用）
-- channel：`bundle.json` 的 `listens` + `ctx.next()`（hello-bundle 已在用，`hello-bundle/src/lib.rs`、`bundle.json`）
+- channel：`module.json` 的 `listens` + `ctx.next()`（hello-module 已在用，`hello-module/src/lib.rs`、`module.json`）
 
 ## 3. 设计
 
@@ -59,7 +59,7 @@ ctx resource 的 `rep()` 就是 chain id（`HostContext::new`，`wasm.rs:2305`�
 - **host native**（上层 API 所在）：`bus.deliver(channel, peer, frame) -> HashMap<String, Vec<u8>>`（`wasm.rs:1656`），直接拿到 listener 写回的 kv
 - **guest wasm**（内部 slice 所在）：`ride_network_host::emit(channel, &ctx).await` 后 `ctx.get_value("response")`
 
-**验证（已做）**：`module_lifecycle.rs:153` 的 `bus.deliver("work", ...)` 返回 kv 含 listener 写回的 `who`/`done:new`；`wasm.rs:1672-1679` 是它的实现；hello-bundle 的 handle 已在用 `ctx.set_value` 写回（`hello-bundle/src/lib.rs:75-87`）。
+**验证（已做）**：`module_lifecycle.rs:153` 的 `bus.deliver("work", ...)` 返回 kv 含 listener 写回的 `who`/`done:new`；`wasm.rs:1672-1679` 是它的实现；hello-module 的 handle 已在用 `ctx.set_value` 写回（`hello-module/src/lib.rs:75-87`）。
 
 注意区分两层 emit：
 - `ride_network_host::emit(channel, ctx)`（WIT 原语）—— 带 ctx，await 链，可读回响应，本设计用这个
@@ -135,12 +135,12 @@ let ctx = self.inner.bus.slice_call("slash", json!({...})).await?;
 
 ### 3.8 扩展点
 
-typed onion 的多 module 拦截由 channel 的 `ctx.next()` 承担。第三方 bundle 用 `listens` + `ctx.next()` 即可拦截任意 channel（hello-bundle 现有模式）。**扩展点不丢失，只是从 typed export-chain 变成 channel listener-chain。**
+typed onion 的多 module 拦截由 channel 的 `ctx.next()` 承担。第三方 module 用 `listens` + `ctx.next()` 即可拦截任意 channel（hello-module 现有模式）。**扩展点不丢失，只是从 typed export-chain 变成 channel listener-chain。**
 
 ## 4. 测试策略
 
 1. 每个原 slice 的 channel 化端到端：上层 API 调用 → slice_call（deliver）→ guest core → 写回 → 上层拿到正确结果
-2. 洋葱拦截：装一个 bundle listens 某 channel + ctx.next() 改写，验证拦截生效
+2. 洋葱拦截：装一个 module listens 某 channel + ctx.next() 改写，验证拦截生效
 3. session-stream：订阅 → 推送 → 退订
 4. 现有测试迁移：onion 相关测试改为 channel 测试
 5. guest/host 集成：完整 agent loop（provider-request / tool-execute 等内部 slice 全走 channel）
@@ -157,7 +157,7 @@ typed onion 的多 module 拦截由 channel 的 `ctx.next()` 承担。第三方 
 
 ## 6. 明确不做
 
-- 不动 auth / bundle 安装 / client.rs 的视图展示（B 及以后阶段）
+- 不动 auth / module 安装 / client.rs 的视图展示（B 及以后阶段）
 - 不改上层 TUI/GUI 代码
 - 不合并 models/agents/agent-events/rpc 这些已经在 channel 上的机制（它们已经是目标形态）
 
@@ -191,7 +191,7 @@ host `slice_call`（Task 2 已落地）→ `deliver` 把请求 JSON 写进 ctx �
 | tool-catalog | `ride-std::core::tool-catalog` |
 | tool-execute | `ride-std::core::tool-execute` |
 
-`is_slice(name)` 判据：以 `"ride-std::client::"` 或 `"ride-std::core::"` 开头。这些名字**不在** bundle.json 的 `listens` 里（它们是 module 内部调用，由 `channel_dispatch` 处理，不经过 network 的 listens 路由）——但 host `slice_call` 用 `deliver` 会走 `network_steps`，所以这些 channel **需要**在 bundle.json 的 listens 里声明，否则 `open_network` 找不到 listener。实现时确认这一点。
+`is_slice(name)` 判据：以 `"ride-std::client::"` 或 `"ride-std::core::"` 开头。这些名字**不在** module.json 的 `listens` 里（它们是 module 内部调用，由 `channel_dispatch` 处理，不经过 network 的 listens 路由）——但 host `slice_call` 用 `deliver` 会走 `network_steps`，所以这些 channel **需要**在 module.json 的 listens 里声明，否则 `open_network` 找不到 listener。实现时确认这一点。
 
 （注：正文 3.3 的"channel 名沿用 slice 名"被本附录覆盖。）
 
@@ -203,8 +203,8 @@ host `slice_call`（Task 2 已落地）→ `deliver` 把请求 JSON 写进 ctx �
 
 （注：这是"guest 内部同步调用"与"host 跨 module 调用 slice_call"两条路径——前者直接调 dispatch，后者走 deliver→handle→dispatch。）
 
-### A5. bundle.json 的 listens 必须加入 11 个 slice channel
-`host.slice_call → deliver → open_network(channel) → network_steps` 按 `bundle.json` 的 `listens` 精确匹配 listener（`wasm.rs:1749`、`open_network` 在找不到时报错 `:1781`）。所以 A2 表里那 11 个 `ride-std::*` channel 必须加进 `crates/ride-std/bundle.json` 两个 module（kernel 侧 :43 和 client 侧 :53 的 `listens` 数组）的声明，否则 `slice_call` 因"no listener declares channel"失败。guest 只有一个 `handle`，由 `channel_dispatch` 按 channel 名分发到具体 core——所以加 listens 声明即可，无需新增 handle。
+### A5. module.json 的 listens 必须加入 11 个 slice channel
+`host.slice_call → deliver → open_network(channel) → network_steps` 按 `module.json` 的 `listens` 精确匹配 listener（`wasm.rs:1749`、`open_network` 在找不到时报错 `:1781`）。所以 A2 表里那 11 个 `ride-std::*` channel 必须加进 `crates/ride-std/module.json` 两个 module（kernel 侧 :43 和 client 侧 :53 的 `listens` 数组）的声明，否则 `slice_call` 因"no listener declares channel"失败。guest 只有一个 `handle`，由 `channel_dispatch` 按 channel 名分发到具体 core——所以加 listens 声明即可，无需新增 handle。
 
 ### A6. client/mod.rs 的 3 个 guest 内部 helper 也按 A4 改写
 `crates/ride-std/src/client/mod.rs:799-830` 的 `slash_slice` / `chat_slice` / `agents_slice` 与 `onion.rs` 的 `imported_slice!` 同构：wasm32 分支调 `crate::ride::std::{slash,chat,agents}::handle`（WIT import，已被 Task 1 删除），native 分支直调 core。它们是 `core_slash`/`core_agents`/`core_settings` 之间的内部调用，Task 7 首次 wasm 编译必然因找不到 import 而失败。
@@ -294,12 +294,12 @@ Task 5 前亲自追踪 `onion_hops`（wasm.rs 10 处 + actor.rs 多处）发现�
 Task 5 发现 A10 把 `OnionSchema`/`onion_schema()` 归入删除，但它们是挂载/校验/boot 数据流输入，被 network 挂载路径消费。用户裁决：**删干净**——把整套 schema 挂载校验数据流一并删除，扩大改动范围。
 
 **删除范围扩大到**（超出原 plan Task 5 的 wasm.rs/lib.rs）：
-- `crates/ride-kernel/src/bundle/bus_view.rs`：`place()` 的 schema 参数、`fits`、`mount_local`、`mounted_schema`、`check_table_fit` 调用
+- `crates/ride-kernel/src/module/bus_view.rs`：`place()` 的 schema 参数、`fits`、`mount_local`、`mounted_schema`、`check_table_fit` 调用
 - `crates/ride-kernel/src/lifecycle.rs`：`mount`/`swap` 的 schema 获取与 `validate_onion_declarations` 调用
-- `crates/ride-kernel/src/bundle/install.rs`、`crates/ride-kernel/src/host.rs`：schema 相关调用
+- `crates/ride-kernel/src/module/install.rs`、`crates/ride-kernel/src/host.rs`：schema 相关调用
 - `crates/ride-kernel/src/wasm.rs`：`check_onion_compatibility`、`check_single_core`、`check_table_fit`、`validate_onion_declarations`、`ModuleEntry.schema` 字段、`onion_interface`/`onion_schema`/`interface_has_handle`/`contains_handle_type`、`prepare_module` 的 schema 参数、`instantiate`、`TestProbe`、`plain_json_to_val`/`json_to_val` 中只服务 onion 的部分
 - `crates/ride-kernel/src/wasm/host/actor.rs:61` 的 `onion_schema` 字段及传递链；**删 `invoke_exported_onion` 里 typed 的 wraps_next（:492-513），保 `invoke_exported_listener` 里 network 的 hop 写入（:391-400）**（A10 行号漂移，以此为准）
-- 测试：`tests/module_lifecycle.rs`、`tests/wit_typed_events.rs`、`tests/bundle_install.rs` 里 typed 相关测试
+- 测试：`tests/module_lifecycle.rs`、`tests/wit_typed_events.rs`、`tests/module_install.rs` 里 typed 相关测试
 
 **保留**：
 - `check_table_fit` 里"module name 不能重复"的校验——它独立于 schema，用 `manifest.name`，network 挂载仍需要。**做法**：不要整个删 `check_table_fit`，而是去掉它的 `schema` 参数与内部两个 schema 校验调用，只留 name 唯一性检查（或把 name 检查内联到 place）。

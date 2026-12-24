@@ -1,4 +1,4 @@
-//! Agent metadata rows stored flat under `/bundle/agents/<id>/agent.json`.
+//! Agent metadata rows stored flat under `/module/agents/<id>/agent.json`.
 
 use crate::foundation::{AgentError, unknown_agent};
 use crate::ride::std_agent::events::{Spent, Status};

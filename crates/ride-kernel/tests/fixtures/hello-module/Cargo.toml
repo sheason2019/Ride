@@ -1,0 +1,17 @@
+# A real code module: a manifest, one wasm module with a channel, and the
+# lifecycle hooks the install surface probes. Separate package so the
+# workspace does not build it; compiled for wasm32-wasip3 on demand by tests.
+[package]
+name = "hello-module"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+futures = "0.3"
+
+[workspace]

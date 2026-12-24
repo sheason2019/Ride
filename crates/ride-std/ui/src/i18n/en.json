@@ -10,7 +10,7 @@
   "appSettings": "Theme & language",
   "attachImage": "Attach an image",
   "back": "Back",
-  "bundlesRefresh": "Refresh",
+  "modulesRefresh": "Refresh",
   "cancel": "cancel",
   "close": "close",
   "collapseEntry": "Collapse {{item}} {{name}}",

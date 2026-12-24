@@ -88,7 +88,7 @@ function makeChatSdk(
         daemonReady: true,
         connectionReady: true,
         daemonLabel: 'Local',
-        pendingBundleCount: 0,
+        pendingModuleCount: 0,
       }),
       subscribeState: vi.fn().mockReturnValue(() => {}),
     },

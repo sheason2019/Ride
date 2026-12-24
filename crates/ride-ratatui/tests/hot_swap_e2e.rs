@@ -1,4 +1,4 @@
-//! Headless `TestBackend` end-to-end tests for TUI bundle hot-swap & live reload.
+//! Headless `TestBackend` end-to-end tests for TUI module hot-swap & live reload.
 
 mod common;
 
@@ -96,7 +96,7 @@ async fn install_and_wait_label(
     archive: Vec<u8>,
     expected_label: &str,
 ) {
-    client.bundles_install(archive, &[]).await.unwrap();
+    client.modules_install(archive, &[]).await.unwrap();
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         host.router.routes.iter().any(|r| r.label == expected_label)
@@ -118,10 +118,10 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B");
     let beta_v1 = build_beta_tar("0.1.0", &wasm_v1);
     client
-        .bundles_install(archive_v1.clone(), &[])
+        .modules_install(archive_v1.clone(), &[])
         .await
         .unwrap();
-    client.bundles_install(beta_v1, &[]).await.unwrap();
+    client.modules_install(beta_v1, &[]).await.unwrap();
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();
         client.current_modules().len() >= 2 && host.router.has_modules()
@@ -217,7 +217,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         "{split_screen}"
     );
     client
-        .bundles_remove("local/test-beta", true)
+        .modules_remove("local/test-beta", true)
         .await
         .unwrap();
     let archive_no_beta = build_alpha_tar("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B");
@@ -232,7 +232,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     // 5. Failed install during active session must not break active view.
     assert!(
         client
-            .bundles_install(b"corrupt-archive".to_vec(), &[])
+            .modules_install(b"corrupt-archive".to_vec(), &[])
             .await
             .is_err()
     );
@@ -241,7 +241,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
 
     // 6. Disable module -> EmptyWorkspaceScreen; re-enable -> auto-mounts /page-a!
     client
-        .bundles_set_enabled("local/test-alpha", false, &[])
+        .modules_set_enabled("local/test-alpha", false, &[])
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
@@ -253,7 +253,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     assert!(host.router.active_page.is_none(), "{empty_screen}");
 
     client
-        .bundles_set_enabled("local/test-alpha", true, &[])
+        .modules_set_enabled("local/test-alpha", true, &[])
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {

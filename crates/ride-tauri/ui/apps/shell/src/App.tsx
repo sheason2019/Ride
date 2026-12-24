@@ -45,7 +45,7 @@ import {
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
-import { hasPendingApprovals } from './state/useBundleManager';
+import { hasPendingApprovals } from './state/useModuleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
 
@@ -107,24 +107,24 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const viewKind = useMemo<'daemon' | 'workspace' | 'not-found'>(() => {
     const p = location.pathname;
-    if (p === '/' || p === '/daemon' || p === '/daemon/detail') {
+    if (p === '/' || p === '/daemon' || p === '/daemon/detail' || p === '/daemon/candidates') {
       return 'daemon';
     }
     if (p.startsWith('/daemon/modules/')) {
       const rawId = p.slice('/daemon/modules/'.length);
       if (!rawId || rawId.includes('/')) return 'not-found';
       const modId = safeDecodeUriComponent(rawId);
-      return shell.bundles.some((b) => b.id === modId) ? 'daemon' : 'not-found';
+      return shell.modules.some((b) => b.id === modId) ? 'daemon' : 'not-found';
     }
     if (shell.workspaceLoc) {
       return activeModuleView ? 'workspace' : 'not-found';
     }
     return 'not-found';
-  }, [location.pathname, shell.bundles, shell.workspaceLoc, activeModuleView]);
+  }, [location.pathname, shell.modules, shell.workspaceLoc, activeModuleView]);
 
-  const pendingBundleCount = useMemo(
-    () => shell.bundles.filter((b) => hasPendingApprovals(b)).length,
-    [shell.bundles],
+  const pendingModuleCount = useMemo(
+    () => shell.modules.filter((b) => hasPendingApprovals(b)).length,
+    [shell.modules],
   );
 
   // A module package an agent published with dangerous permissions lands pending:
@@ -134,29 +134,29 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   // announce themselves as news, while a listing that loads empty still
   // baselines (so the first runtime publish on an empty daemon toasts).
   // A daemon switch re-baselines on its first loaded listing.
-  const seenPendingBundlesRef = useRef<Map<string, string> | null>(null);
+  const seenPendingModulesRef = useRef<Map<string, string> | null>(null);
   const seenPendingDaemonRef = useRef(shell.url);
   useEffect(() => {
     if (seenPendingDaemonRef.current !== shell.url) {
       seenPendingDaemonRef.current = shell.url;
-      seenPendingBundlesRef.current = null;
+      seenPendingModulesRef.current = null;
     }
-    if (!shell.bundlesLoaded) return;
-    const pending = shell.bundles.filter((b) => hasPendingApprovals(b));
+    if (!shell.modulesLoaded) return;
+    const pending = shell.modules.filter((b) => hasPendingApprovals(b));
     const signature = (b: (typeof pending)[number]) =>
       `${b.version}:${(b.pending_permissions ?? []).join(',')}`;
-    let seen = seenPendingBundlesRef.current;
+    let seen = seenPendingModulesRef.current;
     if (seen === null) {
       seen = new Map(pending.map((b) => [b.id, signature(b)]));
-      seenPendingBundlesRef.current = seen;
+      seenPendingModulesRef.current = seen;
       return;
     }
-    for (const bundle of pending) {
-      const sig = signature(bundle);
-      if (seen.get(bundle.id) !== sig) {
-        seen.set(bundle.id, sig);
-        showToast(t('bundlePendingApprovalNotice', { name: bundle.id }), 'warning', {
-          label: t('bundleReviewAction'),
+    for (const module of pending) {
+      const sig = signature(module);
+      if (seen.get(module.id) !== sig) {
+        seen.set(module.id, sig);
+        showToast(t('modulePendingApprovalNotice', { name: module.id }), 'warning', {
+          label: t('moduleReviewAction'),
           onClick: () => shell.openDaemonPage(true),
         });
       }
@@ -164,7 +164,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     for (const id of [...seen.keys()]) {
       if (!pending.some((b) => b.id === id)) seen.delete(id);
     }
-  }, [shell, shell.bundles, shell.bundlesLoaded, shell.url, showToast, t]);
+  }, [shell, shell.modules, shell.modulesLoaded, shell.url, showToast, t]);
 
   const handleGlobalShortcut = useCallback(
     (e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
@@ -285,7 +285,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       daemonLabel,
       daemonReady: shell.ready,
       connectionReady: shell.connectionReady,
-      pendingBundleCount,
+      pendingModuleCount,
     };
   }, [
     shell.sidebarRoutes,
@@ -296,7 +296,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     location.pathname,
     location.search,
     daemonLabel,
-    pendingBundleCount,
+    pendingModuleCount,
   ]);
 
   const platform = detectPlatform();
@@ -355,18 +355,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     lastToastedSeqRef.current = update.seq;
     if (update.reason !== 'hot_reload') return;
     if (update.warning) {
-      showToast(t('bundleHotReloadWarning', { message: update.warning }), 'warning');
+      showToast(t('moduleHotReloadWarning', { message: update.warning }), 'warning');
       return;
     }
-    for (const modId of update.changed_bundles) {
+    for (const modId of update.changed_modules) {
       const mod = update.ui_modules.find((m) => m.id === modId);
       if (mod) {
         showToast(
-          t('bundleHotReloadedNotice', { name: modId, version: mod.version }),
+          t('moduleHotReloadedNotice', { name: modId, version: mod.version }),
           'info',
         );
       } else {
-        showToast(t('bundleDisabledNotice', { name: modId }), 'info');
+        showToast(t('moduleDisabledNotice', { name: modId }), 'info');
       }
     }
   }, [shell.lastModulesUpdate, showToast, t]);
@@ -511,8 +511,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 url={shell.url}
                 remoteUrl={shell.remoteUrl}
                 daemons={shell.daemons}
-                bundles={shell.bundles}
-                bundleSync={shell.bundleSync}
+                modules={shell.modules}
+                moduleSync={shell.moduleSync}
                 error={shell.error}
                 theme={shell.theme}
                 locale={shell.locale}
@@ -522,7 +522,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 onRetrySync={shell.retrySync}
                 onSwitchDaemon={shell.switchDaemon}
                 onForgetDaemon={shell.forgetDaemon}
-                onRefreshBundles={shell.refreshBundles}
+                onRefreshModules={shell.refreshModules}
                 onEnterWorkspace={shell.enterWorkspace}
               />
             </TierLayer>

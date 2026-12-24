@@ -7,7 +7,7 @@ use super::{
     WasmRuntime,
 };
 use crate::wasm::{
-    BundleContext, BundlePermissions, Bus, BusModule, Delivery, KernelError, ModuleManifest,
+    Bus, BusModule, Delivery, KernelError, ModuleContext, ModuleManifest, ModulePermissions,
     wit_interface_matches,
 };
 use futures::StreamExt;
@@ -41,7 +41,7 @@ pub struct WasmModule {
     pub(super) cache_key: String,
     pub(super) component: Component,
     pub(super) manifest: ModuleManifest,
-    pub(super) bundle_ctx: BundleContext,
+    pub(super) module_ctx: ModuleContext,
     pub(super) start_index: ComponentExportIndex,
     pub(super) exported_ifaces: Vec<String>,
     pub(super) active_subs: Arc<RwLock<SubMap>>,
@@ -119,7 +119,7 @@ impl WasmModule {
         let init_bus = bus.clone();
         let module_manifest = self.manifest.clone();
         let module_id = module_manifest.id.clone();
-        let bundle_ctx = self.bundle_ctx.clone();
+        let module_ctx = self.module_ctx.clone();
         let start_index = self.start_index;
         let finished = Arc::clone(&self.finished);
         let finished_notify = Arc::clone(&self.finished_notify);
@@ -135,7 +135,7 @@ impl WasmModule {
                         &cache_key,
                         &component,
                         init_bus,
-                        &bundle_ctx,
+                        &module_ctx,
                         module_manifest,
                         Some(Arc::clone(&channels)),
                     )
@@ -261,16 +261,16 @@ impl BusModule for WasmModule {
         self.manifest.clone()
     }
 
-    fn permissions(&self) -> BundlePermissions {
-        self.bundle_ctx.permissions.clone()
+    fn permissions(&self) -> ModulePermissions {
+        self.module_ctx.permissions.clone()
     }
 
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
-        Some(self.bundle_ctx.sandbox_dir.clone())
+        Some(self.module_ctx.sandbox_dir.clone())
     }
 
     fn assets_dir(&self) -> Option<std::path::PathBuf> {
-        self.bundle_ctx.assets_dir.clone()
+        self.module_ctx.assets_dir.clone()
     }
 
     fn exports_interface(&self, iface: &str) -> bool {

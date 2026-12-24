@@ -7,11 +7,11 @@
 pub mod auth;
 mod auth_store;
 pub mod build_info;
-pub mod bundle;
 pub mod foundation;
 pub mod host;
 pub mod identity;
 pub mod locator;
+pub mod module;
 pub mod module_channel;
 pub mod runtime;
 pub mod shared_config;
@@ -30,10 +30,12 @@ pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
 pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
 
-pub use bundle::{
-    BundleReport, BundleRpcExt, BundleView, CanonicalId, InterfaceId, PackageDependency,
-    ProvidedInterface, RemoteBundlePreview, SemVer, bus_loader, mount_bundle_loader,
-    parse_interface_target, storage_key, valid_host_module_id,
+pub use module::{
+    BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,
+    CandidateInstallStatus, CandidateModuleEntry, CandidateModuleView, CandidateSourceConfig,
+    CandidateSourceView, CanonicalId, InterfaceId, ModuleReport, ModuleRpcExt, ModuleView,
+    PackageDependency, ProvidedInterface, RemoteModulePreview, SemVer, bus_loader,
+    mount_module_loader, parse_interface_target, storage_key, valid_host_module_id,
 };
 
 pub use module_channel::{
@@ -46,8 +48,8 @@ pub use zenoh_net::{
 };
 
 pub use runtime::{
-    BundleModulesUpdated, BundleSyncState, ConnectionState, KERNEL_FLUSH_CHANNEL, KernelBootError,
-    KernelConfig, KernelRuntime, MountedModule, SyncReason, SyncedModule,
+    ConnectionState, KERNEL_FLUSH_CHANNEL, KernelBootError, KernelConfig, KernelRuntime,
+    ModuleSyncState, ModulesUpdated, MountedModule, SyncReason, SyncedModule,
 };
 
 pub use shared_config::{
@@ -62,8 +64,8 @@ pub use shared_state::{
     mount_shared_state,
 };
 pub use wasm::{
-    BundleContext, BundlePermissions, Bus, BusModule, DangerousPermission, Delivery, DeliveryMeta,
-    HostExtension, KernelError, ModuleKey, ModuleManifest, NodeRole, Orchestrator,
+    Bus, BusModule, DangerousPermission, Delivery, DeliveryMeta, HostExtension, KernelError,
+    ModuleContext, ModuleKey, ModuleManifest, ModulePermissions, NodeRole, Orchestrator,
     PROTOCOL_VERSION, RequestOptions, WIT_DEFINITION, WasmModule, WasmRuntime, bindings,
     wit_interface_matches,
 };

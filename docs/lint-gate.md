@@ -40,7 +40,7 @@
 现在这些副本**全部删除**：7 个 `ride-std-*` crate 收拢到 `crates/ride-std/`，
 契约按层归属，每个模块自带它需要的那几份，**拷贝允许，漂移不允许**——
 
-- 每个 wasm crate 的 `wit/` 长成它作为 bundle 发行时的样子：自己的契约
+- 每个 wasm crate 的 `wit/` 长成它作为 module 发行时的样子：自己的契约
   `<name>.wit`（只写类型和接口，不提 kernel、不提 wasi）、自己的 world
   `guest.wit`、以及 `deps/` 下**恰好是它需要的**那几份拷贝。
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
@@ -52,12 +52,12 @@
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
   自己不用的 wasi：instructions 与扩展模块需要 `workspace.wit` 的 `ext`
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
-- host shell（`ride-ratatui` / `ride-tauri`）不是 bundle，不拷贝：`ride-kernel` 自身同构提供 Center 与 Peer 运行时，各端直接依赖 `ride-kernel`。
+- host shell（`ride-ratatui` / `ride-tauri`）不是 module，不拷贝：`ride-kernel` 自身同构提供 Center 与 Peer 运行时，各端直接依赖 `ride-kernel`。
 - 所有 `crates/ride-std/ride-std-*` 都是独立 wasm `cdylib` 模块，不再保留任何
   跨模块共享的原生 rlib（原 `ride-std-core`、`ride-std-conversation` 均已删除）。
 
-为什么允许拷贝：第三方 bundle 要发行就只能 vendor 自己的依赖，in-tree 的
-模块和它同形，内核加载 bundle 的那条路径才被引擎自己每天证明一遍。为什么
+为什么允许拷贝：第三方 module 要发行就只能 vendor 自己的依赖，in-tree 的
+模块和它同形，内核加载 module 的那条路径才被引擎自己每天证明一遍。为什么
 必须有第 5 道门：frame 是 JSON 过总线，一个用旧契约编出来的模块在链接期
 不会报错，运行时才炸；逐字节比对是唯一能在 commit 时抓住漂移的办法。
 
@@ -426,8 +426,8 @@ cargo fmt
 依赖：`cargo`（clippy 随 rustup 安装）、`jscpd`（`npm install -g jscpd`，
 缺失时该道跳过并提示，其余照常）、`pnpm` + Node.js（运行 `crates/ride-tauri/ui` 的 `typecheck` 与 `test`）。
 
-`ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它只从 `<home>/bundles/<name>/code/`
-扫描并挂载已安装且启用的 bundle，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
+`ride-kernel` 没有 `build.rs`（仓库里哪个 crate 都没有），运行时零内嵌 wasm：它只从 `<home>/modules/<name>/code/`
+扫描并挂载已安装且启用的 module，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
 产物。构建 8 个 `ride-std` / `ride-std-ext` wasm 并暂存清单（或按需 `--stage-only`）：
 
 ```sh
@@ -436,10 +436,10 @@ cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip3
-node scripts/package-ride-std.mjs --bundle all --stage-only
+node scripts/package-ride-std.mjs --module all --stage-only
 ```
 
-生产与本地开发均通过 OCI bundle 安装到目标 home 后从磁盘加载；端到端测试从上述暂存目录 seed 进各测试临时 home。
+生产与本地开发均通过 OCI module 安装到目标 home 后从磁盘加载；端到端测试从上述暂存目录 seed 进各测试临时 home。
 
 ## 改规则的流程
 

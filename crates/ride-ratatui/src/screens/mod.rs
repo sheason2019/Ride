@@ -1,6 +1,6 @@
 pub mod daemon;
 mod daemon_actions;
-mod daemon_detail_bundles;
+mod daemon_detail_modules;
 mod daemon_detail_view;
 pub mod daemon_forms;
 mod daemon_list_view;

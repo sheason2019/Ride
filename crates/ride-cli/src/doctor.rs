@@ -1,7 +1,7 @@
 //! `ride doctor`: is this daemon well, said in a shape an agent can act on.
 //!
 //! The caller of this is often a program that just changed something — installed
-//! a bundle, replaced the engine, edited config.json — and now has to decide
+//! a module, replaced the engine, edited config.json — and now has to decide
 //! whether to go on or back out. A paragraph of prose would leave it guessing,
 //! so every check answers with a level out of three (`ok`, `warn`, `fail`), one
 //! sentence naming what it saw, and the JSON keeps the same shape as the printed
@@ -16,7 +16,7 @@
 //! to make visible.
 
 use clap::Args;
-use ride_kernel::{BundleRpcExt, RidePaths, ZenohRpcClient};
+use ride_kernel::{ModuleRpcExt, RidePaths, ZenohRpcClient};
 use serde_json::{Value, json};
 
 #[derive(Debug, Args)]
@@ -145,7 +145,7 @@ async fn diagnose(client: &ZenohRpcClient, paths: &RidePaths) -> Value {
     };
     if let Some(version) = &version {
         checks.extend(protocol_checks(version));
-        checks.extend(bundle_checks(version));
+        checks.extend(module_checks(version));
     }
     checks.extend(config_checks(paths));
     let failed = checks.iter().any(|check| check.level == Level::Fail);
@@ -176,7 +176,7 @@ async fn diagnose(client: &ZenohRpcClient, paths: &RidePaths) -> Value {
 }
 
 /// The kernel's protocol version and the modules it currently mounts: the
-/// two halves of a healthy kernel answer, with no special bundle among them.
+/// two halves of a healthy kernel answer, with no special module among them.
 fn protocol_checks(version: &Value) -> Vec<Check> {
     let mut checks = Vec::new();
     match version["protocol"].as_str() {
@@ -203,7 +203,7 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
         Some(mounted) if mounted.is_empty() => checks.push(Check::warn(
             "mounted",
             "no modules are mounted",
-            "install a bundle so the kernel has something to serve",
+            "install a module so the kernel has something to serve",
         )),
         Some(mounted) => checks.push(Check::ok(
             "mounted",
@@ -218,55 +218,55 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
     checks
 }
 
-/// What each installed bundle's record says, and whether that matches what the
+/// What each installed module's record says, and whether that matches what the
 /// kernel says is mounted. The kernel corrects `enabled` to what is really on
 /// the table before it answers, so a record that says one thing and a listing
-/// that says another is the sign of a bundle that never mounted.
-fn bundle_checks(version: &Value) -> Vec<Check> {
-    let Some(bundles) = version["bundles"].as_array() else {
+/// that says another is the sign of a module that never mounted.
+fn module_checks(version: &Value) -> Vec<Check> {
+    let Some(modules) = version["modules"].as_array() else {
         return vec![Check::warn(
-            "bundles",
-            "the daemon did not list its bundles",
+            "modules",
+            "the daemon did not list its modules",
             "the install surface answered with something other than a list",
         )];
     };
-    if bundles.is_empty() {
-        return vec![Check::ok("bundles", "no code bundles installed")];
+    if modules.is_empty() {
+        return vec![Check::ok("modules", "no code modules installed")];
     }
     let mut checks = Vec::new();
-    for bundle in bundles {
-        let name = bundle["id"].as_str().unwrap_or("?");
-        // The engine is listed like any other bundle, but its "enabled" is not
+    for module in modules {
+        let name = module["id"].as_str().unwrap_or("?");
+        // The engine is listed like any other module, but its "enabled" is not
         // a user's choice — it is the daemon running at all — so reporting it
-        // as a switchable bundle would invite a switch that cannot happen.
-        let essential = bundle["essential"].as_bool().unwrap_or(false);
+        // as a switchable module would invite a switch that cannot happen.
+        let essential = module["essential"].as_bool().unwrap_or(false);
         if essential {
-            // An essential bundle is part of the platform, but it can still
+            // An essential module is part of the platform, but it can still
             // fail to start: report that instead of silently skipping it.
-            if let Some(error) = bundle["last_error"].as_str() {
+            if let Some(error) = module["last_error"].as_str() {
                 checks.push(Check::fail(
-                    "bundles",
-                    format!("essential bundle {name}: {error}"),
-                    "reinstall the platform bundle or check the daemon log",
+                    "modules",
+                    format!("essential module {name}: {error}"),
+                    "reinstall the platform module or check the daemon log",
                 ));
             } else {
-                let version = bundle["version"].as_str().unwrap_or("");
+                let version = module["version"].as_str().unwrap_or("");
                 checks.push(Check::ok(
-                    "bundles",
+                    "modules",
                     format!("engine {name} {version} is installed and serving"),
                 ));
             }
             continue;
         }
-        if let Some(error) = bundle["last_error"].as_str() {
+        if let Some(error) = module["last_error"].as_str() {
             checks.push(Check::fail(
-                "bundles",
+                "modules",
                 format!("{name}: {error}"),
-                format!("`ride bundle disable {name}`, or install it again"),
+                format!("`ride module disable {name}`, or install it again"),
             ));
             continue;
         }
-        let pending: Vec<String> = bundle["pending_permissions"]
+        let pending: Vec<String> = module["pending_permissions"]
             .as_array()
             .into_iter()
             .flatten()
@@ -275,22 +275,22 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
             .collect();
         if !pending.is_empty() {
             checks.push(Check::warn(
-                "bundles",
+                "modules",
                 format!(
                     "{name}: installed, waiting for approval of {}",
                     pending.join(", ")
                 ),
                 format!(
-                    "`ride bundle enable {name} --approve {}`",
+                    "`ride module enable {name} --approve {}`",
                     pending.join(" --approve ")
                 ),
             ));
             continue;
         }
-        let enabled = bundle["enabled"].as_bool().unwrap_or(false);
-        let oci_tag = (bundle["source"]["kind"].as_str() == Some("oci"))
+        let enabled = module["enabled"].as_bool().unwrap_or(false);
+        let oci_tag = (module["source"]["kind"].as_str() == Some("oci"))
             .then(|| {
-                bundle["source"]["digest"]
+                module["source"]["digest"]
                     .as_str()
                     .and_then(|d| d.get(..19))
                     .map(|short| format!(" (oci {short})"))
@@ -298,7 +298,7 @@ fn bundle_checks(version: &Value) -> Vec<Check> {
             .flatten()
             .unwrap_or_default();
         checks.push(Check::ok(
-            "bundles",
+            "modules",
             format!(
                 "{name}: {}{}",
                 if enabled { "running" } else { "installed, off" },
@@ -399,7 +399,7 @@ mod tests {
             "git_sha": "abc12345",
             "build_time": "2026-12-06T00:00:00Z",
             "mounted": ["ride-std-workspace", "ride-std-client"],
-            "bundles": [],
+            "modules": [],
         });
         let checks = protocol_checks(&version);
         assert!(checks.iter().all(|check| check.level == Level::Ok));
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_kernel_with_no_modules_mounted_warns() {
-        let version = json!({ "protocol": "0.1.0", "mounted": [], "bundles": [] });
+        let version = json!({ "protocol": "0.1.0", "mounted": [], "modules": [] });
         assert!(
             protocol_checks(&version)
                 .iter()
@@ -421,14 +421,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_waiting_for_approval_warns_rather_than_fails() {
+    fn a_module_waiting_for_approval_warns_rather_than_fails() {
         let version = json!({
-            "bundles": [{
+            "modules": [{
                 "id": "local/hello", "version": "0.1.0", "enabled": false,
                 "pending_permissions": ["host_fs"],
             }],
         });
-        let checks = bundle_checks(&version);
+        let checks = module_checks(&version);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, Level::Warn);
         let next = checks[0].next.as_deref().unwrap_or("");
@@ -436,24 +436,24 @@ mod tests {
     }
 
     #[test]
-    fn a_bundle_that_failed_to_start_is_a_failure_naming_it() {
+    fn a_module_that_failed_to_start_is_a_failure_naming_it() {
         let version = json!({
-            "bundles": [{ "id": "local/hello", "version": "0.1.0", "enabled": false,
+            "modules": [{ "id": "local/hello", "version": "0.1.0", "enabled": false,
                           "last_error": "init failed: no such file" }],
         });
-        let checks = bundle_checks(&version);
+        let checks = module_checks(&version);
         assert_eq!(checks[0].level, Level::Fail);
         assert!(checks[0].detail.contains("init failed"));
     }
 
     #[test]
-    fn the_engine_is_not_reported_as_a_switchable_bundle() {
+    fn the_engine_is_not_reported_as_a_switchable_module() {
         // Its "enabled" is the daemon running at all; there is no switch, and
         // a caller that read one would try to flip it.
         let version = json!({
-            "bundles": [{ "id": "ghcr.io/sheason2019/ride-std-agent", "version": "0.1.0", "enabled": true, "essential": true }],
+            "modules": [{ "id": "ghcr.io/sheason2019/ride-std-agent", "version": "0.1.0", "enabled": true, "essential": true }],
         });
-        let checks = bundle_checks(&version);
+        let checks = module_checks(&version);
         assert_eq!(checks[0].level, Level::Ok);
         assert!(checks[0].detail.contains("serving"));
         assert!(checks[0].next.is_none());

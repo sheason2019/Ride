@@ -44,7 +44,7 @@ pub(crate) struct ModuleEntry {
     pub(super) key: ModuleKey,
     pub(super) module: Arc<dyn BusModule>,
     pub(super) manifest: ModuleManifest,
-    pub(super) permissions: BundlePermissions,
+    pub(super) permissions: ModulePermissions,
     pub(super) retired: tokio::sync::watch::Sender<bool>,
     pub(super) zenoh_subs: HashMap<String, PatternDecl>,
     pub(super) pub_tx: mpsc::UnboundedSender<Delivery>,

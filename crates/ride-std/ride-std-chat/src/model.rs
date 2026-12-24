@@ -135,7 +135,7 @@ pub fn format_badges(badges: &[SlotBadge], now_ms: i64) -> Option<String> {
 pub enum SlashRouteDecision {
     Unknown,
     Help,
-    Bundles,
+    Modules,
     Exit,
     Reload,
     NewAgent { name: String },
@@ -154,7 +154,7 @@ pub fn route_slash_answer(ans: Option<&SlashAnswer>, has_agent: bool) -> SlashRo
     let trimmed_args = ans.args.trim();
     match ans.action {
         CommandAction::Help => SlashRouteDecision::Help,
-        CommandAction::Bundles => SlashRouteDecision::Bundles,
+        CommandAction::Modules => SlashRouteDecision::Modules,
         CommandAction::Exit => SlashRouteDecision::Exit,
         CommandAction::Reload => SlashRouteDecision::Reload,
         CommandAction::NewAgent => SlashRouteDecision::NewAgent {

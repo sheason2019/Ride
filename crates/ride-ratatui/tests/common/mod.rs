@@ -162,7 +162,7 @@ pub fn build_tui_package_tars(
         .collect()
 }
 
-pub fn build_bundle_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
+pub fn build_module_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
     build_tui_package_tars(
         "test",
         "0.1.0",
@@ -255,9 +255,9 @@ pub async fn install_and_sync_routes(
     let expected = archives.len();
     for archive in archives {
         client
-            .bundles_install(archive, &[])
+            .modules_install(archive, &[])
             .await
-            .expect("bundles_install succeeds");
+            .expect("modules_install succeeds");
     }
     wait_until(Duration::from_secs(30), || {
         host.sync_from_client();

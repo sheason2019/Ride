@@ -72,7 +72,7 @@ pub(super) fn listener_module(runtime: &WasmRuntime, id: &str) -> WasmModule {
     runtime
         .prepare_module(
             ModuleManifest::new(id),
-            crate::wasm::BundleContext::new(id, std::env::temp_dir(), BundlePermissions::default()),
+            crate::wasm::ModuleContext::new(id, std::env::temp_dir(), ModulePermissions::default()),
             listener_wasm().expect("the listener fixture built"),
         )
         .expect("the listener component prepares")

@@ -1,7 +1,7 @@
-//! Layer 1: Centered sparse two-page Daemon & Bundle management screen.
+//! Layer 1: Centered sparse two-page Daemon & Module management screen.
 //!
 //! Page 1 (`List`): Daemon Manager list (Local Daemon + saved remote nodes).
-//! Page 2 (`Detail`): Node overview / Primary CTA (`Zone 1`) + Installed Bundles (`Zone 2`).
+//! Page 2 (`Detail`): Node overview / Primary CTA (`Zone 1`) + Installed Modules (`Zone 2`).
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -10,8 +10,8 @@ use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
+use ride_kernel::module::{ModuleReport, ModuleView};
+use ride_kernel::{ConnectionState, DaemonEntry, ModuleSyncState};
 
 use super::daemon_detail_view::render_detail_page;
 use super::daemon_forms::{Panel, collect_pending_items, handle_panel_key, paste_into_panel};
@@ -27,7 +27,7 @@ pub enum DaemonSubView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailZone {
     Node,
-    Bundles,
+    Modules,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,21 +63,21 @@ pub enum DaemonAction {
         secret: Option<String>,
     },
     ProbeDaemons(Vec<String>),
-    RefreshBundles,
+    RefreshModules,
     Install(String),
     InstallApproved {
         spec: String,
         approve: Vec<String>,
     },
     Enable {
-        bundle: String,
+        module: String,
         approve: Vec<String>,
     },
     Disable(String),
-    Upgrade(String),
+    UpgradeFromCatalog,
     Rollback(String),
     Remove {
-        bundle: String,
+        module: String,
         purge: bool,
     },
 }
@@ -97,16 +97,16 @@ pub struct DaemonScreen {
     pub(super) detail_url: String,
     pub(super) detail_zone: DetailZone,
     pub(super) zone_action_idx: usize,
-    pub(super) bundle_cursor: usize,
-    pub(super) bundle_scroll: Cell<usize>,
+    pub(super) module_cursor: usize,
+    pub(super) module_scroll: Cell<usize>,
     pub(super) filter_active: bool,
     pub(super) filter_query: Editor,
     pub(super) conn_state: ConnectionState,
-    pub(super) sync_state: BundleSyncState,
+    pub(super) sync_state: ModuleSyncState,
     pub(super) tui_module_count: usize,
     pub(super) has_available_routes: bool,
-    pub(super) tui_counts_by_bundle: HashMap<String, usize>,
-    pub(super) bundles: Vec<BundleView>,
+    pub(super) tui_counts_by_module: HashMap<String, usize>,
+    pub(super) modules: Vec<ModuleView>,
     pub(super) panel: Option<Panel>,
     pub(super) busy: Option<String>,
     pub(super) notice: Option<(bool, String)>,
@@ -131,16 +131,16 @@ impl Default for DaemonScreen {
             detail_url: local_url,
             detail_zone: DetailZone::Node,
             zone_action_idx: 0,
-            bundle_cursor: 0,
-            bundle_scroll: Cell::new(0),
+            module_cursor: 0,
+            module_scroll: Cell::new(0),
             filter_active: false,
             filter_query: Editor::new(),
             conn_state: ConnectionState::Disconnected,
-            sync_state: BundleSyncState::Connecting,
+            sync_state: ModuleSyncState::Connecting,
             tui_module_count: 0,
             has_available_routes: false,
-            tui_counts_by_bundle: HashMap::new(),
-            bundles: Vec::new(),
+            tui_counts_by_module: HashMap::new(),
+            modules: Vec::new(),
             panel: None,
             busy: None,
             notice: None,
@@ -170,8 +170,8 @@ impl DaemonScreen {
         if !same {
             self.detail_zone = DetailZone::Node;
             self.zone_action_idx = 0;
-            self.bundle_cursor = 0;
-            self.bundle_scroll.set(0);
+            self.module_cursor = 0;
+            self.module_scroll.set(0);
             self.filter_active = false;
             self.filter_query.clear();
         }
@@ -187,9 +187,9 @@ impl DaemonScreen {
         url: impl Into<String>,
         is_local: bool,
         conn_state: ConnectionState,
-        sync_state: BundleSyncState,
+        sync_state: ModuleSyncState,
         tui_module_count: usize,
-        tui_counts_by_bundle: HashMap<String, usize>,
+        tui_counts_by_module: HashMap<String, usize>,
     ) {
         let url = url.into();
         if is_local {
@@ -203,7 +203,7 @@ impl DaemonScreen {
         self.conn_state = conn_state;
         self.sync_state = sync_state;
         self.tui_module_count = tui_module_count;
-        self.tui_counts_by_bundle = tui_counts_by_bundle;
+        self.tui_counts_by_module = tui_counts_by_module;
     }
 
     pub fn set_has_available_routes(&mut self, has_available_routes: bool) {
@@ -248,27 +248,27 @@ impl DaemonScreen {
         urls
     }
 
-    pub fn set_bundles(&mut self, bundles: Vec<BundleView>) {
-        self.bundles = bundles;
-        self.clamp_bundle_cursor();
+    pub fn set_modules(&mut self, modules: Vec<ModuleView>) {
+        self.modules = modules;
+        self.clamp_module_cursor();
     }
 
-    pub(super) fn clamp_bundle_cursor(&mut self) {
-        let count = self.filtered_bundles().len();
+    pub(super) fn clamp_module_cursor(&mut self) {
+        let count = self.filtered_modules().len();
         if count == 0 {
-            self.bundle_cursor = 0;
-            self.bundle_scroll.set(0);
-            if self.detail_zone == DetailZone::Bundles && !self.filter_active {
+            self.module_cursor = 0;
+            self.module_scroll.set(0);
+            if self.detail_zone == DetailZone::Modules && !self.filter_active {
                 self.detail_zone = DetailZone::Node;
             }
-        } else if self.bundle_cursor >= count {
-            self.bundle_cursor = count - 1;
+        } else if self.module_cursor >= count {
+            self.module_cursor = count - 1;
         }
     }
 
-    pub fn filtered_bundles(&self) -> Vec<(usize, &BundleView)> {
+    pub fn filtered_modules(&self) -> Vec<(usize, &ModuleView)> {
         let needle = self.filter_query.input.trim().to_lowercase();
-        self.bundles
+        self.modules
             .iter()
             .enumerate()
             .filter(|(_, b)| {
@@ -319,7 +319,7 @@ impl DaemonScreen {
     pub fn apply_remote_preview(
         &mut self,
         spec: String,
-        preview: ride_kernel::bundle::RemoteBundlePreview,
+        preview: ride_kernel::module::RemoteModulePreview,
     ) {
         self.busy = None;
         self.notice = Some((
@@ -329,7 +329,7 @@ impl DaemonScreen {
         let items = collect_pending_items(&preview.permissions);
         let count = items.len();
         self.panel = Some(Panel::Approve {
-            bundle: preview.id,
+            module: preview.id,
             version: preview.version,
             checked: vec![true; count],
             pending: items,
@@ -340,22 +340,22 @@ impl DaemonScreen {
         });
     }
 
-    pub fn apply_report(&mut self, report: BundleReport) {
+    pub fn apply_report(&mut self, report: ModuleReport) {
         self.busy = None;
         if let Some(pos) = self
-            .filtered_bundles()
+            .filtered_modules()
             .iter()
             .position(|(_, b)| b.id == report.id)
         {
-            self.bundle_cursor = pos;
-            self.detail_zone = DetailZone::Bundles;
+            self.module_cursor = pos;
+            self.detail_zone = DetailZone::Modules;
         }
         let items = collect_pending_items(&report.pending);
         if !items.is_empty() {
             let names: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
             self.notice = Some((true, format!("{} 待审批：{}", report.id, names.join("、"))));
             self.panel = Some(Panel::Approve {
-                bundle: report.id,
+                module: report.id,
                 version: report.version,
                 checked: vec![true; items.len()],
                 pending: items,
@@ -399,8 +399,8 @@ impl DaemonScreen {
                 .filter(|c| !matches!(c, '\n' | '\r'))
                 .collect();
             self.filter_query.insert(&clean);
-            self.bundle_cursor = 0;
-            self.bundle_scroll.set(0);
+            self.module_cursor = 0;
+            self.module_scroll.set(0);
         }
     }
 

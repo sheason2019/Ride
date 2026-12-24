@@ -20,12 +20,12 @@ use peer::{PeerState, start_peer};
 
 pub use crate::foundation::SyncedModule;
 pub use peer::MountedModule;
-pub use sync::{BundleModulesUpdated, BundleSyncState, SyncReason};
+pub use sync::{ModuleSyncState, ModulesUpdated, SyncReason};
 
 use crate::auth::ClientCredential;
-use crate::bundle::channel::BundleChannel;
-use crate::bundle::{BundleReport, BundleRpcExt, LoaderContext, ModuleLoader};
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
+use crate::module::channel::ModuleChannel;
+use crate::module::{LoaderContext, ModuleLoader, ModuleReport, ModuleRpcExt};
 use crate::module_channel::{ModuleAddress, ModuleStreamSubscription, authorize_module_call};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 
@@ -35,7 +35,7 @@ pub use crate::foundation::KERNEL_FLUSH_CHANNEL;
 /// Configuration for booting a [`KernelRuntime`].
 ///
 /// `remote_url` is the sole determinant of node role:
-/// - `None` => [`NodeRole::Center`] (serves Zenoh router, manages disk bundles)
+/// - `None` => [`NodeRole::Center`] (serves Zenoh router, manages disk modules)
 /// - `Some(url)` => [`NodeRole::Peer`] (connects to center, syncs modules into partitioned caches)
 #[derive(Clone)]
 pub struct KernelConfig {
@@ -325,7 +325,7 @@ pub(crate) async fn boot_orchestrator(
         boot_session.connect_id,
         boot_session.network_attached,
     );
-    crate::bundle::mount_bundle_loader(&orchestrator, loader.clone());
+    crate::module::mount_module_loader(&orchestrator, loader.clone());
     match peer_auth {
         Some(_) => {
             let store = shared_state
@@ -483,7 +483,7 @@ impl KernelRuntime {
             .unwrap_or(0)
     }
 
-    pub fn modules_updated(&self) -> broadcast::Receiver<BundleModulesUpdated> {
+    pub fn modules_updated(&self) -> broadcast::Receiver<ModulesUpdated> {
         self.peer_state()
             .expect("modules_updated is only available on peer runtime")
             .modules_updated_tx
@@ -524,7 +524,7 @@ impl KernelRuntime {
                 "module `{id}` is not mounted"
             )));
         };
-        let Some(loader) = crate::bundle::bus_loader(&self.inner.bus) else {
+        let Some(loader) = crate::module::bus_loader(&self.inner.bus) else {
             return Err(KernelError::Transport(
                 "client module loader unavailable".into(),
             ));
@@ -557,11 +557,11 @@ impl KernelRuntime {
         }
     }
 
-    pub fn bundle_channel(&self) -> Result<BundleChannel, KernelError> {
+    pub fn module_channel(&self) -> Result<ModuleChannel, KernelError> {
         let peer = self.peer_state()?;
-        Ok(BundleChannel::new(
+        Ok(ModuleChannel::new(
             self.inner.bus.clone(),
-            Arc::clone(&peer.bundle_state),
+            Arc::clone(&peer.module_state),
         ))
     }
 
@@ -636,71 +636,92 @@ impl KernelRuntime {
         ))
     }
 
-    async fn sync_if_enabled(&self, report: BundleReport) -> BundleReport {
+    async fn sync_if_enabled(&self, report: ModuleReport) -> ModuleReport {
         if report.enabled {
-            let _ = self.sync_bundles().await;
+            let _ = self.sync_modules().await;
         }
         report
     }
 
-    pub async fn bundles_install(
+    pub async fn modules_install(
         &self,
         archive: Vec<u8>,
         approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.install(archive, approve).await?;
+    ) -> Result<ModuleReport, KernelError> {
+        let report = self.module_channel()?.install(archive, approve).await?;
         Ok(self.sync_if_enabled(report).await)
     }
 
-    pub async fn bundles_install_url(
+    pub async fn modules_install_url(
         &self,
         spec: &str,
         approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.install_url(spec, approve).await?;
+    ) -> Result<ModuleReport, KernelError> {
+        let report = self.module_channel()?.install_url(spec, approve).await?;
         Ok(self.sync_if_enabled(report).await)
     }
 
-    pub async fn bundles_install_path(
+    async fn sync_if_batch_enabled(
+        &self,
+        report: crate::module::BatchInstallReport,
+    ) -> crate::module::BatchInstallReport {
+        if report
+            .results
+            .iter()
+            .any(|item| item.report.as_ref().is_some_and(|r| r.enabled))
+        {
+            let _ = self.sync_modules().await;
+        }
+        report
+    }
+
+    pub async fn modules_install_batch(
+        &self,
+        specs: &[String],
+    ) -> Result<crate::module::BatchInstallReport, KernelError> {
+        let report = self.module_channel()?.install_batch(specs).await?;
+        Ok(self.sync_if_batch_enabled(report).await)
+    }
+
+    pub async fn modules_install_path(
         &self,
         path: &str,
         approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.install_path(path, approve).await?;
+    ) -> Result<ModuleReport, KernelError> {
+        let report = self.module_channel()?.install_path(path, approve).await?;
         Ok(self.sync_if_enabled(report).await)
     }
 
-    pub async fn bundles_upgrade(
+    pub async fn candidate_upgrade(
         &self,
-        id: &str,
-        approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.upgrade(id, approve).await?;
+        refresh: bool,
+    ) -> Result<crate::module::BatchInstallReport, KernelError> {
+        let report = self.module_channel()?.candidate_upgrade(refresh).await?;
+        Ok(self.sync_if_batch_enabled(report).await)
+    }
+
+    pub async fn modules_rollback(&self, id: &str) -> Result<ModuleReport, KernelError> {
+        let report = self.module_channel()?.rollback(id).await?;
         Ok(self.sync_if_enabled(report).await)
     }
 
-    pub async fn bundles_rollback(&self, id: &str) -> Result<BundleReport, KernelError> {
-        let report = self.bundle_channel()?.rollback(id).await?;
-        Ok(self.sync_if_enabled(report).await)
-    }
-
-    pub async fn bundles_set_enabled(
+    pub async fn modules_set_enabled(
         &self,
         id: &str,
         enabled: bool,
         approve: &[String],
-    ) -> Result<BundleReport, KernelError> {
+    ) -> Result<ModuleReport, KernelError> {
         let report = self
-            .bundle_channel()?
+            .module_channel()?
             .set_enabled(id, enabled, approve)
             .await?;
-        let _ = self.sync_bundles().await;
+        let _ = self.sync_modules().await;
         Ok(report)
     }
 
-    pub async fn bundles_remove(&self, id: &str, purge: bool) -> Result<Value, KernelError> {
-        let value = self.bundle_channel()?.remove(id, purge).await?;
-        let _ = self.sync_bundles().await;
+    pub async fn modules_remove(&self, id: &str, purge: bool) -> Result<Value, KernelError> {
+        let value = self.module_channel()?.remove(id, purge).await?;
+        let _ = self.sync_modules().await;
         Ok(value)
     }
 }
@@ -723,35 +744,35 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::{BundleContext, BundlePermissions, ModuleManifest, WasmModule, WasmRuntime};
+    use crate::wasm::{ModuleContext, ModuleManifest, ModulePermissions, WasmModule, WasmRuntime};
     use std::path::Path;
 
     fn hello_fixture_wasm() -> Vec<u8> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-        let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+        let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
         if !artifact.is_file() {
             let output = std::process::Command::new(env!("CARGO"))
                 .current_dir(&dir)
                 .env("CARGO_TARGET_DIR", dir.join("target"))
                 .args(["build", "--release", "--target", "wasm32-wasip3"])
                 .output()
-                .expect("cargo runs for hello-bundle fixture");
+                .expect("cargo runs for hello-module fixture");
             assert!(
                 output.status.success(),
-                "hello-bundle failed:\n{}",
+                "hello-module failed:\n{}",
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        std::fs::read(&artifact).expect("hello-bundle wasm reads")
+        std::fs::read(&artifact).expect("hello-module wasm reads")
     }
 
     fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
         let manifest = ModuleManifest::new("local/notes-daemon");
-        let ctx = BundleContext::new(
+        let ctx = ModuleContext::new(
             "local/notes-daemon",
             sandbox.to_path_buf(),
-            BundlePermissions::default(),
+            ModulePermissions::default(),
         );
         Arc::new(
             runtime
@@ -769,7 +790,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn peer_boots_without_panic_when_home_has_no_bundles() {
+    async fn peer_boots_without_panic_when_home_has_no_modules() {
         let dir = tempfile::tempdir().unwrap();
         let peer = KernelRuntime::start(
             KernelConfig::peer("http://127.0.0.1:1").with_paths(RidePaths::new(dir.path())),
@@ -802,10 +823,10 @@ mod tests {
         .await
         .expect("peer starts");
         let state = peer
-            .sync_bundles()
+            .sync_modules()
             .await
             .expect("sync against empty daemon");
-        assert_eq!(state, BundleSyncState::Ready { module_count: 0 });
+        assert_eq!(state, ModuleSyncState::Ready { module_count: 0 });
         assert!(peer.connection_ready());
         assert_eq!(
             peer.current_connection_state(),
@@ -825,7 +846,7 @@ mod tests {
         let mut watch = peer.sync_state();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         let mut observed = watch.borrow().clone();
-        while !matches!(observed, BundleSyncState::Error { .. }) {
+        while !matches!(observed, ModuleSyncState::Error { .. }) {
             let now = tokio::time::Instant::now();
             assert!(now < deadline, "timed out in sync state {observed:?}");
             let remaining = deadline - now;
@@ -836,7 +857,7 @@ mod tests {
                 observed = watch.borrow_and_update().clone();
             }
         }
-        let BundleSyncState::Error { message } = observed else {
+        let ModuleSyncState::Error { message } = observed else {
             unreachable!();
         };
         assert!(
@@ -857,7 +878,7 @@ mod tests {
         server: KernelRuntime,
     }
 
-    async fn seed_and_serve_bundle(
+    async fn seed_and_serve_module(
         module_json: serde_json::Value,
         files: &[(&str, &[u8])],
         sandboxes: &[(&str, &str, &[u8])],
@@ -877,7 +898,7 @@ mod tests {
 
         let daemon_paths = RidePaths::new(daemon_home.path());
         let client_paths = RidePaths::new(client_home.path());
-        crate::bundle::seed_bundle_from_dir(&daemon_paths, seed_src.path()).expect("seed bundle");
+        crate::module::seed_module_from_dir(&daemon_paths, seed_src.path()).expect("seed module");
 
         for (target, id, content) in sandboxes {
             let root = if *target == "peer" {
@@ -910,9 +931,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn peer_syncs_wasm_and_assets_from_daemon_into_cache() {
-        let wasm = crate::bundle::test_network_listener_wasm();
-        let expected_sha = crate::bundle::sha256_hex(&wasm);
-        let env = seed_and_serve_bundle(
+        let wasm = crate::module::test_network_listener_wasm();
+        let expected_sha = crate::module::sha256_hex(&wasm);
+        let env = seed_and_serve_module(
             serde_json::json!({
                 "id": "local/assets-mod",
                 "version": "0.4.0",
@@ -935,9 +956,9 @@ mod tests {
         )
         .await
         .expect("peer starts");
-        let sync_state = peer.sync_bundles().await.expect("sync returns ok");
+        let sync_state = peer.sync_modules().await.expect("sync returns ok");
         assert!(peer.connection_ready());
-        assert_eq!(sync_state, BundleSyncState::Ready { module_count: 1 });
+        assert_eq!(sync_state, ModuleSyncState::Ready { module_count: 1 });
         let modules = peer.current_modules();
         assert_eq!(modules.len(), 1);
         assert_eq!(modules[0].id, "local/assets-mod");
@@ -961,9 +982,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn custom_bundle_syncs_peer_wasm_assets_isolates_sandbox_and_dispatches_scoped_calls() {
+    async fn custom_module_syncs_peer_wasm_assets_isolates_sandbox_and_dispatches_scoped_calls() {
         let wasm = hello_fixture_wasm();
-        let env = seed_and_serve_bundle(
+        let env = seed_and_serve_module(
             serde_json::json!({
                 "id": "local/notes-client",
                 "version": "0.4.0",
@@ -1005,8 +1026,8 @@ mod tests {
         )
         .await
         .expect("peer starts");
-        let sync_state = peer.sync_bundles().await.expect("custom bundle syncs");
-        assert_eq!(sync_state, BundleSyncState::Ready { module_count: 1 });
+        let sync_state = peer.sync_modules().await.expect("custom module syncs");
+        assert_eq!(sync_state, ModuleSyncState::Ready { module_count: 1 });
         assert!(peer.connection_ready());
 
         // Isolated per-module sandbox on peer.

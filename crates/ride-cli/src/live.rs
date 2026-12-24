@@ -1,12 +1,12 @@
-//! File-watching push loop for `ride bundle dev`.
+//! File-watching push loop for `ride module dev`.
 
 use std::path::Path;
 use std::time::Duration;
 
 use ride_kernel::ZenohRpcClient;
-use ride_kernel::bundle::snapshot_watch_tree;
+use ride_kernel::module::snapshot_watch_tree;
 
-use crate::bundle::{print_report, push_local_bundle};
+use crate::module::{print_report, push_local_module};
 
 pub async fn dev_push_loop(
     client: &ZenohRpcClient,
@@ -41,7 +41,7 @@ pub async fn dev_push_loop(
         }
         baseline = settled;
         let started = std::time::Instant::now();
-        match push_local_bundle(client, source_path, approve).await {
+        match push_local_module(client, source_path, approve).await {
             Ok(report) => {
                 let ms = started.elapsed().as_millis();
                 print!("[{ms}ms] reloaded ");

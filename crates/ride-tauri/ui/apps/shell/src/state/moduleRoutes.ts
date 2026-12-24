@@ -237,7 +237,7 @@ export function resolveAppRouteTarget(
   if (raw === '/daemon') {
     return { kind: 'daemon' };
   }
-  if (raw === '/daemon/detail' || raw === '/settings/bundles') {
+  if (raw === '/daemon/detail' || raw === '/settings/modules') {
     return { kind: 'daemon', openDetail: true };
   }
   if (raw.startsWith('/daemon/modules/')) {

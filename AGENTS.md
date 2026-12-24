@@ -44,7 +44,7 @@
 
 ### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
 - **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build`、`cargo test`（原生业务逻辑单元测试与宿主轻量夹具测试）以及前端 Vitest 验证改动无回归；涉及 `ride-std` wasm crate 改动时，同步按 `BUILD.md` §1 构建 wasm 目标并通过各 wasm crate 的 `cargo clippy` 校验。
-- **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM bundle 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 daemon/client 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_bundle_hotload`、`e2e_headless`）进行验证。
+- **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM module 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 daemon/client 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_module_hotload`、`e2e_headless`）进行验证。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
 ### Step 5：Worktree 提交、对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
@@ -62,10 +62,10 @@
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。注意在 `.worktrees/<task>` 内提交时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`，确保跑的是当前分支自己的钩子。
-- **内核不含引擎，bundle 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
-  `<home>/bundles/<name>/code/` 扫描并挂载已安装且启用的 bundle（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --bundle all` 生成 OCI bundle（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<bundle>-<version>.oci.tar.gz`），再通过 `ride bundle install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
-  本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-bundle`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
-  发布时先把 OCI bundle 安装到目标 home 的 `bundles/ride-std/`，再分发原生程序。
+- **内核不含引擎，module 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
+  `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
+  本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-module`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
+  发布时先把 OCI module 安装到目标 home 的 `modules/ride-std/`，再分发原生程序。
 - **阶段 A — Worktree 原子提交与本地验证（所有任务必做）**：
   ```bash
   cargo fmt && cargo check --tests && cargo clippy --tests
@@ -140,7 +140,7 @@
 | **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件无节制克隆给所有无关模块 | 通道只发给需要消费的活跃订阅者；`server::stream` 按 `PUSH_WINDOW` 合并高频流式事件后下发给客户端 `Conversation` |
 | **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套旁路数据结构拼装持久化文件 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::new` / `AgentEvent` 投影 |
 | **重构与单测取舍** | 为了“让旧单测继续编过/跑过”而保留生产端已无人调用的兼容层、废弃字段或死分支，或把已被后续架构覆盖的历史里程碑测试原封不动留着堆叠 | **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：生产逻辑简化或下线时，旧单测及其独享的支撑代码必须同步删改、去重合并 |
-| **WASM 模块测试策略** | 为 `ride-std` 等真实 WASM bundle 编写或补回全链路端到端（E2E）测试、在测试中 seed 全量 WASM 与 UI 资源 | **WASM 不做 E2E**：只写基于业务逻辑的单元测试（Rust unit tests / Vitest）与宿主层极小夹具 WASM 契约测试；严禁其他 Agent 默认补回重型 WASM E2E 测试 |
+| **WASM 模块测试策略** | 为 `ride-std` 等真实 WASM module 编写或补回全链路端到端（E2E）测试、在测试中 seed 全量 WASM 与 UI 资源 | **WASM 不做 E2E**：只写基于业务逻辑的单元测试（Rust unit tests / Vitest）与宿主层极小夹具 WASM 契约测试；严禁其他 Agent 默认补回重型 WASM E2E 测试 |
 | **长会话列表渲染与读取** | 每帧或每个流式 token 遍历 `0..row_len()` 全量读取、全量跑 `serde_json::to_value`、全量克隆 `Vec<Line>` | **按视口 `index` 按需加载（Lazy Viewport Indexing）**：只解码和渲染当前屏幕可见的 `index` 范围及末尾活跃行；没被引擎点名的行有状态保存在槽位中直接复用 |
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |

@@ -2,7 +2,7 @@
 //! identity types, kernel channel identifiers, and shared SHA-256 / TLS helpers.
 //!
 //! Nothing in this module may depend on higher kernel layers (`host`, `storage`,
-//! `auth`, `zenoh_proto`, `wasm`, `shared_*`, `zenoh_net`, `bundle`, `runtime`).
+//! `auth`, `zenoh_proto`, `wasm`, `shared_*`, `zenoh_net`, `module`, `runtime`).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -97,12 +97,12 @@ pub enum DangerousPermission {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BundlePermissions {
+pub struct ModulePermissions {
     #[serde(default)]
     pub dangerous: Vec<DangerousPermission>,
 }
 
-impl BundlePermissions {
+impl ModulePermissions {
     pub fn allows(&self, permission: DangerousPermission) -> bool {
         self.dangerous.contains(&permission)
     }

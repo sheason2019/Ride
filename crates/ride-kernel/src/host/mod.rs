@@ -210,6 +210,10 @@ impl RidePaths {
         self.root.join("registry-auth.json")
     }
 
+    pub fn candidates_cache_path(&self) -> PathBuf {
+        self.root.join("candidates-cache.json")
+    }
+
     pub fn tui_log(&self) -> PathBuf {
         self.root.join("logs").join("tui.log")
     }
@@ -218,7 +222,7 @@ impl RidePaths {
         self.root.join("modules")
     }
 
-    /// Private data directory isolated to one module (`CanonicalId` -> `/bundle`).
+    /// Private data directory isolated to one module (`CanonicalId` -> `/module`).
     pub fn module_sandbox(&self, module_id: &str) -> PathBuf {
         self.root
             .join("sandboxes")

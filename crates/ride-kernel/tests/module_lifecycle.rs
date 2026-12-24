@@ -1,6 +1,6 @@
 //! The module table's lifecycle, driven end to end: a real wasm fixture with
 //! `init`/`teardown` hooks mounts, swaps, drains, and unmounts while the bus
-//! keeps serving. Each instance's identity comes from `/bundle/identity` in
+//! keeps serving. Each instance's identity comes from `/module/identity` in
 //! its own sandbox, so old and new instances are distinguishable by the keys
 //! they write. Hook proof travels the same way: the hook emits a `proof`
 //! chain and a native observer there copies the bytes out through a shared
@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
-    BundleContext, BundlePermissions, ModuleManifest, Orchestrator, WasmModule, WasmRuntime,
+    ModuleContext, ModuleManifest, ModulePermissions, Orchestrator, WasmModule, WasmRuntime,
 };
 
 fn fixture_dir() -> std::path::PathBuf {
@@ -72,10 +72,10 @@ fn instance(runtime: &WasmRuntime, name: &str, identity: &str) -> Instance {
     let sandbox = tempfile::tempdir().expect("sandbox dir");
     std::fs::write(sandbox.path().join("identity"), identity).expect("identity file");
     let manifest = ModuleManifest::new(name);
-    let ctx = BundleContext::new(
+    let ctx = ModuleContext::new(
         name,
         sandbox.path().to_path_buf(),
-        BundlePermissions::default(),
+        ModulePermissions::default(),
     );
     let module = runtime
         .prepare_module(manifest, ctx, fixture_wasm())
@@ -282,7 +282,7 @@ impl BusModule for InitBlocker {
     fn subscriptions(&self) -> Vec<String> {
         self.inner.subscriptions()
     }
-    fn permissions(&self) -> BundlePermissions {
+    fn permissions(&self) -> ModulePermissions {
         self.inner.permissions()
     }
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
@@ -375,10 +375,10 @@ async fn a_module_without_hooks_swaps_as_before() {
             runtime
                 .prepare_module(
                     ModuleManifest::new(name),
-                    BundleContext::new(
+                    ModuleContext::new(
                         "local/hookless",
                         std::env::temp_dir(),
-                        BundlePermissions::default(),
+                        ModulePermissions::default(),
                     ),
                     &bytes,
                 )

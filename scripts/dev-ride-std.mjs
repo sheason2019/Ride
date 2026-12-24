@@ -2,7 +2,7 @@
 /**
  * Watch local ride-std UI / module.json / optional WASM sources, incrementally
  * rebuild and update per-module OCI layout directories (--no-oci-tar), and
- * hot-push affected modules to a running Ride daemon via `ride bundle install`.
+ * hot-push affected modules to a running Ride daemon via `ride module install`.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -27,12 +27,12 @@ function findRideBin(root, explicit) {
   return exe;
 }
 
-export function classifyChange(relPath, bundleTarget = "ride-std") {
+export function classifyChange(relPath, moduleTarget = "ride-std") {
   const rel = String(relPath ?? "").replaceAll("\\", "/");
   if (!rel || rel.includes("/dist/") || rel.includes("/target/") || rel.includes("/node_modules/")) {
     return null;
   }
-  const active = new Set(resolveModuleTargets(bundleTarget));
+  const active = new Set(resolveModuleTargets(moduleTarget));
   const keepActive = (list) => list.filter((m) => active.has(m));
 
   if (
@@ -74,7 +74,7 @@ export function classifyChange(relPath, bundleTarget = "ride-std") {
 }
 
 function pushToDaemon({ rideBin, layoutDir, url, home, yes, interactive }) {
-  const args = ["bundle"];
+  const args = ["module"];
   if (url) args.push("--url", url);
   if (home) args.push("--home", home);
   args.push("install", layoutDir);
@@ -94,7 +94,7 @@ function runPackage({ root, modules, wasmDir, distDir, onlyUi, skipUiBuild }) {
     script,
     "--root",
     root,
-    "--bundle",
+    "--module",
     modules.join(","),
     "--wasm-dir",
     wasmDir,
@@ -125,7 +125,7 @@ function main() {
   const { values } = parseArgs({
     options: {
       root: { type: "string", default: "." },
-      bundle: { type: "string", default: "ride-std" },
+      module: { type: "string", default: "ride-std" },
       url: { type: "string", default: "" },
       home: { type: "string", default: "" },
       "ride-bin": { type: "string", default: "" },
@@ -142,12 +142,12 @@ function main() {
 
   if (values.help) {
     process.stdout.write(
-      "Usage: node scripts/dev-ride-std.mjs [--root PATH] [--bundle <crate|ride-std|ride-std-ext|all>] [--url URL] [--home PATH] [--ride-bin PATH] [--wasm-dir PATH] [--dist-dir PATH] [--watch-wasm] [--yes] [--skip-initial]\n",
+      "Usage: node scripts/dev-ride-std.mjs [--root PATH] [--module <crate|ride-std|ride-std-ext|all>] [--url URL] [--home PATH] [--ride-bin PATH] [--wasm-dir PATH] [--dist-dir PATH] [--watch-wasm] [--yes] [--skip-initial]\n",
     );
     return;
   }
 
-  const targetSpec = values.bundle;
+  const targetSpec = values.module;
   const targetModules = resolveModuleTargets(targetSpec);
   const root = path.resolve(values.root);
   const targetBase = process.env.CARGO_TARGET_DIR

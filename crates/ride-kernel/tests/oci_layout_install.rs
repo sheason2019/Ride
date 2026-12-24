@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use ride_kernel::bundle::{
-    BundleSource, ModuleLoader, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
+use ride_kernel::module::{
+    ModuleLoader, ModuleSource, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
     RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE,
     WASM_CONFIG_MEDIA_TYPE, WasmOciConfig, inspect_wasm_component_meta, sha256_hex, storage_key,
 };
@@ -16,22 +16,22 @@ use ride_kernel::{DangerousPermission, NodeRole, Orchestrator, RidePaths, WasmRu
 use serde_json::json;
 
 fn fixture_wasm() -> Vec<u8> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
     if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
-            .expect("cargo runs for hello-bundle");
+            .expect("cargo runs for hello-module");
         assert!(
             output.status.success(),
-            "hello-bundle failed:\n{}",
+            "hello-module failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    std::fs::read(&artifact).expect("read hello_bundle.wasm")
+    std::fs::read(&artifact).expect("read hello_module.wasm")
 }
 
 fn build_assets_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
@@ -188,7 +188,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     let home1 = tmp.path().join("home1");
     let paths1 = RidePaths::new(&home1);
     let runtime = WasmRuntime::new().unwrap();
-    let loader1 = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+    let loader1 = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime.clone(),
         paths1.clone(),
         NodeRole::Center,
@@ -209,14 +209,14 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     let views = loader1.list_views().unwrap();
     assert!(matches!(
         &views[0].source,
-        BundleSource::Oci { digest, .. } if digest == &format!("sha256:{manifest_sha}")
+        ModuleSource::Oci { digest, .. } if digest == &format!("sha256:{manifest_sha}")
     ));
 
     // Also verify `.oci.tar` install path.
     let tar_path = tmp.path().join("hello-oci-0.1.0.oci.tar");
     archive_dir_to_tar(&layout_dir, &tar_path);
     let home2 = tmp.path().join("home2");
-    let loader2 = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+    let loader2 = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime,
         RidePaths::new(&home2),
         NodeRole::Center,
@@ -240,7 +240,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let tmp = tempfile::tempdir().unwrap();
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+    let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime,
         RidePaths::new(tmp.path().join("home")),
         NodeRole::Center,
@@ -308,7 +308,7 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
         ("tar.gz", gz_bytes.as_slice()),
     ] {
         let home = tmp.path().join(label);
-        let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+        let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
             WasmRuntime::new().unwrap(),
             RidePaths::new(&home),
             NodeRole::Center,
@@ -331,7 +331,7 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
 #[tokio::test]
 async fn rejects_zip_and_garbage_install_payloads() {
     let tmp = tempfile::tempdir().unwrap();
-    let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+    let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         WasmRuntime::new().unwrap(),
         RidePaths::new(tmp.path().join("home")),
         NodeRole::Center,
@@ -351,7 +351,7 @@ async fn rejects_zip_and_garbage_install_payloads() {
         .unwrap_err();
     assert!(!err.is_empty());
 
-    let zip_path = tmp.path().join("hello-bundle.zip");
+    let zip_path = tmp.path().join("hello-module.zip");
     std::fs::write(&zip_path, zip_bytes).unwrap();
     let err = loader
         .install_path(&orch.bus(), &zip_path, &[])

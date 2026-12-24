@@ -147,7 +147,7 @@ impl ChatView {
             SlashRouteDecision::Help => {
                 self.show_help = true;
             }
-            SlashRouteDecision::Bundles => {
+            SlashRouteDecision::Modules => {
                 let _ = surface.request_host_action(HostAction::OpenManager);
             }
             SlashRouteDecision::Exit => {

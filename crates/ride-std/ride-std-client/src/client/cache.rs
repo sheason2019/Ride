@@ -1,6 +1,6 @@
 //! What this client has read of one daemon, kept as the daemon keeps it.
 //!
-//! A host's files hang under `/bundle/cache/<host>`, and an owner's — an
+//! A host's files hang under `/module/cache/<host>`, and an owner's — an
 //! agent — under its id there: its row (`agent.json`) and its media. Reads are
 //! served from here and the pushes fill it, so a client starts on what it
 //! already has and a daemon that is away still leaves its listings open. The
@@ -13,10 +13,10 @@ use uuid::Uuid;
 
 const MEDIA: &str = "media";
 
-/// Where every client keeps what it has read: its bundle's private sandbox.
-const CACHE_ROOT: &str = "/bundle/cache";
+/// Where every client keeps what it has read: its module's private sandbox.
+const CACHE_ROOT: &str = "/module/cache";
 
-/// One daemon's cache, under this client's bundle sandbox.
+/// One daemon's cache, under this client's module sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cache {
     root: PathBuf,

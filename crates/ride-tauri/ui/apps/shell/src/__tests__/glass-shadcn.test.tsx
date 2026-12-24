@@ -30,10 +30,10 @@ import {
 import { getThemeTokenSnapshot } from '@ride/tokens';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
-import { BundleDialogs } from '../components/BundleDialogs';
-import { useBundleManager } from '../state/useBundleManager';
+import { ModuleDialogs } from '../components/ModuleDialogs';
+import { useModuleManager } from '../state/useModuleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { BundleView } from '../state/hostTypes';
+import type { ModuleView } from '../state/hostTypes';
 
 function GlassComponentsHarness() {
   const [enabled, setEnabled] = useState(false);
@@ -51,7 +51,7 @@ function GlassComponentsHarness() {
       <Badge variant="success">Online</Badge>
       <Badge variant="warning">Pending</Badge>
       <Textarea placeholder="Glass textarea" />
-      <Switch aria-label="Purge bundle data" checked={enabled} onCheckedChange={setEnabled} />
+      <Switch aria-label="Purge module data" checked={enabled} onCheckedChange={setEnabled} />
       <Select
         value={protocol}
         onValueChange={(v) => {
@@ -101,7 +101,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'glass-primary',
     );
 
-    const toggle = screen.getByRole('switch', { name: 'Purge bundle data' });
+    const toggle = screen.getByRole('switch', { name: 'Purge module data' });
     expect(toggle).toHaveAttribute('aria-checked', 'false');
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-checked', 'true');
@@ -429,7 +429,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     }
   });
 
-  it('replaces native checkbox in BundleDialogs with shadcn Switch', async () => {
+  it('replaces native checkbox in ModuleDialogs with shadcn Switch', async () => {
     await i18n.changeLanguage('en');
     const bridge = {
       stateLoad: vi.fn(),
@@ -438,19 +438,19 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       bootStatus: vi.fn(),
       daemonSwitch: vi.fn(),
       daemonForget: vi.fn(),
-      bundleInstallUrl: vi.fn(),
-      bundleInstallBytes: vi.fn(),
-      bundleSetEnabled: vi.fn(),
-      bundlesList: vi.fn(),
-      syncBundles: vi.fn(),
+      moduleInstallUrl: vi.fn(),
+      moduleInstallBytes: vi.fn(),
+      moduleSetEnabled: vi.fn(),
+      modulesList: vi.fn(),
+      syncModules: vi.fn(),
       subscribeHostEvents: vi.fn(),
-      pickBundleArchive: vi.fn(),
-      bundleRemove: vi.fn().mockResolvedValue(undefined),
+      pickModuleArchive: vi.fn(),
+      moduleRemove: vi.fn().mockResolvedValue(undefined),
     } as unknown as HostBridge;
 
-    const demoBundle: BundleView = {
-      id: 'local/demo-bundle',
-      storage_key: 'local_demo-bundle--000000000000',
+    const demoModule: ModuleView = {
+      id: 'local/demo-module',
+      storage_key: 'local_demo-module--000000000000',
       version: '0.1.0',
       enabled: true,
       essential: false,
@@ -461,14 +461,14 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     };
 
     function SwitchDialogWrapper() {
-      const mgr = useBundleManager({
+      const mgr = useModuleManager({
         bridge,
-        onRefreshBundles: vi.fn().mockResolvedValue(undefined),
+        onRefreshModules: vi.fn().mockResolvedValue(undefined),
       });
       return (
         <>
-          <Button onClick={() => mgr.setRemoveTarget(demoBundle)}>OpenRemove</Button>
-          <BundleDialogs manager={mgr} />
+          <Button onClick={() => mgr.setRemoveTarget(demoModule)}>OpenRemove</Button>
+          <ModuleDialogs manager={mgr} />
         </>
       );
     }

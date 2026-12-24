@@ -727,7 +727,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                   return;
                 }
               }
-              if (ans.action === 'Bundles') {
+              if (ans.action === 'Modules') {
                 void sdk.navigation.navigateApp('/daemon/detail');
                 return;
               }

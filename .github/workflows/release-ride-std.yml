@@ -6,9 +6,10 @@ on:
       - 'ride-std-v*'
       - 'ride-std-ext-v*'
       - 'ride-std-*-v*'
+      - 'ride-candidates-v*'
   workflow_dispatch:
     inputs:
-      bundle:
+      module:
         description: "Target group or module(s): all, ride-std, ride-std-ext, or comma-separated crate names"
         type: string
         required: false
@@ -69,7 +70,7 @@ jobs:
       - name: Resolve release targets, channel, and validate semver
         id: meta
         env:
-          INPUT_BUNDLE: ${{ inputs.bundle || 'all' }}
+          INPUT_MODULE: ${{ inputs.module || 'all' }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_CHANNEL: ${{ inputs.channel || 'auto' }}
           REF_NAME: ${{ github.ref_name }}
@@ -85,17 +86,20 @@ jobs:
           } from "./scripts/package-ride-std.mjs";
 
           const rawTag = (process.env.INPUT_TAG || (process.env.REF_TYPE === "tag" ? process.env.REF_NAME : "") || "").trim();
-          let target = (process.env.INPUT_BUNDLE || "all").trim();
+          let target = (process.env.INPUT_MODULE || "all").trim();
           let semver = rawTag;
 
-          const tagMatch = rawTag.match(/^(?<prefix>ride-std(?:-[a-z0-9-]+)?)-v(?<ver>.+)$/);
+          const tagMatch = rawTag.match(/^(?<prefix>ride-(?:std(?:-[a-z0-9-]+)?|candidates))-v(?<ver>.+)$/);
           if (tagMatch) {
             const { prefix, ver } = tagMatch.groups;
-            if (!MODULE_CONFIGS[prefix] && !GROUP_MODULES[prefix]) {
+            if (prefix === "ride-candidates") {
+              target = "all";
+            } else if (MODULE_CONFIGS[prefix] || GROUP_MODULES[prefix]) {
+              target = prefix;
+            } else {
               console.error(`error: unknown release tag prefix "${prefix}" in "${rawTag}"`);
               process.exit(1);
             }
-            target = prefix;
             semver = ver;
           }
 
@@ -149,12 +153,14 @@ jobs:
 
           const needsUi = manifests.some((m) => Boolean(m.cfg.uiTarget));
           const wasmModules = modules.filter((name) => !MODULE_CONFIGS[name].meta);
+          const publishCatalog = target === "all" && channel !== "staging";
           const builtAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
           const outputs = [
             `target=${target}`,
             `modules=${modules.join(" ")}`,
             `wasm_modules=${wasmModules.join(" ")}`,
             `needs_ui=${needsUi}`,
+            `publish_catalog=${publishCatalog}`,
             `channel=${channel}`,
             `semver=${semver}`,
             `major_minor=${majorMinor}`,
@@ -189,7 +195,7 @@ jobs:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           node scripts/package-ride-std.mjs \
-            --bundle "$TARGET" \
+            --module "$TARGET" \
             --format oci \
             --oci-tar \
             --verify-determinism \
@@ -204,16 +210,20 @@ jobs:
       - name: Login to GHCR
         run: echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Push OCI modules and channel tags to GHCR
+      - name: Push OCI modules, candidate catalog, and channel tags to GHCR
         id: push
         env:
           MODULES: ${{ steps.meta.outputs.modules }}
+          PUBLISH_CATALOG: ${{ steps.meta.outputs.publish_catalog }}
           CHANNEL: ${{ steps.meta.outputs.channel }}
           MAJOR_MINOR: ${{ steps.meta.outputs.major_minor }}
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
           OWNER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
           read -ra MODULE_LIST <<< "$MODULES"
+          if [ "$PUBLISH_CATALOG" = "true" ]; then
+            MODULE_LIST+=("ride-candidates")
+          fi
           SUBJECTS_JSON="[]"
           for mod in "${MODULE_LIST[@]}"; do
             META="dist/${mod}-metadata.json"
@@ -238,7 +248,7 @@ jobs:
           echo "subjects=${SUBJECTS_JSON}" >> "$GITHUB_OUTPUT"
 
       - name: Upload offline OCI archives to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/ride-std-')
+        if: startsWith(github.ref, 'refs/tags/ride-std-') || startsWith(github.ref, 'refs/tags/ride-candidates-')
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}

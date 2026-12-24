@@ -290,7 +290,7 @@ impl TuiRouteRegistry {
         out
     }
 
-    pub fn count_tui_modules_by_bundle(
+    pub fn count_tui_modules_by_module(
         &self,
         synced: &[SyncedModule],
     ) -> (usize, HashMap<String, usize>) {

@@ -2,7 +2,7 @@
 
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_kernel::bundle::{BundleSource, BundleView};
+use ride_kernel::module::{ModuleSource, ModuleView};
 
 use super::daemon::{DaemonAction, DaemonScreen, DaemonSubView, DetailZone};
 use super::daemon_forms::{Panel, PanelOutcome, collect_pending_items, edit_line};
@@ -22,7 +22,7 @@ impl DaemonScreen {
                 self.detail_url = url.clone();
                 self.detail_zone = DetailZone::Node;
                 self.zone_action_idx = 0;
-                self.bundle_cursor = 0;
+                self.module_cursor = 0;
                 self.begin_busy(format!("正在连接 {url}…"));
                 DaemonAction::AddDaemon { url, secret }
             }
@@ -39,33 +39,33 @@ impl DaemonScreen {
                 DaemonAction::Install(spec)
             }
             PanelOutcome::Approve {
-                bundle,
+                module,
                 approve,
                 remote_spec,
             } => {
                 self.panel = None;
                 if let Some(spec) = remote_spec {
-                    self.begin_busy(format!("正在下载并安装 {bundle}…"));
+                    self.begin_busy(format!("正在下载并安装 {module}…"));
                     DaemonAction::InstallApproved { spec, approve }
                 } else {
-                    self.begin_busy(format!("正在审批 {bundle}…"));
-                    DaemonAction::Enable { bundle, approve }
+                    self.begin_busy(format!("正在审批 {module}…"));
+                    DaemonAction::Enable { module, approve }
                 }
             }
-            PanelOutcome::ToggleBundle(view) => {
+            PanelOutcome::ToggleModule(view) => {
                 self.panel = None;
-                self.toggle_bundle_view(view)
+                self.toggle_module_view(view)
             }
-            PanelOutcome::OpenBundleApprove(view) => self.open_approve_for_view(view),
-            PanelOutcome::Disable(bundle) => {
+            PanelOutcome::OpenModuleApprove(view) => self.open_approve_for_view(view),
+            PanelOutcome::Disable(module) => {
                 self.panel = None;
-                self.begin_busy(format!("正在停用 {bundle}…"));
-                DaemonAction::Disable(bundle)
+                self.begin_busy(format!("正在停用 {module}…"));
+                DaemonAction::Disable(module)
             }
-            PanelOutcome::Remove { bundle, purge } => {
+            PanelOutcome::Remove { module, purge } => {
                 self.panel = None;
-                self.begin_busy(format!("正在卸载 {bundle}…"));
-                DaemonAction::Remove { bundle, purge }
+                self.begin_busy(format!("正在卸载 {module}…"));
+                DaemonAction::Remove { module, purge }
             }
         }
     }
@@ -153,8 +153,8 @@ impl DaemonScreen {
         self.detail_url = url.clone();
         self.detail_zone = DetailZone::Node;
         self.zone_action_idx = 0;
-        self.bundle_cursor = 0;
-        self.bundle_scroll.set(0);
+        self.module_cursor = 0;
+        self.module_scroll.set(0);
         self.filter_active = false;
         self.filter_query.clear();
         self.notice = None;
@@ -175,8 +175,8 @@ impl DaemonScreen {
             KeyCode::Esc | KeyCode::Backspace => {
                 if !self.filter_query.input.is_empty() {
                     self.filter_query.clear();
-                    self.bundle_cursor = 0;
-                    self.bundle_scroll.set(0);
+                    self.module_cursor = 0;
+                    self.module_scroll.set(0);
                     return DaemonAction::None;
                 }
                 self.sub_view = DaemonSubView::List;
@@ -196,7 +196,7 @@ impl DaemonScreen {
                 DaemonAction::EnterWorkspace
             }
             KeyCode::Char('/') if self.detail_matches_active() => {
-                self.detail_zone = DetailZone::Bundles;
+                self.detail_zone = DetailZone::Modules;
                 self.filter_active = true;
                 DaemonAction::None
             }
@@ -207,7 +207,7 @@ impl DaemonScreen {
             KeyCode::Char('c' | 'C') => self.trigger_enter_or_reconnect(ready),
             _ => match self.detail_zone {
                 DetailZone::Node => self.handle_node_zone_key(key, ready),
-                DetailZone::Bundles => self.handle_bundles_zone_key(key, ready),
+                DetailZone::Modules => self.handle_modules_zone_key(key, ready),
             },
         }
     }
@@ -217,14 +217,14 @@ impl DaemonScreen {
             KeyCode::Esc => {
                 self.filter_active = false;
                 self.filter_query.clear();
-                self.bundle_cursor = 0;
-                self.bundle_scroll.set(0);
-                self.clamp_bundle_cursor();
+                self.module_cursor = 0;
+                self.module_scroll.set(0);
+                self.clamp_module_cursor();
                 DaemonAction::None
             }
             KeyCode::Enter => {
                 self.filter_active = false;
-                self.clamp_bundle_cursor();
+                self.clamp_module_cursor();
                 DaemonAction::None
             }
             _ => {
@@ -233,8 +233,8 @@ impl DaemonScreen {
                 } else {
                     edit_line(&mut self.filter_query, key);
                 }
-                self.bundle_cursor = 0;
-                self.bundle_scroll.set(0);
+                self.module_cursor = 0;
+                self.module_scroll.set(0);
                 DaemonAction::None
             }
         }
@@ -256,8 +256,8 @@ impl DaemonScreen {
                 DaemonAction::None
             }
             KeyCode::Down | KeyCode::Tab => {
-                if self.detail_matches_active() && !self.filtered_bundles().is_empty() {
-                    self.detail_zone = DetailZone::Bundles;
+                if self.detail_matches_active() && !self.filtered_modules().is_empty() {
+                    self.detail_zone = DetailZone::Modules;
                 }
                 DaemonAction::None
             }
@@ -274,8 +274,8 @@ impl DaemonScreen {
         }
     }
 
-    fn handle_bundles_zone_key(&mut self, key: KeyEvent, _ready: bool) -> DaemonAction {
-        let count = self.filtered_bundles().len();
+    fn handle_modules_zone_key(&mut self, key: KeyEvent, _ready: bool) -> DaemonAction {
+        let count = self.filtered_modules().len();
         if count == 0 {
             if matches!(key.code, KeyCode::Up | KeyCode::Tab | KeyCode::BackTab) {
                 self.detail_zone = DetailZone::Node;
@@ -288,28 +288,28 @@ impl DaemonScreen {
                 DaemonAction::None
             }
             KeyCode::Up => {
-                if self.bundle_cursor == 0 {
+                if self.module_cursor == 0 {
                     self.detail_zone = DetailZone::Node;
                 } else {
-                    self.bundle_cursor -= 1;
+                    self.module_cursor -= 1;
                 }
                 DaemonAction::None
             }
             KeyCode::Char('k') => {
-                if self.bundle_cursor > 0 {
-                    self.bundle_cursor -= 1;
+                if self.module_cursor > 0 {
+                    self.module_cursor -= 1;
                 }
                 DaemonAction::None
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                if self.bundle_cursor + 1 < count {
-                    self.bundle_cursor += 1;
+                if self.module_cursor + 1 < count {
+                    self.module_cursor += 1;
                 }
                 DaemonAction::None
             }
             KeyCode::Enter => self.inspect_or_approve_selected(),
             KeyCode::Char('v' | 'V') => self.open_inspect_panel(),
-            KeyCode::Char(' ') => self.toggle_selected_bundle(),
+            KeyCode::Char(' ') => self.toggle_selected_module(),
             KeyCode::Char('p' | 'P' | 'a' | 'A') => self.open_approve(),
             KeyCode::Char('u' | 'U') => self.start_upgrade(),
             KeyCode::Char('b' | 'B') => self.start_rollback(),
@@ -318,14 +318,14 @@ impl DaemonScreen {
         }
     }
 
-    fn selected_bundle(&self) -> Option<&BundleView> {
-        self.filtered_bundles()
-            .get(self.bundle_cursor)
+    fn selected_module(&self) -> Option<&ModuleView> {
+        self.filtered_modules()
+            .get(self.module_cursor)
             .map(|(_, view)| *view)
     }
 
     fn inspect_or_approve_selected(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle().cloned() else {
+        let Some(view) = self.selected_module().cloned() else {
             return DaemonAction::None;
         };
         let has_pending = !view.pending_permissions.is_empty();
@@ -336,29 +336,29 @@ impl DaemonScreen {
     }
 
     fn open_inspect_panel(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle().cloned() else {
+        let Some(view) = self.selected_module().cloned() else {
             return DaemonAction::None;
         };
         let tui_count = self
-            .tui_counts_by_bundle
+            .tui_counts_by_module
             .get(&view.id)
             .copied()
             .unwrap_or(0);
-        self.panel = Some(Panel::BundleInspect {
+        self.panel = Some(Panel::ModuleInspect {
             view: Box::new(view),
             tui_count,
         });
         DaemonAction::None
     }
 
-    fn toggle_selected_bundle(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle().cloned() else {
+    fn toggle_selected_module(&mut self) -> DaemonAction {
+        let Some(view) = self.selected_module().cloned() else {
             return DaemonAction::None;
         };
-        self.toggle_bundle_view(view)
+        self.toggle_module_view(view)
     }
 
-    fn toggle_bundle_view(&mut self, view: BundleView) -> DaemonAction {
+    fn toggle_module_view(&mut self, view: ModuleView) -> DaemonAction {
         let has_pending = !view.pending_permissions.is_empty();
         if has_pending && !view.enabled {
             return self.open_approve_for_view(view);
@@ -366,7 +366,7 @@ impl DaemonScreen {
         if view.enabled {
             if view.essential {
                 self.panel = Some(Panel::ConfirmDisable {
-                    bundle: view.id,
+                    module: view.id,
                     confirm: false,
                 });
                 DaemonAction::None
@@ -377,20 +377,20 @@ impl DaemonScreen {
         } else {
             self.begin_busy(format!("正在启用 {}…", view.id));
             DaemonAction::Enable {
-                bundle: view.id,
+                module: view.id,
                 approve: Vec::new(),
             }
         }
     }
 
     fn open_approve(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle().cloned() else {
+        let Some(view) = self.selected_module().cloned() else {
             return DaemonAction::None;
         };
         self.open_approve_for_view(view)
     }
 
-    fn open_approve_for_view(&mut self, view: BundleView) -> DaemonAction {
+    fn open_approve_for_view(&mut self, view: ModuleView) -> DaemonAction {
         let items = collect_pending_items(&view.pending_permissions);
         if items.is_empty() {
             self.notice = Some((false, format!("{} 无待审批权限", view.id)));
@@ -398,7 +398,7 @@ impl DaemonScreen {
         }
         let count = items.len();
         self.panel = Some(Panel::Approve {
-            bundle: view.id,
+            module: view.id,
             version: view.version,
             checked: vec![true; count],
             pending: items,
@@ -411,26 +411,17 @@ impl DaemonScreen {
     }
 
     fn start_upgrade(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle() else {
-            return DaemonAction::None;
-        };
-        if matches!(view.source, BundleSource::Oci { .. }) {
-            let id = view.id.clone();
-            self.begin_busy(format!("正在升级 {id}…"));
-            DaemonAction::Upgrade(id)
-        } else {
-            self.notice = Some((false, format!("{} 无远程升级源", view.id)));
-            DaemonAction::None
-        }
+        self.begin_busy("正在从订阅目录检查并升级模块…".to_string());
+        DaemonAction::UpgradeFromCatalog
     }
 
     fn start_rollback(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle() else {
+        let Some(view) = self.selected_module() else {
             return DaemonAction::None;
         };
         if matches!(
             view.source,
-            BundleSource::Oci {
+            ModuleSource::Oci {
                 last_good_digest: Some(_),
                 ..
             }
@@ -445,11 +436,11 @@ impl DaemonScreen {
     }
 
     fn open_remove(&mut self) -> DaemonAction {
-        let Some(view) = self.selected_bundle() else {
+        let Some(view) = self.selected_module() else {
             return DaemonAction::None;
         };
         self.panel = Some(Panel::ConfirmRemove {
-            bundle: view.id.clone(),
+            module: view.id.clone(),
             essential: view.essential,
             choice: 0,
         });
@@ -493,7 +484,7 @@ impl DaemonScreen {
     fn trigger_refresh_or_reconnect(&mut self, ready: bool) -> DaemonAction {
         if ready {
             self.begin_busy("正在刷新模块…");
-            DaemonAction::RefreshBundles
+            DaemonAction::RefreshModules
         } else {
             self.begin_busy(format!("正在重连 {}…", self.detail_url));
             DaemonAction::Connect {

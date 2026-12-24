@@ -6,29 +6,29 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use ride_kernel::bundle::{
+use ride_kernel::module::{
     ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
 };
 use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{
-    BundleContext, BundlePermissions, ModuleManifest, PROTOCOL_VERSION, WasmModule, WasmRuntime,
+    ModuleContext, ModuleManifest, ModulePermissions, PROTOCOL_VERSION, WasmModule, WasmRuntime,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths};
 use serde_json::json;
 
 fn hello_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-bundle");
-    let artifact = dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
     if !artifact.is_file() {
         let status = std::process::Command::new(env!("CARGO"))
             .current_dir(&dir)
             .env("CARGO_TARGET_DIR", dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip3"])
             .status()
-            .expect("cargo builds hello-bundle");
-        assert!(status.success(), "hello-bundle build failed");
+            .expect("cargo builds hello-module");
+        assert!(status.success(), "hello-module build failed");
     }
-    std::fs::read(&artifact).expect("hello_bundle.wasm is built")
+    std::fs::read(&artifact).expect("hello_module.wasm is built")
 }
 
 #[test]
@@ -130,7 +130,7 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
 
     let home = tmp.path().join("home");
     let paths = RidePaths::new(&home);
-    let loader = Arc::new(ModuleLoader::new(ride_kernel::bundle::LoaderContext::new(
+    let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         WasmRuntime::new().unwrap(),
         paths,
         NodeRole::Center,
@@ -175,7 +175,7 @@ fn prepare_greeter_module(
     std::fs::write(sandbox.join("identity"), identity).unwrap();
     let runtime = WasmRuntime::new().unwrap();
     let manifest = ModuleManifest::new(id).with_provides(provides);
-    let ctx = BundleContext::new(id, sandbox.to_path_buf(), BundlePermissions::default());
+    let ctx = ModuleContext::new(id, sandbox.to_path_buf(), ModulePermissions::default());
     Arc::new(
         runtime
             .prepare_module(manifest, ctx, hello_fixture_wasm())
@@ -210,7 +210,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
 
     let daemon_paths = RidePaths::new(daemon_home.path());
     let client_paths = RidePaths::new(client_home.path());
-    ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, caller_src.path())
+    ride_kernel::module::seed_module_from_dir(&daemon_paths, caller_src.path())
         .expect("seed caller");
 
     let server = KernelRuntime::start(
@@ -238,7 +238,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     )
     .await
     .expect("peer starts");
-    peer.sync_bundles().await.expect("sync");
+    peer.sync_modules().await.expect("sync");
 
     let caller = ModuleAddress::new("local/caller");
     let iface_target = ModuleAddress::new("interface:ghcr.io/ride/ifaces/greeter");

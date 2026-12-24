@@ -40,30 +40,30 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       connection_ready: true,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
     daemonSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
       url: 'https://remote.example',
-      bundle_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
+      module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
-    bundlesList: vi.fn().mockResolvedValue([]),
+    moduleInstallUrl: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
+    moduleInstallBytes: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
+    moduleSetEnabled: vi.fn().mockResolvedValue({ name: 'x', version: '0.1.0', enabled: true, pending: {} }),
+    modulesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue([]),
-    syncBundles: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
+    syncModules: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleArchive: vi.fn().mockResolvedValue(null),
+    pickModuleArchive: vi.fn().mockResolvedValue(null),
     ...overrides,
   };
 }
 
 describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', () => {
-  it('stays on Tier-1 Daemon page after cold boot Ready/Connected with 0 bundles and blocks enterWorkspace until a module route is available', async () => {
+  it('stays on Tier-1 Daemon page after cold boot Ready/Connected with 0 modules and blocks enterWorkspace until a module route is available', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -95,7 +95,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         },
       });
       emit?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       });
     });
@@ -221,7 +221,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
     expect(result.current.hasAvailableRoutes).toBe(false);
   });
 
-  it('stays on Tier-1 Daemon page after cold boot Ready/Connected with installed bundles and keeps Tier-1 stable across background reconnect', async () => {
+  it('stays on Tier-1 Daemon page after cold boot Ready/Connected with installed modules and keeps Tier-1 stable across background reconnect', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       bootStatus: vi.fn().mockResolvedValue({
@@ -229,7 +229,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         connection_ready: false,
         ui_module_count: 0,
         url: 'http://127.0.0.1:17433',
-        bundle_sync: { phase: 'connecting' },
+        module_sync: { phase: 'connecting' },
       }),
       uiModulesList: vi.fn().mockResolvedValue([sampleModule]),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -256,7 +256,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         },
       });
       emit?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
       emit?.({
@@ -293,7 +293,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         },
       });
       emit?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
     });
@@ -336,7 +336,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
         connection_ready: false,
         ui_module_count: 0,
         url: 'https://remote.example',
-        bundle_sync: { phase: 'connecting' },
+        module_sync: { phase: 'connecting' },
       }),
       uiModulesList: vi.fn().mockResolvedValue([sampleModule]),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -373,7 +373,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
 
     act(() => {
       emit?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
     });
@@ -393,7 +393,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       connection_ready: false,
       ui_module_count: 0,
       url: '',
-      bundle_sync: { phase: 'error', message: 'daemon offline' },
+      module_sync: { phase: 'error', message: 'daemon offline' },
       error: { code: 'transport', message: 'daemon offline' },
     });
     const bootRetry = vi.fn().mockResolvedValue({
@@ -401,7 +401,7 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       connection_ready: true,
       ui_module_count: 1,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+      module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       ui_modules: [sampleModule],
     });
     const subscribeHostEvents = vi.fn().mockResolvedValue(undefined);

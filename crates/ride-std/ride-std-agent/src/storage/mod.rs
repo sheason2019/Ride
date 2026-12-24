@@ -62,7 +62,7 @@ fn agent_home(agent_id: &str) -> Result<PathBuf, Failure> {
     if let Some(held) = DOCS.get(agent_id) {
         return Ok(held.home.clone());
     }
-    let home = PathBuf::from("/bundle/agents").join(agent_id);
+    let home = PathBuf::from("/module/agents").join(agent_id);
     if home.join("agent.json").exists() || persist::db_path(&home).exists() {
         Ok(home)
     } else {

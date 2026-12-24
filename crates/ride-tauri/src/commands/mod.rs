@@ -1,15 +1,15 @@
 pub mod boot;
-pub mod bundles;
 pub mod daemon;
 pub mod ext;
 pub mod media;
+pub mod modules;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use ride_kernel::bundle::BundleView;
-use ride_kernel::{BundleSyncState, KernelRuntime, RidePaths, SharedStateStore};
+use ride_kernel::module::ModuleView;
+use ride_kernel::{KernelRuntime, ModuleSyncState, RidePaths, SharedStateStore};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -22,9 +22,9 @@ pub struct BootStatus {
     pub connection_ready: bool,
     pub ui_module_count: usize,
     pub url: String,
-    pub bundle_sync: BundleSyncState,
+    pub module_sync: ModuleSyncState,
     pub ui_modules: Vec<TauriUiModuleDto>,
-    pub bundles: Option<Vec<BundleView>>,
+    pub modules: Option<Vec<ModuleView>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Failure>,
 }
@@ -153,31 +153,31 @@ impl HostState {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            let bundle_sync = match &error {
-                Some(err) => BundleSyncState::Error {
+            let module_sync = match &error {
+                Some(err) => ModuleSyncState::Error {
                     message: err.message.clone(),
                 },
-                None => BundleSyncState::Connecting,
+                None => ModuleSyncState::Connecting,
             };
             return BootStatus {
                 ready: false,
                 connection_ready: false,
                 ui_module_count: 0,
                 url: String::new(),
-                bundle_sync,
+                module_sync,
                 ui_modules: Vec::new(),
-                bundles: None,
+                modules: None,
                 error,
             };
         };
-        let bundle_sync = client.sync_state().borrow().clone();
+        let module_sync = client.sync_state().borrow().clone();
         let ui_modules = self
             .tauri_registry()
             .map(|r| r.collect_ui_modules(&client.current_modules()))
             .unwrap_or_default();
         let ui_module_count = ui_modules.len();
-        let bundles = client
-            .bundle_channel()
+        let modules = client
+            .module_channel()
             .ok()
             .and_then(|ch| ch.watch().borrow().clone());
         BootStatus {
@@ -185,9 +185,9 @@ impl HostState {
             connection_ready: client.connection_ready(),
             ui_module_count,
             url: client.url().to_string(),
-            bundle_sync,
+            module_sync,
             ui_modules,
-            bundles,
+            modules,
             error: None,
         }
     }
@@ -315,9 +315,9 @@ mod tests {
         assert!(!status.connection_ready);
         assert_eq!(status.ui_module_count, 0);
         assert!(status.url.is_empty());
-        assert_eq!(status.bundle_sync, BundleSyncState::Connecting);
+        assert_eq!(status.module_sync, ModuleSyncState::Connecting);
         assert!(status.ui_modules.is_empty());
-        assert!(status.bundles.is_none());
+        assert!(status.modules.is_none());
         assert!(status.error.is_none());
         assert!(!state.is_boot_attempted());
 
@@ -326,8 +326,8 @@ mod tests {
         let failed = state.boot_status_snapshot();
         assert!(!failed.ready);
         assert_eq!(
-            failed.bundle_sync,
-            BundleSyncState::Error {
+            failed.module_sync,
+            ModuleSyncState::Error {
                 message: "daemon offline".into()
             }
         );

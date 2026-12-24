@@ -27,7 +27,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         connection_ready: true,
         ui_module_count: 0,
         url: daemonPrefs.current || 'http://127.0.0.1:17433',
-        bundle_sync: {
+        module_sync: {
           phase: 'ready',
           module_count: 0,
           ui_module_count: 0,
@@ -40,7 +40,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         connection_ready: true,
         ui_module_count: 0,
         url: daemonPrefs.current || 'http://127.0.0.1:17433',
-        bundle_sync: {
+        module_sync: {
           phase: 'ready',
           module_count: 0,
           ui_module_count: 0,
@@ -66,7 +66,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         connection_ready: true,
         ui_module_count: 0,
         url: clean || 'http://127.0.0.1:17433',
-        bundle_sync: {
+        module_sync: {
           phase: 'ready',
           module_count: 1,
           ui_module_count: 0,
@@ -81,31 +81,34 @@ export function createBrowserFallbackBridge(): HostBridge {
       return daemonPrefs.daemons;
     },
     async daemonReconnect() {},
-    async bundleInstallUrl(spec) {
+    async moduleInstallUrl(spec) {
       return { id: spec, version: '0.1.0', enabled: true, pending: [] };
     },
-    async bundleInstallBytes() {
-      return { id: 'local/bundle', version: '0.1.0', enabled: true, pending: [] };
+    async moduleInstallBytes() {
+      return { id: 'local/module', version: '0.1.0', enabled: true, pending: [] };
     },
-    async bundleUpgrade(id) {
-      return { id, version: '0.1.0', enabled: true, pending: [] };
+    async candidateList() {
+      return { sources: [], modules: [] };
     },
-    async bundleSetEnabled(id, enabled) {
+    async candidateUpgrade() {
+      return { results: [], succeeded: 0, failed: 0 };
+    },
+    async moduleSetEnabled(id, enabled) {
       return { id, version: '0.1.0', enabled, pending: [] };
     },
-    async bundleRemove() {
+    async moduleRemove() {
       return {};
     },
-    async bundleVersion() {
+    async moduleVersion() {
       return { client: { version: '0.1.0' }, daemon: null };
     },
-    async bundlesList() {
+    async modulesList() {
       return [];
     },
     async uiModulesList() {
       return [];
     },
-    async syncBundles() {
+    async syncModules() {
       return {
         phase: 'ready',
         module_count: 0,
@@ -113,7 +116,7 @@ export function createBrowserFallbackBridge(): HostBridge {
       };
     },
     async subscribeHostEvents() {},
-    async pickBundleArchive() {
+    async pickModuleArchive() {
       return null;
     },
     async moduleRpc() {

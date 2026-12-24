@@ -10,7 +10,7 @@ use crate::identity::{
 };
 
 use crate::foundation::{
-    BundlePermissions, DangerousPermission, NodeRole, PROTOCOL_VERSION, default_protocol,
+    DangerousPermission, ModulePermissions, NodeRole, PROTOCOL_VERSION, default_protocol,
 };
 
 /// Unified declarative manifest of one OCI module package or kernel-native module,
@@ -43,7 +43,7 @@ pub struct ModuleManifest {
     pub dependencies: Vec<PackageDependency>,
     /// Dangerous permissions declared by this module (least privilege).
     #[serde(default)]
-    pub permissions: BundlePermissions,
+    pub permissions: ModulePermissions,
     /// Non-kernel shell/RPC capabilities declared by this module (e.g. `rpc:self`, `stream:self`, `storage:self`).
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -61,7 +61,7 @@ impl ModuleManifest {
             roles: Vec::new(),
             provides: Vec::new(),
             dependencies: Vec::new(),
-            permissions: BundlePermissions::default(),
+            permissions: ModulePermissions::default(),
             capabilities: Vec::new(),
         }
     }
@@ -127,15 +127,15 @@ impl ModuleManifest {
     }
 
     /// Declare the dangerous permissions requested by this module.
-    pub fn with_permissions(mut self, permissions: BundlePermissions) -> Self {
+    pub fn with_permissions(mut self, permissions: ModulePermissions) -> Self {
         self.permissions = permissions;
         self
     }
 
     /// Computes the effective dangerous permissions for this module given its
     /// approved permission list: the intersection of declared and approved.
-    pub fn effective_permissions(&self, approved: &[DangerousPermission]) -> BundlePermissions {
-        BundlePermissions {
+    pub fn effective_permissions(&self, approved: &[DangerousPermission]) -> ModulePermissions {
+        ModulePermissions {
             dangerous: self
                 .permissions
                 .dangerous
@@ -220,7 +220,7 @@ impl ModuleManifest {
 }
 
 /// Whether a guest WASM module may subscribe to `channel`.
-/// Blocks kernel control-plane channels (`bundles`, `modules`, `module/stream`,
+/// Blocks kernel control-plane channels (`modules`, `modules/install`, `module/stream`,
 /// `module/retired`, `config`, `state`, and any `host/kernel#*` wildcard).
 pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
     let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
@@ -272,20 +272,20 @@ pub fn wit_interface_matches(a: &str, b: &str) -> bool {
 
 /// Where a module runs and what host directories/credentials it receives.
 #[derive(Debug, Clone)]
-pub struct BundleContext {
+pub struct ModuleContext {
     pub module_id: String,
     pub role: NodeRole,
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
-    pub permissions: BundlePermissions,
+    pub permissions: ModulePermissions,
     pub paths: crate::host::RidePaths,
 }
 
-impl BundleContext {
+impl ModuleContext {
     pub fn new(
         module_id: impl Into<String>,
         sandbox_dir: impl Into<std::path::PathBuf>,
-        permissions: BundlePermissions,
+        permissions: ModulePermissions,
     ) -> Self {
         Self {
             module_id: module_id.into(),
@@ -388,8 +388,8 @@ mod tests {
             "",
             "host/kernel#module/rpc",
             "host/kernel#ext/http",
-            "host/kernel#bundles",
             "host/kernel#modules",
+            "host/kernel#modules/install",
             "host/kernel#module/stream",
             "host/kernel#module/retired",
             "host/kernel#service/changed",

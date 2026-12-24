@@ -1,13 +1,13 @@
-//! Page 2: Centered borderless two-tone Stained-Glass Daemon Detail & Bundles view.
+//! Page 2: Centered borderless two-tone Stained-Glass Daemon Detail & Modules view.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ride_kernel::{BundleSyncState, ConnectionState};
+use ride_kernel::{ConnectionState, ModuleSyncState};
 
 use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::daemon::{DaemonScreen, DetailZone};
-use super::daemon_detail_bundles::append_zone2_bundles;
+use super::daemon_detail_modules::append_zone2_modules;
 use super::daemon_list_view::{conn_badge, format_endpoint_label};
 use super::daemon_modals::build_modal_vnode;
 use super::meta_ui::{
@@ -72,7 +72,7 @@ fn build_detail_sections(
     let zone2_budget = max_zone2_rows.saturating_sub(reserve_feedback);
 
     let mut zone2 = Vec::new();
-    append_zone2_bundles(screen, matches_active, zone2_budget, w, &mut zone2);
+    append_zone2_modules(screen, matches_active, zone2_budget, w, &mut zone2);
     append_feedback_rows(
         screen.busy.as_deref(),
         screen.notice.as_ref(),
@@ -223,19 +223,19 @@ fn node_summary_line(screen: &DaemonScreen, matches_active: bool) -> String {
         return screen.detail_url.clone();
     }
     let sync_note = match &screen.sync_state {
-        BundleSyncState::Downloading {
+        ModuleSyncState::Downloading {
             completed,
             total,
             current,
             ..
         } => format!("下载 {completed}/{total} · {current}"),
-        BundleSyncState::Mounting {
+        ModuleSyncState::Mounting {
             completed,
             total,
             current,
         } => format!("挂载 {completed}/{total} · {current}"),
-        BundleSyncState::FetchingManifest => "同步清单…".to_string(),
-        BundleSyncState::Error { message } => message.clone(),
+        ModuleSyncState::FetchingManifest => "同步清单…".to_string(),
+        ModuleSyncState::Error { message } => message.clone(),
         _ => String::new(),
     };
     match &screen.conn_state {
@@ -294,13 +294,13 @@ fn detail_footer_items(screen: &DaemonScreen) -> &'static [(&'static str, &'stat
                 ]
             }
         }
-        DetailZone::Bundles => {
+        DetailZone::Modules => {
             let no_routes = screen.detail_matches_active()
                 && screen.conn_state.is_ready()
                 && !screen.has_available_routes;
             let has_pending = screen
-                .filtered_bundles()
-                .get(screen.bundle_cursor)
+                .filtered_modules()
+                .get(screen.module_cursor)
                 .is_some_and(|(_, b)| !b.pending_permissions.is_empty());
             match (has_pending, no_routes) {
                 (true, true) => &[

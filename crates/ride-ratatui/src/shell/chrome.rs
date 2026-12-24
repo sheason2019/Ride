@@ -251,7 +251,7 @@ mod tests {
                     f,
                     f.area(),
                     &conn,
-                    Some("/m/demo-bundle/对话"),
+                    Some("/m/demo-module/对话"),
                     true,
                     1,
                     &theme,

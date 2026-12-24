@@ -82,7 +82,7 @@ export interface NavigationStateSnapshot {
   daemonLabel: string;
   daemonReady: boolean;
   connectionReady: boolean;
-  pendingBundleCount: number;
+  pendingModuleCount: number;
 }
 
 export type SharedStateMap = Record<string, unknown>;

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, LinearProgress, ProgressRing } from '@ride/ui';
-import type { BundleSyncState, HostFailure } from '../../state/hostTypes';
+import type { ModuleSyncState, HostFailure } from '../../state/hostTypes';
 import { formatFailureSummary } from '../../state/hostFailure';
 import { StatusMosaicPane } from './StatusMosaicPane';
 
@@ -17,7 +17,7 @@ export function DaemonStatusStrip({
   url,
   remoteUrl,
   error,
-  bundleSync,
+  moduleSync,
   syncProgress,
   actionBusy,
   selectedDaemonKey,
@@ -30,7 +30,7 @@ export function DaemonStatusStrip({
   url: string;
   remoteUrl: string;
   error: HostFailure | null;
-  bundleSync: BundleSyncState;
+  moduleSync: ModuleSyncState;
   syncProgress: SyncProgressSummary | null;
   actionBusy: boolean;
   selectedDaemonKey: string;
@@ -44,7 +44,7 @@ export function DaemonStatusStrip({
 
   useEffect(() => {
     setDetailsOpen(false);
-  }, [selectedDaemonKey, bundleSync.phase, ready]);
+  }, [selectedDaemonKey, moduleSync.phase, ready]);
 
   const detailsText = error
     ? [
@@ -160,14 +160,14 @@ export function DaemonStatusStrip({
     );
   }
 
-  if (bundleSync.phase === 'error') {
+  if (moduleSync.phase === 'error') {
     return (
       <StatusMosaicPane
         tone="rose"
-        title={t('bundleSyncFailed')}
+        title={t('moduleSyncFailed')}
         detailsOpen={detailsOpen}
         detailTestId="daemon-sync-detail"
-        detailContent={bundleSync.message}
+        detailContent={moduleSync.message}
         actions={
           <>
             <Button

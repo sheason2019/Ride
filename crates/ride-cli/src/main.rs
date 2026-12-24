@@ -1,7 +1,8 @@
-mod bundle;
+mod candidate;
 mod cli;
 mod doctor;
 mod live;
+mod module;
 
 use std::process::ExitCode;
 

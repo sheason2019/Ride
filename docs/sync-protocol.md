@@ -6,7 +6,7 @@
 
 - **统一 Key Expression**：每个模块通道 `<origin>#<path>` 编码为 `<base64url(origin)>/<path>`，由 Zenoh Router 原生做段级 `*` / `**` 通配路由。
 - **单一节点 Queryable + `WireQueryMode`**：每节点只挂一个总线 Queryable，通过 attachment 中的 `mode` 字段区分语义：
-  - `unary`：请求-应答（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`、`host/kernel#bundles`）。
+  - `unary`：请求-应答（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`、`host/kernel#modules`）。
   - `stream`：服务端多帧流式回复（首帧 `[STREAM_TAG_OPEN, ...responder_id]`，后续每帧 `[STREAM_TAG_CHUNK, ...payload]`，经 `BusCipher` AEAD 封装）。
   - `gather`：中心节点并行收集多个订阅者结果。
 - **认证与加密**：客户端通过 `ride/v1/auth` 完成 `Probe` / `Challenge` / `Token` / `Open` 握手获取会话 `BusCipher`；所有总线载荷与流帧均经 AEAD 密封。

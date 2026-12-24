@@ -1,0 +1,88 @@
+# Publish one Ride module directory to GHCR with oras.
+#
+# Copy this file to .github/workflows/ghcr-publish.yml in YOUR module's repo
+# (adjust MODULE_DIR if module.json is not at the repo root), then tag a
+# release. There is no native `ride module push`; the supported path is
+# `ride module pack` locally/CI-side followed by `oras cp` + `oras tag`.
+#
+# Required secrets: none beyond the default GITHUB_TOKEN, which needs
+# `packages: write`. The published package visibility follows your repo
+# settings; make it public if you want anonymous installs.
+
+name: Publish Ride module to GHCR
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      module_dir:
+        description: "Directory holding module.json"
+        required: false
+        default: "."
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # Directory in this repo that holds module.json (+ ui/ and any .wasm).
+  # workflow_dispatch can override it per run.
+  MODULE_DIR: ${{ inputs.module_dir || '.' }}
+  # Ride CLI source used for `ride module pack` (pack is a pure local
+  # operation: no daemon, no token, no network beyond the toolchain).
+  # Production repositories should pin RIDE_REF to a tag or SHA instead of
+  # tracking `main`, so an upstream change cannot silently alter publishing.
+  RIDE_REPOSITORY: sheason2019/ride
+  RIDE_REF: main
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read module version and protocol
+        id: meta
+        run: |
+          VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.env.MODULE_DIR + '/module.json', 'utf8')).version)")
+          PROTOCOL=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.env.MODULE_DIR + '/module.json', 'utf8')).protocol)")
+          # OCI repository names must be lowercase; github.repository keeps
+          # the owner/repo casing, so normalize before pushing to GHCR.
+          IMAGE="ghcr.io/$(printf '%s' "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "protocol=$PROTOCOL" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # WASM modules: build here and copy artifacts next to module.json
+      # before packing, e.g.:
+      #   rustup target add wasm32-wasip3
+      #   cargo build --release --target wasm32-wasip3
+      #   cp target/wasm32-wasip3/release/<lib>.wasm "$MODULE_DIR/"
+      # Pure-UI modules skip this entirely.
+
+      - name: Check out Ride CLI (for `ride module pack`)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RIDE_REPOSITORY }}
+          ref: ${{ env.RIDE_REF }}
+          path: .ride-src
+
+      - name: Build ride CLI and pack the module
+        run: |
+          cargo build --release --manifest-path .ride-src/crates/ride-cli/Cargo.toml
+          .ride-src/target/release/ride module pack "$MODULE_DIR" -o module.oci.tar
+
+      - name: Setup ORAS CLI
+        uses: oras-project/setup-oras@v1
+
+      - name: Push to GHCR and tag version + protocol channel
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PROTOCOL: ${{ steps.meta.outputs.protocol }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ github.token }}"
+          oras cp --from-oci-layout "module.oci.tar:${VERSION}" "${IMAGE}:${VERSION}"
+          oras tag "${IMAGE}:${VERSION}" "protocol-${PROTOCOL}"
+          oras manifest fetch "${IMAGE}:${VERSION}" > /dev/null && echo "published ${IMAGE}:${VERSION} (+ protocol-${PROTOCOL})"

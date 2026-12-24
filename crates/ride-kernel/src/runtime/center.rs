@@ -1,5 +1,5 @@
 //! Center (daemon) runtime startup, lock claim, Zenoh router serving,
-//! embedded daemon management, and boot-time bundle isolation.
+//! embedded daemon management, and boot-time module isolation.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -37,8 +37,8 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
 }
 
 /// Runs each cold-booted module's `start(ctx)` concurrently. An error in a
-/// native module aborts the boot; an error in an installed disk bundle isolates
-/// only that bundle (unmounts its modules and records `last_error` when
+/// native module aborts the boot; an error in an installed disk module isolates
+/// only that module (unmounts its modules and records `last_error` when
 /// `persist_errors` is true).
 pub(crate) async fn init_boot_modules(
     orchestrator: &Orchestrator,
@@ -46,10 +46,10 @@ pub(crate) async fn init_boot_modules(
 ) -> Result<(), String> {
     let bus = orchestrator.bus();
     let loader = persist_errors
-        .then(|| crate::bundle::bus_loader(&bus))
+        .then(|| crate::module::bus_loader(&bus))
         .flatten();
-    let mut failed_bundles: HashSet<String> = HashSet::new();
-    let mut ok_bundles: HashSet<String> = HashSet::new();
+    let mut failed_modules: HashSet<String> = HashSet::new();
+    let mut ok_modules: HashSet<String> = HashSet::new();
 
     let to_start: Vec<(ModuleKey, _)> = bus.running_module_keys();
     let results = futures::future::join_all(to_start.into_iter().map(|(key, module)| {
@@ -66,8 +66,8 @@ pub(crate) async fn init_boot_modules(
         match res {
             Ok(()) => {
                 bus.sync_module_subscriptions_async(&key).await;
-                if !key.is_host() && !failed_bundles.contains(key.as_str()) {
-                    ok_bundles.insert(key.as_str().to_string());
+                if !key.is_host() && !failed_modules.contains(key.as_str()) {
+                    ok_modules.insert(key.as_str().to_string());
                 }
             }
             Err(err) => {
@@ -77,8 +77,8 @@ pub(crate) async fn init_boot_modules(
                 }
                 let id = key.as_str().to_string();
                 eprintln!("module `{id}` isolated during boot: {msg}");
-                failed_bundles.insert(id.clone());
-                ok_bundles.remove(&id);
+                failed_modules.insert(id.clone());
+                ok_modules.remove(&id);
                 let _ = bus.unmount(&id).await;
                 if let Some(loader) = &loader {
                     loader.record_module_error(&id, Some(msg));
@@ -88,7 +88,7 @@ pub(crate) async fn init_boot_modules(
     }
 
     if let Some(loader) = &loader {
-        for id in ok_bundles {
+        for id in ok_modules {
             loader.record_module_error(&id, None);
         }
     }
@@ -164,14 +164,14 @@ pub(crate) async fn start_center(
         orchestrator.clone(),
         opened,
         move |sha| {
-            let Some(loader) = crate::bundle::bus_loader(&blob_orch.bus()) else {
-                return Err("bundle loader unavailable".into());
+            let Some(loader) = crate::module::bus_loader(&blob_orch.bus()) else {
+                return Err("module loader unavailable".into());
             };
             loader.peer_blob(sha)
         },
         move |storage_key| {
-            let Some(loader) = crate::bundle::bus_loader(&assets_orch.bus()) else {
-                return Err("bundle loader unavailable".into());
+            let Some(loader) = crate::module::bus_loader(&assets_orch.bus()) else {
+                return Err("module loader unavailable".into());
             };
             loader.peer_assets_root(storage_key)
         },
@@ -280,12 +280,12 @@ fn acquire_claim(paths: &RidePaths) -> Result<File, KernelBootError> {
 mod tests {
     use super::*;
     use crate::auth::ClientCredential;
-    use crate::bundle::BundleRpcExt;
+    use crate::module::ModuleRpcExt;
     use crate::wasm::BusModule;
     use std::net::SocketAddr;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn empty_daemon_accepts_bundle_channel_link() {
+    async fn empty_daemon_accepts_module_channel_link() {
         let home = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(home.path());
         let server = KernelRuntime::start(
@@ -295,7 +295,7 @@ mod tests {
         .expect("empty daemon starts");
         assert!(
             server.orchestrator().bus().center_link().is_some(),
-            "daemon Zenoh router must be open even with zero bundles installed"
+            "daemon Zenoh router must be open even with zero modules installed"
         );
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
@@ -303,18 +303,18 @@ mod tests {
         )
         .await
         .expect("peer boots");
-        let bundles = peer
-            .bundle_channel()
-            .expect("bundle channel")
+        let modules = peer
+            .module_channel()
+            .expect("module channel")
             .list()
             .await
-            .expect("bundle list over empty daemon link");
-        assert!(bundles.is_empty());
+            .expect("module list over empty daemon link");
+        assert!(modules.is_empty());
         drop(peer);
         drop(server);
     }
 
-    struct BundleDistHarness {
+    struct ModuleDistHarness {
         _dir: tempfile::TempDir,
         base_url: String,
         cred: ClientCredential,
@@ -322,15 +322,15 @@ mod tests {
         _server: KernelRuntime,
     }
 
-    async fn start_bundle_dist_harness(
+    async fn start_module_dist_harness(
         module_id: &str,
         manifest: serde_json::Value,
         files: &[(&str, &[u8])],
-    ) -> BundleDistHarness {
+    ) -> ModuleDistHarness {
         let dir = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(dir.path());
-        let dirs = crate::bundle::BundleDirs::new(&paths, module_id);
-        std::fs::create_dir_all(dirs.code()).expect("bundle code dir");
+        let dirs = crate::module::ModuleDirs::new(&paths, module_id);
+        std::fs::create_dir_all(dirs.code()).expect("module code dir");
         for (rel, bytes) in files {
             let dst = dirs.code().join(rel);
             if let Some(parent) = dst.parent() {
@@ -340,7 +340,7 @@ mod tests {
         }
         std::fs::write(dirs.code().join("module.json"), manifest.to_string())
             .expect("manifest write");
-        let state = crate::bundle::BundleState::new(module_id, "0.1.0");
+        let state = crate::module::ModuleState::new(module_id, "0.1.0");
         state.save(&dirs.state()).expect("state save");
 
         let server = KernelRuntime::start(
@@ -357,7 +357,7 @@ mod tests {
         )
         .await
         .expect("peer boots");
-        BundleDistHarness {
+        ModuleDistHarness {
             _dir: dir,
             base_url,
             cred,
@@ -368,8 +368,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn daemon_serves_peer_manifest_and_authenticated_http_blobs() {
-        let wasm_bytes = crate::bundle::test_network_listener_wasm();
-        let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
+        let wasm_bytes = crate::module::test_network_listener_wasm();
+        let expected_sha = crate::module::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "id": "local/demo-ui",
             "version": "0.4.0",
@@ -378,13 +378,13 @@ mod tests {
             "listens": [],
         });
         let h =
-            start_bundle_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
+            start_module_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
                 .await;
 
         let peer_manifest = h
             .peer
-            .bundle_channel()
-            .expect("bundle channel")
+            .module_channel()
+            .expect("module channel")
             .peer_manifest()
             .await
             .expect("peer manifest over daemon link");
@@ -440,8 +440,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn daemon_serves_ticket_gated_module_assets_over_http_with_csp() {
-        let wasm_bytes = crate::bundle::test_network_listener_wasm();
-        let expected_sha = crate::bundle::sha256_hex(&wasm_bytes);
+        let wasm_bytes = crate::module::test_network_listener_wasm();
+        let expected_sha = crate::module::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "id": "local/demo-assets-http",
             "version": "0.4.0",
@@ -450,7 +450,7 @@ mod tests {
             "assets": "assets",
             "capabilities": ["storage:self"]
         });
-        let h = start_bundle_dist_harness(
+        let h = start_module_dist_harness(
             "local/demo-assets-http",
             manifest,
             &[
@@ -463,8 +463,8 @@ mod tests {
 
         let peer_manifest = h
             .peer
-            .bundle_channel()
-            .expect("bundle channel")
+            .module_channel()
+            .expect("module channel")
             .peer_manifest()
             .await
             .expect("peer manifest");
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(traversal.status(), reqwest::StatusCode::FORBIDDEN);
 
         // Peer SyncedModule carries the exact ticket-gated assets_base_url.
-        h.peer.sync_bundles().await.expect("peer sync");
+        h.peer.sync_modules().await.expect("peer sync");
         let synced = h.peer.current_modules();
         assert_eq!(synced.len(), 1);
         assert_eq!(
@@ -571,38 +571,38 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn daemon_boots_and_accepts_client_link_when_installed_bundle_is_corrupt() {
+    async fn daemon_boots_and_accepts_client_link_when_installed_module_is_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(dir.path());
-        let dirs = crate::bundle::BundleDirs::new(&paths, "local/broken-std");
+        let dirs = crate::module::ModuleDirs::new(&paths, "local/broken-std");
         std::fs::create_dir_all(dirs.code()).expect("broken code dir");
         std::fs::write(dirs.code().join("module.json"), "{ not json").expect("broken manifest");
-        let state = crate::bundle::BundleState::new("local/broken-std", "0.1.0");
+        let state = crate::module::ModuleState::new("local/broken-std", "0.1.0");
         state.save(&dirs.state()).expect("broken state");
 
         let server = KernelRuntime::start(
             KernelConfig::center(dir.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
         )
         .await
-        .expect("daemon still starts when an installed bundle is corrupt");
+        .expect("daemon still starts when an installed module is corrupt");
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(paths),
         )
         .await
-        .expect("peer connects even when an installed bundle is corrupt");
-        let channel = peer.bundle_channel().expect("bundle channel");
-        let listed = channel.list().await.expect("bundle list");
+        .expect("peer connects even when an installed module is corrupt");
+        let channel = peer.module_channel().expect("module channel");
+        let listed = channel.list().await.expect("module list");
         let broken = listed
             .iter()
             .find(|b| b.id == "local/broken-std")
-            .expect("broken bundle remains visible for repair");
+            .expect("broken module remains visible for repair");
         assert!(broken.last_error.is_some(), "{broken:?}");
 
         let peer_manifest = channel
             .peer_manifest()
             .await
-            .expect("peer_manifest skips corrupt bundle cleanly");
+            .expect("peer_manifest skips corrupt module cleanly");
         assert!(peer_manifest.modules.is_empty());
 
         drop(peer);
@@ -610,65 +610,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn init_boot_modules_isolates_failing_installed_bundle_and_keeps_healthy_bundles() {
+    async fn init_boot_modules_isolates_failing_installed_module_and_keeps_healthy_modules() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(dir.path());
 
-        let healthy_dirs = crate::bundle::BundleDirs::new(&paths, "local/healthy-bundle");
-        let mut healthy_state = crate::bundle::BundleState::new("local/healthy-bundle", "0.1.0");
+        let healthy_dirs = crate::module::ModuleDirs::new(&paths, "local/healthy-module");
+        let mut healthy_state = crate::module::ModuleState::new("local/healthy-module", "0.1.0");
         healthy_state.last_error = Some("stale error".into());
         healthy_state
             .save(&healthy_dirs.state())
             .expect("save healthy state");
 
-        let broken_dirs = crate::bundle::BundleDirs::new(&paths, "local/broken-bundle");
-        let broken_state = crate::bundle::BundleState::new("local/broken-bundle", "0.1.0");
+        let broken_dirs = crate::module::ModuleDirs::new(&paths, "local/broken-module");
+        let broken_state = crate::module::ModuleState::new("local/broken-module", "0.1.0");
         broken_state
             .save(&broken_dirs.state())
             .expect("save broken state");
 
         let wasm = global_wasm_runtime().expect("wasm runtime").clone();
-        let loader = Arc::new(crate::bundle::ModuleLoader::new(
-            crate::bundle::LoaderContext::new(wasm, paths.clone(), NodeRole::Center),
+        let loader = Arc::new(crate::module::ModuleLoader::new(
+            crate::module::LoaderContext::new(wasm, paths.clone(), NodeRole::Center),
         ));
         let orchestrator = Orchestrator::new();
-        crate::bundle::mount_bundle_loader(&orchestrator, loader);
+        crate::module::mount_module_loader(&orchestrator, loader);
         let bus = orchestrator.bus();
 
         bus.mount_local(Arc::new(MockInitModule {
-            id: "local/healthy-bundle",
+            id: "local/healthy-module",
             fail: None,
         }))
         .expect("mount healthy");
         bus.mount_local(Arc::new(MockInitModule {
-            id: "local/broken-bundle",
+            id: "local/broken-module",
             fail: Some("acl denied"),
         }))
         .expect("mount broken fail");
 
         init_boot_modules(&orchestrator, true)
             .await
-            .expect("failing installed bundle is isolated rather than aborting boot");
+            .expect("failing installed module is isolated rather than aborting boot");
 
-        assert!(bus.is_mounted("local/healthy-bundle"));
-        assert!(!bus.is_mounted("local/broken-bundle"));
+        assert!(bus.is_mounted("local/healthy-module"));
+        assert!(!bus.is_mounted("local/broken-module"));
 
-        let healthy_after = crate::bundle::BundleState::load(&healthy_dirs.state())
+        let healthy_after = crate::module::ModuleState::load(&healthy_dirs.state())
             .expect("load healthy")
             .expect("healthy state");
         assert_eq!(healthy_after.last_error, None);
 
-        let broken_after = crate::bundle::BundleState::load(&broken_dirs.state())
+        let broken_after = crate::module::ModuleState::load(&broken_dirs.state())
             .expect("load broken")
             .expect("broken state");
         let recorded = broken_after.last_error.expect("broken last_error recorded");
-        assert!(recorded.contains("local/broken-bundle"), "{recorded}");
+        assert!(recorded.contains("local/broken-module"), "{recorded}");
         assert!(recorded.contains("acl denied"), "{recorded}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cold_booted_wasm_bundle_registers_gather_and_pubsub_subscriptions() {
-        let wasm_bytes = crate::bundle::test_network_listener_wasm();
+    async fn cold_booted_wasm_module_registers_gather_and_pubsub_subscriptions() {
+        let wasm_bytes = crate::module::test_network_listener_wasm();
         let manifest = serde_json::json!({
             "id": "local/demo-ui",
             "version": "0.4.0",
@@ -677,7 +677,7 @@ mod tests {
             "listens": [],
         });
         let h =
-            start_bundle_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
+            start_module_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
                 .await;
 
         let local_items = h

@@ -34,37 +34,37 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       connection_ready: true,
       ui_module_count: 1,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+      module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
     }),
     daemonSwitch: resolved(null),
     daemonForget: resolved([]),
-    bundleInstallUrl: resolved({
+    moduleInstallUrl: resolved({
       name: 'x',
       version: '0.1.0',
       enabled: true,
       pending: {},
     }),
-    bundleInstallBytes: resolved({
+    moduleInstallBytes: resolved({
       name: 'x',
       version: '0.1.0',
       enabled: true,
       pending: {},
     }),
-    bundleSetEnabled: resolved({
+    moduleSetEnabled: resolved({
       name: 'x',
       version: '0.1.0',
       enabled: true,
       pending: {},
     }),
-    bundlesList: resolved([]),
+    modulesList: resolved([]),
     uiModulesList: resolved([]),
-    syncBundles: resolved({
+    syncModules: resolved({
       phase: 'ready',
       module_count: 1,
       ui_module_count: 1,
     }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
-    pickBundleArchive: resolved(null),
+    pickModuleArchive: resolved(null),
     ...overrides,
   } as HostBridge;
 }
@@ -257,14 +257,14 @@ describe('Android back through the shell', () => {
 
     await user.click(screen.getByTestId('daemon-install-empty-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-bundle-install-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-module-install-dialog')).toBeInTheDocument();
     });
 
     act(() => {
       expect(rideBack()).toBe(true);
     });
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-bundle-install-dialog')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
     });
     expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
 
@@ -283,7 +283,7 @@ describe('Android back through the shell', () => {
   it('consumes back without closing while an install is busy (non-dismissible)', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge({
-      bundleInstallUrl: vi.fn(() => new Promise<never>(() => {})),
+      moduleInstallUrl: vi.fn(() => new Promise<never>(() => {})),
     });
     render(<App bridge={bridge} />);
 
@@ -296,17 +296,17 @@ describe('Android back through the shell', () => {
     });
 
     await user.click(screen.getByTestId('daemon-install-empty-btn'));
-    const input = await screen.findByTestId('daemon-bundle-install-input');
+    const input = await screen.findByTestId('daemon-module-install-input');
     await user.type(input, 'ghcr.io/sheason2019/ride-std');
-    await user.click(screen.getByTestId('bundle-install-url-btn'));
+    await user.click(screen.getByTestId('module-install-url-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('bundle-install-url-btn')).toBeDisabled();
+      expect(screen.getByTestId('module-install-url-btn')).toBeDisabled();
     });
 
     act(() => {
       expect(rideBack()).toBe(true);
     });
-    expect(screen.getByTestId('daemon-bundle-install-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-module-install-dialog')).toBeInTheDocument();
     expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
   });
 

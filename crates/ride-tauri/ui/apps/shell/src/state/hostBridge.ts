@@ -1,14 +1,17 @@
 import type { ModuleStreamEvent, SharedStateMap } from '@ride/sdk';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
+  BatchInstallReport,
   BootStatus,
-  BundleReport,
-  BundleSyncState,
-  BundleView,
+  ModuleReport,
+  ModuleSyncState,
+  ModuleView,
+  CandidateCatalogSnapshot,
+  CandidateSourceView,
   DaemonPrefsSnapshot,
   HostEventFrame,
   HostFailure,
-  RemoteBundlePreview,
+  RemoteModulePreview,
   SyncedUiModule,
 } from './hostTypes';
 
@@ -21,20 +24,26 @@ export interface HostBridge {
   daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
   daemonReconnect?(): Promise<void>;
   daemonForget(url: string): Promise<DaemonPrefsSnapshot['daemons']>;
-  bundleInstallUrl(spec: string, approve?: string[]): Promise<BundleReport>;
-  bundleInspectRemote?(spec: string): Promise<RemoteBundlePreview>;
-  bundleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<BundleReport>;
-  bundleInstallPath?(path: string, approve?: string[]): Promise<BundleReport>;
-  bundleUpgrade?(id: string, approve?: string[]): Promise<BundleReport>;
-  bundleRollback?(id: string): Promise<BundleReport>;
-  bundleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<BundleReport>;
-  bundleRemove?(id: string, purge?: boolean): Promise<unknown>;
-  bundleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
-  bundlesList(): Promise<BundleView[]>;
+  moduleInstallUrl(spec: string, approve?: string[]): Promise<ModuleReport>;
+  moduleInstallBatch?(specs: string[]): Promise<BatchInstallReport>;
+  moduleInspectRemote?(spec: string): Promise<RemoteModulePreview>;
+  moduleInstallBytes(bytes: Uint8Array, approve?: string[]): Promise<ModuleReport>;
+  moduleInstallPath?(path: string, approve?: string[]): Promise<ModuleReport>;
+  moduleRollback?(id: string): Promise<ModuleReport>;
+  moduleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<ModuleReport>;
+  moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
+  moduleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
+  modulesList(): Promise<ModuleView[]>;
+  candidateList?(): Promise<CandidateCatalogSnapshot>;
+  candidateSubscribe?(reference: string): Promise<CandidateSourceView>;
+  candidateUnsubscribe?(reference: string): Promise<{ removed?: string }>;
+  candidateSetEnabled?(reference: string, enabled: boolean): Promise<CandidateSourceView>;
+  candidateRefresh?(reference?: string | null): Promise<CandidateCatalogSnapshot>;
+  candidateUpgrade?(refresh?: boolean): Promise<BatchInstallReport>;
   uiModulesList?(): Promise<SyncedUiModule[]>;
-  syncBundles(): Promise<BundleSyncState>;
+  syncModules(): Promise<ModuleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
-  pickBundleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
+  pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
 
   moduleRpc?<Res = unknown>(
     caller: string,
@@ -66,7 +75,7 @@ function createBrowserDevStub(): HostBridge {
     connection_ready: false,
     ui_module_count: 0,
     url: url ?? '',
-    bundle_sync: { phase: 'error', message: 'Tauri runtime unavailable' },
+    module_sync: { phase: 'error', message: 'Tauri runtime unavailable' },
   });
   let state: SharedStateMap = { theme: 'system', locale: 'system' };
   return {
@@ -85,14 +94,14 @@ function createBrowserDevStub(): HostBridge {
     bootRetry: async () => unavailable(),
     daemonSwitch: async (url) => unavailable(url),
     daemonForget: async () => [],
-    bundleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
-    bundleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
-    bundleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
-    bundlesList: async () => [],
+    moduleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
+    moduleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
+    moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
+    modulesList: async () => [],
     uiModulesList: async () => [],
-    syncBundles: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),
+    syncModules: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),
     subscribeHostEvents: async () => {},
-    pickBundleArchive: async () => null,
+    pickModuleArchive: async () => null,
   };
 }
 

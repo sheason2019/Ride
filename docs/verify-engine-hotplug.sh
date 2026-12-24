@@ -1,11 +1,11 @@
 #!/bin/sh
-# Pack and hot-install `ride-std` / `ride-std-ext` OCI bundles into a running
+# Pack and hot-install `ride-std` / `ride-std-ext` OCI modules into a running
 # Zenoh daemon without restarting it.
 #
 #   sh docs/verify-engine-hotplug.sh
 #
 # Prerequisites: build `ride-cli` (`cargo build -p ride-cli`) and the WASM
-# modules, then run `node scripts/package-ride-std.mjs --bundle all`.
+# modules, then run `node scripts/package-ride-std.mjs --module all`.
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -16,7 +16,7 @@ work=$(mktemp -d)
 port=${RIDE_VERIFY_PORT:-17508}
 url="tcp/127.0.0.1:$port"
 ride_d() { "$ride" doctor --url "$url" --home "$work/home" "$@"; }
-ride_b() { "$ride" bundle --url "$url" --home "$work/home" "$@"; }
+ride_b() { "$ride" module --url "$url" --home "$work/home" "$@"; }
 trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
 
 say() { printf '\n=== %s\n' "$1"; }
@@ -30,7 +30,7 @@ mkdir -p "$work/home"
 
 say "packing ride-std and ride-std-ext OCI layouts"
 node scripts/package-ride-std.mjs \
-    --bundle all \
+    --module all \
     --skip-ui-build \
     --wasm-dir "$engine_dir" \
     --dist-dir "$work/dist" \
@@ -52,14 +52,14 @@ say "starting daemon on $work/home, $url and installing ride-std OCI"
 start_daemon
 ride_b install "$work/dist/ride-std.oci" \
     --approve host_fs --approve host_exec --approve host_env \
-    >/dev/null 2>&1 || fail "initial OCI bundle install failed"
+    >/dev/null 2>&1 || fail "initial OCI module install failed"
 
 say "1/3 hot-reinstalling ride-std OCI without restart"
 ride_b install "$work/dist/ride-std.oci" \
     --approve host_fs --approve host_exec --approve host_env \
     >"$work/install.log" 2>&1 || {
     cat "$work/install.log" >&2
-    fail "1/3: OCI bundle reinstall failed"
+    fail "1/3: OCI module reinstall failed"
 }
 ride_b list | grep -q "ride-std" || fail "1/3: ride-std not listed after reinstall"
 

@@ -13,9 +13,9 @@ use std::time::Instant;
 use crate::types::{HostAction, LogLevel, Size, UiEvent};
 use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
-use ride_kernel::bundle::BundleView;
+use ride_kernel::module::ModuleView;
 use ride_kernel::{
-    BundleModulesUpdated, BundleSyncState, ConnectionState, KernelRuntime, SyncReason, SyncedModule,
+    ConnectionState, KernelRuntime, ModuleSyncState, ModulesUpdated, SyncReason, SyncedModule,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -44,11 +44,11 @@ pub struct TuiAppHost {
     pub(crate) active_is_local: bool,
     pub(crate) paths: ride_kernel::RidePaths,
     pub(crate) conn_rx: watch::Receiver<ConnectionState>,
-    pub(crate) sync_rx: watch::Receiver<BundleSyncState>,
+    pub(crate) sync_rx: watch::Receiver<ModuleSyncState>,
     pub(crate) modules_rx: watch::Receiver<Vec<SyncedModule>>,
     pub(crate) routes_rx: watch::Receiver<u64>,
-    pub(crate) bundles_rx: watch::Receiver<Option<Vec<BundleView>>>,
-    pub(crate) modules_updated_rx: broadcast::Receiver<BundleModulesUpdated>,
+    pub(crate) module_views_rx: watch::Receiver<Option<Vec<ModuleView>>>,
+    pub(crate) modules_updated_rx: broadcast::Receiver<ModulesUpdated>,
     pub(crate) jobs: FuturesUnordered<DaemonJob>,
 }
 
@@ -66,7 +66,7 @@ impl TuiAppHost {
         let sync_rx = client.sync_state();
         let modules_rx = client.modules();
         let routes_rx = registry.watch();
-        let bundles_rx = client.bundle_channel().expect("peer").watch();
+        let module_views_rx = client.module_channel().expect("peer").watch();
         let modules_updated_rx = client.modules_updated();
 
         let active_is_local = ride_kernel::is_loopback(client.url());
@@ -92,7 +92,7 @@ impl TuiAppHost {
             sync_rx,
             modules_rx,
             routes_rx,
-            bundles_rx,
+            module_views_rx,
             modules_updated_rx,
             jobs: FuturesUnordered::new(),
         };
@@ -147,7 +147,7 @@ impl TuiAppHost {
         let conn = self.client.current_connection_state();
         let sync = self.client.sync_state().borrow().clone();
         let synced = self.client.current_modules();
-        let (tui_total, counts) = self.registry.count_tui_modules_by_bundle(&synced);
+        let (tui_total, counts) = self.registry.count_tui_modules_by_module(&synced);
         self.daemon_screen.set_connection(
             self.client.url(),
             self.active_is_local,
@@ -183,10 +183,10 @@ impl TuiAppHost {
         } else if status_changed {
             self.refresh_daemon_status();
         }
-        if self.bundles_rx.has_changed().unwrap_or(false)
-            && let Some(list) = self.bundles_rx.borrow_and_update().clone()
+        if self.module_views_rx.has_changed().unwrap_or(false)
+            && let Some(list) = self.module_views_rx.borrow_and_update().clone()
         {
-            self.daemon_screen.set_bundles(list);
+            self.daemon_screen.set_modules(list);
         }
         loop {
             match self.modules_updated_rx.try_recv() {
@@ -197,7 +197,7 @@ impl TuiAppHost {
         }
     }
 
-    fn handle_modules_updated_toast(&mut self, update: &BundleModulesUpdated) {
+    fn handle_modules_updated_toast(&mut self, update: &ModulesUpdated) {
         if update.reason != SyncReason::HotReload {
             return;
         }
@@ -209,15 +209,15 @@ impl TuiAppHost {
             );
             return;
         }
-        for bundle in &update.changed_bundles {
+        for module in &update.changed_modules {
             let version = update
                 .modules
                 .iter()
-                .find(|m| &m.id == bundle)
+                .find(|m| &m.id == module)
                 .map(|m| m.version.as_str());
             let msg = match version {
-                Some(ver) => format!("已热更新 {bundle} v{ver}"),
-                None => format!("已停用/卸载 {bundle}"),
+                Some(ver) => format!("已热更新 {module} v{ver}"),
+                None => format!("已停用/卸载 {module}"),
             };
             self.toast.push(LogLevel::Info, msg, Instant::now());
         }
@@ -316,7 +316,7 @@ impl TuiAppHost {
         self.refresh_daemon_status();
         self.daemon_screen.open_from_workspace();
         if self.client.connection_ready() {
-            self.enqueue_refresh_bundles();
+            self.enqueue_refresh_modules();
         }
         self.enqueue_probe_daemons();
     }

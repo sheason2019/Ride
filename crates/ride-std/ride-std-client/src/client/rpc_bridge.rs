@@ -416,7 +416,7 @@ async fn run_media_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
             let kept = client.media.path(&scope, &path).await.map_err(err_str)?;
             let text = kept.to_string_lossy();
             let sandbox_rel = text
-                .strip_prefix("/bundle/")
+                .strip_prefix("/module/")
                 .unwrap_or(text.as_ref())
                 .to_string();
             Ok(json!({ "sandbox_rel": sandbox_rel }))

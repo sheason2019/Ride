@@ -1,5 +1,5 @@
 //! Persistent Center-side relationship graph and finish-watch registry stored
-//! under `/bundle/subagents.json`.
+//! under `/module/subagents.json`.
 
 use crate::ride::std_agent::api::AgentView;
 use crate::ride::std_agent::events::Status;

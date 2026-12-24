@@ -13,10 +13,10 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
     let owner = runtime
         .prepare_module(
             ModuleManifest::new("local/probe-target"),
-            crate::wasm::BundleContext::new(
+            crate::wasm::ModuleContext::new(
                 "local/probe-target",
                 std::env::temp_dir(),
-                BundlePermissions::default(),
+                ModulePermissions::default(),
             ),
             bytes,
         )
@@ -37,8 +37,8 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
         );
     }
     for denied in [
-        "host/kernel#bundles",
         "host/kernel#modules",
+        "host/kernel#modules/install",
         "host/kernel#module/rpc",
         "host/kernel#module/retired",
         "host/kernel#module/stream",
@@ -66,10 +66,10 @@ async fn guest_cannot_forge_caller_identity_across_bus_requests() {
     let target = runtime
         .prepare_module(
             ModuleManifest::new("local/probe-target"),
-            crate::wasm::BundleContext::new(
+            crate::wasm::ModuleContext::new(
                 "local/probe-target",
                 std::env::temp_dir(),
-                BundlePermissions::default(),
+                ModulePermissions::default(),
             ),
             bytes,
         )

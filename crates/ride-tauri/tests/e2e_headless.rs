@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ride_kernel::zenoh_net::resolve_confined_file;
-use ride_kernel::{BundleSyncState, KernelConfig, KernelRuntime, ModuleAddress, RidePaths};
+use ride_kernel::{KernelConfig, KernelRuntime, ModuleAddress, ModuleSyncState, RidePaths};
 use ride_tauri_lib::commands::HostState;
 use ride_tauri_lib::commands::ext::dispatch_module_rpc;
 use ride_tauri_lib::ext_host::{TauriHostExtension, TauriRouteRegistry};
@@ -12,7 +12,7 @@ fn host_state_tracks_window_dedup_and_suspend_flush() {
     let initial = state.boot_status_snapshot();
     assert!(!initial.ready);
     assert!(!initial.connection_ready);
-    assert_eq!(initial.bundle_sync, BundleSyncState::Connecting);
+    assert_eq!(initial.module_sync, ModuleSyncState::Connecting);
 
     // Window state deduplication emits only on real (fullscreen, maximized) transitions.
     assert!(state.record_window_state(false, false));
@@ -77,22 +77,22 @@ fn resolve_confined_file_enforces_sandbox_and_rejects_traversal() {
 
 fn load_hello_fixture_wasm() -> Vec<u8> {
     let fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ride-kernel/tests/fixtures/hello-bundle");
-    let artifact = fixture_dir.join("target/wasm32-wasip3/release/hello_bundle.wasm");
+        .join("../ride-kernel/tests/fixtures/hello-module");
+    let artifact = fixture_dir.join("target/wasm32-wasip3/release/hello_module.wasm");
     if !artifact.is_file() {
         let output = std::process::Command::new(env!("CARGO"))
             .current_dir(&fixture_dir)
             .env("CARGO_TARGET_DIR", fixture_dir.join("target"))
             .args(["build", "--release", "--target", "wasm32-wasip3"])
             .output()
-            .expect("cargo builds hello-bundle");
+            .expect("cargo builds hello-module");
         assert!(
             output.status.success(),
-            "hello-bundle failed:\n{}",
+            "hello-module failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    std::fs::read(&artifact).expect("read hello_bundle.wasm")
+    std::fs::read(&artifact).expect("read hello_module.wasm")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -124,8 +124,8 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
 
     let daemon_paths = RidePaths::new(&daemon_home);
     let client_paths = RidePaths::new(&client_home);
-    ride_kernel::bundle::seed_bundle_from_dir(&daemon_paths, &seed_src)
-        .expect("seed custom bundle");
+    ride_kernel::module::seed_module_from_dir(&daemon_paths, &seed_src)
+        .expect("seed custom module");
 
     let hosted = KernelRuntime::start(
         KernelConfig::center(&daemon_home)

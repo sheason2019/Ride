@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import type {
   BootStatus,
-  BundleModulesUpdatedEvent,
-  BundleSyncState,
-  BundleView,
+  ModulesUpdatedEvent,
+  ModuleSyncState,
+  ModuleView,
   ConnectionState,
   DaemonEntry,
   HostEventFrame,
@@ -27,7 +27,7 @@ import {
 
 export type { NavDestination, ResolvedModuleRoute } from './moduleRoutes';
 
-const EMPTY_BUNDLES: BundleView[] = [];
+const EMPTY_MODULES: ModuleView[] = [];
 
 export interface HostShellState {
   booting: boolean;
@@ -39,13 +39,13 @@ export interface HostShellState {
   url: string;
   remoteUrl: string;
   daemons: DaemonEntry[];
-  bundles: BundleView[];
-  bundlesLoaded: boolean;
+  modules: ModuleView[];
+  modulesLoaded: boolean;
   uiModules: SyncedUiModule[];
   sidebarRoutes: ResolvedModuleRoute[];
   settingsRoutes: ResolvedModuleRoute[];
-  bundleSync: BundleSyncState;
-  lastModulesUpdate: (BundleModulesUpdatedEvent & { seq: number }) | null;
+  moduleSync: ModuleSyncState;
+  lastModulesUpdate: (ModulesUpdatedEvent & { seq: number }) | null;
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
@@ -81,7 +81,7 @@ function deriveConnectionReady(status: BootStatus): boolean {
   if (typeof status.connection_ready === 'boolean') {
     return status.connection_ready;
   }
-  return status.ready && status.bundle_sync.phase === 'ready';
+  return status.ready && status.module_sync.phase === 'ready';
 }
 
 export function useHostShell(customBridge?: HostBridge) {
@@ -100,11 +100,11 @@ export function useHostShell(customBridge?: HostBridge) {
   const [url, setUrl] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
-  const [rawBundles, setRawBundles] = useState<BundleView[] | null>(null);
+  const [rawModules, setRawModules] = useState<ModuleView[] | null>(null);
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
-  const [bundleSync, setBundleSync] = useState<BundleSyncState>({ phase: 'connecting' });
+  const [moduleSync, setModuleSync] = useState<ModuleSyncState>({ phase: 'connecting' });
   const [lastModulesUpdate, setLastModulesUpdate] = useState<
-    (BundleModulesUpdatedEvent & { seq: number }) | null
+    (ModulesUpdatedEvent & { seq: number }) | null
   >(null);
   const [error, setError] = useState<HostFailure | null>(null);
   const [rawSharedState, setRawSharedState] = useState<SharedStateMap | null>(null);
@@ -118,8 +118,8 @@ export function useHostShell(customBridge?: HostBridge) {
       },
     [rawSharedState],
   );
-  const bundles = rawBundles ?? EMPTY_BUNDLES;
-  const bundlesLoaded = rawBundles !== null;
+  const modules = rawModules ?? EMPTY_MODULES;
+  const modulesLoaded = rawModules !== null;
   const theme = rawSharedState ? themeFromState(rawSharedState) : readInitialThemePreference();
   const locale = rawSharedState ? localeFromState(rawSharedState) : 'system';
 
@@ -240,16 +240,16 @@ export function useHostShell(customBridge?: HostBridge) {
         setRawSharedState(frame.data?.state ?? {});
         break;
       }
-      case 'bundles':
+      case 'modules':
         if (frame.data !== null && frame.data !== undefined) {
-          setRawBundles(frame.data);
+          setRawModules(frame.data);
         }
         break;
       case 'ui_modules':
         uiModulesRevisionRef.current += 1;
         setUiModules(frame.data ?? []);
         break;
-      case 'bundle_modules_updated':
+      case 'modules_updated':
         uiModulesRevisionRef.current += 1;
         setUiModules(frame.data.ui_modules ?? []);
         setLastModulesUpdate({
@@ -268,8 +268,8 @@ export function useHostShell(customBridge?: HostBridge) {
         }
         break;
       }
-      case 'bundle_sync':
-        setBundleSync(frame.data);
+      case 'module_sync':
+        setModuleSync(frame.data);
         if (
           frame.data.phase === 'ready' &&
           connectionPhaseRef.current !== 'disconnected' &&
@@ -288,14 +288,14 @@ export function useHostShell(customBridge?: HostBridge) {
     }
   }, []);
 
-  const syncUiAndBundles = useCallback(async () => {
+  const syncUiAndModules = useCallback(async () => {
     const revBefore = uiModulesRevisionRef.current;
     const [list, uiMods] = await Promise.all([
-      bridge.bundlesList().catch(() => null),
+      bridge.modulesList().catch(() => null),
       bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
     ]);
     if (list) {
-      setRawBundles(list);
+      setRawModules(list);
     }
     if (uiMods && uiModulesRevisionRef.current === revBefore) {
       setUiModules(uiMods);
@@ -323,9 +323,9 @@ export function useHostShell(customBridge?: HostBridge) {
         setReady(false);
         setConnectionReady(false);
         setUrl(status.url);
-        setBundleSync(status.bundle_sync);
+        setModuleSync(status.module_sync);
         setError(status.error ?? null);
-        setRawBundles(null);
+        setRawModules(null);
         setUiModules([]);
         return;
       }
@@ -334,25 +334,25 @@ export function useHostShell(customBridge?: HostBridge) {
       setReady(true);
       setConnectionReady(connReady);
       setUrl(status.url);
-      setBundleSync(status.bundle_sync);
+      setModuleSync(status.module_sync);
       setError(null);
       if (Array.isArray(status.ui_modules)) {
         setUiModules(status.ui_modules);
       }
-      if (Array.isArray(status.bundles)) {
-        setRawBundles(status.bundles);
+      if (Array.isArray(status.modules)) {
+        setRawModules(status.modules);
       }
       await subscribeHostEventsOnce(false);
-      await syncUiAndBundles();
+      await syncUiAndModules();
     },
-    [subscribeHostEventsOnce, syncUiAndBundles],
+    [subscribeHostEventsOnce, syncUiAndModules],
   );
 
   const runBootAttempt = useCallback(
     async (fetchStatus: () => Promise<BootStatus>) => {
       setBooting(true);
       setError(null);
-      setBundleSync({ phase: 'connecting' });
+      setModuleSync({ phase: 'connecting' });
       try {
         await hydrateBootStatus(await fetchStatus());
       } catch (err) {
@@ -360,7 +360,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setError(asHostFailure(err));
         setReady(false);
         setConnectionReady(false);
-        setRawBundles(null);
+        setRawModules(null);
         setUiModules([]);
       } finally {
         setBooting(false);
@@ -420,12 +420,12 @@ export function useHostShell(customBridge?: HostBridge) {
     [patchSharedState],
   );
 
-  const refreshBundles = useCallback(async () => {
+  const refreshModules = useCallback(async () => {
     if (!ready) {
       return;
     }
-    await syncUiAndBundles();
-  }, [ready, syncUiAndBundles]);
+    await syncUiAndModules();
+  }, [ready, syncUiAndModules]);
 
   const retrySync = useCallback(async () => {
     if (!ready) {
@@ -434,20 +434,20 @@ export function useHostShell(customBridge?: HostBridge) {
     }
     setError(null);
     try {
-      const state = await bridge.syncBundles();
+      const state = await bridge.syncModules();
       const connected = state.phase === 'ready';
       connectionPhaseRef.current = connected ? 'connected' : 'syncing';
       setConnectionReady(connected);
-      setBundleSync(state);
-      await refreshBundles();
+      setModuleSync(state);
+      await refreshModules();
     } catch (err) {
       const failure = asHostFailure(err);
       connectionPhaseRef.current = 'error';
       setConnectionReady(false);
-      setBundleSync({ phase: 'error', message: failure.message });
-      await refreshBundles();
+      setModuleSync({ phase: 'error', message: failure.message });
+      await refreshModules();
     }
-  }, [ready, retryBoot, bridge, refreshBundles]);
+  }, [ready, retryBoot, bridge, refreshModules]);
 
   const reconnectDaemon = useCallback(async () => {
     if (!ready) {
@@ -478,23 +478,23 @@ export function useHostShell(customBridge?: HostBridge) {
         setReady(status.ready);
         setConnectionReady(connReady);
         setUrl(status.url);
-        setBundleSync(status.bundle_sync);
+        setModuleSync(status.module_sync);
         setError(null);
         uiModulesRevisionRef.current += 1;
-        setRawBundles(null);
+        setRawModules(null);
         setUiModules([]);
         setRememberedNav(null);
         if (locationRef.current.pathname.startsWith('/m/')) {
           navigateRef.current('/daemon', { replace: true });
         }
         await subscribeHostEventsOnce(true);
-        await syncUiAndBundles();
+        await syncUiAndModules();
         return null;
       } catch (err) {
         return asHostFailure(err);
       }
     },
-    [bridge, subscribeHostEventsOnce, syncUiAndBundles],
+    [bridge, subscribeHostEventsOnce, syncUiAndModules],
   );
 
   const forgetDaemon = useCallback(
@@ -516,12 +516,12 @@ export function useHostShell(customBridge?: HostBridge) {
     url,
     remoteUrl,
     daemons,
-    bundles,
-    bundlesLoaded,
+    modules,
+    modulesLoaded,
     uiModules,
     sidebarRoutes,
     settingsRoutes,
-    bundleSync,
+    moduleSync,
     lastModulesUpdate,
     error,
     theme,
@@ -542,7 +542,7 @@ export function useHostShell(customBridge?: HostBridge) {
     patchSharedState,
     switchDaemon,
     forgetDaemon,
-    refreshBundles,
-    setBundleSync,
+    refreshModules,
+    setModuleSync,
   };
 }

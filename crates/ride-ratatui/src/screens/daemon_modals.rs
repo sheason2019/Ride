@@ -2,7 +2,7 @@
 
 use ratatui::layout::Rect;
 use ride_kernel::DangerousPermission;
-use ride_kernel::bundle::{BundleSource, BundleView, permission_name};
+use ride_kernel::module::{ModuleSource, ModuleView, permission_name};
 
 use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, truncate_to_display_width};
@@ -17,7 +17,7 @@ use super::meta_ui::{
 pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
     let max_w: u16 = match panel {
         Panel::Help => 72,
-        Panel::BundleInspect { .. } => 74,
+        Panel::ModuleInspect { .. } => 74,
         _ => 66,
     };
     let (_, _, inner_w, _) = card_dims(area.width, area.height, max_w);
@@ -60,7 +60,7 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             ),
         ),
         Panel::Approve {
-            bundle,
+            module,
             version,
             pending,
             checked,
@@ -69,7 +69,7 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             error,
             ..
         } => (
-            format!("权限审批 · {bundle} v{version}"),
+            format!("权限审批 · {module} v{version}"),
             approve_body(
                 pending,
                 checked,
@@ -79,8 +79,8 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
                 w,
             ),
         ),
-        Panel::ConfirmDisable { bundle, confirm } => (
-            format!("确认停用 {bundle}"),
+        Panel::ConfirmDisable { module, confirm } => (
+            format!("确认停用 {module}"),
             vec![
                 warn_vnode("核心平台组件，停用后将中止其服务", w),
                 blank_row(w, SurfaceTone::Modal),
@@ -88,14 +88,14 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             ],
         ),
         Panel::ConfirmRemove {
-            bundle,
+            module,
             essential,
             choice,
         } => (
-            format!("卸载 · {bundle}"),
+            format!("卸载 · {module}"),
             remove_body(*essential, *choice, w),
         ),
-        Panel::BundleInspect { view, tui_count } => (
+        Panel::ModuleInspect { view, tui_count } => (
             format!("模块档案 · {}", view.id),
             inspect_body(view, *tui_count, w),
         ),
@@ -291,7 +291,7 @@ fn format_perm_list(perms: &[DangerousPermission]) -> String {
         .join(",")
 }
 
-fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<h::HostVNode> {
+fn inspect_body(view: &ModuleView, tui_count: usize, w: usize) -> Vec<h::HostVNode> {
     let pending_items = collect_pending_items(&view.pending_permissions);
     let has_pending = !pending_items.is_empty();
     let status = if has_pending {
@@ -306,8 +306,8 @@ fn inspect_body(view: &BundleView, tui_count: usize, w: usize) -> Vec<h::HostVNo
         "已停用"
     };
     let source = match &view.source {
-        BundleSource::Binary => "本地安装".to_string(),
-        BundleSource::Oci {
+        ModuleSource::Binary => "本地安装".to_string(),
+        ModuleSource::Oci {
             reference, digest, ..
         } => {
             let hex = digest.strip_prefix("sha256:").unwrap_or(digest);

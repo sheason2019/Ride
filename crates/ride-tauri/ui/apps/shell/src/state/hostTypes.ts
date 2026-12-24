@@ -28,9 +28,9 @@ export interface BootStatus {
   connection_ready?: boolean;
   ui_module_count?: number;
   url: string;
-  bundle_sync: BundleSyncState;
+  module_sync: ModuleSyncState;
   ui_modules?: SyncedUiModule[];
-  bundles?: BundleView[] | null;
+  modules?: ModuleView[] | null;
   error?: HostFailure | null;
 }
 
@@ -45,7 +45,7 @@ export type ConnectionState =
     }
   | { phase: 'error'; message: string };
 
-export type BundleSyncState =
+export type ModuleSyncState =
   | { phase: 'connecting' }
   | { phase: 'fetching_manifest' }
   | {
@@ -85,7 +85,7 @@ export type PackageDependency =
       optional?: boolean;
     };
 
-export type BundleSourceInfo =
+export type ModuleSourceInfo =
   | { kind: 'binary' }
   | {
       kind: 'oci';
@@ -96,7 +96,7 @@ export type BundleSourceInfo =
       last_good_digest?: string | null;
     };
 
-export interface BundleView {
+export interface ModuleView {
   id: string;
   storage_key: string;
   version: string;
@@ -116,12 +116,12 @@ export interface BundleView {
   has_assets?: boolean;
   essential: boolean;
   order: number;
-  source: BundleSourceInfo | unknown;
+  source: ModuleSourceInfo | unknown;
   installed_at: string;
   last_error: string | null;
 }
 
-export interface BundleReport {
+export interface ModuleReport {
   id: string;
   version: string;
   installed?: boolean;
@@ -131,7 +131,59 @@ export interface BundleReport {
   last_error?: string | null;
 }
 
-export interface RemoteBundlePreview {
+export interface BatchInstallItem {
+  spec: string;
+  report?: ModuleReport | null;
+  error?: string | null;
+}
+
+export interface BatchInstallReport {
+  results: BatchInstallItem[];
+  succeeded: number;
+  failed: number;
+}
+
+export type CandidateInstallStatus =
+  | 'not_installed'
+  | 'installed'
+  | 'update_available'
+  | 'incompatible';
+
+export interface CandidateSourceView {
+  reference: string;
+  enabled: boolean;
+  name: string;
+  description?: string;
+  updated_at?: string | null;
+  digest?: string | null;
+  fetched_at?: string | null;
+  module_count: number;
+  last_error?: string | null;
+}
+
+export interface CandidateModuleView {
+  id: string;
+  reference: string;
+  name: string;
+  summary?: string;
+  version: string;
+  protocol: string;
+  category?: string | null;
+  tags?: string[];
+  permissions?: string[];
+  is_meta?: boolean;
+  source_reference: string;
+  source_name: string;
+  status: CandidateInstallStatus;
+  installed_version?: string | null;
+}
+
+export interface CandidateCatalogSnapshot {
+  sources: CandidateSourceView[];
+  modules: CandidateModuleView[];
+}
+
+export interface RemoteModulePreview {
   id: string;
   version: string;
   protocol: string;
@@ -179,20 +231,20 @@ export interface SyncedUiModule {
 
 export type SyncReason = 'initial_connect' | 'reconnect' | 'hot_reload' | 'manual';
 
-export interface BundleModulesUpdatedEvent {
+export interface ModulesUpdatedEvent {
   generation: number;
   reason: SyncReason;
-  changed_bundles: string[];
+  changed_modules: string[];
   ui_modules: SyncedUiModule[];
   warning?: string | null;
 }
 
 export type HostEventFrame =
   | { type: 'shared_state'; data: SharedStateUpdatePayload }
-  | { type: 'bundles'; data: BundleView[] | null }
-  | { type: 'bundle_sync'; data: BundleSyncState }
+  | { type: 'modules'; data: ModuleView[] | null }
+  | { type: 'module_sync'; data: ModuleSyncState }
   | { type: 'connection_state'; data: ConnectionState }
   | { type: 'ui_modules'; data: SyncedUiModule[] }
-  | { type: 'bundle_modules_updated'; data: BundleModulesUpdatedEvent }
+  | { type: 'modules_updated'; data: ModulesUpdatedEvent }
   | { type: 'error'; error: HostFailure }
   | { type: 'stream_end'; reason: string };

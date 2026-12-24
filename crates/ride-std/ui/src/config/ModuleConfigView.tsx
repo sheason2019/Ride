@@ -399,7 +399,7 @@ export function ModuleConfigView({
   ) : (
     <TopFab
       shape="round"
-      label={t('bundlesRefresh')}
+      label={t('modulesRefresh')}
       data-testid="top-fab-action"
       data-action-id="config:reload"
       disabled={loading}

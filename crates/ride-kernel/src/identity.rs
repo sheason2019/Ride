@@ -680,8 +680,8 @@ mod tests {
         let localhost_reg = CanonicalId::parse("localhost:5000/dev/agent").unwrap();
         assert_eq!(localhost_reg.as_str(), "localhost:5000/dev/agent");
 
-        let dev = CanonicalId::parse("local/hello-bundle").unwrap();
-        assert_eq!(dev.as_str(), "local/hello-bundle");
+        let dev = CanonicalId::parse("local/hello-module").unwrap();
+        assert_eq!(dev.as_str(), "local/hello-module");
         assert!(dev.is_local());
     }
 
@@ -690,7 +690,7 @@ mod tests {
         for bad in [
             "",
             "ride-std",
-            "host/bundles",
+            "host/modules",
             "shell/ui",
             "local/a/b",
             "https://ghcr.io/org/mod",

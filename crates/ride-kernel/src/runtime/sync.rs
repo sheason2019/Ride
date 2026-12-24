@@ -1,4 +1,4 @@
-//! Peer-side bundle sync loop, partitioned `.wasm` cache download, and manifest reconciliation.
+//! Peer-side module sync loop, partitioned `.wasm` cache download, and manifest reconciliation.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -10,8 +10,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
 use super::{AbortGuard, ConnectionState, KernelRuntime, KernelRuntimeInner};
-use crate::bundle::cache::peer_blob_cas;
-use crate::bundle::{BundleRpcExt, ModuleLoader, PeerBundleModuleEntry, storage_key};
+use crate::module::cache::peer_blob_cas;
+use crate::module::{ModuleLoader, ModuleRpcExt, PeerModuleEntry, storage_key};
 use crate::wasm::{KernelError, wasm_executor};
 
 pub use crate::foundation::SyncedModule;
@@ -26,10 +26,10 @@ pub enum SyncReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BundleModulesUpdated {
+pub struct ModulesUpdated {
     pub generation: u64,
     pub reason: SyncReason,
-    pub changed_bundles: Vec<String>,
+    pub changed_modules: Vec<String>,
     pub modules: Vec<SyncedModule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -37,7 +37,7 @@ pub struct BundleModulesUpdated {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
-pub enum BundleSyncState {
+pub enum ModuleSyncState {
     Connecting,
     FetchingManifest,
     Downloading {
@@ -65,7 +65,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
         .spawn(async move {
             let Some(first) = weak.upgrade() else { return };
             let runtime = KernelRuntime { inner: first };
-            let Ok(channel) = runtime.bundle_channel() else {
+            let Ok(channel) = runtime.module_channel() else {
                 return;
             };
             let Some(zpeer) = runtime.peer_zpeer() else {
@@ -80,7 +80,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                     let _ = ch.list().await;
                 });
                 let _ = runtime
-                    .sync_bundles_with_reason(SyncReason::InitialConnect, Vec::new(), None)
+                    .sync_modules_with_reason(SyncReason::InitialConnect, Vec::new(), None)
                     .await;
             } else if let Some(err) = link_error.borrow().clone() {
                 runtime.set_error_state(err.to_string());
@@ -105,7 +105,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                                 SyncReason::InitialConnect
                             };
                             let _ = runtime
-                                .sync_bundles_with_reason(reason, Vec::new(), None)
+                                .sync_modules_with_reason(reason, Vec::new(), None)
                                 .await;
                         } else {
                             if let Ok(peer) = runtime.peer_state() {
@@ -137,9 +137,9 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                                         || notice.generation > runtime.applied_generation())
                                 {
                                     let _ = runtime
-                                        .sync_bundles_with_reason(
+                                        .sync_modules_with_reason(
                                             SyncReason::HotReload,
-                                            notice.changed_bundles,
+                                            notice.changed_modules,
                                             (notice.generation > 0).then_some(notice.generation),
                                         )
                                         .await;
@@ -150,7 +150,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                                 let runtime = KernelRuntime { inner };
                                 if *linked.borrow() {
                                     let _ = runtime
-                                        .sync_bundles_with_reason(
+                                        .sync_modules_with_reason(
                                             SyncReason::HotReload,
                                             Vec::new(),
                                             None,
@@ -180,7 +180,7 @@ fn error_message(err: &KernelError) -> String {
 fn build_assets_base_url(
     daemon_url: &str,
     asset_ticket: &str,
-    entry: &PeerBundleModuleEntry,
+    entry: &PeerModuleEntry,
 ) -> Option<String> {
     if entry.assets_sha256.is_none() || asset_ticket.is_empty() {
         return None;
@@ -203,7 +203,7 @@ impl KernelRuntime {
         });
         let _ = peer
             .sync_state
-            .send_replace(BundleSyncState::Error { message });
+            .send_replace(ModuleSyncState::Error { message });
     }
 
     pub(crate) fn set_disconnected_or_error(&self, message: Option<String>) {
@@ -213,7 +213,7 @@ impl KernelRuntime {
                 let Ok(peer) = self.peer_state() else {
                     return;
                 };
-                let _ = peer.sync_state.send_replace(BundleSyncState::Connecting);
+                let _ = peer.sync_state.send_replace(ModuleSyncState::Connecting);
                 let _ = peer
                     .connection_state
                     .send_replace(ConnectionState::Connecting);
@@ -221,7 +221,7 @@ impl KernelRuntime {
         }
     }
 
-    pub fn sync_state(&self) -> watch::Receiver<BundleSyncState> {
+    pub fn sync_state(&self) -> watch::Receiver<ModuleSyncState> {
         self.peer_state()
             .expect("sync_state is only available on peer runtime")
             .sync_state
@@ -245,30 +245,30 @@ impl KernelRuntime {
         let Ok(peer) = self.peer_state() else {
             return;
         };
-        let _ = peer.sync_state.send_replace(BundleSyncState::Error {
+        let _ = peer.sync_state.send_replace(ModuleSyncState::Error {
             message: message.to_string(),
         });
-        let _ = peer.modules_updated_tx.send(BundleModulesUpdated {
+        let _ = peer.modules_updated_tx.send(ModulesUpdated {
             generation: self.applied_generation(),
             reason: SyncReason::HotReload,
-            changed_bundles: Vec::new(),
+            changed_modules: Vec::new(),
             modules: self.current_modules(),
             warning: Some(message.to_string()),
         });
     }
 
     /// Synchronizes all enabled peer WASM modules from the daemon manifest.
-    pub async fn sync_bundles(&self) -> Result<BundleSyncState, KernelError> {
-        self.sync_bundles_with_reason(SyncReason::Manual, Vec::new(), None)
+    pub async fn sync_modules(&self) -> Result<ModuleSyncState, KernelError> {
+        self.sync_modules_with_reason(SyncReason::Manual, Vec::new(), None)
             .await
     }
 
-    pub(crate) async fn sync_bundles_with_reason(
+    pub(crate) async fn sync_modules_with_reason(
         &self,
         reason: SyncReason,
-        changed_bundles: Vec<String>,
+        changed_modules: Vec<String>,
         expected_generation: Option<u64>,
-    ) -> Result<BundleSyncState, KernelError> {
+    ) -> Result<ModuleSyncState, KernelError> {
         let peer = self.peer_state()?;
         let _guard = peer.sync_lock.lock().await;
         let was_ready = self.connection_ready();
@@ -278,13 +278,13 @@ impl KernelRuntime {
         {
             return Ok(peer.sync_state.borrow().clone());
         }
-        let channel = self.bundle_channel()?;
+        let channel = self.module_channel()?;
         if !self.peer_zpeer().is_some_and(|p| p.is_linked()) {
             self.reconnect();
         }
         let _ = peer
             .sync_state
-            .send_replace(BundleSyncState::FetchingManifest);
+            .send_replace(ModuleSyncState::FetchingManifest);
         if !was_ready {
             let _ = peer.connection_state.send_replace(ConnectionState::Syncing);
         }
@@ -310,7 +310,7 @@ impl KernelRuntime {
             && manifest.generation == self.applied_generation()
             && !matches!(reason, SyncReason::Reconnect)
         {
-            let ready = BundleSyncState::Ready {
+            let ready = ModuleSyncState::Ready {
                 module_count: peer_module_count,
             };
             let _ = peer.sync_state.send_replace(ready.clone());
@@ -341,10 +341,10 @@ impl KernelRuntime {
                 return Err(err);
             }
         };
-        let effective_changed = if changed_bundles.is_empty() {
-            diff_changed_bundles(&prev_modules, &synced_modules)
+        let effective_changed = if changed_modules.is_empty() {
+            diff_changed_modules(&prev_modules, &synced_modules)
         } else {
-            changed_bundles
+            changed_modules
         };
         let module_count = synced_modules.len();
         let _ = peer.modules_tx.send(synced_modules.clone());
@@ -352,16 +352,16 @@ impl KernelRuntime {
             peer.applied_generation
                 .store(manifest.generation, Ordering::Release);
         }
-        let ready = BundleSyncState::Ready { module_count };
+        let ready = ModuleSyncState::Ready { module_count };
         let _ = peer.sync_state.send_replace(ready.clone());
         let _ = peer
             .connection_state
             .send_replace(ConnectionState::Connected { module_count });
         let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
-        let _ = peer.modules_updated_tx.send(BundleModulesUpdated {
+        let _ = peer.modules_updated_tx.send(ModulesUpdated {
             generation: manifest.generation,
             reason,
-            changed_bundles: effective_changed,
+            changed_modules: effective_changed,
             modules: synced_modules,
             warning,
         });
@@ -370,7 +370,7 @@ impl KernelRuntime {
 
     async fn download_missing_wasm_blobs(
         &self,
-        modules: &[PeerBundleModuleEntry],
+        modules: &[PeerModuleEntry],
     ) -> Result<(), KernelError> {
         use futures::StreamExt;
         use std::sync::atomic::{AtomicU64, AtomicUsize};
@@ -401,7 +401,7 @@ impl KernelRuntime {
         let completed = AtomicUsize::new(0);
         let bytes_done = AtomicU64::new(0);
         if let Some((_, first_label, _)) = missing.first() {
-            let _ = peer.sync_state.send_replace(BundleSyncState::Downloading {
+            let _ = peer.sync_state.send_replace(ModuleSyncState::Downloading {
                 completed: 0,
                 total,
                 current: first_label.clone(),
@@ -431,7 +431,7 @@ impl KernelRuntime {
                     let done_bytes = bytes_done_ref
                         .fetch_add(size.max(byte_len), Ordering::AcqRel)
                         .saturating_add(size.max(byte_len));
-                    let _ = peer.sync_state.send_replace(BundleSyncState::Downloading {
+                    let _ = peer.sync_state.send_replace(ModuleSyncState::Downloading {
                         completed: done_count,
                         total,
                         current: label,
@@ -468,7 +468,7 @@ impl KernelRuntime {
     async fn reconcile_one_module(
         &self,
         loader: &std::sync::Arc<ModuleLoader>,
-        entry: &PeerBundleModuleEntry,
+        entry: &PeerModuleEntry,
         assets_base_url: Option<String>,
     ) -> Result<PathBuf, String> {
         let peer = self.peer_state().map_err(|err| error_message(&err))?;
@@ -511,17 +511,17 @@ impl KernelRuntime {
     async fn reconcile_modules(
         &self,
         asset_ticket: &str,
-        modules: &[PeerBundleModuleEntry],
+        modules: &[PeerModuleEntry],
     ) -> Result<(Vec<SyncedModule>, Vec<String>), KernelError> {
         use std::sync::atomic::AtomicUsize;
 
         let peer = self.peer_state()?;
-        let Some(loader) = crate::bundle::bus_loader(self.bus()) else {
+        let Some(loader) = crate::module::bus_loader(self.bus()) else {
             return Err(KernelError::Transport(
                 "peer orchestrator has no module loader".into(),
             ));
         };
-        let active_modules: Vec<&PeerBundleModuleEntry> = modules
+        let active_modules: Vec<&PeerModuleEntry> = modules
             .iter()
             .filter(|entry| entry.manifest.supports_role(crate::wasm::NodeRole::Peer))
             .collect();
@@ -547,7 +547,7 @@ impl KernelRuntime {
             }
         }
         let daemon_url = self.url();
-        let pending: Vec<(&PeerBundleModuleEntry, Option<String>)> = active_modules
+        let pending: Vec<(&PeerModuleEntry, Option<String>)> = active_modules
             .iter()
             .copied()
             .filter_map(|entry| {
@@ -561,7 +561,7 @@ impl KernelRuntime {
         let mut failed_modules: HashMap<String, Option<SyncedModule>> = HashMap::new();
         let mut warnings = Vec::new();
         if total > 0 {
-            let _ = peer.sync_state.send_replace(BundleSyncState::Mounting {
+            let _ = peer.sync_state.send_replace(ModuleSyncState::Mounting {
                 completed: 0,
                 total,
                 current: pending[0].0.id.clone(),
@@ -576,7 +576,7 @@ impl KernelRuntime {
                             .reconcile_one_module(&loader, entry, assets_base_url)
                             .await;
                         let done = completed_ref.fetch_add(1, Ordering::AcqRel) + 1;
-                        let _ = peer.sync_state.send_replace(BundleSyncState::Mounting {
+                        let _ = peer.sync_state.send_replace(ModuleSyncState::Mounting {
                             completed: done,
                             total,
                             current: entry.id.clone(),
@@ -625,7 +625,7 @@ impl KernelRuntime {
     }
 }
 
-fn diff_changed_bundles(prev: &[SyncedModule], next: &[SyncedModule]) -> Vec<String> {
+fn diff_changed_modules(prev: &[SyncedModule], next: &[SyncedModule]) -> Vec<String> {
     let mut changed = BTreeMap::<String, ()>::new();
     let mut all_ids = HashSet::new();
     for id in prev.iter().chain(next.iter()).map(|m| &m.id) {

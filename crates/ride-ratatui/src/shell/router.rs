@@ -221,7 +221,7 @@ impl Router {
         self.keep_alive = next_keep_alive;
 
         let mut next_modals = Vec::with_capacity(self.modal_stack.len());
-        let mut dropped_modal_bundles = Vec::new();
+        let mut dropped_modal_modules = Vec::new();
         for mut slot in self.modal_stack.drain(..) {
             if let Some(&next) = route_map.get(&slot.route.id) {
                 if slot_matches_route(&slot, Some(next)) {
@@ -239,22 +239,22 @@ impl Router {
                     next_modals.push(slot);
                 }
             } else {
-                dropped_modal_bundles.push(slot.route.id.id);
+                dropped_modal_modules.push(slot.route.id.id);
             }
         }
         self.modal_stack = next_modals;
         self.deferred_upgrades = next_deferred;
 
-        for bundle in deferred_notified {
+        for module in deferred_notified {
             self.pending_toasts.push((
                 LogLevel::Info,
-                format!("「{bundle}」新版本已就绪，Esc 或提交输入后自动更新"),
+                format!("「{module}」新版本已就绪，Esc 或提交输入后自动更新"),
             ));
         }
-        for bundle in dropped_modal_bundles {
+        for module in dropped_modal_modules {
             self.pending_toasts.push((
                 LogLevel::Warn,
-                format!("弹窗所属模块「{bundle}」已停用，已关闭弹窗"),
+                format!("弹窗所属模块「{module}」已停用，已关闭弹窗"),
             ));
         }
 
@@ -437,7 +437,7 @@ impl Router {
             });
         }
         entries.push(PaletteEntry {
-            label: "宿主：Daemon 与 Bundle 管理".to_string(),
+            label: "宿主：Daemon 与 Module 管理".to_string(),
             subtitle: "Layer 1 连接与模块管理".to_string(),
             shortcut_hint: Some("Ctrl+D".to_string()),
             action: PaletteAction::OpenDaemonScreen,

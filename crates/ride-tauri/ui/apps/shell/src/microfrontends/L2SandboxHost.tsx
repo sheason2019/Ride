@@ -223,7 +223,7 @@ export function L2SandboxHost({
             daemonLabel: '',
             daemonReady: true,
             connectionReady: true,
-            pendingBundleCount: 0,
+            pendingModuleCount: 0,
           }
         );
       case 'state:load':

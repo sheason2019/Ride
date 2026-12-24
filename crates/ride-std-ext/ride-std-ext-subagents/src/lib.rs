@@ -20,7 +20,7 @@ use state::{SUBAGENT_GROUP, SubagentState, relation_of_view};
 use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
-const STATE_PATH: &str = "/bundle/subagents.json";
+const STATE_PATH: &str = "/module/subagents.json";
 const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
 const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/client#ext/panels";
 const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/client#ext/panel-action";

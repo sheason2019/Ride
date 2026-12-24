@@ -152,7 +152,7 @@ pub struct HostState {
     wasi: WasiCtx,
     http_ctx: wasmtime_wasi_http::WasiHttpCtx,
     http_hooks: RideHttpHooks,
-    bundle_ctx: BundleContext,
+    module_ctx: ModuleContext,
     module_manifest: ModuleManifest,
     extension_names: Vec<String>,
     channels: Option<Arc<ActorChannels>>,
@@ -166,8 +166,8 @@ impl HostState {
         &self.bus
     }
 
-    pub fn bundle_context(&self) -> &BundleContext {
-        &self.bundle_ctx
+    pub fn module_context(&self) -> &ModuleContext {
+        &self.module_ctx
     }
 
     pub fn module_manifest(&self) -> &ModuleManifest {
@@ -199,8 +199,8 @@ impl HostState {
     }
 
     fn caller_key(&self) -> ModuleKey {
-        if !self.bundle_ctx.module_id.is_empty() {
-            ModuleKey::new(&self.bundle_ctx.module_id)
+        if !self.module_ctx.module_id.is_empty() {
+            ModuleKey::new(&self.module_ctx.module_id)
         } else {
             ModuleKey::new(&self.module_manifest.id)
         }
@@ -285,26 +285,26 @@ impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
 impl HostState {
     fn new(
         bus: Bus,
-        bundle_ctx: BundleContext,
+        module_ctx: ModuleContext,
         module_manifest: ModuleManifest,
         extension_names: Vec<String>,
         channels: Option<Arc<ActorChannels>>,
     ) -> Self {
         let http_hooks = RideHttpHooks;
-        let limits = match bundle_ctx.role {
+        let limits = match module_ctx.role {
             NodeRole::Peer => wasmtime::StoreLimitsBuilder::new()
                 .memory_size(48 * 1024 * 1024)
                 .table_elements(20_000)
                 .build(),
             NodeRole::Center => wasmtime::StoreLimits::default(),
         };
-        let mut builder = build_wasi_ctx(&bundle_ctx);
+        let mut builder = build_wasi_ctx(&module_ctx);
         Self {
             bus,
             wasi: builder.build(),
             http_ctx: wasmtime_wasi_http::WasiHttpCtx::new(),
             http_hooks,
-            bundle_ctx,
+            module_ctx,
             module_manifest,
             extension_names,
             channels,
@@ -315,34 +315,34 @@ impl HostState {
     }
 }
 
-fn build_wasi_ctx(bundle_ctx: &BundleContext) -> WasiCtxBuilder {
+fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
     let mut builder = WasiCtxBuilder::new();
     builder
         .allow_blocking_current_thread(true)
         .stdout(std::io::stderr())
         .inherit_stderr();
-    if bundle_ctx.allows(DangerousPermission::HostEnv) {
+    if module_ctx.allows(DangerousPermission::HostEnv) {
         for (k, v) in std::env::vars() {
             if k != "PWD" {
                 builder.env(&k, &v);
             }
         }
     }
-    if let Err(err) = std::fs::create_dir_all(&bundle_ctx.sandbox_dir) {
+    if let Err(err) = std::fs::create_dir_all(&module_ctx.sandbox_dir) {
         eprintln!(
             "warning: cannot create sandbox dir `{}`: {err}",
-            bundle_ctx.sandbox_dir.display()
+            module_ctx.sandbox_dir.display()
         );
     }
-    let sandbox_dir = sys_env::canonical_dir(&bundle_ctx.sandbox_dir);
-    if let Err(err) = builder.preopened_dir(&sandbox_dir, "/bundle", FsPerms::ReadWrite) {
+    let sandbox_dir = sys_env::canonical_dir(&module_ctx.sandbox_dir);
+    if let Err(err) = builder.preopened_dir(&sandbox_dir, "/module", FsPerms::ReadWrite) {
         eprintln!(
-            "warning: cannot preopen sandbox dir `{}` as `/bundle`: {err}",
+            "warning: cannot preopen sandbox dir `{}` as `/module`: {err}",
             sandbox_dir.display()
         );
     }
-    builder.env("RIDE_SANDBOX_DIR", "/bundle");
-    if let Some(assets_dir) = &bundle_ctx.assets_dir
+    builder.env("RIDE_SANDBOX_DIR", "/module");
+    if let Some(assets_dir) = &module_ctx.assets_dir
         && assets_dir.is_dir()
     {
         let canon_assets = sys_env::canonical_dir(assets_dir);
@@ -355,8 +355,8 @@ fn build_wasi_ctx(bundle_ctx: &BundleContext) -> WasiCtxBuilder {
             builder.env("RIDE_ASSETS_DIR", "/assets");
         }
     }
-    if bundle_ctx.allows(DangerousPermission::HostFs) {
-        let ride_root = sys_env::canonical_dir(bundle_ctx.paths.root());
+    if module_ctx.allows(DangerousPermission::HostFs) {
+        let ride_root = sys_env::canonical_dir(module_ctx.paths.root());
         let plan = mount_host_preopen(&mut builder, &ride_root);
         builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
         let host_tmp = if cfg!(target_os = "android") {
@@ -366,8 +366,8 @@ fn build_wasi_ctx(bundle_ctx: &BundleContext) -> WasiCtxBuilder {
         };
         builder.env("TMPDIR", sys_env::guest_tmp_dir(&plan, &host_tmp));
     } else {
-        let _ = std::fs::create_dir_all(bundle_ctx.sandbox_dir.join("tmp"));
-        builder.env("TMPDIR", "/bundle/tmp");
+        let _ = std::fs::create_dir_all(module_ctx.sandbox_dir.join("tmp"));
+        builder.env("TMPDIR", "/module/tmp");
     }
     builder
 }
@@ -526,18 +526,18 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
 
     fn node_info(&mut self, _ctx: Resource<HostModuleContext>) -> sys::NodeInfo {
         let assets_dir = self
-            .bundle_ctx
+            .module_ctx
             .assets_dir
             .as_ref()
             .filter(|dir| dir.is_dir())
             .map(|_| "/assets".to_string());
-        let role = match self.bundle_ctx.role {
+        let role = match self.module_ctx.role {
             NodeRole::Center => sys::NodeRole::Center,
             NodeRole::Peer => sys::NodeRole::Peer,
         };
         sys::NodeInfo {
             role,
-            home_dir: self.bundle_ctx.paths.root().display().to_string(),
+            home_dir: self.module_ctx.paths.root().display().to_string(),
             assets_dir,
         }
     }
@@ -712,12 +712,12 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         let allowed = accessor.with(|mut access| {
             access
                 .get()
-                .bundle_ctx
+                .module_ctx
                 .allows(DangerousPermission::HostExec)
         });
         if !allowed {
             return Err(process::SpawnError::Forbidden(
-                "bundle lacks dangerous permission `host_exec`".into(),
+                "module lacks dangerous permission `host_exec`".into(),
             ));
         }
         let stdin = match stdin {

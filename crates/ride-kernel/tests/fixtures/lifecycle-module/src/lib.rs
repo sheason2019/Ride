@@ -19,7 +19,7 @@ use wit_bindgen::rt::async_support::spawn_local;
 struct Component;
 
 fn identity() -> String {
-    std::fs::read_to_string("/bundle/identity").unwrap_or_else(|_| "unknown".into())
+    std::fs::read_to_string("/module/identity").unwrap_or_else(|_| "unknown".into())
 }
 
 async fn prove(key: &str, value: &str) {

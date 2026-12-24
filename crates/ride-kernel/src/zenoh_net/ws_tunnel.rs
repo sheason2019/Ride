@@ -90,7 +90,7 @@ pub async fn fetch_verified_http_blob(
         .to_vec();
     if sha256_hex(&bytes) != sha256 {
         return Err(KernelError::Internal(format!(
-            "bundle blob {sha256} failed sha256 verification"
+            "module blob {sha256} failed sha256 verification"
         )));
     }
     Ok(bytes)

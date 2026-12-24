@@ -44,7 +44,7 @@ function makeNavState(activeNavKey = 'mod:local/notes:/'): NavigationStateSnapsh
     daemonLabel: 'This device',
     daemonReady: true,
     connectionReady: true,
-    pendingBundleCount: 0,
+    pendingModuleCount: 0,
   };
 }
 

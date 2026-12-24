@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ride_kernel::bundle::{CanonicalId, parse_interface_target};
+use ride_kernel::module::{CanonicalId, parse_interface_target};
 use ride_kernel::{
     KernelError, KernelRuntime, ModuleAddress, ModuleStreamSubscription, ScopedStreamEvent,
     SyncedModule, authorize_module_call,

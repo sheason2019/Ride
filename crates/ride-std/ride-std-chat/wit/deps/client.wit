@@ -123,7 +123,7 @@ interface view {
         reload,
         exit,
         config,
-        bundles,
+        modules,
         new-agent,
         models,
         agent,

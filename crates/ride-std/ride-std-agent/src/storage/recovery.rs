@@ -36,7 +36,7 @@ pub(crate) struct BootstrapReply {
 }
 
 pub(crate) fn pending_recovery_agents() -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(Path::new("/bundle/agents")) else {
+    let Ok(entries) = std::fs::read_dir(Path::new("/module/agents")) else {
         return Vec::new();
     };
     let mut ids = Vec::new();

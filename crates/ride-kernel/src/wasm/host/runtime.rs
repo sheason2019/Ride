@@ -157,12 +157,12 @@ impl WasmRuntime {
     pub fn prepare_module(
         &self,
         manifest: ModuleManifest,
-        bundle_ctx: BundleContext,
+        module_ctx: ModuleContext,
         bytes: impl AsRef<[u8]>,
     ) -> Result<WasmModule, String> {
         let raw = bytes.as_ref();
         let key = sha256_hex(raw);
-        self.prepare_module_cached(manifest, bundle_ctx, &key, || Ok(raw.to_vec()))
+        self.prepare_module_cached(manifest, module_ctx, &key, || Ok(raw.to_vec()))
     }
 
     /// Compiles (or reuses from memory / `.cwasm` disk cache) a component keyed by
@@ -171,7 +171,7 @@ impl WasmRuntime {
     pub fn prepare_module_cached<F>(
         &self,
         manifest: ModuleManifest,
-        bundle_ctx: BundleContext,
+        module_ctx: ModuleContext,
         cache_key: &str,
         load_bytes: F,
     ) -> Result<WasmModule, String>
@@ -206,7 +206,7 @@ impl WasmRuntime {
             cache_key: verified_key,
             component,
             manifest,
-            bundle_ctx,
+            module_ctx,
             start_index,
             exported_ifaces,
             active_subs: Arc::new(RwLock::new(HashMap::new())),
@@ -366,7 +366,7 @@ impl WasmRuntime {
         cache_key: &str,
         component: &Component,
         bus: Bus,
-        bundle_ctx: &BundleContext,
+        module_ctx: &ModuleContext,
         module_manifest: ModuleManifest,
         channels: Option<Arc<ActorChannels>>,
     ) -> Result<(Store<HostState>, Instance), String> {
@@ -379,7 +379,7 @@ impl WasmRuntime {
             .collect();
         let mut state = HostState::new(
             bus,
-            bundle_ctx.clone(),
+            module_ctx.clone(),
             module_manifest,
             ext_names,
             channels,
@@ -490,7 +490,7 @@ mod tests {
 
         for (id, bytes) in [("local/a", wat_a.clone()), ("local/b", wat_b.clone())] {
             let ctx =
-                BundleContext::new(id, dir.path().to_path_buf(), BundlePermissions::default());
+                ModuleContext::new(id, dir.path().to_path_buf(), ModulePermissions::default());
             // Expect missing `start` export error *after* compiling/caching under content SHA-256.
             let err = runtime
                 .prepare_module_cached(ModuleManifest::new(id), ctx, "", move || Ok(bytes))

@@ -11,8 +11,8 @@ import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import type {
-  BundleSyncState,
-  BundleView,
+  ModuleSyncState,
+  ModuleView,
   DaemonEntry,
   HostFailure,
 } from '../state/hostTypes';
@@ -32,12 +32,12 @@ import {
   cn,
   useToast,
 } from '@ride/ui';
-import { BundleDialogs } from '../components/BundleDialogs';
+import { ModuleDialogs } from '../components/ModuleDialogs';
 import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
 import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
 import type { LocalePreference } from '../i18n';
 import { useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
-import { useBundleManager } from '../state/useBundleManager';
+import { useModuleManager } from '../state/useModuleManager';
 import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
@@ -45,8 +45,9 @@ import { safeDecodeUriComponent } from '../state/moduleRoutes';
 import {
   DaemonExtensionsSection,
   INCOMPATIBLE_MESSAGE_PATTERN,
-  findIncompatibleBundleNames,
+  findIncompatibleModuleNames,
 } from './daemon/DaemonExtensionsSection';
+import { CandidatesView } from './daemon/CandidatesView';
 import { DaemonStatusStrip } from './daemon/DaemonStatusStrip';
 import { ModuleDetailView } from './daemon/ModuleDetailView';
 
@@ -59,8 +60,8 @@ export interface DaemonScreenProps {
   url: string;
   remoteUrl: string;
   daemons: DaemonEntry[];
-  bundles: BundleView[];
-  bundleSync: BundleSyncState;
+  modules: ModuleView[];
+  moduleSync: ModuleSyncState;
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
@@ -70,11 +71,11 @@ export interface DaemonScreenProps {
   onRetrySync: () => Promise<void>;
   onSwitchDaemon: (url: string, secret?: string | null) => Promise<HostFailure | null>;
   onForgetDaemon: (url: string) => Promise<void>;
-  onRefreshBundles: () => Promise<void>;
+  onRefreshModules: () => Promise<void>;
   onEnterWorkspace: () => void;
 }
 
-type DaemonSubView = 'list' | 'detail' | 'module';
+type DaemonSubView = 'list' | 'detail' | 'module' | 'candidates';
 
 const ADD_FORM_TRANSITION = {
   enter: {
@@ -101,8 +102,8 @@ export function DaemonScreen({
   url,
   remoteUrl,
   daemons,
-  bundles,
-  bundleSync,
+  modules,
+  moduleSync,
   error,
   theme,
   locale,
@@ -112,7 +113,7 @@ export function DaemonScreen({
   onRetrySync,
   onSwitchDaemon,
   onForgetDaemon,
-  onRefreshBundles,
+  onRefreshModules,
   onEnterWorkspace,
 }: DaemonScreenProps) {
   const { t } = useTranslation();
@@ -120,9 +121,9 @@ export function DaemonScreen({
   const location = useLocation();
   const navigate = useNavigate();
   const { windowState } = useDesktopWindowChrome();
-  const mgr = useBundleManager({
+  const mgr = useModuleManager({
     bridge,
-    onRefreshBundles,
+    onRefreshModules,
     versionKey: remoteUrl || url,
   });
 
@@ -140,6 +141,9 @@ export function DaemonScreen({
         };
       }
       return { subView: 'detail' as DaemonSubView, activeModuleId: null, parentStack: [] };
+    }
+    if (pathname === '/daemon/candidates') {
+      return { subView: 'candidates' as DaemonSubView, activeModuleId: null, parentStack: [] };
     }
     if (pathname === '/daemon/detail') {
       return { subView: 'detail' as DaemonSubView, activeModuleId: null, parentStack: [] };
@@ -161,48 +165,48 @@ export function DaemonScreen({
   const addFormRef = useRef<HTMLFormElement | null>(null);
   const addUrlInputRef = useRef<HTMLInputElement | null>(null);
 
-  const incompatibleBundleNames = useMemo(
-    () => findIncompatibleBundleNames(bundles, ready, bundleSync),
-    [bundles, ready, bundleSync],
+  const incompatibleModuleNames = useMemo(
+    () => findIncompatibleModuleNames(modules, ready, moduleSync),
+    [modules, ready, moduleSync],
   );
   const isSyncIncompatible =
     ready &&
-    bundleSync.phase === 'error' &&
-    INCOMPATIBLE_MESSAGE_PATTERN.test(bundleSync.message);
-  const hasIncompatibleBundle = incompatibleBundleNames.size > 0 || isSyncIncompatible;
+    moduleSync.phase === 'error' &&
+    INCOMPATIBLE_MESSAGE_PATTERN.test(moduleSync.message);
+  const hasIncompatibleModule = incompatibleModuleNames.size > 0 || isSyncIncompatible;
 
   const syncProgress = useMemo(() => {
-    switch (bundleSync.phase) {
+    switch (moduleSync.phase) {
       case 'connecting':
-        return { label: t('bundleSyncConnecting'), value: null as number | null };
+        return { label: t('moduleSyncConnecting'), value: null as number | null };
       case 'fetching_manifest':
-        return { label: t('bundleSyncFetchingManifest'), value: null as number | null };
+        return { label: t('moduleSyncFetchingManifest'), value: null as number | null };
       case 'downloading': {
         const value =
-          bundleSync.bytes_total > 0
-            ? Math.round((bundleSync.bytes_done / bundleSync.bytes_total) * 100)
-            : bundleSync.total > 0
-              ? Math.round((bundleSync.completed / bundleSync.total) * 100)
+          moduleSync.bytes_total > 0
+            ? Math.round((moduleSync.bytes_done / moduleSync.bytes_total) * 100)
+            : moduleSync.total > 0
+              ? Math.round((moduleSync.completed / moduleSync.total) * 100)
               : null;
         return {
-          label: t('bundleSyncDownloading', {
-            current: bundleSync.current,
-            completed: bundleSync.completed,
-            total: bundleSync.total,
+          label: t('moduleSyncDownloading', {
+            current: moduleSync.current,
+            completed: moduleSync.completed,
+            total: moduleSync.total,
           }),
           value,
         };
       }
       case 'mounting': {
         const value =
-          bundleSync.total > 0
-            ? Math.round((bundleSync.completed / bundleSync.total) * 100)
+          moduleSync.total > 0
+            ? Math.round((moduleSync.completed / moduleSync.total) * 100)
             : null;
         return {
-          label: t('bundleSyncMounting', {
-            current: bundleSync.current,
-            completed: bundleSync.completed,
-            total: bundleSync.total,
+          label: t('moduleSyncMounting', {
+            current: moduleSync.current,
+            completed: moduleSync.completed,
+            total: moduleSync.total,
           }),
           value,
         };
@@ -210,7 +214,7 @@ export function DaemonScreen({
       default:
         return null;
     }
-  }, [bundleSync, t]);
+  }, [moduleSync, t]);
 
   const activeDotTone = !ready
     ? booting
@@ -230,14 +234,14 @@ export function DaemonScreen({
       ? t('daemonStatusReady')
       : syncProgress
         ? t('daemonStatusSyncing')
-        : hasIncompatibleBundle
+        : hasIncompatibleModule
           ? t('daemonStatusNeedsUpdate')
           : t('daemonStatusConnected');
 
   const showDaemonStatusPane =
     !ready ||
     Boolean(syncProgress) ||
-    (bundleSync.phase === 'error' && incompatibleBundleNames.size === 0);
+    (moduleSync.phase === 'error' && incompatibleModuleNames.size === 0);
 
   const selectedDaemonKey = remoteUrl || '__local__';
   const selectedDaemonName = remoteUrl ? formatEndpoint(remoteUrl) : t('daemonLocal');
@@ -305,7 +309,7 @@ export function DaemonScreen({
 
   const backFromModule = () => {
     setDrillDirection(-1);
-    const validParents = parentStack.filter((id) => bundles.some((b) => b.id === id));
+    const validParents = parentStack.filter((id) => modules.some((b) => b.id === id));
     if (validParents.length === 0) {
       navigate('/daemon/detail');
       return;
@@ -316,9 +320,9 @@ export function DaemonScreen({
     });
   };
 
-  const activeModuleBundle = useMemo(
-    () => (activeModuleId ? (bundles.find((b) => b.id === activeModuleId) ?? null) : null),
-    [activeModuleId, bundles],
+  const activeModule = useMemo(
+    () => (activeModuleId ? (modules.find((b) => b.id === activeModuleId) ?? null) : null),
+    [activeModuleId, modules],
   );
 
   useBackHandler(
@@ -337,12 +341,30 @@ export function DaemonScreen({
     subView === 'detail',
   );
 
+  const openCandidates = () => {
+    setDrillDirection(1);
+    navigate('/daemon/candidates');
+  };
+
+  const backFromCandidates = () => {
+    setDrillDirection(-1);
+    navigate('/daemon/detail');
+  };
+
   useBackHandler(
     () => {
       backFromModule();
       return true;
     },
     subView === 'module',
+  );
+
+  useBackHandler(
+    () => {
+      backFromCandidates();
+      return true;
+    },
+    subView === 'candidates',
   );
 
   const handleSelectDaemon = async (targetUrl: string) => {
@@ -738,15 +760,22 @@ export function DaemonScreen({
 
               <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>
-          ) : subView === 'module' && activeModuleBundle ? (
-            <ModuleDetailView
-              key={`module-${activeModuleBundle.id}`}
-              bundle={activeModuleBundle}
-              allBundles={bundles}
+          ) : subView === 'candidates' ? (
+            <CandidatesView
+              key="candidates"
+              bridge={bridge}
               drillDirection={drillDirection}
-              incompatibleBundles={incompatibleBundleNames}
-              canUpgrade={Boolean(bridge.bundleUpgrade)}
-              canRemove={Boolean(bridge.bundleRemove)}
+              onBack={backFromCandidates}
+              onRefreshModules={onRefreshModules}
+            />
+          ) : subView === 'module' && activeModule ? (
+            <ModuleDetailView
+              key={`module-${activeModule.id}`}
+              module={activeModule}
+              allModules={modules}
+              drillDirection={drillDirection}
+              incompatibleModules={incompatibleModuleNames}
+              canRemove={Boolean(bridge.moduleRemove)}
               actionBusy={actionBusy}
               manager={mgr}
               onBack={backFromModule}
@@ -873,7 +902,7 @@ export function DaemonScreen({
                         url={url}
                         remoteUrl={remoteUrl}
                         error={error}
-                        bundleSync={bundleSync}
+                        moduleSync={moduleSync}
                         syncProgress={syncProgress}
                         actionBusy={actionBusy}
                         selectedDaemonKey={selectedDaemonKey}
@@ -892,14 +921,14 @@ export function DaemonScreen({
 
               <DaemonExtensionsSection
                 ready={ready}
-                bundles={bundles}
-                bundleSync={bundleSync}
-                canUpgrade={Boolean(bridge.bundleUpgrade)}
-                canRemove={Boolean(bridge.bundleRemove)}
+                modules={modules}
+                moduleSync={moduleSync}
+                canRemove={Boolean(bridge.moduleRemove)}
                 actionBusy={actionBusy}
                 manager={mgr}
                 onSelectModule={openModule}
-                onRefreshBundles={onRefreshBundles}
+                onOpenCandidates={bridge.candidateList ? openCandidates : undefined}
+                onRefreshModules={onRefreshModules}
                 onRetrySync={() => runAction(onRetrySync)}
               />
 
@@ -932,7 +961,7 @@ export function DaemonScreen({
         }}
       />
 
-      <BundleDialogs manager={mgr} />
+      <ModuleDialogs manager={mgr} />
     </div>
   );
 }

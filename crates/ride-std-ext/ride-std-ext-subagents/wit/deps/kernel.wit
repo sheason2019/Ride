@@ -207,7 +207,7 @@ interface module-guest {
 }
 
 /// Sandboxed host-backed SQLite connections scoped strictly to the calling
-/// module's `/bundle` data directory. Requires no dangerous permissions.
+/// module's `/module` data directory. Requires no dangerous permissions.
 interface sqlite {
     variant sql-value {
         null,

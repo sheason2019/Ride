@@ -150,7 +150,7 @@ fn append_daemon_row(
             format!(
                 "{} · {} 模块 · {} 视图",
                 screen.local_url,
-                screen.bundles.len(),
+                screen.modules.len(),
                 screen.tui_module_count
             )
         } else {
@@ -170,7 +170,7 @@ fn append_daemon_row(
             format!(
                 "{} · {} 模块 · {} 视图",
                 saved.url,
-                screen.bundles.len(),
+                screen.modules.len(),
                 screen.tui_module_count
             )
         } else if saved.has_token {

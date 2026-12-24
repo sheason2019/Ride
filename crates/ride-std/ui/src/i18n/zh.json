@@ -10,7 +10,7 @@
   "appSettings": "主题与语言",
   "attachImage": "添加图片",
   "back": "返回",
-  "bundlesRefresh": "刷新",
+  "modulesRefresh": "刷新",
   "cancel": "取消",
   "close": "关闭",
   "collapseEntry": "折叠{{item}} {{name}}",

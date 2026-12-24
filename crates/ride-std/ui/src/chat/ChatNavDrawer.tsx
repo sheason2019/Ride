@@ -136,7 +136,7 @@ export function ChatNavDrawer({
     };
   }, [navState]);
 
-  const pendingBundleCount = navState?.pendingBundleCount ?? 0;
+  const pendingModuleCount = navState?.pendingModuleCount ?? 0;
   const daemonReady = navState?.daemonReady ?? true;
   const connectionReady = navState?.connectionReady ?? daemonReady;
   const daemonLabel = navState?.daemonLabel || t('daemonLocal');
@@ -181,7 +181,7 @@ export function ChatNavDrawer({
       triggerLabel={t('expandSidebar')}
       triggerIcon={<Menu size={20} strokeWidth={1.75} />}
       triggerIndicator={
-        pendingBundleCount > 0 ? (
+        pendingModuleCount > 0 ? (
           <span
             aria-hidden="true"
             data-testid="top-fab-pending-dot"
@@ -259,12 +259,12 @@ export function ChatNavDrawer({
         >
           <Server size={15} className="shrink-0 text-primary" />
           <span className="flex-1 truncate text-left">{daemonLabel}</span>
-          {pendingBundleCount > 0 && (
+          {pendingModuleCount > 0 && (
             <span
               data-testid="nav-badge-daemon"
               className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold text-white tabular-nums"
             >
-              {pendingBundleCount}
+              {pendingModuleCount}
             </span>
           )}
           <span

@@ -8,12 +8,12 @@ pub mod store;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const BOOT_ID_FILE: &str = "/bundle/.boot-id";
+const BOOT_ID_FILE: &str = "/module/.boot-id";
 
 pub(crate) fn init() -> Result<(), String> {
-    let bundle_root = PathBuf::from("/bundle");
-    std::fs::create_dir_all(&bundle_root).map_err(|err| format!("/bundle: {err}"))?;
-    let reg = agents::Agents::new(bundle_root);
+    let module_root = PathBuf::from("/module");
+    std::fs::create_dir_all(&module_root).map_err(|err| format!("/module: {err}"))?;
+    let reg = agents::Agents::new(module_root);
     let hook_reg = Arc::clone(&reg);
     crate::bus::set_event_hook(Some(Arc::new(move |ev| {
         let reg = Arc::clone(&hook_reg);

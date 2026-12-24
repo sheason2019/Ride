@@ -12,7 +12,7 @@ import {
 import {
   isAllowedRemoteUiUrl,
   resolveL2ModuleEntry,
-  type BundleView,
+  type ModuleView,
   type HostEventFrame,
   type SyncedUiModule,
 } from '../state/hostApi';
@@ -44,7 +44,7 @@ function makeMod(
           path: '/main',
           title,
           placement: 'sidebar',
-          is_default: id === 'alpha-bundle/alpha',
+          is_default: id === 'alpha-module/alpha',
         },
       ],
       ...extra,
@@ -65,7 +65,7 @@ function makeBridge(
       connection_ready: true,
       ui_module_count: initialMods.length,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: {
+      module_sync: {
         phase: 'ready',
         module_count: initialMods.length,
         ui_module_count: initialMods.length,
@@ -76,17 +76,16 @@ function makeBridge(
       connection_ready: true,
       ui_module_count: initialMods.length,
       url: 'http://127.0.0.1:17433',
-      bundle_sync: { phase: 'ready', module_count: initialMods.length, ui_module_count: initialMods.length },
+      module_sync: { phase: 'ready', module_count: initialMods.length, ui_module_count: initialMods.length },
     }),
     daemonForget: vi.fn().mockResolvedValue([]),
-    bundleInstallUrl: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.1.0', enabled: true, pending: [] }),
-    bundleInstallBytes: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.1.0', enabled: true, pending: [] }),
-    bundleUpgrade: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.2.0', enabled: true, pending: [] }),
-    bundleSetEnabled: vi.fn().mockResolvedValue({ id: 'alpha-bundle/alpha', version: '0.1.0', enabled: true, pending: [] }),
-    bundleRemove: vi.fn().mockResolvedValue({}),
-    bundlesList: vi.fn().mockResolvedValue([]),
+    moduleInstallUrl: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
+    moduleInstallBytes: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
+    moduleSetEnabled: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
+    moduleRemove: vi.fn().mockResolvedValue({}),
+    modulesList: vi.fn().mockResolvedValue([]),
     uiModulesList: vi.fn().mockResolvedValue(initialMods),
-    syncBundles: vi.fn().mockResolvedValue({
+    syncModules: vi.fn().mockResolvedValue({
       phase: 'ready',
       module_count: initialMods.length,
       ui_module_count: initialMods.length,
@@ -94,7 +93,7 @@ function makeBridge(
     subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
       onEventCb(cb);
     }),
-    pickBundleArchive: vi.fn().mockResolvedValue(null),
+    pickModuleArchive: vi.fn().mockResolvedValue(null),
     moduleRpc: vi.fn().mockResolvedValue({}),
   };
 }
@@ -153,8 +152,8 @@ describe('UI hot-swap & cache busting', () => {
       },
     });
 
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha');
-    const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta');
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha');
+    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta');
 
     const slotA1 = manager.activate({
       mod: alphaV1,
@@ -186,8 +185,8 @@ describe('UI hot-swap & cache busting', () => {
     };
 
     // Upgrade alpha to v2 while beta only updates route title (same version & ui_sha256)
-    const alphaV2 = makeMod('alpha-bundle/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
-    const betaMeta = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta Renamed');
+    const alphaV2 = makeMod('alpha-module/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
+    const betaMeta = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta Renamed');
     manager.reconcileModules([alphaV2, betaMeta]);
 
     expect(disposeA).toHaveBeenCalledTimes(1);
@@ -224,7 +223,7 @@ describe('UI hot-swap & cache busting', () => {
       },
     });
     const modTicketA = makeMod(
-      'alpha-bundle/alpha',
+      'alpha-module/alpha',
       '0.1.0',
       'sha-same',
       'Alpha',
@@ -245,7 +244,7 @@ describe('UI hot-swap & cache busting', () => {
     };
 
     const modTicketB = makeMod(
-      'alpha-bundle/alpha',
+      'alpha-module/alpha',
       '0.1.0',
       'sha-same',
       'Alpha',
@@ -296,15 +295,15 @@ describe('UI hot-swap & cache busting', () => {
     manager.dispose();
   });
 
-  it('keeps Layer 2 alive on bundle_modules_updated + runtime sync warning and updates guest navigationState', async () => {
+  it('keeps Layer 2 alive on modules_updated + runtime sync warning and updates guest navigationState', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
       capabilities: ['context.read', 'navigation'],
     });
-    const betaV1 = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta V1', {
+    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta V1', {
       capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1, betaV1], (cb) => {
@@ -354,17 +353,17 @@ describe('UI hot-swap & cache busting', () => {
     });
     expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
 
-    // Runtime bundle_sync error must NOT kick user back to Layer 1 BootScreen
+    // Runtime module_sync error must NOT kick user back to Layer 1 BootScreen
     act(() => {
       eventCb?.({
-        type: 'bundle_sync',
+        type: 'module_sync',
         data: { phase: 'error', message: 'network hiccup' },
       });
     });
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
     expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
 
-    // Switch to Beta V1 via SDK navigateApp, then disable alpha via bundle_modules_updated -> stays in Layer 2 cleanly
+    // Switch to Beta V1 via SDK navigateApp, then disable alpha via modules_updated -> stays in Layer 2 cleanly
     const betaRoute = latestNav.current!.routes.find((r) => r.title === 'Beta V1')!;
     await act(async () => {
       await alphaSdk.navigation.navigateApp(betaRoute.appPath);
@@ -381,11 +380,11 @@ describe('UI hot-swap & cache busting', () => {
 
     act(() => {
       eventCb?.({
-        type: 'bundle_modules_updated',
+        type: 'modules_updated',
         data: {
           generation: 2,
           reason: 'hot_reload',
-          changed_bundles: ['alpha-bundle/alpha'],
+          changed_modules: ['alpha-module/alpha'],
           ui_modules: [betaV1],
           warning: 'partial fault',
         },
@@ -402,10 +401,10 @@ describe('UI hot-swap & cache busting', () => {
   it('reuses the warm slot iframe on nav round-trip', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const alpha = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha', {
+    const alpha = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha', {
       capabilities: ['context.read', 'navigation'],
     });
-    const beta = makeMod('beta-bundle/beta', '0.1.0', 'sha-b-1', 'Beta', {
+    const beta = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta', {
       capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alpha, beta], () => {});
@@ -448,11 +447,11 @@ describe('UI hot-swap & cache busting', () => {
     alphaSdk.navigation.subscribeState?.((s) => {
       alphaNav.current = s;
     });
-    expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-bundle/alpha:/main');
+    expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-module/alpha:/main');
 
     // Switch to beta via SDK navigation.
     await act(async () => {
-      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('beta-bundle/beta')}/main`);
+      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('beta-module/beta')}/main`);
     });
     await waitFor(() => {
       expect(screen.getByTestId('l2-sandbox-iframe-beta')).toBeInTheDocument();
@@ -461,25 +460,25 @@ describe('UI hot-swap & cache busting', () => {
 
     // Round-trip back to alpha: the warm iframe DOM node is reused as-is.
     await act(async () => {
-      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha-bundle/alpha')}/main`);
+      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha-module/alpha')}/main`);
     });
     await waitFor(() => {
-      expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-bundle/alpha:/main');
+      expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-module/alpha:/main');
     });
     expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBe(alphaIframe);
   });
 
-  it('guides a newly pending bundle from toast to approval and pushes pending count to guests', async () => {
+  it('guides a newly pending module from toast to approval and pushes pending count to guests', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
       capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
-    const view = (id: string, extra: Partial<BundleView> = {}): BundleView => ({
+    const view = (id: string, extra: Partial<ModuleView> = {}): ModuleView => ({
       id,
       storage_key: id,
       version: '0.1.0',
@@ -492,15 +491,15 @@ describe('UI hot-swap & cache busting', () => {
       last_error: null,
       ...extra,
     });
-    const calm = view('calm-bundle', { enabled: true, pending_permissions: [] });
+    const calm = view('calm-module', { enabled: true, pending_permissions: [] });
     const oldRisky = view('old-risky');
     const agentRisky = view('agent-risky');
-    let bundlesNow: BundleView[] = [oldRisky];
-    vi.mocked(bridge.bundlesList).mockImplementation(async () => bundlesNow);
-    const pushBundles = (list: BundleView[]) => {
-      bundlesNow = list;
+    let modulesNow: ModuleView[] = [oldRisky];
+    vi.mocked(bridge.modulesList).mockImplementation(async () => modulesNow);
+    const pushModules = (list: ModuleView[]) => {
+      modulesNow = list;
       act(() => {
-        eventCb?.({ type: 'bundles', data: list });
+        eventCb?.({ type: 'modules', data: list });
       });
     };
 
@@ -537,60 +536,60 @@ describe('UI hot-swap & cache busting', () => {
       navState.current = s;
     });
 
-    // A bundle already pending when the shell loaded is the baseline:
+    // A module already pending when the shell loaded is the baseline:
     // counted in navigationState, with no toast announcing it as news.
-    pushBundles([oldRisky]);
+    pushModules([oldRisky]);
     await waitFor(() => {
-      expect(navState.current?.pendingBundleCount).toBe(1);
+      expect(navState.current?.pendingModuleCount).toBe(1);
     });
     expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
 
-    // A bundle published at runtime announces itself with a Review action,
+    // A module published at runtime announces itself with a Review action,
     // and the pending count pushes to L2 navigationState.
-    pushBundles([calm, oldRisky, agentRisky]);
+    pushModules([calm, oldRisky, agentRisky]);
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
-    expect(navState.current?.pendingBundleCount).toBe(2);
+    expect(navState.current?.pendingModuleCount).toBe(2);
 
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
 
-    const riskyCard = screen.getByTestId('daemon-bundle-row-agent-risky');
+    const riskyCard = screen.getByTestId('daemon-module-row-agent-risky');
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
-    await user.click(screen.getByTestId('bundle-approve-confirm-btn'));
+    await user.click(screen.getByTestId('module-approve-confirm-btn'));
     await waitFor(() => {
-      expect(bridge.bundleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
     });
 
     // Approval lands: enter workspace again and every pending badge clears.
     const agentMod = makeMod('agent-risky', '0.1.0', 'sha-risky', 'Agent Risky');
     const approvedView = (id: string) =>
       view(id, { enabled: true, pending_permissions: [] });
-    bundlesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
+    modulesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
     act(() => {
       eventCb?.({
-        type: 'bundles',
-        data: bundlesNow,
+        type: 'modules',
+        data: modulesNow,
       });
       eventCb?.({
-        type: 'bundle_modules_updated',
+        type: 'modules_updated',
         data: {
           generation: 3,
           reason: 'hot_reload',
-          changed_bundles: ['agent-risky'],
+          changed_modules: ['agent-risky'],
           ui_modules: [alphaV1, agentMod],
         },
       });
     });
     await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
     await waitFor(() => {
-      expect(navState.current?.pendingBundleCount).toBe(0);
+      expect(navState.current?.pendingModuleCount).toBe(0);
     });
     expect(navState.current?.routes.map((r) => r.title)).toContain('Agent Risky');
 
-    // A second pending bundle re-toasts, and Review jumps back to Daemon Detail.
-    pushBundles([
+    // A second pending module re-toasts, and Review jumps back to Daemon Detail.
+    pushModules([
       calm,
       approvedView('old-risky'),
       approvedView('agent-risky'),
@@ -604,20 +603,20 @@ describe('UI hot-swap & cache busting', () => {
     await waitFor(() => {
       expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-bundle-row-second-risky')).toBeInTheDocument();
+    expect(screen.getByTestId('daemon-module-row-second-risky')).toBeInTheDocument();
   });
 
   it('toasts the first dangerous publish on an initially empty daemon', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
       capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
-    const firstRisky: BundleView = {
+    const firstRisky: ModuleView = {
       id: 'first-risky',
       storage_key: 'first-risky',
       version: '0.1.0',
@@ -663,30 +662,30 @@ describe('UI hot-swap & cache busting', () => {
       navState.current = s;
     });
 
-    expect(navState.current?.pendingBundleCount).toBe(0);
+    expect(navState.current?.pendingModuleCount).toBe(0);
     act(() => {
-      eventCb?.({ type: 'bundles', data: [firstRisky] });
+      eventCb?.({ type: 'modules', data: [firstRisky] });
     });
     expect(await screen.findByText(/first-risky 已安装/)).toBeInTheDocument();
-    expect(navState.current?.pendingBundleCount).toBe(1);
+    expect(navState.current?.pendingModuleCount).toBe(1);
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-bundle-row-first-risky')).toBeInTheDocument();
+      expect(screen.getByTestId('daemon-module-row-first-risky')).toBeInTheDocument();
     });
   });
 
-  it('ignores an initial null bundles frame before the first real listing', async () => {
+  it('ignores an initial null modules frame before the first real listing', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-bundle/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
       capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
-    vi.mocked(bridge.bundlesList).mockResolvedValue(null as never);
-    const view = (id: string): BundleView => ({
+    vi.mocked(bridge.modulesList).mockResolvedValue(null as never);
+    const view = (id: string): ModuleView => ({
       id,
       storage_key: id,
       version: '0.1.0',
@@ -733,18 +732,18 @@ describe('UI hot-swap & cache busting', () => {
     });
 
     act(() => {
-      eventCb?.({ type: 'bundles', data: null });
+      eventCb?.({ type: 'modules', data: null });
     });
     act(() => {
-      eventCb?.({ type: 'bundles', data: [view('old-risky')] });
+      eventCb?.({ type: 'modules', data: [view('old-risky')] });
     });
     await waitFor(() => {
-      expect(navState.current?.pendingBundleCount).toBe(1);
+      expect(navState.current?.pendingModuleCount).toBe(1);
     });
     expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
 
     act(() => {
-      eventCb?.({ type: 'bundles', data: [view('old-risky'), view('agent-risky')] });
+      eventCb?.({ type: 'modules', data: [view('old-risky'), view('agent-risky')] });
     });
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
   });

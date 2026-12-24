@@ -1,0 +1,147 @@
+//! A module's `module.json` declares its isolated sandbox and the only dangerous
+//! host permissions it may use.
+
+use std::path::Path;
+
+use ride_kernel::{
+    BusModule, DangerousPermission, ModuleContext, ModuleManifest, NodeRole, Orchestrator,
+    RidePaths, WasmRuntime, wasm::PROTOCOL_VERSION,
+};
+
+fn hello_fixture_wasm() -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello-module");
+    let artifact = dir.join("target/wasm32-wasip3/release/hello_module.wasm");
+    if !artifact.is_file() {
+        let status = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args(["build", "--release", "--target", "wasm32-wasip3"])
+            .status()
+            .expect("cargo runs for hello-module");
+        assert!(status.success(), "hello-module failed to build");
+    }
+    std::fs::read(&artifact).unwrap_or_else(|err| panic!("{}: {err}", artifact.display()))
+}
+
+fn write_module(dir: &Path, id: &str, permissions: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let manifest = format!(
+        r#"{{
+  "id": "{id}",
+  "version": "0.4.0",
+  "protocol": "{PROTOCOL_VERSION}",
+  "wasm": "hello_module.wasm",
+  "permissions": {{ "dangerous": [{permissions}] }}
+}}"#
+    );
+    std::fs::write(dir.join("module.json"), manifest).unwrap();
+    std::fs::write(dir.join("hello_module.wasm"), hello_fixture_wasm()).unwrap();
+}
+
+fn load_module(
+    runtime: &WasmRuntime,
+    dir: &Path,
+    sandbox_dir: &Path,
+) -> (String, ModuleContext, ride_kernel::WasmModule) {
+    let raw = std::fs::read_to_string(dir.join("module.json")).expect("module.json reads");
+    let manifest = ModuleManifest::parse(&raw).expect("module.json parses");
+    let context = ModuleContext::new(
+        manifest.id.clone(),
+        sandbox_dir.to_path_buf(),
+        manifest.permissions.clone(),
+    );
+    let wasm = manifest.wasm.as_deref().expect("module names a wasm file");
+    let bytes = std::fs::read(dir.join(wasm)).expect("module wasm reads");
+    let prepared = runtime
+        .prepare_module(manifest.clone(), context.clone(), &bytes)
+        .expect("module prepares");
+    (manifest.id.clone(), context, prepared)
+}
+
+#[tokio::test]
+async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = RidePaths::new(home.path());
+    let dir_a = home.path().join("src/sandbox-a");
+    let dir_b = home.path().join("src/sandbox-b");
+    write_module(&dir_a, "local/sandbox-a", "");
+    write_module(
+        &dir_b,
+        "local/sandbox-b",
+        r#""host_fs", "host_exec", "host_env""#,
+    );
+
+    let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");
+
+    let sandbox_a = paths.module_sandbox("local/sandbox-a");
+    let (id_a, context_a, module_a) = load_module(&runtime, &dir_a, &sandbox_a);
+    assert_eq!(context_a.sandbox_dir, sandbox_a);
+    assert!(context_a.permissions.dangerous.is_empty());
+    assert!(module_a.permissions().dangerous.is_empty(), "{id_a}");
+    for permission in [
+        DangerousPermission::HostFs,
+        DangerousPermission::HostExec,
+        DangerousPermission::HostEnv,
+    ] {
+        assert!(!module_a.permissions().allows(permission), "{id_a}");
+    }
+    let orch_a = Orchestrator::new();
+    orch_a.mount_module(std::sync::Arc::new(module_a));
+
+    std::fs::create_dir_all(&sandbox_a).unwrap();
+    std::fs::write(sandbox_a.join("shared.txt"), b"shared").unwrap();
+    assert!(sandbox_a.join("shared.txt").is_file());
+    assert!(
+        !paths
+            .module_sandbox("local/sandbox-b")
+            .join("shared.txt")
+            .exists()
+    );
+
+    let sandbox_b = paths.module_sandbox("local/sandbox-b");
+    let (id_b, context_b, module_b) = load_module(&runtime, &dir_b, &sandbox_b);
+    assert_eq!(context_b.sandbox_dir, sandbox_b);
+    assert_eq!(context_b.permissions.dangerous.len(), 3);
+    assert_eq!(id_b, "local/sandbox-b");
+    for permission in [
+        DangerousPermission::HostFs,
+        DangerousPermission::HostExec,
+        DangerousPermission::HostEnv,
+    ] {
+        assert!(module_b.permissions().allows(permission), "{id_b}");
+    }
+    let orch_b = Orchestrator::new();
+    orch_b.mount_module(std::sync::Arc::new(module_b));
+    assert!(!sandbox_b.join("shared.txt").exists());
+}
+
+#[test]
+fn a_manifest_with_another_protocol_is_refused() {
+    let manifest = ModuleManifest::parse(
+        r#"{"id":"local/old","version":"0.0.1","protocol":"9.9.9","wasm":"old.wasm"}"#,
+    );
+    assert!(manifest.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_namespace_modules_have_isolated_sandboxes_and_collision_free_names() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = RidePaths::new(home.path());
+    let runtime = WasmRuntime::new().expect("wasmtime runtime");
+    let loader = ride_kernel::module::LoaderContext::new(runtime, paths, NodeRole::Center);
+
+    let ctx_alpha = loader.module_context("local/a.b-alpha", None, &[]);
+    let ctx_beta = loader.module_context("local/a.b-beta", None, &[]);
+    let ctx_underscore = loader.module_context("local/a_b-alpha", None, &[]);
+
+    assert_ne!(ctx_alpha.sandbox_dir, ctx_beta.sandbox_dir);
+    assert_ne!(ctx_alpha.sandbox_dir, ctx_underscore.sandbox_dir);
+    assert_eq!(ctx_alpha.module_id, "local/a.b-alpha");
+    assert_eq!(ctx_beta.module_id, "local/a.b-beta");
+
+    std::fs::create_dir_all(&ctx_alpha.sandbox_dir).unwrap();
+    std::fs::create_dir_all(&ctx_beta.sandbox_dir).unwrap();
+    std::fs::write(ctx_alpha.sandbox_dir.join("secret.txt"), b"alpha-only").unwrap();
+    assert!(!ctx_beta.sandbox_dir.join("secret.txt").exists());
+    assert!(!ctx_underscore.sandbox_dir.join("secret.txt").exists());
+}

@@ -3,7 +3,7 @@
 //!
 //! A process the guest starts is killed when its handle drops, not leaked:
 //! [`ProcessGroup`] is the only path to the child, and it kills the group on
-//! the way out. That is what makes a bundle that crashes mid-command leave no
+//! the way out. That is what makes a module that crashes mid-command leave no
 //! orphan behind.
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 //! Sandboxed host-backed SQLite connections scoped strictly to the calling
-//! module's `/bundle` data directory (`ride:kernel/sqlite`).
+//! module's `/module` data directory (`ride:kernel/sqlite`).
 
 use super::HostState;
 use super::bindings::ride::kernel::sqlite::{self, SqlResult, SqlRow, SqlStmt, SqlValue};
@@ -23,13 +23,13 @@ fn resolve_sandbox_path(sandbox_dir: &Path, virtual_path: &str) -> Result<PathBu
             "invalid sqlite path inside sandbox: {virtual_path}"
         ));
     }
-    let rel = if let Some(rest) = trimmed.strip_prefix("/bundle/") {
+    let rel = if let Some(rest) = trimmed.strip_prefix("/module/") {
         rest
-    } else if trimmed == "/bundle" {
-        return Err("sqlite path must name a file under /bundle".into());
+    } else if trimmed == "/module" {
+        return Err("sqlite path must name a file under /module".into());
     } else if trimmed.starts_with('/') {
         return Err(format!(
-            "sqlite path outside /bundle sandbox: {virtual_path}"
+            "sqlite path outside /module sandbox: {virtual_path}"
         ));
     } else {
         trimmed.as_str()
@@ -61,7 +61,7 @@ fn resolve_sandbox_path(sandbox_dir: &Path, virtual_path: &str) -> Result<PathBu
     let canon_parent = parent.canonicalize().map_err(|err| err.to_string())?;
     if !canon_parent.starts_with(&canon_sandbox) {
         return Err(format!(
-            "sqlite path escapes /bundle sandbox: {virtual_path}"
+            "sqlite path escapes /module sandbox: {virtual_path}"
         ));
     }
     let file_name = host_path
@@ -168,7 +168,7 @@ impl sqlite::Host for HostState {}
 
 impl sqlite::HostConnection for HostState {
     fn open(&mut self, path: String) -> Result<Resource<HostSqliteConn>, String> {
-        let conn = open_conn(&self.bundle_ctx.sandbox_dir, &path)?;
+        let conn = open_conn(&self.module_ctx.sandbox_dir, &path)?;
         self.table
             .push(HostSqliteConn(conn))
             .map_err(|err| err.to_string())
@@ -213,7 +213,7 @@ impl sqlite::HostConnection for HostState {
         self_: Resource<HostSqliteConn>,
         dest_path: String,
     ) -> Result<(), String> {
-        let host_dest = resolve_sandbox_path(&self.bundle_ctx.sandbox_dir, &dest_path)?;
+        let host_dest = resolve_sandbox_path(&self.module_ctx.sandbox_dir, &dest_path)?;
         remove_db_files(&host_dest);
         let src = self.table.get(&self_).map_err(|err| err.to_string())?;
         let mut dst = Connection::open(&host_dest).map_err(|err| err.to_string())?;
@@ -241,17 +241,17 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn sandbox_rejects_escape_paths_and_allows_bundle_relative() {
+    fn sandbox_rejects_escape_paths_and_allows_module_relative() {
         let dir = TempDir::new().unwrap();
         let sandbox = dir.path();
 
         for bad in [
             "",
-            "/bundle",
+            "/module",
             "/",
             "/etc/passwd",
             "../outside.db",
-            "/bundle/../outside.db",
+            "/module/../outside.db",
             "C:\\evil.db",
             "a/../../outside.db",
         ] {
@@ -262,8 +262,8 @@ mod tests {
         }
 
         let resolved =
-            resolve_sandbox_path(sandbox, "/bundle/agents/a1/conversation/conversation.db")
-                .expect("bundle path resolves");
+            resolve_sandbox_path(sandbox, "/module/agents/a1/conversation/conversation.db")
+                .expect("module path resolves");
         assert!(resolved.starts_with(sandbox.canonicalize().unwrap()));
         assert!(resolved.ends_with("conversation.db"));
     }
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn authorizer_blocks_attach_and_fts5_trigram_contentless_delete_works() {
         let dir = TempDir::new().unwrap();
-        let conn = open_conn(dir.path(), "/bundle/agents/a1/conversation.db").unwrap();
+        let conn = open_conn(dir.path(), "/module/agents/a1/conversation.db").unwrap();
 
         let err = conn
             .execute_batch("ATTACH DATABASE ':memory:' AS other;")
@@ -323,14 +323,14 @@ mod tests {
     #[test]
     fn backup_produces_clean_standalone_database_without_wal() {
         let dir = TempDir::new().unwrap();
-        let src_path = resolve_sandbox_path(dir.path(), "/bundle/a/conversation.db").unwrap();
-        let src = open_conn(dir.path(), "/bundle/a/conversation.db").unwrap();
+        let src_path = resolve_sandbox_path(dir.path(), "/module/a/conversation.db").unwrap();
+        let src = open_conn(dir.path(), "/module/a/conversation.db").unwrap();
         src.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);")
             .unwrap();
         src.execute("INSERT INTO meta(key, value) VALUES('epoch', 'e1')", [])
             .unwrap();
 
-        let dst_path = resolve_sandbox_path(dir.path(), "/bundle/a/export.db").unwrap();
+        let dst_path = resolve_sandbox_path(dir.path(), "/module/a/export.db").unwrap();
         let mut dst = Connection::open(&dst_path).unwrap();
         {
             let backup = rusqlite::backup::Backup::new(&src, &mut dst).unwrap();
@@ -353,19 +353,19 @@ mod tests {
     }
 
     #[test]
-    fn sibling_modules_in_same_bundle_have_isolated_sqlite_databases() {
+    fn sibling_modules_have_isolated_sqlite_databases() {
         let dir = TempDir::new().unwrap();
         let paths = crate::RidePaths::new(dir.path());
         let sandbox_a = paths.module_sandbox("local/mod-a");
         let sandbox_b = paths.module_sandbox("local/mod-b");
         assert_ne!(sandbox_a, sandbox_b);
 
-        let conn_a = open_conn(&sandbox_a, "/bundle/state.db").unwrap();
+        let conn_a = open_conn(&sandbox_a, "/module/state.db").unwrap();
         conn_a
             .execute_batch("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES('secret', 'from-a');")
             .unwrap();
 
-        let conn_b = open_conn(&sandbox_b, "/bundle/state.db").unwrap();
+        let conn_b = open_conn(&sandbox_b, "/module/state.db").unwrap();
         let err = conn_b
             .query_row("SELECT v FROM kv WHERE k = 'secret'", [], |r| {
                 r.get::<_, String>(0)

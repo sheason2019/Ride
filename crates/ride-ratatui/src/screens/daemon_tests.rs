@@ -6,9 +6,9 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
-use ride_kernel::bundle::{BundleSource, BundleView};
+use ride_kernel::module::{ModuleSource, ModuleView};
 use ride_kernel::wasm::DangerousPermission;
-use ride_kernel::{BundleSyncState, ConnectionState, DaemonEntry};
+use ride_kernel::{ConnectionState, DaemonEntry, ModuleSyncState};
 use unicode_width::UnicodeWidthStr;
 
 use super::{DaemonAction, DaemonProbeStatus, DaemonScreen, DaemonSubView, DetailZone};
@@ -80,9 +80,9 @@ fn assert_cjk_invariants(buf: &Buffer) {
     }
 }
 
-fn sample_bundles() -> Vec<BundleView> {
+fn sample_modules() -> Vec<ModuleView> {
     vec![
-        BundleView {
+        ModuleView {
             id: "ghcr.io/acme/tool-runner".to_string(),
             storage_key: ride_kernel::storage_key("ghcr.io/acme/tool-runner"),
             version: "1.2.0".to_string(),
@@ -99,7 +99,7 @@ fn sample_bundles() -> Vec<BundleView> {
             has_assets: false,
             essential: false,
             order: 0,
-            source: BundleSource::Oci {
+            source: ModuleSource::Oci {
                 reference: "ghcr.io/acme/tool-runner:1.2.0".to_string(),
                 digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
                 config_digest: format!("sha256:{}", "abcdef0123456789".repeat(4)),
@@ -109,7 +109,7 @@ fn sample_bundles() -> Vec<BundleView> {
             installed_at: "2026-12-09".to_string(),
             last_error: Some("wasm init trapped: missing host_exec capability".to_string()),
         },
-        BundleView {
+        ModuleView {
             id: "local/中文扩展包".to_string(),
             storage_key: ride_kernel::storage_key("local/中文扩展包"),
             version: "0.4.2".to_string(),
@@ -126,7 +126,7 @@ fn sample_bundles() -> Vec<BundleView> {
             has_assets: false,
             essential: true,
             order: 1,
-            source: BundleSource::Binary,
+            source: ModuleSource::Binary,
             installed_at: String::new(),
             last_error: None,
         },
@@ -140,12 +140,12 @@ fn connect_local(screen: &mut DaemonScreen) {
         "http://127.0.0.1:17433",
         true,
         ConnectionState::Connected { module_count: 11 },
-        BundleSyncState::Ready { module_count: 11 },
+        ModuleSyncState::Ready { module_count: 11 },
         4,
         counts,
     );
     screen.set_has_available_routes(true);
-    screen.set_bundles(sample_bundles());
+    screen.set_modules(sample_modules());
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn page1_cards_scroll_probe_forget_and_add_modal() {
 }
 
 #[test]
-fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
+fn page2_dual_zones_expanded_module_card_filter_and_modals() {
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
     let theme = SurfaceTheme::light(None);
@@ -267,7 +267,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     );
 
     screen.handle_key(key(KeyCode::Down), true);
-    assert_eq!(screen.detail_zone(), DetailZone::Bundles);
+    assert_eq!(screen.detail_zone(), DetailZone::Modules);
     let zone2_text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(
         zone2_text.contains("ghcr.io/acme/api/tool-runner@0.1.0"),
@@ -299,7 +299,7 @@ fn page2_dual_zones_expanded_bundle_card_filter_and_modals() {
     assert_eq!(
         screen.handle_key(key(KeyCode::Enter), true),
         DaemonAction::Enable {
-            bundle: "ghcr.io/acme/tool-runner".to_string(),
+            module: "ghcr.io/acme/tool-runner".to_string(),
             approve: vec!["host_fs".to_string(), "host_exec".to_string()],
         }
     );
@@ -349,7 +349,7 @@ fn connected_without_routes_disables_enter_without_reconnect_fallback() {
     assert!(screen.panel.is_none() && screen.busy.is_none());
     assert_eq!(
         screen.handle_key(ch('r'), true),
-        DaemonAction::RefreshBundles
+        DaemonAction::RefreshModules
     );
 }
 
@@ -508,10 +508,10 @@ fn forced_theme_override_paints_full_screen_canvas_instead_of_reset() {
 }
 
 #[test]
-fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
+fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
-    screen.set_bundles(vec![BundleView {
+    screen.set_modules(vec![ModuleView {
         id: "ghcr.io/sheason2019/ride-std-sources".to_string(),
         storage_key: ride_kernel::storage_key("ghcr.io/sheason2019/ride-std-sources"),
         version: "0.1.0".to_string(),
@@ -528,7 +528,7 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
         has_assets: false,
         essential: true,
         order: 0,
-        source: BundleSource::Binary,
+        source: ModuleSource::Binary,
         installed_at: String::new(),
         last_error: Some("module init failed: acl denied".to_string()),
     }]);
@@ -544,7 +544,7 @@ fn enabled_bundle_with_last_error_renders_error_badge_instead_of_enabled() {
 fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inline() {
     let mut screen = DaemonScreen::default();
     connect_local(&mut screen);
-    screen.set_bundles(vec![BundleView {
+    screen.set_modules(vec![ModuleView {
         id: "local/risky-mod".to_string(),
         storage_key: ride_kernel::storage_key("local/risky-mod"),
         version: "1.0.0".to_string(),
@@ -561,12 +561,12 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         has_assets: false,
         essential: false,
         order: 0,
-        source: BundleSource::Binary,
+        source: ModuleSource::Binary,
         installed_at: String::new(),
         last_error: None,
     }]);
     screen.sub_view = super::daemon::DaemonSubView::Detail;
-    screen.detail_zone = super::daemon::DetailZone::Bundles;
+    screen.detail_zone = super::daemon::DetailZone::Modules;
 
     // Press `p` -> open approval modal and uncheck `host_exec` (2nd item).
     assert!(matches!(
@@ -583,14 +583,14 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     ));
     let action = screen.handle_key(key(KeyCode::Enter), true);
     match action {
-        super::daemon::DaemonAction::Enable { bundle, approve } => {
-            assert_eq!(bundle, "local/risky-mod");
+        super::daemon::DaemonAction::Enable { module, approve } => {
+            assert_eq!(module, "local/risky-mod");
             assert_eq!(approve, vec!["host_fs".to_string()]);
         }
         other => panic!("expected selective Enable action, got {other:?}"),
     }
 
-    // Re-open BundleInspect via `v`, press Enter to approve inline.
+    // Re-open ModuleInspect via `v`, press Enter to approve inline.
     screen.finish_ok("ok");
     assert!(matches!(
         screen.handle_key(ch('v'), true),
@@ -602,8 +602,8 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     ));
     let inline = screen.handle_key(key(KeyCode::Enter), true);
     match inline {
-        super::daemon::DaemonAction::Enable { bundle, approve } => {
-            assert_eq!(bundle, "local/risky-mod");
+        super::daemon::DaemonAction::Enable { module, approve } => {
+            assert_eq!(module, "local/risky-mod");
             assert_eq!(
                 approve,
                 vec!["host_fs".to_string(), "host_exec".to_string()]

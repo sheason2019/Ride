@@ -1,10 +1,10 @@
 //! Generic host event stream over a single `tauri::ipc::Channel<Response>`
-//! forwarding bundle sync, connection status, installed bundles, and live UI modules.
+//! forwarding module sync, connection status, installed modules, and live UI modules.
 
 use std::sync::Arc;
 
-use ride_kernel::bundle::BundleView;
-use ride_kernel::{BundleModulesUpdated, KernelRuntime, SharedStateStore, SyncedModule};
+use ride_kernel::module::ModuleView;
+use ride_kernel::{KernelRuntime, ModulesUpdated, SharedStateStore, SyncedModule};
 use serde_json::{Value, json};
 use tauri::ipc::{Channel, Response};
 use tokio::sync::broadcast::error::RecvError;
@@ -12,11 +12,11 @@ use tokio::sync::{mpsc, watch};
 
 use crate::ext_host::TauriRouteRegistry;
 
-pub fn bundle_views_json(list: &Option<Vec<BundleView>>) -> Value {
+pub fn module_views_json(list: &Option<Vec<ModuleView>>) -> Value {
     list.as_ref()
-        .map(|bundles| {
+        .map(|modules| {
             Value::Array(
-                bundles
+                modules
                     .iter()
                     .map(|view| serde_json::to_value(view).unwrap_or(Value::Null))
                     .collect(),
@@ -46,15 +46,15 @@ pub fn spawn_host_event_stream(
             |update| serde_json::to_value(update).unwrap_or(Value::Null),
         ),
         spawn_watch_forwarder(
-            client.bundle_channel().expect("peer").watch(),
-            "bundles",
+            client.module_channel().expect("peer").watch(),
+            "modules",
             frame_tx.clone(),
             stopped.clone(),
-            bundle_views_json,
+            module_views_json,
         ),
         spawn_watch_forwarder(
             client.sync_state(),
-            "bundle_sync",
+            "module_sync",
             frame_tx.clone(),
             stopped.clone(),
             |state| serde_json::to_value(state).unwrap_or(Value::Null),
@@ -181,7 +181,7 @@ fn spawn_ui_modules_forwarder(
 }
 
 fn spawn_modules_updated_forwarder(
-    mut rx: tokio::sync::broadcast::Receiver<BundleModulesUpdated>,
+    mut rx: tokio::sync::broadcast::Receiver<ModulesUpdated>,
     registry: Arc<TauriRouteRegistry>,
     tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,
@@ -198,11 +198,11 @@ fn spawn_modules_updated_forwarder(
                         Ok(update) => {
                             let ui_modules = registry.collect_ui_modules(&update.modules);
                             let frame = json!({
-                                "type": "bundle_modules_updated",
+                                "type": "modules_updated",
                                 "data": {
                                     "generation": update.generation,
                                     "reason": update.reason,
-                                    "changed_bundles": update.changed_bundles,
+                                    "changed_modules": update.changed_modules,
                                     "ui_modules": ui_modules,
                                     "warning": update.warning,
                                 }

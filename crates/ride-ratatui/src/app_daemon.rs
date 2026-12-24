@@ -1,4 +1,4 @@
-//! Layer 1 daemon/bundle background job execution and live TTY event loop.
+//! Layer 1 daemon/module background job execution and live TTY event loop.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use futures::stream::StreamExt;
 use ratatui::layout::Rect;
-use ride_kernel::bundle::{BundleReport, BundleView};
-use ride_kernel::{BundleRpcExt, KernelConfig, KernelRuntime, login, probe};
+use ride_kernel::module::{ModuleReport, ModuleView};
+use ride_kernel::{KernelConfig, KernelRuntime, ModuleRpcExt, login, probe};
 
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry, create_tui_extension};
 use crate::screens::{DaemonAction, DaemonProbeStatus, SurfaceTheme};
@@ -16,13 +16,14 @@ use crate::terminal::{HostInput, PasteBurst, ShutdownSignal, TerminalSession, cr
 use super::TuiAppHost;
 
 pub(crate) enum DaemonJobResult {
-    BundlesListed(Result<Vec<BundleView>, String>),
+    ModulesListed(Result<Vec<ModuleView>, String>),
     RemoteInspected {
         spec: String,
-        preview: ride_kernel::bundle::RemoteBundlePreview,
+        preview: ride_kernel::module::RemoteModulePreview,
     },
-    BundleReport(Result<BundleReport, String>),
-    BundleRemoved(Result<String, String>),
+    ModuleReport(Result<ModuleReport, String>),
+    BatchUpgradeReport(Result<ride_kernel::module::BatchInstallReport, String>),
+    ModuleRemoved(Result<String, String>),
     DaemonProbed {
         url: String,
         status: DaemonProbeStatus,
@@ -38,14 +39,14 @@ pub(crate) enum DaemonJobResult {
 pub(crate) type DaemonJob = BoxFuture<'static, DaemonJobResult>;
 
 impl TuiAppHost {
-    pub(crate) fn enqueue_refresh_bundles(&self) {
+    pub(crate) fn enqueue_refresh_modules(&self) {
         let client = self.client.clone();
         self.jobs.push(Box::pin(async move {
-            let res = match client.bundle_channel() {
+            let res = match client.module_channel() {
                 Ok(ch) => ch.list().await,
                 Err(e) => Err(e),
             };
-            DaemonJobResult::BundlesListed(res.map_err(|e| e.to_string()))
+            DaemonJobResult::ModulesListed(res.map_err(|e| e.to_string()))
         }));
     }
 
@@ -71,7 +72,7 @@ impl TuiAppHost {
                     || (!is_local && !self.active_is_local && self.client.url() == url);
                 if already_here {
                     if self.client.connection_ready() {
-                        self.enqueue_refresh_bundles();
+                        self.enqueue_refresh_modules();
                     }
                     return false;
                 }
@@ -111,8 +112,8 @@ impl TuiAppHost {
                 }
                 false
             }
-            DaemonAction::RefreshBundles => {
-                self.enqueue_refresh_bundles();
+            DaemonAction::RefreshModules => {
+                self.enqueue_refresh_modules();
                 false
             }
             DaemonAction::Connect { url, secret } => {
@@ -131,57 +132,57 @@ impl TuiAppHost {
                 }
                 false
             }
-            action => self.enqueue_bundle_action(action),
+            action => self.enqueue_module_action(action),
         }
     }
 
-    fn enqueue_bundle_action(&mut self, action: DaemonAction) -> bool {
+    fn enqueue_module_action(&mut self, action: DaemonAction) -> bool {
         let client = self.client.clone();
         match action {
             DaemonAction::Install(spec) => {
-                self.jobs.push(Box::pin(install_bundle_job(
+                self.jobs.push(Box::pin(install_module_job(
                     client,
                     spec.trim().to_string(),
                 )));
             }
             DaemonAction::InstallApproved { spec, approve } => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_install_url(&spec, &approve).await;
-                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                    let res = client.modules_install_url(&spec, &approve).await;
+                    DaemonJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            DaemonAction::Enable { bundle, approve } => {
+            DaemonAction::Enable { module, approve } => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_set_enabled(&bundle, true, &approve).await;
-                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                    let res = client.modules_set_enabled(&module, true, &approve).await;
+                    DaemonJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            DaemonAction::Disable(bundle) => {
+            DaemonAction::Disable(module) => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_set_enabled(&bundle, false, &[]).await;
-                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                    let res = client.modules_set_enabled(&module, false, &[]).await;
+                    DaemonJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            DaemonAction::Upgrade(bundle) => {
+            DaemonAction::UpgradeFromCatalog => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_upgrade(&bundle, &[]).await;
-                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                    let res = client.candidate_upgrade(true).await;
+                    DaemonJobResult::BatchUpgradeReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            DaemonAction::Rollback(bundle) => {
+            DaemonAction::Rollback(module) => {
                 self.jobs.push(Box::pin(async move {
-                    let res = client.bundles_rollback(&bundle).await;
-                    DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                    let res = client.modules_rollback(&module).await;
+                    DaemonJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            DaemonAction::Remove { bundle, purge } => {
+            DaemonAction::Remove { module, purge } => {
                 self.jobs.push(Box::pin(async move {
                     let res = client
-                        .bundles_remove(&bundle, purge)
+                        .modules_remove(&module, purge)
                         .await
-                        .map(|_| bundle)
+                        .map(|_| module)
                         .map_err(|e| e.to_string());
-                    DaemonJobResult::BundleRemoved(res)
+                    DaemonJobResult::ModuleRemoved(res)
                 }));
             }
             _ => {}
@@ -191,24 +192,41 @@ impl TuiAppHost {
 
     pub(crate) fn handle_job_result(&mut self, job: DaemonJobResult) {
         match job {
-            DaemonJobResult::BundlesListed(Ok(list)) => {
-                self.daemon_screen.set_bundles(list);
-                self.daemon_screen.finish_ok("已刷新 Bundle 列表");
+            DaemonJobResult::ModulesListed(Ok(list)) => {
+                self.daemon_screen.set_modules(list);
+                self.daemon_screen.finish_ok("已刷新模块列表");
             }
             DaemonJobResult::RemoteInspected { spec, preview } => {
                 self.daemon_screen.apply_remote_preview(spec, preview);
             }
-            DaemonJobResult::BundleReport(Ok(report)) => {
+            DaemonJobResult::ModuleReport(Ok(report)) => {
                 self.daemon_screen.apply_report(report);
-                self.enqueue_refresh_bundles();
+                self.enqueue_refresh_modules();
             }
-            DaemonJobResult::BundleRemoved(Ok(name)) => {
+            DaemonJobResult::BatchUpgradeReport(Ok(report)) => {
+                if report.results.is_empty() {
+                    self.daemon_screen.finish_ok("所有订阅模块均为最新");
+                } else if report.failed > 0 {
+                    self.daemon_screen.finish_err(format!(
+                        "目录升级完成：{} 个成功，{} 个失败",
+                        report.succeeded, report.failed
+                    ));
+                } else {
+                    self.daemon_screen
+                        .finish_ok(format!("已从目录升级 {} 个模块", report.succeeded));
+                }
+                if report.succeeded > 0 {
+                    self.enqueue_refresh_modules();
+                }
+            }
+            DaemonJobResult::ModuleRemoved(Ok(name)) => {
                 self.daemon_screen.finish_ok(format!("已卸载 {name}"));
-                self.enqueue_refresh_bundles();
+                self.enqueue_refresh_modules();
             }
-            DaemonJobResult::BundlesListed(Err(e))
-            | DaemonJobResult::BundleRemoved(Err(e))
-            | DaemonJobResult::BundleReport(Err(e)) => {
+            DaemonJobResult::ModulesListed(Err(e))
+            | DaemonJobResult::ModuleRemoved(Err(e))
+            | DaemonJobResult::ModuleReport(Err(e))
+            | DaemonJobResult::BatchUpgradeReport(Err(e)) => {
                 self.daemon_screen.finish_err(e);
             }
             DaemonJobResult::DaemonProbed { url, status } => {
@@ -225,7 +243,7 @@ impl TuiAppHost {
                 self.daemon_screen
                     .set_saved_daemons(ride_kernel::auth::list_daemons(self.paths.root()));
                 self.daemon_screen.finish_ok(format!("已连接到 {url}"));
-                self.enqueue_refresh_bundles();
+                self.enqueue_refresh_modules();
             }
             DaemonJobResult::Connected {
                 url,
@@ -266,7 +284,7 @@ impl TuiAppHost {
         self.sync_rx = new_client.sync_state();
         self.modules_rx = new_client.modules();
         self.routes_rx = new_registry.watch();
-        self.bundles_rx = new_client.bundle_channel().expect("peer").watch();
+        self.module_views_rx = new_client.module_channel().expect("peer").watch();
         self.modules_updated_rx = new_client.modules_updated();
         self.services = Arc::new(HostServices::new(Arc::clone(&self.services.clipboard)));
         new_registry.set_call_timeout(self.limits.call_timeout);
@@ -276,28 +294,28 @@ impl TuiAppHost {
     }
 }
 
-pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> DaemonJobResult {
+pub(crate) async fn install_module_job(client: KernelRuntime, spec: String) -> DaemonJobResult {
     let local_path = std::path::Path::new(&spec);
     if local_path.exists() {
-        let res = match ride_kernel::bundle::prepare_local_install(
+        let res = match ride_kernel::module::prepare_local_install(
             local_path,
             ride_kernel::is_loopback(client.url()),
             true,
         ) {
-            Ok(ride_kernel::bundle::LocalBundlePayload::Path(abs)) => {
+            Ok(ride_kernel::module::LocalModulePayload::Path(abs)) => {
                 client
-                    .bundles_install_path(&abs.to_string_lossy(), &[])
+                    .modules_install_path(&abs.to_string_lossy(), &[])
                     .await
             }
-            Ok(ride_kernel::bundle::LocalBundlePayload::Archive(bytes)) => {
-                client.bundles_install(bytes, &[]).await
+            Ok(ride_kernel::module::LocalModulePayload::Archive(bytes)) => {
+                client.modules_install(bytes, &[]).await
             }
             Err(err) => Err(ride_kernel::KernelError::Transport(err)),
         };
-        return DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()));
+        return DaemonJobResult::ModuleReport(res.map_err(|e| e.to_string()));
     }
-    if ride_kernel::bundle::is_oci_spec(&spec) {
-        let inspected = match client.bundle_channel() {
+    if ride_kernel::module::is_oci_spec(&spec) {
+        let inspected = match client.module_channel() {
             Ok(ch) => ch.inspect_remote(&spec).await,
             Err(err) => Err(err),
         };
@@ -306,13 +324,13 @@ pub(crate) async fn install_bundle_job(client: KernelRuntime, spec: String) -> D
                 DaemonJobResult::RemoteInspected { spec, preview }
             }
             Ok(_) => {
-                let res = client.bundles_install_url(&spec, &[]).await;
-                DaemonJobResult::BundleReport(res.map_err(|e| e.to_string()))
+                let res = client.modules_install_url(&spec, &[]).await;
+                DaemonJobResult::ModuleReport(res.map_err(|e| e.to_string()))
             }
-            Err(err) => DaemonJobResult::BundleReport(Err(err.to_string())),
+            Err(err) => DaemonJobResult::ModuleReport(Err(err.to_string())),
         };
     }
-    DaemonJobResult::BundleReport(Err(format!("找不到本地 OCI 文件或有效 OCI 引用：{spec}")))
+    DaemonJobResult::ModuleReport(Err(format!("找不到本地 OCI 文件或有效 OCI 引用：{spec}")))
 }
 
 async fn probe_daemon_job(paths: ride_kernel::RidePaths, url: String) -> DaemonJobResult {
@@ -340,7 +358,7 @@ async fn connect_runtime(
     let (registry, ext) = create_tui_extension();
     match KernelRuntime::start(base_config.with_extensions(vec![ext])).await {
         Ok(client) => {
-            let _ = client.sync_bundles().await;
+            let _ = client.sync_modules().await;
             DaemonJobResult::Connected {
                 url,
                 is_local,
@@ -482,7 +500,7 @@ pub async fn run_connect(
             Ok(()) = host.modules_rx.changed() => false,
             Ok(()) = host.routes_rx.changed() => false,
             Ok(()) = host.conn_rx.changed() => false,
-            Ok(()) = host.bundles_rx.changed() => false,
+            Ok(()) = host.module_views_rx.changed() => false,
             _ = tick.tick() => false,
             _ = async {
                 match deadline {

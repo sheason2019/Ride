@@ -1,6 +1,6 @@
 //! The host's answer on the `sys` interface. `wasm.rs` includes this file as
 //! `mod sys_env` (`sys` is taken by the bindgen module of that name) so it
-//! lands inside the same module as `HostState`, whose bundle context and
+//! lands inside the same module as `HostState`, whose module context and
 //! connection hub it reads, while the frozen file keeps shrinking.
 
 use super::*;
@@ -11,12 +11,12 @@ impl bindings::ride::kernel::sys::Host for HostState {
     /// connection the call arrived on; which engine this instance is has
     /// moved to the kernel's `/api/version`, the one door that answers it.
     fn env(&mut self) -> sys::SysEnv {
-        let host_env = self.bundle_ctx.allows(DangerousPermission::HostEnv);
+        let host_env = self.module_ctx.allows(DangerousPermission::HostEnv);
         let connect_id = self.bus.connect_id();
         let cwd = if host_env {
             crate::host::host_working_dir()
         } else {
-            "/bundle".into()
+            "/module".into()
         };
         sys::SysEnv {
             cwd,
@@ -46,8 +46,8 @@ impl bindings::ride::kernel::sys::Host for HostState {
 pub(super) fn host_fs_path_of(path: &str) -> String {
     if path == "/host"
         || path.starts_with("/host/")
-        || path == "/bundle"
-        || path.starts_with("/bundle/")
+        || path == "/module"
+        || path.starts_with("/module/")
         || path == "/assets"
         || path.starts_with("/assets/")
     {
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn already_mounted_and_relative_paths_are_unchanged() {
-        for path in ["/host", "/host/a/b", "/bundle", "/bundle/a/b", "relative/a"] {
+        for path in ["/host", "/host/a/b", "/module", "/module/a/b", "relative/a"] {
             assert_eq!(host_fs_path_of(path), path);
         }
     }
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn lookalike_prefixes_are_not_mounts() {
         assert_eq!(host_fs_path_of("/hostname/x"), "/host/hostname/x");
-        assert_eq!(host_fs_path_of("/bundled/x"), "/host/bundled/x");
+        assert_eq!(host_fs_path_of("/modules/x"), "/host/modules/x");
     }
 
     #[test]
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn unmap_leaves_non_host_paths_alone() {
-        for path in ["/bundle/a", "/hostname/a", "/hostish", "relative/a"] {
+        for path in ["/module/a", "/hostname/a", "/hostish", "relative/a"] {
             assert_eq!(unmap_host_path_for(path, false), path);
         }
     }

@@ -1,0 +1,151 @@
+import { ShieldAlert } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { Badge, Button, Dialog, ProgressRing, Switch } from '@ride/ui';
+import {
+  describeModulePermission,
+  type ModuleManagerState,
+} from '../state/useModuleManager';
+import { useBackHandler } from '../state/backStack';
+
+export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
+  const { t } = useTranslation();
+  const {
+    approvalModule,
+    approveError,
+    busyName,
+    setApprovalModule,
+    handleApprove,
+    removeTarget,
+    setRemoveTarget,
+    purgeData,
+    setPurgeData,
+    handleRemove,
+  } = manager;
+
+  const downloadSummary = approvalModule?.downloadInfo
+    ? `${Math.ceil(approvalModule.downloadInfo.missingBytes / 1024)} KB / ${Math.ceil(approvalModule.downloadInfo.totalBytes / 1024)} KB`
+    : null;
+  const approving = approvalModule !== null && busyName === approvalModule.id;
+  const pendingPerms = approvalModule?.pendingPermissions ?? [];
+
+  // A non-dismissible busy approval consumes back without closing, so the
+  // press cannot fall through and unwind the page underneath the dialog.
+  useBackHandler(
+    () => {
+      if (!approving) {
+        setApprovalModule(null);
+      }
+      return true;
+    },
+    approvalModule !== null,
+  );
+
+  useBackHandler(
+    () => {
+      setRemoveTarget(null);
+      setPurgeData(false);
+      return true;
+    },
+    removeTarget !== null,
+  );
+
+  return (
+    <>
+      <Dialog
+        open={approvalModule !== null}
+        onOpenChange={(open) => {
+          if (!open && !approving) setApprovalModule(null);
+        }}
+        dismissible={!approving}
+        icon={<ShieldAlert size={22} />}
+        title={t('moduleApprovalTitle', { name: approvalModule?.id ?? '' })}
+        description={t('moduleApprovalBody', {
+          name: approvalModule?.id ?? '',
+          version: approvalModule?.version ?? '',
+        })}
+        actions={
+          <>
+            <Button
+              variant="tonal"
+              disabled={approving}
+              onClick={() => setApprovalModule(null)}
+            >
+              {t('moduleCancel')}
+            </Button>
+            <Button
+              variant="default"
+              size="default"
+              data-testid="module-approve-confirm-btn"
+              disabled={approving}
+              leadingIcon={approving ? <ProgressRing size={14} /> : undefined}
+              onClick={() => void handleApprove()}
+            >
+              {t('moduleApproveAndEnable')}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-2">
+          {downloadSummary && (
+            <div className="font-mono text-xs text-muted-foreground tabular-nums">
+              {downloadSummary}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1.5">
+            {pendingPerms.map((perm) => (
+              <Badge key={perm} variant="glass" className="rounded-md">
+                {describeModulePermission(t, perm)}
+              </Badge>
+            ))}
+          </div>
+          {approveError && (
+            <p
+              role="alert"
+              data-testid="module-approval-error"
+              className="m-0 text-xs leading-relaxed text-destructive"
+            >
+              {approveError}
+            </p>
+          )}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRemoveTarget(null);
+            setPurgeData(false);
+          }
+        }}
+        title={t('moduleRemoveTitle', { name: removeTarget?.id ?? '' })}
+        description={t('moduleRemoveBody')}
+        actions={
+          <>
+            <Button
+              variant="tonal"
+              onClick={() => {
+                setRemoveTarget(null);
+                setPurgeData(false);
+              }}
+            >
+              {t('cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              data-testid="module-remove-confirm-btn"
+              onClick={() => void handleRemove()}
+            >
+              {t('moduleRemove')}
+            </Button>
+          </>
+        }
+      >
+        <label className="flex items-center justify-between gap-3 rounded-lg border border-glass-lead-line-subtle px-3 py-2.5 cursor-pointer">
+          <span className="text-sm text-foreground">{t('modulePurgeData')}</span>
+          <Switch checked={purgeData} onCheckedChange={setPurgeData} />
+        </label>
+      </Dialog>
+    </>
+  );
+}

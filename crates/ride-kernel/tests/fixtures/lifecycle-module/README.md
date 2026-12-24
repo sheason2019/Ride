@@ -11,7 +11,7 @@ The tests **build this crate themselves** (same contract as
 network-listener tests these do not skip on a missing toolchain — the
 lifecycle is their whole subject.
 
-Identity: each test writes `/bundle/identity` into a fresh sandbox, and the
+Identity: each test writes `/module/identity` into a fresh sandbox, and the
 guest reads it to know who it is. `init` fails when the identity is
 `fail-init`. Hooks leave proof by writing a key and emitting a `proof` chain;
 a native observer on that channel copies the bytes out. The `slow` channel

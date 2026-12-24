@@ -18,7 +18,7 @@ use ride_ratatui::types::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
-    TestModuleSpec, alt, boot_isolated_daemon, build_bundle_tars, build_tui_package_tar, char_key,
+    TestModuleSpec, alt, boot_isolated_daemon, build_module_tars, build_tui_package_tar, char_key,
     click, ctrl, fixture_wasm_path, install_and_sync_routes, key, make_host, modal_route,
     page_route, render_frame_text, render_wide_text, route_id, wait_until,
 };
@@ -142,11 +142,11 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     );
 
     // 4. Install real OCI-tarred TUI packages on daemon and sync -> default Page A mounts.
-    for archive_bytes in build_bundle_tars(&wasm_bytes) {
-        let report = client.bundles_install(archive_bytes, &[]).await.unwrap();
+    for archive_bytes in build_module_tars(&wasm_bytes) {
+        let report = client.modules_install(archive_bytes, &[]).await.unwrap();
         assert!(report.enabled, "module should be enabled: {report:?}");
     }
-    client.sync_bundles().await.unwrap();
+    client.sync_modules().await.unwrap();
 
     wait_until(Duration::from_secs(5), || {
         host.sync_from_client();
@@ -171,7 +171,7 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         "expected count=1:\n{page_a_inc}"
     );
 
-    // 5. Ctrl+D toggles to Layer 1 Daemon Detail (showing installed bundle + TUI count) and back.
+    // 5. Ctrl+D toggles to Layer 1 Daemon Detail (showing installed module + TUI count) and back.
     host.handle_input(HostInput::Key(ctrl('d')), area).await;
     assert!(host.is_layer1_active());
     assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
@@ -209,7 +209,7 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     let mut host = make_host(client.clone(), registry);
     let area = Rect::new(0, 0, 100, 24);
 
-    let archives = build_bundle_tars(&wasm_bytes);
+    let archives = build_module_tars(&wasm_bytes);
     install_and_sync_routes(&client, &mut host, archives).await;
     host.enter_workspace();
 

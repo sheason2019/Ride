@@ -79,7 +79,7 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
         for ch in channels {
             subs.push((ch, ctx.subscribe(ch.to_string()).await?));
         }
-        inbox::init_pending("/bundle/pending.json");
+        inbox::init_pending("/module/pending.json");
         supervisor::set_inbound_handler(Some(Arc::new(|server, subscribers, tips, params| {
             spawn_local(async move {
                 inbox::deliver_inbound(&server, &subscribers, tips.as_deref(), params).await;
