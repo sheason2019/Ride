@@ -23,15 +23,6 @@ export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export function entryRelToAssets(assets: string, entry: string): string {
-  const normAssets = assets.replace(/^\/+|\/+$/g, '');
-  const normEntry = entry.replace(/^\/+/, '');
-  if (normAssets && normEntry.startsWith(`${normAssets}/`)) {
-    return normEntry.slice(normAssets.length + 1);
-  }
-  return normEntry;
-}
-
 export function isAllowedRemoteUiUrl(
   raw: string | null | undefined,
   pageOrigin?: string,
@@ -65,15 +56,11 @@ export function isAllowedRemoteUiUrl(
 }
 
 export function resolveModuleEntryUrl(mod: SyncedUiModule, pageOrigin?: string): string {
-  if (isAllowedRemoteUiUrl(mod.ui.remote_url, pageOrigin)) {
-    return mod.ui.remote_url!.trim();
-  }
-  const baseUrl = mod.assets_base_url?.trim().replace(/\/+$/, '');
+  const baseUrl = mod.origin_url?.trim().replace(/\/+$/, '');
   if (!baseUrl || !isAllowedRemoteUiUrl(baseUrl, pageOrigin)) {
     return '';
   }
-  const rel = (entryRelToAssets(mod.ui.assets, mod.ui.entry) || 'index.html').replace(/^\/+/, '');
-  const url = `${baseUrl}/${rel}`;
+  const url = `${baseUrl}/`;
   const v = mod.ui_sha256?.trim();
   return v ? `${url}?v=${encodeURIComponent(v)}` : url;
 }

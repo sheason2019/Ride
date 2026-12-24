@@ -198,6 +198,10 @@ impl RidePaths {
         self.root.join("peer-cache").join("blobs")
     }
 
+    pub fn peer_assets_cache(&self) -> PathBuf {
+        self.root.join("peer-cache").join("assets")
+    }
+
     pub fn blob_cache(&self) -> PathBuf {
         self.root.join("blobs").join("sha256")
     }

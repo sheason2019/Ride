@@ -304,10 +304,21 @@ pub(crate) async fn boot_orchestrator(
     role: NodeRole,
     peer_auth: Option<(PeerCredential, bool)>,
     boot_session: BootSession,
-    extensions: Vec<Arc<dyn HostExtension>>,
+    mut extensions: Vec<Arc<dyn HostExtension>>,
     shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
     central_auth: Option<crate::auth::AuthGate>,
 ) -> Result<Orchestrator, String> {
+    let central_web_registry = if role == NodeRole::Central
+        && !extensions
+            .iter()
+            .any(|ext| ext.name() == "ride:tauri@0.1.2")
+    {
+        let reg = Arc::new(crate::TauriWebRegistry::new());
+        extensions.push(Arc::new(crate::TauriHostExtension::new(Arc::clone(&reg))));
+        Some(reg)
+    } else {
+        None
+    };
     let wasm = global_wasm_runtime()?
         .clone()
         .with_cache_dir_override(paths.cwasm_cache())
@@ -322,6 +333,15 @@ pub(crate) async fn boot_orchestrator(
         boot_session.network_attached,
     );
     crate::module::mount_module_loader(&orchestrator, loader.clone());
+    if let Some(reg) = central_web_registry {
+        loader.set_central_web_registry(Arc::clone(&reg));
+        let bus = orchestrator.bus();
+        let loader_cb = Arc::clone(&loader);
+        reg.set_on_change(move |module_id| {
+            loader_cb.bump_generation();
+            crate::module::channel::notify_modules_changed(&bus, vec![module_id.to_string()]);
+        });
+    }
     match peer_auth {
         Some(_) => {
             let store = shared_state
@@ -425,10 +445,18 @@ impl KernelRuntime {
     }
 
     pub fn shutdown(&self) {
-        if let RuntimeMode::Peer(peer) = &self.inner.mode
-            && let Some(guard) = peer.sync_abort.get()
-        {
-            guard.0.abort();
+        if let RuntimeMode::Peer(peer) = &self.inner.mode {
+            if let Some(guard) = peer.sync_abort.get() {
+                guard.0.abort();
+            }
+            if let Some(mut server) = peer
+                .http_server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                server.shutdown();
+            }
         }
         let zpeer = self.peer_zpeer();
         let central = match &self.inner.mode {
@@ -530,7 +558,7 @@ impl KernelRuntime {
             &self.inner.paths,
             &loader,
             &mounted.peer_entry,
-            mounted.assets_base_url,
+            mounted.central_origin_url,
             None,
         )
         .await?;
@@ -895,15 +923,28 @@ mod tests {
                 .is_file(),
             "peer wasm must be stored in partitioned peer_blob_cache"
         );
-        let assets_base_url = modules[0]
-            .assets_base_url
+        let central_origin = modules[0]
+            .central_origin_url
             .as_ref()
-            .expect("assets_base_url populated");
-        let resp = reqwest::get(format!("{assets_base_url}/entry.js"))
+            .expect("central_origin_url populated");
+        let resp = reqwest::get(format!("{central_origin}/entry.js"))
             .await
-            .expect("GET entry.js");
+            .expect("GET central entry.js");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(resp.text().await.unwrap(), "export function mount() {}");
+
+        let peer_origin = modules[0]
+            .peer_origin_url
+            .as_ref()
+            .expect("peer_origin_url populated");
+        let peer_resp = reqwest::get(format!("{peer_origin}/entry.js"))
+            .await
+            .expect("GET peer entry.js");
+        assert_eq!(peer_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            peer_resp.text().await.unwrap(),
+            "export function mount() {}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -962,9 +1003,9 @@ mod tests {
         assert_eq!(synced[0].id, "local/notes-peer");
         assert_eq!(synced[0].sandbox_dir, peer_sandbox);
         let assets_url = synced[0]
-            .assets_base_url
+            .peer_origin_url
             .as_deref()
-            .expect("assets_base_url present");
+            .expect("peer_origin_url present");
         let html = reqwest::get(format!("{assets_url}/index.html"))
             .await
             .expect("GET notes index.html");
@@ -1047,8 +1088,12 @@ mod tests {
         drop(stream);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn peer_drop_triggers_zenoh_shutdown() {
+    async fn start_empty_central_and_peer() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        KernelRuntime,
+        KernelRuntime,
+    ) {
         let central_home = tempfile::tempdir().unwrap();
         let peer_home = tempfile::tempdir().unwrap();
         let central_paths = RidePaths::new(central_home.path());
@@ -1062,13 +1107,18 @@ mod tests {
         central_paths
             .copy_local_auth_to(&peer_paths)
             .expect("copy local auth");
-
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(peer_paths),
         )
         .await
         .expect("peer starts");
+        (central_home, peer_home, server, peer)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_drop_triggers_zenoh_shutdown() {
+        let (_central_home, _peer_home, _server, peer) = start_empty_central_and_peer().await;
 
         let zpeer = match &peer.inner.mode {
             RuntimeMode::Peer(state) => state.zpeer.get().cloned().expect("peer has zpeer"),
@@ -1090,5 +1140,169 @@ mod tests {
             !zpeer.is_linked(),
             "dropping peer runtime should trigger ZenohPeer shutdown"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_shutdown_stops_peer_http_server_even_with_surviving_clone() {
+        let wasm = hello_fixture_wasm();
+        let env = seed_and_serve_module(
+            serde_json::json!({
+                "id": "local/shutdown-web",
+                "version": "0.1.0",
+                "protocol": "0.1.2",
+                "wasm": "mod.wasm",
+                "assets": "ui"
+            }),
+            &[
+                ("mod.wasm", &wasm),
+                ("ui/index.html", b"<html>alive</html>"),
+            ],
+            &[],
+        )
+        .await;
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
+                .with_paths(env.peer_paths.clone()),
+        )
+        .await
+        .expect("peer starts");
+        peer.sync_modules().await.expect("sync ok");
+        let peer_origin = peer.current_modules()[0]
+            .peer_origin_url
+            .clone()
+            .expect("peer origin");
+        let resp = reqwest::get(format!("{peer_origin}/index.html"))
+            .await
+            .expect("GET before shutdown");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let surviving_clone = peer.clone();
+        peer.shutdown();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match reqwest::get(format!("{peer_origin}/index.html")).await {
+                Err(_) => break,
+                Ok(_) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                Ok(r) => panic!(
+                    "peer HTTP server remained alive after shutdown: {}",
+                    r.status()
+                ),
+            }
+        }
+        drop(surviving_clone);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn central_only_web_enabled_module_syncs_origin_without_peer_wasm_mount() {
+        let wasm = hello_fixture_wasm();
+        let env = seed_and_serve_module(
+            serde_json::json!({
+                "id": "local/central-only-web",
+                "version": "0.1.0",
+                "protocol": "0.1.2",
+                "roles": ["central"],
+                "wasm": "mod.wasm",
+                "assets": "ui"
+            }),
+            &[
+                ("mod.wasm", &wasm),
+                ("ui/index.html", b"<html>central</html>"),
+            ],
+            &[],
+        )
+        .await;
+        let loader = crate::module::bus_loader(env.server.bus()).expect("central loader");
+        let reg = Arc::new(crate::TauriWebRegistry::new());
+        let inst = reg.alloc_instance("local/central-only-web".into());
+        reg.enable_instance(inst).expect("enable central web");
+        loader.set_central_web_registry(reg);
+
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
+                .with_paths(env.peer_paths.clone()),
+        )
+        .await
+        .expect("peer starts");
+        peer.sync_modules().await.expect("peer sync ok");
+
+        let synced = peer.current_modules();
+        assert_eq!(synced.len(), 1);
+        let entry = &synced[0];
+        assert_eq!(entry.id, "local/central-only-web");
+        assert!(entry.central_web_enabled);
+        assert!(entry.peer_origin_url.is_none());
+        assert!(entry.wasm_sha256.is_empty());
+        assert!(!peer.bus().is_mounted("local/central-only-web"));
+        let central_origin = entry
+            .central_origin_url
+            .as_deref()
+            .expect("central_origin_url populated");
+        let resp = reqwest::get(format!("{central_origin}/index.html"))
+            .await
+            .expect("GET central-only origin");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "<html>central</html>");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_resync_recovers_when_both_wasm_and_assets_caches_are_evicted() {
+        let wasm = hello_fixture_wasm();
+        let env = seed_and_serve_module(
+            serde_json::json!({
+                "id": "local/recover-both",
+                "version": "0.1.0",
+                "protocol": "0.1.2",
+                "wasm": "mod.wasm",
+                "assets": "ui"
+            }),
+            &[
+                ("mod.wasm", &wasm),
+                ("ui/index.html", b"<html>recovered</html>"),
+            ],
+            &[],
+        )
+        .await;
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
+                .with_paths(env.peer_paths.clone()),
+        )
+        .await
+        .expect("peer starts");
+        peer.sync_modules().await.expect("initial sync");
+
+        // Evict BOTH peer_blob_cache and peer_assets_cache (and cwasm cache) so
+        // reconcile_one_module must recover both caches cleanly.
+        let _ = std::fs::remove_dir_all(env.peer_paths.peer_blob_cache());
+        let _ = std::fs::remove_dir_all(env.peer_paths.peer_assets_cache());
+        let _ = std::fs::remove_dir_all(env.peer_paths.cwasm_cache());
+
+        let loader = crate::module::bus_loader(peer.bus()).expect("peer loader");
+        let entry = peer
+            .module_channel()
+            .expect("channel")
+            .peer_manifest()
+            .await
+            .expect("manifest")
+            .modules
+            .into_iter()
+            .find(|m| m.id == "local/recover-both")
+            .expect("entry present");
+        let central_origin = crate::locator::module_origin_url(peer.url(), &entry.storage_key);
+        peer.reconcile_one_module(&loader, &entry, central_origin)
+            .await
+            .expect("reconcile_one_module recovers both wasm and assets");
+
+        let peer_origin = peer.current_modules()[0]
+            .peer_origin_url
+            .clone()
+            .expect("peer origin");
+        let resp = reqwest::get(format!("{peer_origin}/index.html"))
+            .await
+            .expect("GET recovered peer origin");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "<html>recovered</html>");
     }
 }

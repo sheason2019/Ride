@@ -114,7 +114,7 @@ export function ModuleFrame({
   const src = mod ? resolveModuleEntryUrl(mod) : '';
   const targetOrigin = resolveModuleOrigin(src);
   const frameKey = mod
-    ? `${mod.id}:${src}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.ui.remote_url ?? ''}`
+    ? `${mod.id}:${src}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.host_role}`
     : null;
 
   const [loadedFrameKey, setLoadedFrameKey] = useState<string | null>(null);

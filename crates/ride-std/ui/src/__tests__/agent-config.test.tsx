@@ -77,9 +77,9 @@ function makeChatSdk(
       navigateApp: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
       getState: () => ({
-        routes: [],
-        activeNavKey: null,
-        activeAppPath: '/chat',
+        entries: [],
+        activeModuleId: null,
+        activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
         centralReady: true,
         connectionReady: true,
         centralLabel: 'Local',

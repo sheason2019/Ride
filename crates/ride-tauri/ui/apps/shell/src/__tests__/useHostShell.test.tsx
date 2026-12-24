@@ -10,19 +10,8 @@ const sampleModule: SyncedUiModule = {
   id: 'local/demo-mod',
   storage_key: 'local_demo-mod',
   version: '0.1.0',
-  ui: {
-    assets: 'ui',
-    entry: 'ui/index.html',
-    routes: [
-      {
-        path: '/home',
-        title: 'Home',
-        placement: 'sidebar',
-        order: 10,
-        is_default: true,
-      },
-    ],
-  },
+  origin_url: 'http://local-demo-mod.localhost:41000',
+  host_role: 'peer',
 };
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
@@ -61,8 +50,8 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', () => {
-  it('stays on Tier-1 Central page after cold boot Ready/Connected with 0 modules and blocks enterWorkspace until a module route is available', async () => {
+describe('useHostShell Tier-1 Central-first boot and explicit entry selection', () => {
+  it('stays on Tier-1 Central page after cold boot Ready/Connected with 0 entries and ignores openEntry until that entry is available', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -80,9 +69,7 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
-    expect(result.current.activeNav).toBeNull();
-    expect(result.current.hasAvailableRoutes).toBe(false);
-    expect(result.current.canEnterWorkspace).toBe(false);
+    expect(result.current.uiModules).toEqual([]);
 
     act(() => {
       emit?.({
@@ -103,12 +90,11 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(window.location.hash).toBe('#/central');
 
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
 
     expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
-    expect(result.current.activeNav).toBeNull();
 
     act(() => {
       emit?.({
@@ -117,36 +103,24 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
       });
     });
 
-    expect(result.current.hasAvailableRoutes).toBe(true);
-    expect(result.current.canEnterWorkspace).toBe(true);
-    expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
+    expect(result.current.uiModules).toEqual([sampleModule]);
 
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
 
     expect(result.current.centralPageOpen).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
   });
 
-  it('counts settings_tab routes as enterable and returns to the central detail start when all routes disappear inside Tier-2', async () => {
+  it('opens any Peer or Central entry explicitly and keeps the workspace URL intact when entries vanish or return', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
-    const settingsOnlyModule: SyncedUiModule = {
-      id: 'local/settings-mod',
-      storage_key: 'local_settings-mod',
+    const centralModule: SyncedUiModule = {
+      id: 'local/central-dash',
+      storage_key: 'local_central-dash',
       version: '0.1.0',
-      ui: {
-            assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [
-          {
-            path: '/prefs',
-            title: 'Prefs',
-            placement: 'settings_tab',
-            order: 10,
-          },
-        ],
-      },
+      origin_url: 'http://local-central-dash.localhost:17433',
+      host_role: 'central',
     };
     const bridge = makeBridge({
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
@@ -161,65 +135,40 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     });
 
     act(() => {
-      emit?.({ type: 'ui_modules', data: [settingsOnlyModule] });
+      emit?.({ type: 'ui_modules', data: [sampleModule, centralModule] });
     });
 
-    expect(result.current.hasAvailableRoutes).toBe(true);
-    expect(result.current.canEnterWorkspace).toBe(true);
-    expect(result.current.activeNav).toBe('mod:local/settings-mod:/prefs');
-
     act(() => {
-      emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
-    });
-    expect(result.current.hasAvailableRoutes).toBe(true);
-
-    act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(centralModule.id);
     });
     expect(result.current.centralPageOpen).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+    expect(window.location.hash).toBe('#/m/local%2Fcentral-dash');
 
     act(() => {
       emit?.({ type: 'ui_modules', data: [] });
     });
 
-    // Unmounted routes stay at their exact URL rather than redirecting back to Tier-1.
+    // Unmounted entries stay at their exact URL rather than redirecting back to Tier-1.
     expect(result.current.centralPageOpen).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
-    expect(result.current.activeNav).toBeNull();
-    expect(result.current.hasAvailableRoutes).toBe(false);
+    expect(window.location.hash).toBe('#/m/local%2Fcentral-dash');
+    expect(result.current.uiModules).toEqual([]);
 
-    // Routes returning keep the current workspace URL intact and restore activeNav.
+    // Entries returning keep the current workspace URL intact.
     act(() => {
-      emit?.({ type: 'ui_modules', data: [sampleModule, settingsOnlyModule] });
+      emit?.({ type: 'ui_modules', data: [sampleModule, centralModule] });
     });
     expect(result.current.centralPageOpen).toBe(false);
-    expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
+    expect(window.location.hash).toBe('#/m/local%2Fcentral-dash');
 
-    // Explicit return to Tier-1 stays on Tier-1 even when routes change or return.
+    // Explicit return to Tier-1 stays on Tier-1 even when entries change or return.
     act(() => {
       result.current.openCentralPage();
     });
     expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
-
-    // Selecting a settings_tab route keeps its URL when all routes vanish, and
-    // returning manually to Tier-1 later elects the default route cleanly once routes return.
-    act(() => {
-      result.current.enterWorkspace();
-    });
-    expect(result.current.centralPageOpen).toBe(false);
-    act(() => {
-      result.current.setActiveNav('mod:local/settings-mod:/prefs');
-    });
-    act(() => {
-      emit?.({ type: 'ui_modules', data: [] });
-    });
-    expect(window.location.hash).toBe('#/m/local%2Fsettings-mod/prefs');
-    expect(result.current.hasAvailableRoutes).toBe(false);
   });
 
-  it('stays on Tier-1 Central page after cold boot Ready/Connected with installed modules and keeps Tier-1 stable across background reconnect', async () => {
+  it('stays on Tier-1 Central page after cold boot Ready/Connected with installed entries and keeps Tier-1 stable across background reconnect', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       bootStatus: vi.fn().mockResolvedValue({
@@ -266,14 +215,13 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(result.current.connectionReady).toBe(true);
     expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
-    expect(result.current.activeNav).toBe('mod:local/demo-mod:/home');
 
-    // Explicit enter moves to Tier-2
+    // Explicit openEntry moves to Tier-2
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
     expect(result.current.centralPageOpen).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
 
     // Explicit return to Tier-1 stays on Tier-1 even when connection/sync events replay
     act(() => {
@@ -300,7 +248,7 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     // Disconnecting from Tier-2 keeps the current URL (rendered as 404 in App) rather
     // than force-pushing back to Tier-1; explicitly returning to Tier-1 stays there across reconnects.
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
     expect(result.current.centralPageOpen).toBe(false);
 
@@ -308,7 +256,7 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
       emit?.({ type: 'connection_state', data: { phase: 'disconnected' } });
     });
     expect(result.current.connectionReady).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
 
     act(() => {
       result.current.openCentralPage();
@@ -326,7 +274,7 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(window.location.hash).toBe('#/central');
   });
 
-  it('guards enterWorkspace when connectionReady is false and keeps Tier-1 open across centralSwitch until user enters', async () => {
+  it('guards openEntry when connectionReady is false and keeps Tier-1 open across centralSwitch until user picks an entry', async () => {
     let emit: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       centralSwitch: vi.fn().mockResolvedValue({
@@ -348,10 +296,10 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     });
 
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
     expect(result.current.centralPageOpen).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
 
     await act(async () => {
       const err = await result.current.switchCentral('https://remote.example', null);
@@ -362,9 +310,9 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(window.location.hash).toBe('#/central');
     expect(result.current.connectionReady).toBe(false);
 
-    // enterWorkspace is a no-op until connectionReady becomes true
+    // openEntry is a no-op until connectionReady becomes true
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
     expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
@@ -379,10 +327,10 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(result.current.centralPageOpen).toBe(true);
 
     act(() => {
-      result.current.enterWorkspace();
+      result.current.openEntry(sampleModule.id);
     });
     expect(result.current.centralPageOpen).toBe(false);
-    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod/home');
+    expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
   });
 
   it('queries zero-arg bootStatus on mount without subscribing when unready, then invokes bootRetry only on explicit retryBoot', async () => {

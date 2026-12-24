@@ -62,8 +62,8 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-describe('Dynamic micro-frontend routes & collision isolation', () => {
-  it('dynamically orders Sidebar & SettingsTab routes, resolves title_i18n, elects is_default, handles route collisions, and remembers navigation', async () => {
+describe('Dynamic micro-frontend entries & origin isolation', () => {
+  it('lists Peer and Central web entries on Central detail, opens them directly at /, switches entries, and handles disable/re-enable cleanly', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -73,61 +73,17 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         id: 'alpha/shared-name',
         storage_key: 'alpha-shared-name',
         version: '0.1.0',
-        ui: {
-            assets: 'ui',
-          entry: 'ui/index.html',
-          routes: [
-            {
-              path: '/index',
-              title: 'Alpha Main',
-              title_i18n: { zh: '阿尔法主页', en: 'Alpha Main' },
-              placement: 'sidebar',
-              icon: 'folder',
-              order: 30,
-              is_default: false,
-            },
-            {
-              path: '/prefs',
-              title: 'Alpha Prefs',
-              title_i18n: { zh: '阿尔法设置', en: 'Alpha Prefs' },
-              placement: 'settings_tab',
-              order: 20,
-            },
-          ],
-        },
         ui_sha256: 'sha-alpha',
-        assets_base_url: 'http://alpha-shared-name.localhost:17433',
+        origin_url: 'http://alpha-shared-name.localhost:41000',
+        host_role: 'peer',
       },
       {
         id: 'beta/shared-name',
         storage_key: 'beta-shared-name',
         version: '0.1.0',
-        ui: {
-            assets: 'ui',
-          entry: 'ui/index.html',
-          routes: [
-            {
-              path: '/index',
-              title: 'Beta Default',
-              title_i18n: { zh: '贝塔默认页', en: 'Beta Default' },
-              placement: 'sidebar',
-              icon: 'notes',
-              order: 50,
-              is_default: true,
-            },
-            {
-              path: '/secondary',
-              title: 'Beta Second',
-              title_i18n: { zh: '贝塔次页', en: 'Beta Second' },
-              placement: 'sidebar',
-              icon: 'terminal',
-              order: 10,
-              is_default: false,
-            },
-          ],
-        },
         ui_sha256: 'sha-beta',
-        assets_base_url: 'http://beta-shared-name.localhost:17433',
+        origin_url: 'http://beta-shared-name.localhost:17433',
+        host_role: 'central',
       },
     ];
 
@@ -147,15 +103,16 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-beta-shared-name')).toBeInTheDocument();
+      expect(screen.getByTestId('central-entry-alpha-shared-name')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    expect(screen.queryByTestId('central-enter-workspace-btn')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('central-entry-beta-shared-name'));
 
-    // Default election picks beta's is_default:true route (/index) inside ModuleFrame iframe
     const betaIframe = await waitFor(() => {
       const el = screen.getByTestId('module-frame-iframe-beta-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'http://beta-shared-name.localhost:17433/index.html?v=sha-beta',
+        'http://beta-shared-name.localhost:17433/?v=sha-beta',
       );
       expect(el.getAttribute('sandbox')).toContain('allow-scripts');
       expect(el.getAttribute('sandbox')).not.toContain('allow-top-navigation');
@@ -163,20 +120,16 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     });
     const { sdk: betaSdk } = attachModuleFrameGuest(betaIframe);
 
-    // Sidebar ordering by (order, id, path) + secondary settings_tab route
-    // exposed in navigationState:
-    // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Alpha Prefs
     const navState = betaSdk.navigation.getState!()!;
-    expect(navState.routes.map((r) => r.titleI18n?.zh ?? r.title)).toEqual([
-      '贝塔次页',
-      '阿尔法主页',
-      '贝塔默认页',
-      '阿尔法设置',
+    expect(navState.entries.map((e) => e.moduleId)).toEqual([
+      'alpha/shared-name',
+      'beta/shared-name',
     ]);
+    expect(navState.activeModuleId).toBe('beta/shared-name');
 
-    // Navigate to Alpha Main via /m/<encoded-id><route.path> over postMessage
+    // Navigate to Alpha Peer entry via /m/<encoded-id> over postMessage
     await act(async () => {
-      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
+      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}`);
     });
     betaSdk.dispose?.();
     const alphaIframe = await waitFor(() => {
@@ -185,45 +138,15 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:41000/?v=sha-alpha',
       );
       return el;
     });
     const { sdk: alphaSdk } = attachModuleFrameGuest(alphaIframe);
-
-    // Navigating to dynamic settings_tab route opens that route directly in the main ModuleFrame host
-    await act(async () => {
-      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/prefs`);
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId('settings-screen')).not.toBeInTheDocument();
-      const mainHost = screen.getByTestId('module-frame-host');
-      const el = within(mainHost).getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
-      expect(
-        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
-      ).toBe('true');
-      expect(el.getAttribute('src')).toBe(
-        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
-      );
-    });
-
-    // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
-    await act(async () => {
-      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
-    });
-    await waitFor(() => {
-      const mainHost = screen.getByTestId('module-frame-host');
-      const el = within(mainHost).getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
-      expect(
-        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
-      ).toBe('true');
-      expect(el.getAttribute('src')).toBe(
-        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
-      );
-    });
+    expect(alphaSdk.navigation.getState!()!.activeModuleId).toBe('alpha/shared-name');
     alphaSdk.dispose?.();
 
-    // Re-sync uiModules keeping alpha/shared-name enabled -> remembered route stays on Alpha Main instead of jumping to Beta Default
+    // Re-sync uiModules keeping alpha/shared-name enabled keeps alpha mounted in place
     act(() => {
       eventCb!({ type: 'ui_modules', data: [...uiModules] });
     });
@@ -234,13 +157,12 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:41000/?v=sha-alpha',
       );
     });
 
     // Disabling alpha/shared-name puts its current URL in 404 without overwriting the URL;
-    // re-enabling it mounts the iframe back in-place, and disabling all modules renders 404 until
-    // the user clicks "Back to home".
+    // re-enabling it mounts the iframe back in-place, and disabling all modules renders 404.
     act(() => {
       eventCb!({ type: 'ui_modules', data: [uiModules[1]] });
     });
@@ -259,7 +181,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:41000/?v=sha-alpha',
       );
     });
 

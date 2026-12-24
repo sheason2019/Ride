@@ -3,7 +3,7 @@
 //! over a single HTTP(S) port (`/zenoh` WebSocket, `/blobs/{sha256}` on apex,
 //! and per-module isolated subdomain origins `<storage_key>.*`).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -20,7 +20,10 @@ use crate::zenoh_proto::{
     spawn_queryable,
 };
 
-use super::http_server::{AssetsRootResolver, BlobReader, CentralHttpServer, HttpHandlerResolver};
+use super::http_server::{
+    AssetsRootResolver, BlobReader, CentralApex, HttpHandlerResolver, KernelHttpServer,
+    bind_http_listeners,
+};
 
 struct CentralTasks {
     handles: Vec<AbortHandle>,
@@ -48,30 +51,13 @@ pub struct ZenohCentral {
     session: ZenohGuard<zenoh::Session>,
     url: String,
     tasks: Mutex<CentralTasks>,
-    http_server: Mutex<Option<CentralHttpServer>>,
+    http_server: Mutex<Option<KernelHttpServer>>,
 }
 
 impl ZenohCentral {
     pub async fn open_router(bind: SocketAddr, auth: &AuthGate) -> Result<OpenedRouter, String> {
         let router_auth = auth.router_auth().map_err(|err| err.to_string())?;
-        let listener = TcpListener::bind(bind)
-            .await
-            .map_err(|err| format!("failed to bind {bind}: {err}"))?;
-        let bound_addr = listener
-            .local_addr()
-            .map_err(|err| format!("failed to inspect bound addr {bind}: {err}"))?;
-        let mut listeners = vec![listener];
-        if matches!(
-            bound_addr.ip(),
-            IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        ) && let Ok(v6) = TcpListener::bind(SocketAddr::new(
-            IpAddr::V6(Ipv6Addr::LOCALHOST),
-            bound_addr.port(),
-        ))
-        .await
-        {
-            listeners.push(v6);
-        }
+        let (listeners, bound_addr) = bind_http_listeners(bind).await?;
         let (session, internal_ws_addr) = open_internal_ws_router(&router_auth).await?;
         Ok(OpenedRouter {
             session,
@@ -98,11 +84,13 @@ impl ZenohCentral {
         let http_bus = orchestrator.bus();
         let resolve_http_handler: HttpHandlerResolver =
             Arc::new(move |storage_key| http_bus.http_handler_by_storage_key(storage_key));
-        let http_server = CentralHttpServer::spawn(
+        let http_server = KernelHttpServer::spawn(
             opened.listeners,
-            opened.auth,
-            opened.internal_ws_url,
-            Arc::new(read_blob) as BlobReader,
+            Some(CentralApex {
+                auth: opened.auth,
+                internal_zenoh_ws_url: opened.internal_ws_url,
+                read_blob: Arc::new(read_blob) as BlobReader,
+            }),
             Arc::new(resolve_assets_root) as AssetsRootResolver,
             resolve_http_handler,
         );

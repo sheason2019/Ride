@@ -16,6 +16,7 @@ pub mod runtime;
 pub mod shared_config;
 pub mod shared_state;
 pub mod storage;
+pub mod tauri_web;
 pub mod wasm;
 pub mod zenoh_net;
 pub mod zenoh_proto;
@@ -39,6 +40,7 @@ pub use module::{
 
 pub use foundation::ModuleAddress;
 pub use identity::capability_matches;
+pub use tauri_web::{TauriHostExtension, TauriWebRegistry};
 
 pub use zenoh_net::{
     ProbeReply, ZenohRpc, local_locator, locator_is_loopback, login, normalize_locator, probe,

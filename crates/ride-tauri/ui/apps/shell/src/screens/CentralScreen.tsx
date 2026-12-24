@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from 'react-router';
 import {
   ArrowLeft,
   ChevronRight,
-  LogIn,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -15,6 +14,7 @@ import type {
   ModuleView,
   CentralEntry,
   HostFailure,
+  SyncedUiModule,
 } from '../state/hostTypes';
 import type { ThemePreference } from '@ride/tokens';
 import {
@@ -42,6 +42,7 @@ import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
 import { safeDecodeUriComponent } from '../state/moduleRoutes';
+import { CentralEntriesSection } from './central/CentralEntriesSection';
 import {
   CentralExtensionsSection,
   INCOMPATIBLE_MESSAGE_PATTERN,
@@ -56,11 +57,11 @@ export interface CentralScreenProps {
   booting: boolean;
   ready: boolean;
   connectionReady: boolean;
-  hasAvailableRoutes: boolean;
   url: string;
   remoteUrl: string;
   centrals: CentralEntry[];
   modules: ModuleView[];
+  entries: SyncedUiModule[];
   moduleSync: ModuleSyncState;
   error: HostFailure | null;
   theme: ThemePreference;
@@ -72,7 +73,7 @@ export interface CentralScreenProps {
   onSwitchCentral: (url: string, secret?: string | null) => Promise<HostFailure | null>;
   onForgetCentral: (url: string) => Promise<void>;
   onRefreshModules: () => Promise<void>;
-  onEnterWorkspace: () => void;
+  onOpenEntry: (moduleId: string) => void;
 }
 
 type CentralSubView = 'list' | 'detail' | 'module' | 'candidates';
@@ -98,11 +99,11 @@ export function CentralScreen({
   booting,
   ready,
   connectionReady,
-  hasAvailableRoutes,
   url,
   remoteUrl,
   centrals,
   modules,
+  entries,
   moduleSync,
   error,
   theme,
@@ -114,7 +115,7 @@ export function CentralScreen({
   onSwitchCentral,
   onForgetCentral,
   onRefreshModules,
-  onEnterWorkspace,
+  onOpenEntry,
 }: CentralScreenProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -846,8 +847,8 @@ export function CentralScreen({
                     )}
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    {remoteUrl !== '' && (
+                  {remoteUrl !== '' && (
+                    <div className="flex shrink-0 items-center gap-2">
                       <Button
                         variant="tonal"
                         size="sm"
@@ -859,24 +860,8 @@ export function CentralScreen({
                       >
                         {t('centralForget')}
                       </Button>
-                    )}
-
-                    <Button
-                      variant="default"
-                      size="default"
-                      data-testid="central-enter-workspace-btn"
-                      disabled={!connectionReady || !hasAvailableRoutes}
-                      title={
-                        connectionReady && !hasAvailableRoutes
-                          ? t('enterCentralNoRoutes')
-                          : undefined
-                      }
-                      leadingIcon={<LogIn size={15} />}
-                      onClick={onEnterWorkspace}
-                    >
-                      <span>{t('enterCentral')}</span>
-                    </Button>
-                  </div>
+                    </div>
+                  )}
                 </header>
 
                 <AnimatePresence initial={false}>
@@ -919,18 +904,26 @@ export function CentralScreen({
                 </AnimatePresence>
               </div>
 
-              <CentralExtensionsSection
-                ready={ready}
-                modules={modules}
-                moduleSync={moduleSync}
-                canRemove={Boolean(bridge.moduleRemove)}
-                actionBusy={actionBusy}
-                manager={mgr}
-                onSelectModule={openModule}
-                onOpenCandidates={bridge.candidateList ? openCandidates : undefined}
-                onRefreshModules={onRefreshModules}
-                onRetrySync={() => runAction(onRetrySync)}
-              />
+              <div className="flex min-w-0 flex-col gap-5">
+                <CentralEntriesSection
+                  connectionReady={connectionReady}
+                  entries={entries}
+                  onOpenEntry={onOpenEntry}
+                />
+
+                <CentralExtensionsSection
+                  ready={ready}
+                  modules={modules}
+                  moduleSync={moduleSync}
+                  canRemove={Boolean(bridge.moduleRemove)}
+                  actionBusy={actionBusy}
+                  manager={mgr}
+                  onSelectModule={openModule}
+                  onOpenCandidates={bridge.candidateList ? openCandidates : undefined}
+                  onRefreshModules={onRefreshModules}
+                  onRetrySync={() => runAction(onRetrySync)}
+                />
+              </div>
 
               <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>

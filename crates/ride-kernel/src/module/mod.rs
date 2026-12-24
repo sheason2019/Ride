@@ -79,6 +79,10 @@ pub struct PeerModuleEntry {
     pub wasm_size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets_sha256: Option<String>,
+    #[serde(default)]
+    pub assets_size: u64,
+    #[serde(default)]
+    pub central_web_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

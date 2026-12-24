@@ -13,7 +13,7 @@ import {
 } from '@ride/ui';
 import {
   installNativeContextMenuGuard,
-  type NavigationRouteItem,
+  type NavigationEntryItem,
   type NavigationStateSnapshot,
   type RideThemeSnapshot,
 } from '@ride/sdk';
@@ -27,7 +27,7 @@ import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
 import type { HostBridge } from './state/hostBridge';
 import {
-  makeAppPathFromNav,
+  formatEntryLabel,
   makeModuleAppPath,
   normalizeRoutePath,
   resolveAppRouteTarget,
@@ -148,11 +148,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       if (viewKind !== 'workspace') return false;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
       if (e.key === ',') {
-        if (shell.settingsRoutes.length > 0) {
-          shell.setActiveNav(shell.settingsRoutes[0].key);
-        } else {
-          shell.openCentralPage(true);
-        }
+        shell.openCentralPage(true);
         return true;
       }
       return false;
@@ -177,31 +173,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useEffect(() => installRideBackHandler(), []);
   useEffect(() => installNativeContextMenuGuard(), []);
 
-  // Bottom of the back stack: unwind workspace nav to its default route, then
-  // back to the central page. At CentralScreen or NotFoundScreen this yields to
-  // their own registered handlers.
+  // Bottom of the back stack: leave workspace back to the central page. At
+  // CentralScreen or NotFoundScreen this yields to their own registered handlers.
   useBackHandler(() => {
     if (viewKind !== 'workspace') {
       return false;
     }
-    const allNavRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
-    const defaultAppPath = shell.defaultNav
-      ? makeAppPathFromNav(shell.defaultNav, allNavRoutes)
-      : null;
-    const currentAppPath = `${location.pathname}${location.search}`;
-    if (
-      shell.defaultNav &&
-      (shell.activeNav !== shell.defaultNav ||
-        (defaultAppPath !== null && currentAppPath !== defaultAppPath))
-    ) {
-      if (defaultAppPath) {
-        navigate(defaultAppPath);
-      } else {
-        shell.setActiveNav(shell.defaultNav);
-      }
-      return true;
-    }
-    shell.openCentralPage();
+    shell.openCentralPage(true);
     return true;
   });
 
@@ -217,37 +195,24 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const centralLabel = shell.remoteUrl || t('centralLocal');
 
   const navigationState: NavigationStateSnapshot = useMemo(() => {
-    const mapRoute = (
-      r: (typeof shell.sidebarRoutes)[number],
-      placement: 'sidebar' | 'settings_tab',
-    ): NavigationRouteItem => ({
-      key: r.key,
-      appPath: makeModuleAppPath(r.id, r.path),
-      moduleId: r.id,
-      path: r.path,
-      title: r.title,
-      titleI18n: r.titleI18n ?? undefined,
-      placement,
-      icon: r.icon,
-      order: r.order,
-      isDefault: r.isDefault,
-    });
+    const entries: NavigationEntryItem[] = shell.uiModules.map((mod) => ({
+      moduleId: mod.id,
+      appPath: makeModuleAppPath(mod.id, '/'),
+      label: formatEntryLabel(mod.id),
+      hostRole: mod.host_role,
+    }));
     return {
-      routes: [
-        ...shell.sidebarRoutes.map((r) => mapRoute(r, 'sidebar')),
-        ...shell.settingsRoutes.map((r) => mapRoute(r, 'settings_tab')),
-      ],
+      entries,
       activeAppPath: `${location.pathname}${location.search}`,
-      activeNavKey: shell.activeNav,
+      activeModuleId: activeModule?.id ?? null,
       centralLabel,
       centralReady: shell.ready,
       connectionReady: shell.connectionReady,
       pendingModuleCount,
     };
   }, [
-    shell.sidebarRoutes,
-    shell.settingsRoutes,
-    shell.activeNav,
+    shell.uiModules,
+    activeModule?.id,
     shell.ready,
     shell.connectionReady,
     location.pathname,
@@ -290,12 +255,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const hostActions: ModuleFrameHostActions = useMemo(
     () => ({
       navigateApp: async (targetRoute) => {
-        const resolved = resolveAppRouteTarget(
-          targetRoute,
-          shell.sidebarRoutes,
-          shell.settingsRoutes,
-          shell.defaultNav,
-        );
+        const resolved = resolveAppRouteTarget(targetRoute);
         if (!resolved) {
           navigate(normalizeRoutePath(targetRoute));
           return;
@@ -307,27 +267,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         navigate(resolved.appPath);
       },
       goBack: async () => {
-        const allRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
-        const defaultRoute = shell.defaultNav
-          ? (allRoutes.find((r) => r.key === shell.defaultNav) ?? null)
-          : null;
-        const appPath = defaultRoute
-          ? makeModuleAppPath(defaultRoute.id, defaultRoute.path)
-          : null;
-        const currentAppPath = `${location.pathname}${location.search}`;
-        const alreadyOnDefault = Boolean(
-          defaultRoute && shell.workspaceLoc?.moduleId === defaultRoute.id,
-        );
-        if (shell.connectionReady && appPath && !alreadyOnDefault && currentAppPath !== appPath) {
-          navigate(appPath);
-        } else {
-          shell.openCentralPage();
-        }
+        shell.openCentralPage(true);
       },
       setTheme: shell.setTheme,
       setLocale: shell.setLocale,
     }),
-    [shell, navigate, location.pathname, location.search],
+    [shell, navigate],
   );
 
   return (
@@ -342,11 +287,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               booting={shell.booting}
               ready={shell.ready}
               connectionReady={shell.connectionReady}
-              hasAvailableRoutes={shell.hasAvailableRoutes}
               url={shell.url}
               remoteUrl={shell.remoteUrl}
               centrals={shell.centrals}
               modules={shell.modules}
+              entries={shell.uiModules}
               moduleSync={shell.moduleSync}
               error={shell.error}
               theme={shell.theme}
@@ -358,7 +303,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               onSwitchCentral={shell.switchCentral}
               onForgetCentral={shell.forgetCentral}
               onRefreshModules={shell.refreshModules}
-              onEnterWorkspace={shell.enterWorkspace}
+              onOpenEntry={shell.openEntry}
             />
           </TierLayer>
         ) : viewKind === 'not-found' ? (

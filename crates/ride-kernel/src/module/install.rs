@@ -78,8 +78,9 @@ pub struct ModuleLoader {
     pub(super) context: LoaderContext,
     pub(super) lock: tokio::sync::Mutex<()>,
     generation: AtomicU64,
-    pub(super) manifest_cache: Mutex<Option<super::distribute::PeerManifestCache>>,
+    pub(super) manifest_cache: Mutex<Option<Arc<super::distribute::PeerManifestCache>>>,
     pub(super) mounted_fingerprints: Mutex<HashMap<String, String>>,
+    central_web_registry: Mutex<Option<Arc<crate::TauriWebRegistry>>>,
 }
 
 impl ModuleLoader {
@@ -90,7 +91,24 @@ impl ModuleLoader {
             generation: AtomicU64::new(1),
             manifest_cache: Mutex::new(None),
             mounted_fingerprints: Mutex::new(HashMap::new()),
+            central_web_registry: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn set_central_web_registry(&self, registry: Arc<crate::TauriWebRegistry>) {
+        *self
+            .central_web_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(registry);
+        self.bump_generation();
+    }
+
+    pub(crate) fn is_central_web_enabled(&self, id: &str) -> bool {
+        self.central_web_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|reg| reg.is_enabled(id))
     }
 
     pub(super) fn module_fingerprint_with_sha(

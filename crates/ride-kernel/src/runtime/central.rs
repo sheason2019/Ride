@@ -515,14 +515,15 @@ mod tests {
             .expect("traversal");
         assert_eq!(traversal.status(), reqwest::StatusCode::FORBIDDEN);
 
-        // Peer SyncedModule carries the exact per-module subdomain origin URL.
+        // Peer SyncedModule carries both Peer and Central per-module subdomain origin URLs.
         h.peer.sync_modules().await.expect("peer sync");
         let synced = h.peer.current_modules();
         assert_eq!(synced.len(), 1);
         assert_eq!(
-            synced[0].assets_base_url.as_deref(),
+            synced[0].central_origin_url.as_deref(),
             Some(mod_origin.as_str())
         );
+        assert!(synced[0].peer_origin_url.is_some());
     }
 
     struct MockInitModule {

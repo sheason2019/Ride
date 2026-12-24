@@ -11,7 +11,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::error::Failure;
-use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
+use crate::ext_host::{TauriUiModuleDto, TauriWebRegistry, collect_tauri_ui_modules};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootStatus {
@@ -30,7 +30,7 @@ pub struct HostState {
     paths: RidePaths,
     shared_state: Arc<SharedStateStore>,
     peer: RwLock<Option<KernelRuntime>>,
-    tauri_registry: RwLock<Option<Arc<TauriRouteRegistry>>>,
+    tauri_registry: RwLock<Option<Arc<TauriWebRegistry>>>,
     boot_lock: tokio::sync::Mutex<()>,
     boot_attempted: AtomicBool,
     boot_error: RwLock<Option<Failure>>,
@@ -99,7 +99,7 @@ impl HostState {
         }
     }
 
-    pub fn replace_peer(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
+    pub fn replace_peer(&self, next: KernelRuntime, registry: Arc<TauriWebRegistry>) {
         self.shutdown_peer();
         *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = None;
         *self
@@ -125,7 +125,7 @@ impl HostState {
         self.boot_attempted.store(true, Ordering::Release);
     }
 
-    pub fn tauri_registry(&self) -> Option<Arc<TauriRouteRegistry>> {
+    pub fn tauri_registry(&self) -> Option<Arc<TauriWebRegistry>> {
         self.tauri_registry
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -159,7 +159,7 @@ impl HostState {
         let module_sync = peer.sync_state().borrow().clone();
         let ui_modules = self
             .tauri_registry()
-            .map(|r| r.collect_ui_modules(&peer.current_modules()))
+            .map(|r| collect_tauri_ui_modules(&r, &peer.current_modules()))
             .unwrap_or_default();
         let ui_module_count = ui_modules.len();
         let modules = peer

@@ -1,11 +1,11 @@
 //! WASIp3 `wasi:http/handler@0.3.0` server for `ride-std-chat`'s isolated subdomain origin.
 //!
 //! Serves the Chat/Config SPA static assets from the read-only `/assets` preopen alongside
-//! same-origin HTTP/SSE endpoints backed directly by the local Central bus:
-//! - `POST /api/peer/rpc`   -> `ghcr.io/sheason2019/ride-api/peer#rpc`
-//! - `GET  /api/peer/stream` -> SSE stream from `ghcr.io/sheason2019/ride-api/peer#stream`
-//! - `POST /api/config/rpc`   -> `config_schema::handle_central_payload`
-//! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-api/peer#media`
+//! same-origin HTTP/SSE endpoints backed by the Peer bus (and Central for config RPC):
+//! - `POST /api/peer/rpc`   -> `ghcr.io/sheason2019/ride-api/peer#rpc` (Local Peer)
+//! - `GET  /api/peer/stream` -> SSE stream from `ghcr.io/sheason2019/ride-api/peer#stream` (Local Peer)
+//! - `POST /api/config/rpc`   -> `ghcr.io/sheason2019/ride-api/chat#config` (Central)
+//! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-api/peer#media` (Local Peer)
 //! - `GET|HEAD /*`            -> static files under `/assets` (`/` -> `/index.html`)
 
 use std::future::{Future, poll_fn};
@@ -90,7 +90,18 @@ async fn handle_peer_rpc(request: Request) -> Result<Response, ErrorCode> {
 
 async fn handle_config_rpc(request: Request) -> Result<Response, ErrorCode> {
     let body = read_request_body(request).await?;
-    match config_schema::handle_central_payload(&body).await {
+    match bus::request(
+        config_schema::CHAT_CONFIG_CHANNEL.to_string(),
+        body,
+        RequestOptions {
+            node: RequestNode::Central,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(RPC_TIMEOUT_MS),
+        },
+    )
+    .await
+    {
         Ok(bytes) => bytes_response(200, "application/json; charset=utf-8", None, bytes),
         Err(err) => json_error_response(500, &err),
     }

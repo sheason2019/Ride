@@ -248,19 +248,8 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
       id: `local/mod-${idx}`,
       storage_key: `mod-${idx}`,
       version: '0.1.0',
-      assets_base_url: `http://mod-${idx}.localhost:17433`,
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [
-          {
-            path: `/${idx}`,
-            title: `Module ${idx}`,
-            placement: 'sidebar' as const,
-            order: idx,
-          },
-        ],
-      },
+      origin_url: `http://mod-${idx}.localhost:17433`,
+      host_role: 'peer' as const,
     }));
 
     function OverlayHarness() {

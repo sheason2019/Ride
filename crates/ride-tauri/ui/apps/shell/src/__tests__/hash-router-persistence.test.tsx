@@ -77,20 +77,9 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       id: 'ghcr.io/example/demo-provider',
       storage_key: 'demo-provider--abc123',
       version: '0.1.0',
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [
-          {
-            path: '/models',
-            title: 'Models',
-            placement: 'sidebar',
-            order: 20,
-          },
-        ],
-      },
       ui_sha256: 'sha-provider',
-      assets_base_url: 'http://demo-mod.localhost:17433',
+      origin_url: 'http://demo-mod.localhost:17433',
+      host_role: 'peer',
     };
 
     const bootDef = deferred<BootStatus>();
@@ -198,20 +187,9 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       id: 'ghcr.io/example/demo-provider',
       storage_key: 'demo-provider--abc123',
       version: '0.1.0',
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [
-          {
-            path: '/models',
-            title: 'Models',
-            placement: 'sidebar',
-            order: 20,
-          },
-        ],
-      },
       ui_sha256: 'sha-provider',
-      assets_base_url: 'http://demo-mod.localhost:17433',
+      origin_url: 'http://demo-mod.localhost:17433',
+      host_role: 'peer',
     };
     const pendingList = deferred<SyncedUiModule[]>();
     const bridge = makePersistedBridge({
@@ -248,20 +226,9 @@ describe('HashRouter persistence across boot hydration and sync', () => {
       id: 'ghcr.io/example/demo-provider',
       storage_key: 'demo-provider--abc123',
       version: '0.1.0',
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [
-          {
-            path: '/models',
-            title: 'Models',
-            placement: 'sidebar',
-            order: 20,
-          },
-        ],
-      },
       ui_sha256: 'sha-provider',
-      assets_base_url: 'http://demo-mod.localhost:17433',
+      origin_url: 'http://demo-mod.localhost:17433',
+      host_role: 'peer',
     };
 
     let emit: ((frame: HostEventFrame) => void) | null = null;

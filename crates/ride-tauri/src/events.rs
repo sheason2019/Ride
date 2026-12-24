@@ -10,7 +10,7 @@ use tauri::ipc::{Channel, Response};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
 
-use crate::ext_host::TauriRouteRegistry;
+use crate::ext_host::{TauriWebRegistry, collect_tauri_ui_modules};
 
 pub fn module_views_json(list: &Option<Vec<ModuleView>>) -> Value {
     list.as_ref()
@@ -31,7 +31,7 @@ pub fn encode_frame(value: &Value) -> Vec<u8> {
 
 pub fn spawn_host_event_stream(
     peer: KernelRuntime,
-    registry: Arc<TauriRouteRegistry>,
+    registry: Arc<TauriWebRegistry>,
     shared_state: Arc<SharedStateStore>,
     channel: Channel<Response>,
     mut stopped: watch::Receiver<bool>,
@@ -143,7 +143,7 @@ where
 
 fn spawn_ui_modules_forwarder(
     mut mods_rx: watch::Receiver<Vec<SyncedModule>>,
-    registry: Arc<TauriRouteRegistry>,
+    registry: Arc<TauriWebRegistry>,
     tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
@@ -155,7 +155,7 @@ fn spawn_ui_modules_forwarder(
             }
             let synced = mods_rx.borrow_and_update().clone();
             let _ = reg_rx.borrow_and_update();
-            let dtos = registry.collect_ui_modules(&synced);
+            let dtos = collect_tauri_ui_modules(&registry, &synced);
             let payload = serde_json::to_value(&dtos).unwrap_or(Value::Null);
             if tx
                 .send(json!({ "type": "ui_modules", "data": payload }))
@@ -182,7 +182,7 @@ fn spawn_ui_modules_forwarder(
 
 fn spawn_modules_updated_forwarder(
     mut rx: tokio::sync::broadcast::Receiver<ModulesUpdated>,
-    registry: Arc<TauriRouteRegistry>,
+    registry: Arc<TauriWebRegistry>,
     tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
@@ -196,7 +196,7 @@ fn spawn_modules_updated_forwarder(
                 msg = rx.recv() => {
                     match msg {
                         Ok(update) => {
-                            let ui_modules = registry.collect_ui_modules(&update.modules);
+                            let ui_modules = collect_tauri_ui_modules(&registry, &update.modules);
                             let frame = json!({
                                 "type": "modules_updated",
                                 "data": {

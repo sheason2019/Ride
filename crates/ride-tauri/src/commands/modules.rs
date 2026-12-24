@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tauri::State;
 
 use crate::error::Failure;
-use crate::ext_host::{TauriRouteRegistry, TauriUiModuleDto};
+use crate::ext_host::{TauriUiModuleDto, TauriWebRegistry, collect_tauri_ui_modules};
 
 use super::HostState;
 
@@ -239,12 +239,12 @@ pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failur
 
 pub(crate) fn collect_ui_modules(
     peer: &ride_kernel::KernelRuntime,
-    registry: Option<&TauriRouteRegistry>,
+    registry: Option<&TauriWebRegistry>,
 ) -> Vec<TauriUiModuleDto> {
     let Some(reg) = registry else {
         return Vec::new();
     };
-    reg.collect_ui_modules(&peer.current_modules())
+    collect_tauri_ui_modules(reg, &peer.current_modules())
 }
 
 #[tauri::command]
@@ -291,7 +291,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let reg = TauriRouteRegistry::new();
+        let reg = TauriWebRegistry::new();
         assert!(collect_ui_modules(&peer, Some(&reg)).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }

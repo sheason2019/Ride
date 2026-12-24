@@ -17,23 +17,9 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
     storage_key: 'ride-std-chat',
     version: '0.1.0',
     provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
-    ui: {
-      assets: 'ui/chat',
-      entry: 'ui/chat/index.html',
-      routes: [
-        {
-          path: '/chat',
-          title: 'Chat',
-          title_i18n: { zh: '对话', en: 'Chat' },
-          placement: 'sidebar',
-          icon: 'chat',
-          order: 10,
-          is_default: true,
-        },
-      ],
-    },
     ui_sha256: 'sha-chat',
-    assets_base_url: 'http://ride-std-chat.localhost:17433',
+    origin_url: 'http://ride-std-chat.localhost:41000',
+    host_role: 'peer',
   },
 ];
 
@@ -291,27 +277,23 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(detailView.children).toHaveLength(3);
     expect(detailView.children[0].contains(centralHeader)).toBe(true);
     expect(detailView.children[0].className).toContain('justify-end');
-    expect(detailView.children[1]).toBe(extensionsCard);
+    expect(detailView.children[1].contains(screen.getByTestId('central-entries-section'))).toBe(true);
+    expect(detailView.children[1].contains(extensionsCard)).toBe(true);
     expect(screen.queryByTestId('central-detail-actions')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-enter-workspace-btn')).not.toBeInTheDocument();
 
     const backBtn = screen.getByTestId('central-back-btn');
-    const enterCentralBtn = screen.getByTestId('central-enter-workspace-btn');
     const endpointMeta = screen.getByTestId('central-endpoint-meta');
     expect(centralHeader.className).toContain('flex');
     expect(centralHeader.className).toContain('items-center');
     expect(centralHeader.children[0]).toBe(backBtn);
     expect(centralHeader.children[1].contains(endpointMeta)).toBe(true);
     expect(endpointMeta.className).toContain('truncate');
-    expect(centralHeader.children[2].contains(enterCentralBtn)).toBe(true);
     expect(backBtn).toHaveTextContent('');
     expect(backBtn).toHaveAccessibleName('Back');
     expect(backBtn.querySelector('svg')).not.toBeNull();
-    expect(enterCentralBtn).toHaveTextContent('Enter Central');
-    expect(enterCentralBtn.querySelector('svg')).not.toBeNull();
-    expect(enterCentralBtn).toBeDisabled();
-    expect(enterCentralBtn).toHaveAttribute(
-      'title',
-      'This Central has no available routes. Install a module first.',
+    expect(screen.getByTestId('central-entries-empty')).toHaveTextContent(
+      'No web entries are available yet. Install a module with web access first.',
     );
 
     // popLayout drill: the detail view mounts immediately while the list
@@ -330,41 +312,20 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.queryByTestId('central-detail-view')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
-    });
-
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
-    expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-    });
-
-    await user.click(screen.getByTestId('central-back-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-
-    // Clicking a remote central connects and transitions into View 2, hiding healthy status strip and showing Enter server CTA without Reconnect
+    // Clicking a remote central connects and transitions into View 2, hiding healthy status strip and showing Entries card without Reconnect
     await user.click(screen.getByTestId('central-item-https://central.example'));
     expect(bridge.centralSwitch).toHaveBeenCalledWith('https://central.example', null);
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.getByTestId('central-header')).toHaveTextContent('central.example');
       expect(screen.getByTestId('central-header')).not.toHaveTextContent('Ready');
-      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent(
-        /进入 Central|Enter Central/,
-      );
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
     });
 
-    // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict and mounts L2 iframe.
-    // The sync crossfade mounts Tier-2 immediately while Tier-1 exit finishes, so both tiers
-    // briefly coexist; wait for the entering side and the exiting side separately.
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    // Clicking an entry opens Tier-2 workspace under LazyMotion strict and mounts L2 iframe.
+    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('module-frame-iframe-ride-std-chat')).toBeInTheDocument();
@@ -633,13 +594,12 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-sidebar')).not.toBeInTheDocument();
 
-    // Drill into local central detail to inspect disconnection and disabled Enter server + retry
+    // Drill into local central detail to inspect disconnection and waiting entries empty state + retry
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.getByText('Not connected to a Central')).toBeInTheDocument();
-      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('Enter Central');
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-entries-empty')).toBeInTheDocument();
       expect(screen.getByTestId('central-status-banner').className).toContain('glass-mosaic-rose');
     });
     expect(screen.queryByTestId('central-identity-card')).not.toBeInTheDocument();
@@ -651,7 +611,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
       expect(screen.getByText('No modules are installed yet.')).toBeInTheDocument();
       expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
     });
   });
 
@@ -726,10 +686,10 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('Enter Central');
+      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1076,13 +1036,12 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
 
-    // Explicit drill-down + Enter server enters Tier-2 ResponsiveScaffold
+    // Explicit drill-down + clicking an entry enters Tier-2 ResponsiveScaffold
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
-      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('进入 Central');
+      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -1096,7 +1055,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(win.__rideHandleBack!()).toBe(true);
     });
     await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
@@ -1116,15 +1075,14 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         data: { phase: 'ready', module_count: 10, ui_module_count: 1 },
       });
     });
-    expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
+    expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('进入 Central');
+      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1213,7 +1171,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.getByTestId('central-status-banner')).toBeInTheDocument();
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-entries-empty')).toBeInTheDocument();
     });
 
     act(() => {
@@ -1235,14 +1193,14 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       });
     });
 
-    // Remains on Detail view with Enter server enabled; does not auto-jump before explicit click
+    // Remains on Detail view with entry ready; does not auto-jump before explicit click
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
       expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
     });
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('module-frame-iframe-ride-std-chat')).toBeInTheDocument();
@@ -1746,25 +1704,13 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let emitFrame: ((frame: HostEventFrame) => void) | null = null;
-    const installedUiModules = [
+    const installedUiModules: SyncedUiModule[] = [
       {
         id: 'ghcr.io/example/starter-chat',
         storage_key: 'starter-chat',
         version: '0.1.0',
-        ui: {
-          mode: 'iframe' as const,
-          assets: 'ui/chat',
-          entry: 'ui/chat/entry.js',
-          routes: [
-            {
-              path: '/chat',
-              title: 'Chat',
-              placement: 'sidebar' as const,
-              order: 1,
-              is_default: true,
-            },
-          ],
-        },
+        origin_url: 'http://starter-chat.localhost:41000',
+        host_role: 'peer',
       },
     ];
     let currentUiModules: typeof installedUiModules = [];
@@ -1821,7 +1767,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-entries-empty')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
 
@@ -1843,10 +1789,10 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-starter-chat')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-starter-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();

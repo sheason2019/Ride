@@ -17,16 +17,9 @@ import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
 import {
-  collectSortedModuleRoutes,
-  electDefaultRoute,
-  makeAppPathFromNav,
-  matchNavForWorkspaceLocation,
+  makeModuleAppPath,
   parseWorkspaceLocation,
-  type NavDestination,
-  type ResolvedModuleRoute,
 } from './moduleRoutes';
-
-export type { NavDestination, ResolvedModuleRoute } from './moduleRoutes';
 
 const EMPTY_MODULES: ModuleView[] = [];
 
@@ -34,8 +27,6 @@ export interface HostShellState {
   booting: boolean;
   ready: boolean;
   connectionReady: boolean;
-  hasAvailableRoutes: boolean;
-  canEnterWorkspace: boolean;
   centralPageOpen: boolean;
   url: string;
   remoteUrl: string;
@@ -43,15 +34,11 @@ export interface HostShellState {
   modules: ModuleView[];
   modulesLoaded: boolean;
   uiModules: SyncedUiModule[];
-  sidebarRoutes: ResolvedModuleRoute[];
-  settingsRoutes: ResolvedModuleRoute[];
   moduleSync: ModuleSyncState;
   lastModulesUpdate: (ModulesUpdatedEvent & { seq: number }) | null;
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
-  activeNav: NavDestination | null;
-  defaultNav: NavDestination | null;
   workspaceLoc: { moduleId: string; pathOnly: string; subPath: string } | null;
 }
 
@@ -108,7 +95,6 @@ export function useHostShell(customBridge?: HostBridge) {
   >(null);
   const [error, setError] = useState<HostFailure | null>(null);
   const [rawSharedState, setRawSharedState] = useState<SharedStateMap | null>(null);
-  const [rememberedNav, setRememberedNav] = useState<NavDestination | null>(null);
 
   const modules = rawModules ?? EMPTY_MODULES;
   const modulesLoaded = rawModules !== null;
@@ -135,75 +121,12 @@ export function useHostShell(customBridge?: HostBridge) {
     location.pathname === '/central/detail' ||
     location.pathname.startsWith('/central/modules/');
 
-  const sidebarRoutes = useMemo(
-    () => collectSortedModuleRoutes(uiModules, 'sidebar'),
-    [uiModules],
-  );
-  const settingsRoutes = useMemo(
-    () => collectSortedModuleRoutes(uiModules, 'settings_tab'),
-    [uiModules],
-  );
-  const allNavRoutes = useMemo(
-    () => [...sidebarRoutes, ...settingsRoutes],
-    [sidebarRoutes, settingsRoutes],
-  );
-  const defaultNav = useMemo(
-    () =>
-      electDefaultRoute({
-        sidebarRoutes,
-        settingsRoutes,
-        rememberedRoute: null,
-      }),
-    [sidebarRoutes, settingsRoutes],
-  );
-  const hasAvailableRoutes = allNavRoutes.length > 0;
-  const canEnterWorkspace = connectionReady && hasAvailableRoutes;
-
-  const activeNav = useMemo<NavDestination | null>(() => {
-    if (workspaceLoc && uiModules.some((m) => m.id === workspaceLoc.moduleId)) {
-      return matchNavForWorkspaceLocation(workspaceLoc.moduleId, workspaceLoc.pathOnly, allNavRoutes);
-    }
-    return defaultNav;
-  }, [workspaceLoc, uiModules, allNavRoutes, defaultNav]);
-
-  const setActiveNav = useCallback(
-    (next: NavDestination) => {
-      setRememberedNav(next);
-      const appPath = makeAppPathFromNav(next, allNavRoutes);
-      if (locationRef.current.pathname.startsWith('/m/') && appPath) {
-        navigateRef.current(appPath);
-      }
-    },
-    [allNavRoutes],
-  );
-
   // Canonicalize bare root '/' to '/central'; unknown routes stay untouched so 404 renders cleanly.
   useEffect(() => {
     if (location.pathname === '/') {
       navigateRef.current('/central', { replace: true });
     }
   }, [location.pathname]);
-
-  // Remember the active workspace route once mounted, without ever redirecting unmounted routes.
-  useEffect(() => {
-    if (allNavRoutes.length === 0) {
-      if (rememberedNav !== null) {
-        setRememberedNav(null);
-      }
-      return;
-    }
-    if (!workspaceLoc || !connectionReady) return;
-    if (uiModules.some((m) => m.id === workspaceLoc.moduleId)) {
-      const matched = matchNavForWorkspaceLocation(
-        workspaceLoc.moduleId,
-        workspaceLoc.pathOnly,
-        allNavRoutes,
-      );
-      if (rememberedNav !== matched) {
-        setRememberedNav(matched);
-      }
-    }
-  }, [workspaceLoc, connectionReady, uiModules, allNavRoutes, rememberedNav]);
 
   const openCentralPage = useCallback((detail = false, moduleId?: string) => {
     if (moduleId) {
@@ -213,18 +136,14 @@ export function useHostShell(customBridge?: HostBridge) {
     navigateRef.current(detail ? '/central/detail' : '/central');
   }, []);
 
-  const enterWorkspace = useCallback(() => {
-    if (!connectionReady || !hasAvailableRoutes) return;
-    const targetNav = electDefaultRoute({
-      sidebarRoutes,
-      settingsRoutes,
-      rememberedRoute: rememberedNav,
-    });
-    const appPath = targetNav ? makeAppPathFromNav(targetNav, allNavRoutes) : null;
-    if (appPath) {
-      navigateRef.current(appPath);
-    }
-  }, [connectionReady, hasAvailableRoutes, sidebarRoutes, settingsRoutes, rememberedNav, allNavRoutes]);
+  const openEntry = useCallback(
+    (moduleId: string) => {
+      if (!connectionReady) return;
+      if (!uiModules.some((m) => m.id === moduleId)) return;
+      navigateRef.current(makeModuleAppPath(moduleId, '/'));
+    },
+    [connectionReady, uiModules],
+  );
 
   const handleEvent = useCallback((frame: HostEventFrame) => {
     switch (frame.type) {
@@ -477,7 +396,6 @@ export function useHostShell(customBridge?: HostBridge) {
         uiModulesRevisionRef.current += 1;
         setRawModules(null);
         setUiModules([]);
-        setRememberedNav(null);
         if (locationRef.current.pathname.startsWith('/m/')) {
           navigateRef.current('/central', { replace: true });
         }
@@ -504,8 +422,6 @@ export function useHostShell(customBridge?: HostBridge) {
     booting,
     ready,
     connectionReady,
-    hasAvailableRoutes,
-    canEnterWorkspace,
     centralPageOpen,
     url,
     remoteUrl,
@@ -513,19 +429,14 @@ export function useHostShell(customBridge?: HostBridge) {
     modules,
     modulesLoaded,
     uiModules,
-    sidebarRoutes,
-    settingsRoutes,
     moduleSync,
     lastModulesUpdate,
     error,
     theme,
     locale,
-    activeNav,
-    defaultNav,
     workspaceLoc,
-    setActiveNav,
     openCentralPage,
-    enterWorkspace,
+    openEntry,
     boot,
     retryBoot,
     retrySync,

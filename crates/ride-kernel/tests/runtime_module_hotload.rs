@@ -94,9 +94,9 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         .expect("hello module synced from runtime install");
     let first_sha = hello.assets_sha256.clone().expect("hello has assets sha");
     let base_url = hello
-        .assets_base_url
+        .peer_origin_url
         .clone()
-        .expect("hello has HTTP assets_base_url");
+        .expect("hello has Peer HTTP origin_url");
     let v1_body = reqwest::get(format!("{base_url}/entry.js"))
         .await
         .expect("GET v1 entry.js")
@@ -130,7 +130,10 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         Some(first_sha.as_str()),
         "assets content change must move the cache key"
     );
-    let base_url = hello.assets_base_url.clone().expect("hello assets url");
+    let base_url = hello
+        .peer_origin_url
+        .clone()
+        .expect("hello peer origin url");
     let v2_body = reqwest::get(format!("{base_url}/entry.js"))
         .await
         .expect("GET v2 entry.js")
@@ -230,9 +233,9 @@ async fn external_install_reaches_online_peer_via_hot_reload_event() {
         .find(|m| m.id == "local/pushed")
         .expect("event carries pushed module");
     let pushed_url = pushed
-        .assets_base_url
+        .peer_origin_url
         .clone()
-        .expect("pushed assets_base_url");
+        .expect("pushed peer_origin_url");
     let sha_v1 = pushed.assets_sha256.clone().expect("pushed assets sha v1");
     let pushed_body = reqwest::get(format!("{pushed_url}/entry.js"))
         .await
@@ -369,9 +372,9 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         .clone()
         .expect("mod-a has an assets sha");
     let url_before = mod_a
-        .assets_base_url
+        .peer_origin_url
         .clone()
-        .expect("mod-a has HTTP assets_base_url");
+        .expect("mod-a has Peer HTTP origin_url");
 
     let report = installer
         .set_enabled("local/mod-a", false, &[])
@@ -428,7 +431,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         .expect("mod-a is back");
     assert_eq!(restored.assets_sha256.as_deref(), Some(sha_before.as_str()));
     assert_eq!(
-        restored.assets_base_url.as_deref(),
+        restored.peer_origin_url.as_deref(),
         Some(url_before.as_str())
     );
     let restored_resp = reqwest::get(format!("{url_before}/entry.js"))

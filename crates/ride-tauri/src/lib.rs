@@ -115,7 +115,15 @@ fn create_main_window(
         // origin from tauri.conf.json.
         .use_https_scheme(cfg!(not(all(target_os = "android", dev))))
         .on_new_window(move |url, _features| {
-            if crate::ext_host::validate_remote_web_url(url.as_str()).is_ok() {
+            if matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some_and(|host| {
+                    let h = host.to_ascii_lowercase();
+                    h != "tauri.localhost"
+                        && h != "asset.localhost"
+                        && h != "ipc.localhost"
+                        && !h.ends_with(".tauri.localhost")
+                })
+            {
                 use tauri_plugin_opener::OpenerExt;
                 let _ = opener_app.opener().open_url(url.as_str(), None::<&str>);
             }

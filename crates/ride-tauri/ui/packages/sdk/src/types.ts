@@ -39,23 +39,17 @@ export interface SubscribeInsetsOptions {
   includeAnimationFrames?: boolean;
 }
 
-export interface NavigationRouteItem {
-  key: string;
-  appPath: string;
+export interface NavigationEntryItem {
   moduleId: string;
-  path: string;
-  title: string;
-  titleI18n?: Record<string, string>;
-  placement: 'sidebar' | 'settings_tab';
-  icon?: string | null;
-  order?: number;
-  isDefault?: boolean;
+  appPath: string;
+  label: string;
+  hostRole?: 'peer' | 'central';
 }
 
 export interface NavigationStateSnapshot {
-  routes: NavigationRouteItem[];
+  entries: NavigationEntryItem[];
   activeAppPath: string;
-  activeNavKey: string | null;
+  activeModuleId: string | null;
   centralLabel: string;
   centralReady: boolean;
   connectionReady: boolean;

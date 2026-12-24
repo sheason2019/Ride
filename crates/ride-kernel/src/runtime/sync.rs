@@ -284,23 +284,26 @@ impl KernelRuntime {
                 return Err(err);
             }
         };
-        let peer_module_count = manifest
+        let active_module_count = manifest
             .modules
             .iter()
-            .filter(|entry| entry.manifest.supports_role(crate::wasm::NodeRole::Peer))
+            .filter(|entry| {
+                entry.manifest.supports_role(crate::wasm::NodeRole::Peer)
+                    || entry.central_web_enabled
+            })
             .count();
         if was_ready
             && manifest.generation > 0
             && manifest.generation == self.applied_generation()
-            && !matches!(reason, SyncReason::Reconnect)
+            && !matches!(reason, SyncReason::Reconnect | SyncReason::Manual)
         {
             let ready = ModuleSyncState::Ready {
-                module_count: peer_module_count,
+                module_count: active_module_count,
             };
             let _ = peer.sync_state.send_replace(ready.clone());
             return Ok(ready);
         }
-        if let Err(err) = self.download_missing_wasm_blobs(&manifest.modules).await {
+        if let Err(err) = self.download_missing_blobs(&manifest.modules).await {
             let msg = error_message(&err);
             if was_ready {
                 self.emit_hot_sync_warning(&msg);
@@ -349,26 +352,46 @@ impl KernelRuntime {
         Ok(ready)
     }
 
-    async fn download_missing_wasm_blobs(
-        &self,
-        modules: &[PeerModuleEntry],
-    ) -> Result<(), KernelError> {
+    async fn download_missing_blobs(&self, modules: &[PeerModuleEntry]) -> Result<(), KernelError> {
         use futures::StreamExt;
         use std::sync::atomic::{AtomicU64, AtomicUsize};
 
+        enum BlobKind {
+            Wasm,
+            Assets,
+        }
+
         let peer = self.peer_state()?;
         let peer_cas = peer_blob_cas(&self.inner.paths);
-        let mut seen = HashSet::new();
+        let assets_cache = self.inner.paths.peer_assets_cache();
+        let mut seen_wasm = HashSet::new();
+        let mut seen_assets = HashSet::new();
         let mut missing = Vec::new();
         for entry in modules {
             if !entry.manifest.supports_role(crate::wasm::NodeRole::Peer) {
                 continue;
             }
             if !entry.wasm_sha256.is_empty()
-                && seen.insert(entry.wasm_sha256.clone())
+                && seen_wasm.insert(entry.wasm_sha256.clone())
                 && !peer_cas.has_blob(&entry.wasm_sha256, Some(entry.wasm_size))
             {
-                missing.push((entry.wasm_sha256.clone(), entry.id.clone(), entry.wasm_size));
+                missing.push((
+                    BlobKind::Wasm,
+                    entry.wasm_sha256.clone(),
+                    entry.id.clone(),
+                    entry.wasm_size,
+                ));
+            }
+            if let Some(sha) = entry.assets_sha256.as_deref().filter(|s| !s.is_empty())
+                && seen_assets.insert(sha.to_string())
+                && !crate::module::cache::has_cached_assets(&assets_cache, sha)
+            {
+                missing.push((
+                    BlobKind::Assets,
+                    sha.to_string(),
+                    entry.id.clone(),
+                    entry.assets_size,
+                ));
             }
         }
         let total = missing.len();
@@ -378,10 +401,10 @@ impl KernelRuntime {
         let zpeer = self
             .peer_zpeer()
             .ok_or_else(|| KernelError::Unavailable("peer central link not connected".into()))?;
-        let bytes_total: u64 = missing.iter().map(|(_, _, size)| *size).sum();
+        let bytes_total: u64 = missing.iter().map(|(_, _, _, size)| *size).sum();
         let completed = AtomicUsize::new(0);
         let bytes_done = AtomicU64::new(0);
-        if let Some((_, first_label, _)) = missing.first() {
+        if let Some((_, _, first_label, _)) = missing.first() {
             let _ = peer.sync_state.send_replace(ModuleSyncState::Downloading {
                 completed: 0,
                 total,
@@ -392,7 +415,7 @@ impl KernelRuntime {
         }
         let paths = self.inner.paths.clone();
         let mut stream = futures::stream::iter(missing)
-            .map(|(sha256, label, size)| {
+            .map(|(kind, sha256, label, size)| {
                 let zpeer = std::sync::Arc::clone(&zpeer);
                 let paths = paths.clone();
                 let completed_ref = &completed;
@@ -400,10 +423,16 @@ impl KernelRuntime {
                 async move {
                     let bytes = zpeer.fetch_blob(&sha256).await?;
                     let byte_len = bytes.len() as u64;
-                    tokio::task::spawn_blocking(move || {
-                        peer_blob_cas(&paths)
+                    tokio::task::spawn_blocking(move || match kind {
+                        BlobKind::Wasm => peer_blob_cas(&paths)
                             .write_verified(&sha256, &bytes)
-                            .map(drop)
+                            .map(drop),
+                        BlobKind::Assets => crate::module::cache::write_cached_assets(
+                            &paths.peer_assets_cache(),
+                            &sha256,
+                            &bytes,
+                        )
+                        .map(drop),
                     })
                     .await
                     .map_err(|err| KernelError::Transport(format!("blob cache worker: {err}")))?
@@ -440,17 +469,19 @@ impl KernelRuntime {
                 provides: m.provides,
                 wasm_sha256: m.wasm_sha256,
                 assets_sha256: m.assets_sha256,
-                assets_base_url: m.assets_base_url,
+                peer_origin_url: m.peer_origin_url,
+                central_origin_url: m.central_origin_url,
+                central_web_enabled: m.central_web_enabled,
                 capabilities: m.capabilities,
                 sandbox_dir: m.sandbox_dir,
             })
     }
 
-    async fn reconcile_one_module(
+    pub(super) async fn reconcile_one_module(
         &self,
         loader: &std::sync::Arc<ModuleLoader>,
         entry: &PeerModuleEntry,
-        assets_base_url: Option<String>,
+        central_origin_url: Option<String>,
     ) -> Result<PathBuf, String> {
         let peer = self.peer_state().map_err(|err| error_message(&err))?;
         match peer
@@ -459,28 +490,52 @@ impl KernelRuntime {
                 &self.inner.paths,
                 loader,
                 entry,
-                assets_base_url.clone(),
+                central_origin_url.clone(),
                 None,
             )
             .await
         {
             Ok(sandbox) => Ok(sandbox),
-            Err(err) if error_message(&err).contains("cached wasm blob") => {
+            Err(err)
+                if error_message(&err).contains("cached wasm blob")
+                    || error_message(&err).contains("cached assets blob") =>
+            {
                 let zpeer = self
                     .peer_zpeer()
                     .ok_or_else(|| "peer central link not connected".to_string())?;
-                let fetched = zpeer
-                    .fetch_blob(&entry.wasm_sha256)
-                    .await
-                    .map_err(|e| error_message(&e))?;
-                peer_blob_cas(&self.inner.paths).write_verified(&entry.wasm_sha256, &fetched)?;
+                let mut prefetched = None;
+                if !entry.wasm_sha256.is_empty()
+                    && !peer_blob_cas(&self.inner.paths)
+                        .has_blob(&entry.wasm_sha256, Some(entry.wasm_size))
+                {
+                    let fetched = zpeer
+                        .fetch_blob(&entry.wasm_sha256)
+                        .await
+                        .map_err(|e| error_message(&e))?;
+                    peer_blob_cas(&self.inner.paths)
+                        .write_verified(&entry.wasm_sha256, &fetched)?;
+                    prefetched = Some(fetched);
+                }
+                if let Some(sha) = entry.assets_sha256.as_deref().filter(|s| !s.is_empty())
+                    && !crate::module::cache::has_cached_assets(
+                        &self.inner.paths.peer_assets_cache(),
+                        sha,
+                    )
+                {
+                    let fetched = zpeer.fetch_blob(sha).await.map_err(|e| error_message(&e))?;
+                    crate::module::cache::write_cached_assets(
+                        &self.inner.paths.peer_assets_cache(),
+                        sha,
+                        &fetched,
+                    )?;
+                }
                 peer.load_or_reload(
                     self.bus(),
                     &self.inner.paths,
                     loader,
                     entry,
-                    assets_base_url,
-                    Some(fetched),
+                    central_origin_url,
+                    prefetched,
                 )
                 .await
                 .map_err(|e| error_message(&e))
@@ -501,11 +556,11 @@ impl KernelRuntime {
                 "peer orchestrator has no module loader".into(),
             ));
         };
-        let active_modules: Vec<&PeerModuleEntry> = modules
+        let active_peer_modules: Vec<&PeerModuleEntry> = modules
             .iter()
             .filter(|entry| entry.manifest.supports_role(crate::wasm::NodeRole::Peer))
             .collect();
-        let desired_keys: HashSet<&str> = active_modules
+        let desired_keys: HashSet<&str> = active_peer_modules
             .iter()
             .map(|entry| entry.id.as_str())
             .collect();
@@ -527,14 +582,22 @@ impl KernelRuntime {
             }
         }
         let central_url = self.url();
-        let pending: Vec<(&PeerModuleEntry, Option<String>)> = active_modules
+        let peer_http_base = &peer.http_base_url;
+        let pending: Vec<(&PeerModuleEntry, Option<String>)> = active_peer_modules
             .iter()
             .copied()
             .filter_map(|entry| {
-                let assets_base_url =
+                let peer_origin =
+                    crate::locator::module_origin_url(peer_http_base, &entry.storage_key);
+                let central_origin =
                     crate::locator::module_origin_url(central_url, &entry.storage_key);
-                (!peer.matches_entry(entry, assets_base_url.as_deref()))
-                    .then_some((entry, assets_base_url))
+                (!peer.matches_entry(
+                    &self.inner.paths,
+                    entry,
+                    peer_origin.as_deref(),
+                    central_origin.as_deref(),
+                ))
+                .then_some((entry, central_origin))
             })
             .collect();
         let total = pending.len();
@@ -549,12 +612,12 @@ impl KernelRuntime {
             });
             let completed = AtomicUsize::new(0);
             let completed_ref = &completed;
-            let outcomes =
-                futures::future::join_all(pending.into_iter().map(|(entry, assets_base_url)| {
+            let outcomes = futures::future::join_all(pending.into_iter().map(
+                |(entry, central_origin_url)| {
                     let loader = std::sync::Arc::clone(&loader);
                     async move {
                         let res = self
-                            .reconcile_one_module(&loader, entry, assets_base_url)
+                            .reconcile_one_module(&loader, entry, central_origin_url)
                             .await;
                         let done = completed_ref.fetch_add(1, Ordering::AcqRel) + 1;
                         let _ = peer.sync_state.send_replace(ModuleSyncState::Mounting {
@@ -564,8 +627,9 @@ impl KernelRuntime {
                         });
                         (entry.id.clone(), res)
                     }
-                }))
-                .await;
+                },
+            ))
+            .await;
             for (id, res) in outcomes {
                 match res {
                     Ok(sandbox) => {
@@ -578,32 +642,63 @@ impl KernelRuntime {
                 }
             }
         }
-        let mut inventory = Vec::with_capacity(active_modules.len());
-        for entry in active_modules {
-            if let Some(preserved) = failed_modules.remove(&entry.id) {
+        let inventory = self.build_synced_inventory(
+            modules,
+            central_url,
+            peer_http_base,
+            &mut mounted_sandboxes,
+            &mut failed_modules,
+        );
+        Ok((inventory, warnings))
+    }
+
+    fn build_synced_inventory(
+        &self,
+        modules: &[PeerModuleEntry],
+        central_url: &str,
+        peer_http_base: &str,
+        mounted_sandboxes: &mut HashMap<String, PathBuf>,
+        failed_modules: &mut HashMap<String, Option<SyncedModule>>,
+    ) -> Vec<SyncedModule> {
+        let mut inventory = Vec::with_capacity(modules.len());
+        for entry in modules {
+            let is_peer = entry.manifest.supports_role(crate::wasm::NodeRole::Peer);
+            if !is_peer && !entry.central_web_enabled {
+                continue;
+            }
+            if is_peer && let Some(preserved) = failed_modules.remove(&entry.id) {
                 if let Some(existing) = preserved {
                     inventory.push(existing);
                 }
                 continue;
             }
-            let sandbox_dir = mounted_sandboxes
-                .remove(&entry.id)
-                .unwrap_or_else(|| self.module_sandbox_for(&entry.id));
-            let assets_base_url =
-                crate::locator::module_origin_url(central_url, &entry.storage_key);
+            let sk = storage_key(&entry.id);
+            let sandbox_dir = if is_peer {
+                mounted_sandboxes
+                    .remove(&entry.id)
+                    .unwrap_or_else(|| self.module_sandbox_for(&entry.id))
+            } else {
+                PathBuf::new()
+            };
+            let peer_origin_url = is_peer
+                .then(|| crate::locator::module_origin_url(peer_http_base, &sk))
+                .flatten();
+            let central_origin_url = crate::locator::module_origin_url(central_url, &sk);
             inventory.push(SyncedModule {
                 id: entry.id.clone(),
-                storage_key: storage_key(&entry.id),
+                storage_key: sk,
                 version: entry.version.clone(),
                 provides: entry.manifest.provides.clone(),
                 wasm_sha256: entry.wasm_sha256.clone(),
                 assets_sha256: entry.assets_sha256.clone(),
-                assets_base_url,
+                peer_origin_url,
+                central_origin_url,
+                central_web_enabled: entry.central_web_enabled,
                 capabilities: entry.manifest.capabilities.clone(),
                 sandbox_dir,
             });
         }
-        Ok((inventory, warnings))
+        inventory
     }
 }
 

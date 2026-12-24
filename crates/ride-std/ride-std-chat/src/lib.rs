@@ -41,9 +41,6 @@ use ride::kernel::sys::NodeRole;
 use ride::ratatui::host as ratatui_host;
 use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use ride::tauri::host as tauri_host;
-use ride::tauri::types::{
-    RoutePlacement as TauriPlacement, RouteSpec as TauriRouteSpec, WebSource,
-};
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub struct ChatComponent;
@@ -56,23 +53,7 @@ impl Guest for ChatComponent {
         let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
         let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
         if has_tauri {
-            let chat_source = match option_env!("RIDE_STD_VITE_URL") {
-                Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(
-                    "{}/entries/chat/index.html",
-                    base.trim().trim_end_matches('/')
-                )),
-                _ => WebSource::Static("index.html".into()),
-            };
-            tauri_host::set_web_source(&chat_source)?;
-            tauri_host::register_route(&TauriRouteSpec {
-                path: "/chat".into(),
-                title: "Chat".into(),
-                title_i18n: std::collections::BTreeMap::from([("zh".into(), "对话".into())]),
-                placement: TauriPlacement::Sidebar,
-                icon: Some("chat".into()),
-                order: 10,
-                is_default: true,
-            })?;
+            tauri_host::enable_tauri_web_access()?;
         }
         if has_tui {
             mount_tui().await?;

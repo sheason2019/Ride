@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ride_kernel::zenoh_net::resolve_confined_file;
 use ride_kernel::{KernelConfig, KernelRuntime, ModuleSyncState, RidePaths};
 use ride_tauri_lib::commands::HostState;
-use ride_tauri_lib::ext_host::{TauriHostExtension, TauriRouteRegistry};
+use ride_tauri_lib::ext_host::{TauriHostExtension, TauriWebRegistry};
 
 #[test]
 fn host_state_tracks_window_dedup_and_suspend_flush() {
@@ -34,7 +34,7 @@ async fn host_state_connects_peer_and_reports_http_url() {
             .await
             .unwrap();
     let state = HostState::default();
-    state.replace_peer(peer, Arc::new(TauriRouteRegistry::new()));
+    state.replace_peer(peer, Arc::new(TauriWebRegistry::new()));
     let snap = state.boot_status_snapshot();
     assert!(snap.ready);
     assert_eq!(snap.url, "http://127.0.0.1:1");
@@ -135,7 +135,7 @@ async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_or
     central_paths
         .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
-    let registry = Arc::new(TauriRouteRegistry::new());
+    let registry = Arc::new(TauriWebRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let peer = KernelRuntime::start(
         KernelConfig::peer(format!("http://127.0.0.1:{port}"))
@@ -166,9 +166,10 @@ async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_or
     assert_eq!(modules.len(), 1);
     let sk = ride_kernel::storage_key("local/custom-notes");
     assert_eq!(
-        modules[0].assets_base_url.as_deref(),
+        modules[0].central_origin_url.as_deref(),
         Some(format!("http://{sk}.localhost:{port}").as_str())
     );
+    assert!(modules[0].peer_origin_url.is_some());
 
     drop(state);
     drop(peer);

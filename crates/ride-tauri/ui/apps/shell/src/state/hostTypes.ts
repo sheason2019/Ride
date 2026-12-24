@@ -199,33 +199,16 @@ export interface RemoteModulePreview {
   missing_layer_count: number;
 }
 
-export type ModuleUiPlacement = 'sidebar' | 'settings_tab' | 'hidden';
-
-export interface ModuleUiRoute {
-  path: string;
-  title: string;
-  title_i18n?: Record<string, string> | null;
-  placement: ModuleUiPlacement;
-  icon?: string | null;
-  order?: number;
-  is_default?: boolean;
-}
-
-export interface ModuleUiManifest {
-  assets: string;
-  entry: string;
-  remote_url?: string | null;
-  routes: ModuleUiRoute[];
-}
+export type ModuleHostRole = 'peer' | 'central';
 
 export interface SyncedUiModule {
   id: string;
   storage_key: string;
   version: string;
   provides?: string[];
-  ui: ModuleUiManifest;
   ui_sha256?: string | null;
-  assets_base_url?: string | null;
+  origin_url: string;
+  host_role: ModuleHostRole;
 }
 
 export type SyncReason = 'initial_connect' | 'reconnect' | 'hot_reload' | 'manual';

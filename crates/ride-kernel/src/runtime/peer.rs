@@ -26,15 +26,18 @@ pub struct MountedModule {
     pub provides: Vec<String>,
     pub wasm_sha256: String,
     pub assets_sha256: Option<String>,
+    pub assets_root: Option<PathBuf>,
     pub approved: Vec<DangerousPermission>,
     pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
-    pub assets_base_url: Option<String>,
+    pub peer_origin_url: Option<String>,
+    pub central_origin_url: Option<String>,
+    pub central_web_enabled: bool,
     pub peer_entry: PeerModuleEntry,
 }
 
 pub(crate) struct PeerState {
-    pub(crate) mounted: Mutex<HashMap<String, MountedModule>>,
+    pub(crate) mounted: Arc<Mutex<HashMap<String, MountedModule>>>,
     pub(crate) module_state: Arc<ModuleChannelState>,
     pub(crate) connection_state: watch::Sender<ConnectionState>,
     pub(crate) sync_state: watch::Sender<ModuleSyncState>,
@@ -45,17 +48,40 @@ pub(crate) struct PeerState {
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
+    pub(crate) http_base_url: String,
+    pub(crate) http_server: Mutex<Option<crate::zenoh_net::http_server::KernelHttpServer>>,
 }
 
 impl PeerState {
-    pub(crate) fn new(bus: &Bus) -> Self {
+    pub(crate) fn new(
+        bus: &Bus,
+        http_listeners: Vec<tokio::net::TcpListener>,
+        http_base_url: String,
+    ) -> Self {
+        let mounted: Arc<Mutex<HashMap<String, MountedModule>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let assets_mounted = Arc::clone(&mounted);
+        let http_bus = bus.clone();
+        let http_server = crate::zenoh_net::http_server::KernelHttpServer::spawn(
+            http_listeners,
+            None,
+            Arc::new(move |sk| {
+                Ok(assets_mounted
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .find(|m| m.storage_key == sk)
+                    .and_then(|m| m.assets_root.clone()))
+            }),
+            Arc::new(move |sk| http_bus.http_handler_by_storage_key(sk)),
+        );
         let module_state = Arc::new(ModuleChannelState::new(bus));
         let (connection_state, _) = watch::channel(ConnectionState::Connecting);
         let (sync_state, _) = watch::channel(ModuleSyncState::Connecting);
         let (modules_tx, modules) = watch::channel(Vec::new());
         let (modules_updated_tx, _) = broadcast::channel(32);
         Self {
-            mounted: Mutex::new(HashMap::new()),
+            mounted,
             module_state,
             connection_state,
             sync_state,
@@ -66,6 +92,8 @@ impl PeerState {
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             zpeer: OnceLock::new(),
             sync_abort: OnceLock::new(),
+            http_base_url,
+            http_server: Mutex::new(Some(http_server)),
         }
     }
 
@@ -80,22 +108,36 @@ impl PeerState {
 
     pub(crate) fn matches_entry(
         &self,
+        paths: &RidePaths,
         entry: &PeerModuleEntry,
-        assets_base_url: Option<&str>,
+        peer_origin_url: Option<&str>,
+        central_origin_url: Option<&str>,
     ) -> bool {
-        self.mounted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&entry.id)
-            .is_some_and(|mounted| {
-                mounted.wasm_sha256 == entry.wasm_sha256
-                    && mounted.assets_sha256 == entry.assets_sha256
-                    && mounted.assets_base_url.as_deref() == assets_base_url
-                    && mounted.approved == entry.approved
-                    && mounted.capabilities == entry.manifest.capabilities
-                    && mounted.provides == entry.manifest.provides
-                    && mounted.version == entry.version
-            })
+        let mut guard = self.mounted.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mounted) = guard.get_mut(&entry.id) else {
+            return false;
+        };
+        let assets_present = match entry.assets_sha256.as_deref().filter(|s| !s.is_empty()) {
+            Some(sha) => {
+                mounted.assets_root.as_ref().is_some_and(|dir| dir.is_dir())
+                    && crate::module::cache::has_cached_assets(&paths.peer_assets_cache(), sha)
+            }
+            None => true,
+        };
+        let unchanged = mounted.wasm_sha256 == entry.wasm_sha256
+            && mounted.assets_sha256 == entry.assets_sha256
+            && assets_present
+            && mounted.peer_origin_url.as_deref() == peer_origin_url
+            && mounted.central_origin_url.as_deref() == central_origin_url
+            && mounted.approved == entry.approved
+            && mounted.capabilities == entry.manifest.capabilities
+            && mounted.provides == entry.manifest.provides
+            && mounted.version == entry.version;
+        if unchanged {
+            mounted.central_web_enabled = entry.central_web_enabled;
+            mounted.peer_entry = entry.clone();
+        }
+        unchanged
     }
 
     pub(crate) fn mounted_entry(&self, id: &str) -> Option<MountedModule> {
@@ -115,16 +157,37 @@ impl PeerState {
         paths: &RidePaths,
         loader: &Arc<ModuleLoader>,
         entry: &PeerModuleEntry,
-        assets_base_url: Option<String>,
+        central_origin_url: Option<String>,
         prefetched_bytes: Option<Vec<u8>>,
     ) -> Result<PathBuf, KernelError> {
         let sk = storage_key(&entry.id);
+        let peer_origin_url = crate::locator::module_origin_url(&self.http_base_url, &sk);
         let sandbox_dir = paths.module_sandbox(&entry.id);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
+        let assets_root = match entry.assets_sha256.as_deref().filter(|s| !s.is_empty()) {
+            Some(sha) => {
+                let root = paths.peer_assets_cache();
+                if !crate::module::cache::has_cached_assets(&root, sha) {
+                    return Err(KernelError::Transport(format!(
+                        "cached assets blob `{sha}` missing for `{}`",
+                        entry.id
+                    )));
+                }
+                let dir = crate::module::cache::assets_cache_dir(&root, sha).ok_or_else(|| {
+                    KernelError::Transport(format!(
+                        "invalid assets sha256 `{sha}` for `{}`",
+                        entry.id
+                    ))
+                })?;
+                Some(dir)
+            }
+            None => None,
+        };
         let loader_bg = Arc::clone(loader);
         let entry_bg = entry.clone();
         let paths_bg = paths.clone();
+        let assets_root_bg = assets_root.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             let mut prefetched = prefetched_bytes;
             let sha = entry_bg.wasm_sha256.clone();
@@ -132,6 +195,7 @@ impl PeerState {
             loader_bg.prepare_peer_module(
                 &entry_bg.manifest,
                 &entry_bg.approved,
+                assets_root_bg.as_deref(),
                 &entry_bg.wasm_sha256,
                 move || match prefetched.take() {
                     Some(bytes) => Ok(bytes),
@@ -166,10 +230,13 @@ impl PeerState {
                     provides: entry.manifest.provides.clone(),
                     wasm_sha256: entry.wasm_sha256.clone(),
                     assets_sha256: entry.assets_sha256.clone(),
+                    assets_root,
                     approved: entry.approved.clone(),
                     capabilities: entry.manifest.capabilities.clone(),
                     sandbox_dir: resolved_sandbox.clone(),
-                    assets_base_url,
+                    peer_origin_url,
+                    central_origin_url,
+                    central_web_enabled: entry.central_web_enabled,
                     peer_entry: entry.clone(),
                 },
             );
@@ -256,6 +323,15 @@ pub(crate) async fn start_peer(
         });
     let zpeer =
         crate::zenoh_net::ZenohPeer::attach(bus.clone(), opened, peer_uid, takeover_hook).await;
+    let bind_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let (http_listeners, bound_addr) =
+        crate::zenoh_net::http_server::bind_http_listeners(bind_addr)
+            .await
+            .map_err(|message| KernelBootError::Bind {
+                addr: bind_addr,
+                message,
+            })?;
+    let http_base_url = crate::locator::local_locator(bound_addr.port());
     let peer_bus = bus.clone();
     let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
@@ -264,7 +340,7 @@ pub(crate) async fn start_peer(
         orchestrator,
         bus,
         shared_state: Some(shared_state),
-        mode: RuntimeMode::Peer(PeerState::new(&peer_bus)),
+        mode: RuntimeMode::Peer(PeerState::new(&peer_bus, http_listeners, http_base_url)),
     });
     if let RuntimeMode::Peer(peer) = &inner.mode {
         let _ = peer.zpeer.set(zpeer);

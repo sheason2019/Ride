@@ -1,12 +1,13 @@
-//! Single-port central HTTP server hosting:
-//! - Kernel apex (`127.0.0.1` / `localhost` / raw IP / apex domain):
+//! Unified Kernel HTTP server (Axum) shared by Central and Peer runtimes:
+//! - Central apex (`127.0.0.1` / `localhost` / raw IP / apex domain):
 //!   - `GET /zenoh`: WebSocket bridge into the central's private loopback Zenoh router
-//!   - `GET /blobs/{sha256}`: Bearer-authenticated `.wasm` CAS blob download
+//!   - `GET /blobs/{sha256}`: Bearer-authenticated CAS blob download (`.wasm` and `assets`)
 //! - Per-module isolated origins (`<storage_key>.localhost`,
 //!   `<storage_key>.<ip>.sslip.io`, `<storage_key>.<domain>`):
 //!   - Full `/*` capture for any module exporting `wasi:http/handler@0.3.0`
 //!   - Static `assets` file serving at `/` when the module does not export an HTTP handler
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,32 +35,60 @@ pub(crate) type AssetsRootResolver =
 pub(crate) type HttpHandlerResolver = Arc<dyn Fn(&str) -> Option<Arc<dyn BusModule>> + Send + Sync>;
 
 #[derive(Clone)]
+pub(crate) struct CentralApex {
+    pub(crate) auth: AuthGate,
+    pub(crate) internal_zenoh_ws_url: String,
+    pub(crate) read_blob: BlobReader,
+}
+
+#[derive(Clone)]
 struct HttpState {
-    auth: AuthGate,
-    internal_zenoh_ws_url: String,
-    read_blob: BlobReader,
+    apex: Option<CentralApex>,
     resolve_assets_root: AssetsRootResolver,
     resolve_http_handler: HttpHandlerResolver,
 }
 
-pub(crate) struct CentralHttpServer {
+/// Binds the requested address and, when binding IPv4 loopback or unspecified,
+/// pairs it with an IPv6 loopback listener on the same port so `*.localhost`
+/// resolves reliably on dual-stack hosts.
+pub(crate) async fn bind_http_listeners(
+    bind: SocketAddr,
+) -> Result<(Vec<TcpListener>, SocketAddr), String> {
+    let listener = TcpListener::bind(bind)
+        .await
+        .map_err(|err| format!("failed to bind {bind}: {err}"))?;
+    let bound_addr = listener
+        .local_addr()
+        .map_err(|err| format!("failed to inspect bound addr {bind}: {err}"))?;
+    let mut listeners = vec![listener];
+    if matches!(
+        bound_addr.ip(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    ) && let Ok(v6) = TcpListener::bind(SocketAddr::new(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        bound_addr.port(),
+    ))
+    .await
+    {
+        listeners.push(v6);
+    }
+    Ok((listeners, bound_addr))
+}
+
+pub(crate) struct KernelHttpServer {
     shutdown_tx: Option<watch::Sender<bool>>,
     tasks: Vec<AbortHandle>,
 }
 
-impl CentralHttpServer {
+impl KernelHttpServer {
     pub(crate) fn spawn(
         listeners: Vec<TcpListener>,
-        auth: AuthGate,
-        internal_zenoh_ws_url: String,
-        read_blob: BlobReader,
+        apex: Option<CentralApex>,
         resolve_assets_root: AssetsRootResolver,
         resolve_http_handler: HttpHandlerResolver,
     ) -> Self {
         let state = HttpState {
-            auth,
-            internal_zenoh_ws_url,
-            read_blob,
+            apex,
             resolve_assets_root,
             resolve_http_handler,
         };
@@ -96,7 +125,7 @@ impl CentralHttpServer {
     }
 }
 
-impl Drop for CentralHttpServer {
+impl Drop for KernelHttpServer {
     fn drop(&mut self) {
         self.shutdown();
     }
@@ -120,11 +149,14 @@ async fn dispatch_request(State(state): State<HttpState>, req: AxumRequest) -> R
         }
     }
 
+    let Some(apex) = &state.apex else {
+        return empty_status(StatusCode::NOT_FOUND);
+    };
     let path = req.uri().path();
     if path == "/zenoh" && req.method() == Method::GET {
         return match WebSocketUpgrade::from_request(req, &state).await {
             Ok(ws) => {
-                let internal_url = state.internal_zenoh_ws_url;
+                let internal_url = apex.internal_zenoh_ws_url.clone();
                 ws.on_upgrade(move |socket| bridge_axum_to_zenoh(socket, internal_url))
                     .into_response()
             }
@@ -136,7 +168,7 @@ async fn dispatch_request(State(state): State<HttpState>, req: AxumRequest) -> R
         && !sha256.is_empty()
         && !sha256.contains('/')
     {
-        return handle_blob(&state, req.headers(), sha256).await;
+        return handle_blob(apex, req.headers(), sha256).await;
     }
     empty_status(StatusCode::NOT_FOUND)
 }
@@ -236,23 +268,23 @@ async fn bridge_axum_to_zenoh(peer_ws: WebSocket, internal_url: String) {
     }
 }
 
-async fn handle_blob(state: &HttpState, headers: &HeaderMap, sha256: &str) -> Response<Body> {
+async fn handle_blob(apex: &CentralApex, headers: &HeaderMap, sha256: &str) -> Response<Body> {
     let Some(token) = bearer_token(headers) else {
         return empty_status(StatusCode::UNAUTHORIZED);
     };
-    if !state.auth.verify_bearer(token) {
+    if !apex.auth.verify_bearer(token) {
         return empty_status(StatusCode::UNAUTHORIZED);
     }
     if !is_valid_sha256_hex(sha256) {
         return empty_status(StatusCode::BAD_REQUEST);
     }
-    let reader = Arc::clone(&state.read_blob);
+    let reader = Arc::clone(&apex.read_blob);
     let sha_owned = sha256.to_string();
     let result = tokio::task::spawn_blocking(move || reader(&sha_owned)).await;
     match result {
         Ok(Ok(Some(bytes))) => Response::builder()
             .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/wasm")
+            .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::CONTENT_LENGTH, bytes.len().to_string())
             .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
             .header("X-Content-Type-Options", "nosniff")
@@ -482,9 +514,11 @@ mod tests {
         let root_ok = ui_dir.clone();
         let http_mod: Arc<dyn BusModule> = Arc::new(StubHttpModule);
         let state = HttpState {
-            auth,
-            internal_zenoh_ws_url: "ws://127.0.0.1:1".into(),
-            read_blob: Arc::new(|_| Ok(Some(b"wasm-bytes".to_vec()))),
+            apex: Some(CentralApex {
+                auth,
+                internal_zenoh_ws_url: "ws://127.0.0.1:1".into(),
+                read_blob: Arc::new(|_| Ok(Some(b"wasm-bytes".to_vec()))),
+            }),
             resolve_assets_root: Arc::new(move |sk| {
                 Ok((sk == "static--0123456789ab").then(|| root_ok.clone()))
             }),

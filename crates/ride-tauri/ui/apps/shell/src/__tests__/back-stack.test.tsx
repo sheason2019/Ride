@@ -69,27 +69,14 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   } as HostBridge;
 }
 
-function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
+function makeEntryMod(module: string): SyncedUiModule {
   return {
     id: `local/${module}`,
     storage_key: `local_${module}`,
     version: '0.1.0',
-    ui: {
-      assets: 'ui',
-      entry: 'ui/index.html',
-      routes: [
-        {
-          path: `/${module}`,
-          title: module,
-          placement: 'sidebar',
-          icon: null,
-          order: 10,
-          is_default: isDefault,
-        },
-      ],
-    },
     ui_sha256: `sha-${module}`,
-    assets_base_url: `http://local-${module}.localhost:17433`,
+    origin_url: `http://local-${module}.localhost:17433`,
+    host_role: 'peer',
   };
 }
 
@@ -309,10 +296,10 @@ describe('Android back through the shell', () => {
     expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
   });
 
-  it('unwinds non-default workspace route to the default route, then to the central page, then false at the list root', async () => {
+  it('unwinds workspace entry back to central detail, then list, then false at the list root', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge({
-      uiModulesList: resolved([makeSidebarMod('chat-mod', true), makeSidebarMod('models-mod', false)]),
+      uiModulesList: resolved([makeEntryMod('chat-mod'), makeEntryMod('models-mod')]),
     });
     render(<App bridge={bridge} />);
 
@@ -321,9 +308,9 @@ describe('Android back through the shell', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-local_chat-mod')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-local_chat-mod'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
     });
@@ -331,7 +318,7 @@ describe('Android back through the shell', () => {
     const chatFrameEl = screen.getByTestId('module-frame-iframe-local_chat-mod') as HTMLIFrameElement;
     const { sdk: guestSdk } = attachModuleFrameGuest(chatFrameEl);
     await act(async () => {
-      await guestSdk.navigation.navigateApp('/m/local%2Fmodels-mod/models-mod');
+      await guestSdk.navigation.navigateApp('/m/local%2Fmodels-mod');
     });
     guestSdk.dispose?.();
     await waitFor(() => {
@@ -343,25 +330,20 @@ describe('Android back through the shell', () => {
       ).toBe('true');
     });
 
+    // Back from workspace returns to central detail
     act(() => {
       expect(rideBack()).toBe(true);
     });
     await waitFor(() => {
-      const chatFrame = screen.getByTestId(
-        'module-frame-iframe-local_chat-mod',
-      ) as HTMLIFrameElement;
-      expect(
-        chatFrame.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
-      ).toBe('true');
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
+    // Back from central detail returns to central list
     act(() => {
       expect(rideBack()).toBe(true);
     });
     await waitFor(() => {
-      expect(
-        screen.getByTestId('central-screen').closest('[aria-hidden="true"]'),
-      ).toBeNull();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
     act(() => {

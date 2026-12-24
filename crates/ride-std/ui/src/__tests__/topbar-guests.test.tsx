@@ -41,21 +41,16 @@ afterEach(() => {
 
 function makeNavState(): NavigationStateSnapshot {
   return {
-    routes: [
+    entries: [
       {
-        key: 'mod:ghcr.io/sheason2019/ride-std-chat:/chat',
-        appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat/chat',
         moduleId: 'ghcr.io/sheason2019/ride-std-chat',
-        path: '/chat',
-        title: 'Chat',
-        placement: 'sidebar',
-        icon: 'chat',
-        order: 1,
-        isDefault: true,
+        appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
+        label: 'ride-std-chat',
+        hostRole: 'peer',
       },
     ],
-    activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat/chat',
-    activeNavKey: 'mod:ghcr.io/sheason2019/ride-std-chat:/chat',
+    activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
+    activeModuleId: 'ghcr.io/sheason2019/ride-std-chat',
     centralLabel: 'This device',
     centralReady: true,
     connectionReady: true,

@@ -9,21 +9,18 @@ import { ModuleFrame } from '../components/ModuleFrame';
 import type { SyncedUiModule } from '../state/hostApi';
 import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 
-function makeNavState(activeNavKey = 'mod:local/notes:/'): NavigationStateSnapshot {
+function makeNavState(activeModuleId = 'local/notes'): NavigationStateSnapshot {
   return {
-    routes: [
+    entries: [
       {
-        key: 'mod:local/notes:/',
-        appPath: '/m/local%2Fnotes',
         moduleId: 'local/notes',
-        path: '/',
-        title: 'Notes',
-        placement: 'sidebar',
-        isDefault: true,
+        appPath: '/m/local%2Fnotes',
+        label: 'notes',
+        hostRole: 'peer',
       },
     ],
     activeAppPath: '/m/local%2Fnotes',
-    activeNavKey,
+    activeModuleId,
     centralLabel: 'This device',
     centralReady: true,
     connectionReady: true,
@@ -35,13 +32,9 @@ const NOTES_MOD: SyncedUiModule = {
   id: 'local/notes',
   storage_key: 'local-notes',
   version: '0.1.0',
-  ui: {
-    assets: 'ui',
-    entry: 'ui/index.html',
-    routes: [{ path: '/', title: 'Notes', placement: 'sidebar', is_default: true }],
-  },
   ui_sha256: 'sha-notes',
-  assets_base_url: 'http://local-notes.localhost:17433',
+  origin_url: 'http://local-notes.localhost:17433',
+  host_role: 'peer',
 };
 
 describe('navigation state & shell preferences postMessage host bridge', () => {

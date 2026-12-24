@@ -5136,9 +5136,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
- "url",
  "uuid",
- "wasmtime",
 ]
 
 [[package]]

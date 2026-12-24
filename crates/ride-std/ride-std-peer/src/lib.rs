@@ -29,6 +29,7 @@ pub use crate::protocol::{
 };
 
 use crate::ride::kernel::bus::{Delivery, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#rpc";
@@ -37,8 +38,13 @@ pub struct PeerComponent;
 
 impl exports::ride::kernel::module_guest::Guest for PeerComponent {
     /// Subscribes to link signals, RPC/stream/media channels, and chat extension
-    /// refresh events on both Central (for Web/HTTP) and Peer (for TUI).
+    /// refresh events on Peer (serving both Web/HTTP and TUI).
     async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Peer {
+            ctx.ready();
+            ctx.wait_teardown().await;
+            return Ok(());
+        }
         let channels = [
             network::LINK_UP_CH,
             RPC_CHANNEL,

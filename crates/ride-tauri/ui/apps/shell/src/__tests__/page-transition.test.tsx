@@ -19,12 +19,8 @@ function makeMod(id: string): SyncedUiModule {
     id,
     storage_key: id,
     version: '0.1.0',
-    assets_base_url: `http://${id}.localhost:17433`,
-    ui: {
-      assets: 'ui',
-      entry: 'ui/index.html',
-      routes: [{ path: '/', title: id, placement: 'sidebar' }],
-    },
+    origin_url: `http://${id}.localhost:17433`,
+    host_role: 'peer',
   };
 }
 

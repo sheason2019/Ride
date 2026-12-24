@@ -1,25 +1,17 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
-  Bot,
-  FileText,
-  Folder,
   Globe,
   Languages,
-  LayoutGrid,
   Menu,
-  MessageSquare,
   Monitor,
-  Puzzle,
   Server,
   Settings,
-  Terminal,
-  User,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type {
   LocalePreference,
-  NavigationRouteItem,
+  NavigationEntryItem,
   NavigationStateSnapshot,
   RideModuleSdk,
   RideShellPreferences,
@@ -36,48 +28,6 @@ import {
   getLocaleOptions,
   getThemeOptions,
 } from '@ride/ui';
-
-function renderRouteIcon(iconName?: string | null, size = 18): ReactNode {
-  switch (iconName?.trim().toLowerCase()) {
-    case 'chat':
-    case 'message':
-    case 'message-square':
-      return <MessageSquare size={size} strokeWidth={1.75} />;
-    case 'workspace':
-    case 'grid':
-    case 'layout-grid':
-      return <LayoutGrid size={size} strokeWidth={1.75} />;
-    case 'file':
-    case 'file-text':
-    case 'notes':
-      return <FileText size={size} strokeWidth={1.75} />;
-    case 'folder':
-    case 'files':
-      return <Folder size={size} strokeWidth={1.75} />;
-    case 'terminal':
-    case 'code':
-      return <Terminal size={size} strokeWidth={1.75} />;
-    case 'user':
-    case 'person':
-      return <User size={size} strokeWidth={1.75} />;
-    case 'bot':
-    case 'agent':
-      return <Bot size={size} strokeWidth={1.75} />;
-    case 'globe':
-    case 'web':
-    case 'server':
-      return <Globe size={size} strokeWidth={1.75} />;
-    case 'settings':
-      return <Settings size={size} strokeWidth={1.75} />;
-    default:
-      return <Puzzle size={size} strokeWidth={1.75} />;
-  }
-}
-
-function localizedRouteTitle(route: NavigationRouteItem, language: string): string {
-  const base = language.split('-')[0];
-  return route.titleI18n?.[language] ?? route.titleI18n?.[base] ?? route.title;
-}
 
 export interface ChatNavDrawerProps {
   sdk: RideModuleSdk;
@@ -96,7 +46,7 @@ export function ChatNavDrawer({
   configActive = false,
   onOpenModuleConfig,
 }: ChatNavDrawerProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [navState, setNavState] = useState<NavigationStateSnapshot | null>(null);
   const [preferences, setPreferences] = useState<RideShellPreferences | null>(null);
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
@@ -122,36 +72,29 @@ export function ChatNavDrawer({
     };
   }, [sdk]);
 
-  const { sidebarRoutes, settingsRoutes } = useMemo(() => {
-    const routes = navState?.routes ?? [];
-    return {
-      sidebarRoutes: routes.filter((r) => r.placement === 'sidebar'),
-      settingsRoutes: routes.filter((r) => r.placement === 'settings_tab'),
-    };
-  }, [navState]);
-
+  const entries = navState?.entries ?? [];
   const pendingModuleCount = navState?.pendingModuleCount ?? 0;
   const centralReady = navState?.centralReady ?? true;
   const connectionReady = navState?.connectionReady ?? centralReady;
   const centralLabel = navState?.centralLabel || t('centralLocal');
 
-  const isRouteActive = (route: NavigationRouteItem): boolean =>
-    navState?.activeNavKey === route.key || navState?.activeAppPath === route.appPath;
+  const isEntryActive = (entry: NavigationEntryItem): boolean =>
+    navState?.activeModuleId === entry.moduleId || navState?.activeAppPath === entry.appPath;
 
-  const navigateRoute = (route: NavigationRouteItem) => {
+  const navigateEntry = (entry: NavigationEntryItem) => {
     close();
-    void sdk.navigation.navigateApp(route.appPath);
+    void sdk.navigation.navigateApp(entry.appPath);
   };
 
-  const renderRouteButton = (route: NavigationRouteItem) => {
-    const active = isRouteActive(route);
+  const renderEntryButton = (entry: NavigationEntryItem) => {
+    const active = isEntryActive(entry);
     return (
       <button
-        key={route.key}
+        key={entry.moduleId}
         type="button"
         aria-current={active ? 'page' : undefined}
-        data-testid={`nav-drawer-item-${route.key}`}
-        onClick={() => navigateRoute(route)}
+        data-testid={`nav-drawer-item-${entry.moduleId}`}
+        onClick={() => navigateEntry(entry)}
         className={cn(
           'ride-pressable-row flex h-10 cursor-pointer items-center gap-2.5 rounded-2xl px-3 text-left text-sm outline-none select-none focus-visible:ring-[3px] focus-visible:ring-ring/40',
           active
@@ -159,8 +102,10 @@ export function ChatNavDrawer({
             : 'text-muted-foreground',
         )}
       >
-        <span className="inline-flex shrink-0">{renderRouteIcon(route.icon, 18)}</span>
-        <span className="truncate">{localizedRouteTitle(route, i18n.language)}</span>
+        <span className="inline-flex shrink-0">
+          <Globe size={18} strokeWidth={1.75} />
+        </span>
+        <span className="truncate">{entry.label}</span>
       </button>
     );
   };
@@ -205,7 +150,7 @@ export function ChatNavDrawer({
       </div>
 
       <nav aria-label="Primary navigation" className="flex shrink-0 flex-col gap-1">
-        {sidebarRoutes.map(renderRouteButton)}
+        {entries.map(renderEntryButton)}
         {onOpenModuleConfig && (
           <button
             type="button"
@@ -227,14 +172,6 @@ export function ChatNavDrawer({
             </span>
             <span className="truncate">{t('moduleSettings')}</span>
           </button>
-        )}
-        {settingsRoutes.length > 0 && (
-          <>
-            {sidebarRoutes.length > 0 && (
-              <div aria-hidden="true" className="mx-1 my-0.5 shrink-0 border-t border-glass-lead-line-subtle" />
-            )}
-            {settingsRoutes.map(renderRouteButton)}
-          </>
         )}
       </nav>
 

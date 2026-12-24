@@ -13,13 +13,9 @@ function makeMod(module: string): SyncedUiModule {
     id: `local/${module}`,
     storage_key: module,
     version: '0.1.0',
-    ui: {
-      assets: 'ui',
-      entry: 'ui/index.html',
-      routes: [{ path: `/${module}`, title: module, placement: 'sidebar', icon: null }],
-    },
     ui_sha256: `sha-${module}`,
-    assets_base_url: `http://${module}.localhost:17433`,
+    origin_url: `http://${module}.localhost:17433`,
+    host_role: 'peer',
   };
 }
 
@@ -45,7 +41,7 @@ describe('Cross-Origin ModuleFrame & Thin @ride/sdk postMessage Bridge', () => {
     expect(sandboxTokens).not.toContain('allow-top-navigation-by-user-activation');
     expect(sandboxTokens).not.toContain('allow-modals');
     expect(frameA.getAttribute('allow')).toBe('clipboard-write');
-    expect(frameA.getAttribute('src')).toBe('http://mod-a.localhost:17433/index.html?v=sha-mod-a');
+    expect(frameA.getAttribute('src')).toBe('http://mod-a.localhost:17433/?v=sha-mod-a');
     expect(frameA.style.backgroundColor).toBe('transparent');
     fireEvent.load(frameA);
 

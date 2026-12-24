@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::error::Failure;
 use crate::events::spawn_host_event_stream;
-use crate::ext_host::{TauriHostExtension, TauriRouteRegistry};
+use crate::ext_host::{TauriHostExtension, TauriWebRegistry};
 
 use super::{BootStatus, HostState};
 
@@ -57,7 +57,7 @@ async fn connect_peer_locked(
     } else {
         peer_connect_id(state.paths().root())
     };
-    let registry = Arc::new(TauriRouteRegistry::new());
+    let registry = Arc::new(TauriWebRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let mut cfg = KernelConfig::peer(base)
         .with_paths(state.paths().clone())
@@ -138,7 +138,7 @@ pub async fn subscribe_host_events(
     let peer = state.peer()?;
     let registry = state
         .tauri_registry()
-        .unwrap_or_else(|| Arc::new(TauriRouteRegistry::new()));
+        .unwrap_or_else(|| Arc::new(TauriWebRegistry::new()));
     let (stop_tx, stop_rx) = watch::channel(false);
     let handles = spawn_host_event_stream(
         peer,

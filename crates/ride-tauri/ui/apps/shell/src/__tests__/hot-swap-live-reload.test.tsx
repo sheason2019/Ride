@@ -20,10 +20,9 @@ function makeMod(
   id: string,
   version: string,
   uiSha: string,
-  title: string,
-  extra: Partial<SyncedUiModule['ui']> = {},
   storageKey?: string,
-  assetsBaseUrl?: string,
+  originUrl?: string,
+  hostRole: 'peer' | 'central' = 'peer',
 ): SyncedUiModule {
   const key = storageKey ?? (id.includes('/') ? id.split('/').pop()! : id);
   return {
@@ -31,20 +30,8 @@ function makeMod(
     storage_key: key,
     version,
     ui_sha256: uiSha,
-    assets_base_url: assetsBaseUrl ?? `http://${key}.localhost:17433`,
-    ui: {
-      assets: 'ui',
-      entry: 'ui/index.html',
-      routes: [
-        {
-          path: '/main',
-          title,
-          placement: 'sidebar',
-          is_default: id === 'alpha-module/alpha',
-        },
-      ],
-      ...extra,
-    },
+    origin_url: originUrl ?? `http://${key}.localhost:17433`,
+    host_role: hostRole,
   };
 }
 
@@ -99,32 +86,26 @@ describe('UI hot-swap & cache busting', () => {
       'ghcr.io/sheason2019/ride-std-ext-notes',
       '0.1.0',
       'sha256-v1',
-      'Notes',
-      {},
       'ride-std-ext-notes--abc123',
       'http://ride-std-ext-notes--abc123.localhost:17433',
     );
     expect(resolveModuleEntryUrl(modV1)).toBe(
-      'http://ride-std-ext-notes--abc123.localhost:17433/index.html?v=sha256-v1',
+      'http://ride-std-ext-notes--abc123.localhost:17433/?v=sha256-v1',
     );
     const modRemote = makeMod(
       'ghcr.io/sheason2019/ride-std-ext-notes',
       '0.1.0',
       'sha256-v1',
-      'Notes',
-      {},
       'ride-std-ext-notes--abc123',
       'https://ride-std-ext-notes--abc123.ride.example.com/',
     );
     expect(resolveModuleEntryUrl(modRemote, 'https://tauri.localhost')).toBe(
-      'https://ride-std-ext-notes--abc123.ride.example.com/index.html?v=sha256-v1',
+      'https://ride-std-ext-notes--abc123.ride.example.com/?v=sha256-v1',
     );
     const modNoBase = makeMod(
       'ghcr.io/sheason2019/ride-std-ext-notes',
       '0.1.0',
       'sha256-v1',
-      'Notes',
-      {},
       'ride-std-ext-notes--abc123',
       '',
     );
@@ -132,39 +113,37 @@ describe('UI hot-swap & cache busting', () => {
   });
 
   it('remounts ModuleFrame when ui_sha256 or origin changes while preserving the iframe on metadata-only updates', () => {
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha');
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
     const { rerender } = render(
       <ModuleFrame mod={alphaV1} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
     const frameV1 = screen.getByTestId('module-frame-iframe-alpha');
-    expect(frameV1).toHaveAttribute('src', 'http://alpha.localhost:17433/index.html?v=sha-a-1');
+    expect(frameV1).toHaveAttribute('src', 'http://alpha.localhost:17433/?v=sha-a-1');
 
-    // Route title metadata change with same version/sha/origin keeps the exact iframe DOM node.
-    const alphaMeta = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha Renamed');
+    // Metadata-only provides change with same version/sha/origin keeps the exact iframe DOM node.
+    const alphaMeta = { ...alphaV1, provides: ['ghcr.io/example/alpha@0.1.0'] };
     rerender(<ModuleFrame mod={alphaMeta} themeSnapshot={{ mode: 'light' }} locale="en" />);
     expect(screen.getByTestId('module-frame-iframe-alpha')).toBe(frameV1);
 
     // Changing ui_sha256 remounts the iframe with the new cache-busted src.
-    const alphaV2 = makeMod('alpha-module/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
+    const alphaV2 = makeMod('alpha-module/alpha', '0.2.0', 'sha-a-2');
     rerender(<ModuleFrame mod={alphaV2} themeSnapshot={{ mode: 'light' }} locale="en" />);
     const frameV2 = screen.getByTestId('module-frame-iframe-alpha');
     expect(frameV2).not.toBe(frameV1);
-    expect(frameV2).toHaveAttribute('src', 'http://alpha.localhost:17433/index.html?v=sha-a-2');
+    expect(frameV2).toHaveAttribute('src', 'http://alpha.localhost:17433/?v=sha-a-2');
 
-    // Changing assets_base_url origin with identical version and sha also remounts cleanly.
+    // Changing origin_url with identical version and sha also remounts cleanly.
     const alphaOriginB = makeMod(
       'alpha-module/alpha',
       '0.2.0',
       'sha-a-2',
-      'Alpha v2',
-      {},
       'alpha',
       'http://alpha.localhost:18433',
     );
     rerender(<ModuleFrame mod={alphaOriginB} themeSnapshot={{ mode: 'light' }} locale="en" />);
     const frameOriginB = screen.getByTestId('module-frame-iframe-alpha');
     expect(frameOriginB).not.toBe(frameV2);
-    expect(frameOriginB).toHaveAttribute('src', 'http://alpha.localhost:18433/index.html?v=sha-a-2');
+    expect(frameOriginB).toHaveAttribute('src', 'http://alpha.localhost:18433/?v=sha-a-2');
   });
 
   it('keeps workspace alive on modules_updated + runtime sync warning and updates guest navigationState', async () => {
@@ -172,8 +151,8 @@ describe('UI hot-swap & cache busting', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
-    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta V1', {});
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
+    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1');
     const bridge = makeBridge([alphaV1, betaV1], (cb) => {
       eventCb = cb;
     });
@@ -185,9 +164,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-alpha'));
 
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
@@ -200,7 +179,7 @@ describe('UI hot-swap & cache busting', () => {
     alphaSdk.navigation.subscribeState?.((s) => {
       latestNav.current = s;
     });
-    expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
+    expect(latestNav.current?.entries.map((e) => e.moduleId)).toContain('alpha-module/alpha');
 
     // Runtime module_sync error must NOT kick user back to BootScreen
     act(() => {
@@ -210,12 +189,12 @@ describe('UI hot-swap & cache busting', () => {
       });
     });
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
-    expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
+    expect(latestNav.current?.entries.map((e) => e.moduleId)).toContain('alpha-module/alpha');
 
     // Switch to Beta V1 via SDK navigateApp, then disable alpha via modules_updated
-    const betaRoute = latestNav.current!.routes.find((r) => r.title === 'Beta V1')!;
+    const betaEntry = latestNav.current!.entries.find((e) => e.moduleId === 'beta-module/beta')!;
     await act(async () => {
-      await alphaSdk.navigation.navigateApp(betaRoute.appPath);
+      await alphaSdk.navigation.navigateApp(betaEntry.appPath);
     });
     alphaSdk.dispose?.();
     const betaIframe = await waitFor(() =>
@@ -226,7 +205,7 @@ describe('UI hot-swap & cache busting', () => {
     betaSdk.navigation.subscribeState?.((s) => {
       betaNav.current = s;
     });
-    expect(betaNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
+    expect(betaNav.current?.entries.map((e) => e.moduleId)).toContain('alpha-module/alpha');
 
     act(() => {
       eventCb?.({
@@ -242,10 +221,10 @@ describe('UI hot-swap & cache busting', () => {
     });
 
     await waitFor(() => {
-      expect(betaNav.current?.routes.map((r) => r.title)).not.toContain('Alpha V1');
+      expect(betaNav.current?.entries.map((e) => e.moduleId)).not.toContain('alpha-module/alpha');
     });
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
-    expect(betaNav.current?.routes.map((r) => r.title)).toContain('Beta V1');
+    expect(betaNav.current?.entries.map((e) => e.moduleId)).toContain('beta-module/beta');
     betaSdk.dispose?.();
   });
 
@@ -253,7 +232,7 @@ describe('UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -288,9 +267,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-alpha'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
@@ -327,8 +306,8 @@ describe('UI hot-swap & cache busting', () => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host_fs']);
     });
 
-    // Approval lands: enter workspace again and every pending badge clears.
-    const agentMod = makeMod('agent-risky', '0.1.0', 'sha-risky', 'Agent Risky');
+    // Approval lands: open entry again and every pending badge clears.
+    const agentMod = makeMod('agent-risky', '0.1.0', 'sha-risky');
     const approvedView = (id: string) =>
       view(id, { enabled: true, pending_permissions: [] });
     modulesNow = [calm, approvedView('old-risky'), approvedView('agent-risky')];
@@ -347,13 +326,13 @@ describe('UI hot-swap & cache busting', () => {
         },
       });
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-alpha'));
     const nextAlphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
     const { sdk: nextSdk } = attachModuleFrameGuest(nextAlphaIframe);
     expect(nextSdk.navigation.getState?.()?.pendingModuleCount).toBe(0);
-    expect(nextSdk.navigation.getState?.()?.routes.map((r) => r.title)).toContain('Agent Risky');
+    expect(nextSdk.navigation.getState?.()?.entries.map((e) => e.moduleId)).toContain('agent-risky');
     nextSdk.dispose?.();
 
     // A second pending module re-toasts, and Review jumps back to Central Detail.
@@ -378,7 +357,7 @@ describe('UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -401,9 +380,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-alpha'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
@@ -430,7 +409,7 @@ describe('UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1');
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -454,9 +433,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-entry-alpha'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
@@ -484,51 +463,44 @@ describe('UI hot-swap & cache busting', () => {
     guestSdk.dispose?.();
   });
 
-  it('resolves remote_url, blocks internal tauri origins, and preserves remote iframe across backend hot-swaps', () => {
+  it('blocks internal tauri origins and preserves iframe DOM node across backend hot-swaps', () => {
     expect(isAllowedRemoteUiUrl('http://127.0.0.1:5173')).toBe(true);
     expect(isAllowedRemoteUiUrl('https://tauri.localhost')).toBe(false);
     expect(isAllowedRemoteUiUrl('https://asset.localhost')).toBe(false);
 
-    const remoteIframeMod: SyncedUiModule = makeMod('local/live-iframe', '0.1.0', '', 'Live Iframe', {
-      assets: '',
-      entry: '',
-      remote_url: 'http://127.0.0.1:5173',
-    });
-    expect(resolveModuleEntryUrl(remoteIframeMod, 'tauri://localhost')).toBe(
-      'http://127.0.0.1:5173',
+    const liveIframeMod: SyncedUiModule = makeMod(
+      'local/live-iframe',
+      '0.1.0',
+      '',
+      'live-iframe',
+      'http://live-iframe.localhost:41000',
+    );
+    expect(resolveModuleEntryUrl(liveIframeMod, 'tauri://localhost')).toBe(
+      'http://live-iframe.localhost:41000/',
     );
 
-    const blockedRemoteMod: SyncedUiModule = {
-      ...remoteIframeMod,
-      ui: {
-        ...remoteIframeMod.ui,
-        entry: 'index.html',
-        remote_url: 'https://tauri.localhost',
-      },
+    const blockedMod: SyncedUiModule = {
+      ...liveIframeMod,
+      origin_url: 'https://tauri.localhost',
     };
-    expect(resolveModuleEntryUrl(blockedRemoteMod, 'tauri://localhost')).toBe(
-      'http://live-iframe.localhost:17433/index.html',
-    );
+    expect(resolveModuleEntryUrl(blockedMod, 'tauri://localhost')).toBe('');
 
     const { rerender } = render(
-      <ModuleFrame mod={remoteIframeMod} themeSnapshot={{ mode: 'light' }} locale="en" />,
+      <ModuleFrame mod={liveIframeMod} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
     const liveFrame = screen.getByTestId('module-frame-iframe-live-iframe');
     expect(liveFrame).toHaveAttribute('sandbox');
     expect(liveFrame.getAttribute('sandbox')).toContain('allow-scripts');
     expect(liveFrame.getAttribute('sandbox')).not.toContain('allow-top-navigation');
-    expect(liveFrame).toHaveAttribute('src', 'http://127.0.0.1:5173');
+    expect(liveFrame).toHaveAttribute('src', 'http://live-iframe.localhost:41000/');
 
-    // Backend WASM hot-swap with unchanged version/ui_sha256/ui.remote_url preserves iframe DOM node
+    // Backend WASM hot-swap with unchanged version/ui_sha256/origin_url preserves iframe DOM node
     rerender(
-      <ModuleFrame mod={{ ...remoteIframeMod }} themeSnapshot={{ mode: 'light' }} locale="en" />,
+      <ModuleFrame mod={{ ...liveIframeMod }} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
     expect(screen.getByTestId('module-frame-iframe-live-iframe')).toBe(liveFrame);
 
-    const staticMod = makeMod('local/static-iframe', '0.1.0', 'sha-static', 'Static', {
-      assets: 'dist',
-      entry: 'index.html',
-    });
+    const staticMod = makeMod('local/static-iframe', '0.1.0', 'sha-static');
     rerender(
       <ModuleFrame mod={staticMod} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
