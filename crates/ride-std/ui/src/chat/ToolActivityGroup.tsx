@@ -38,6 +38,9 @@ import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import { resolveI18nLabel, type BadgeTone, type ToolChatPart } from '../shared/types';
 import { SlotBadges } from './SlotBadges';
 
+export const ACTIVITY_TRIGGER_CLASS =
+  'flex items-center gap-1.5 bg-transparent py-1 text-left text-[12.5px] leading-5 transition-colors cursor-pointer outline-none select-none';
+
 export interface ToolActivityGroupProps {
   rowId: string;
   agentId: string | null;
@@ -127,7 +130,7 @@ export function ToolActivityGroup({
   const { t, i18n } = useTranslation();
 
   return (
-    <div data-testid="activity-group" className="flex flex-col gap-0.5 py-0.5">
+    <div data-testid="activity-group" className="flex flex-col gap-2.5">
       {items.map((tool) => {
         const key = `${rowId}:tool:${tool.call_id}`;
         const open = Boolean(openState[key]);
@@ -160,7 +163,8 @@ export function ToolActivityGroup({
           <Collapsible key={key} open={open} onOpenChange={() => onToggle(key)}>
             <CollapsibleTrigger
               className={cn(
-                'flex w-full items-center gap-1.5 bg-transparent py-0.5 text-left text-[12.5px] transition-colors cursor-pointer outline-none select-none',
+                ACTIVITY_TRIGGER_CLASS,
+                'w-full',
                 failed
                   ? 'text-destructive hover:text-destructive'
                   : 'text-muted-foreground hover:text-foreground',

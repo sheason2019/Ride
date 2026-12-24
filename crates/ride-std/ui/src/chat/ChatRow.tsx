@@ -22,7 +22,7 @@ import {
 } from '../shared/types';
 import { MarkdownBody } from './MarkdownBody';
 import { SlotBadges } from './SlotBadges';
-import { ToolActivityGroup } from './ToolActivityGroup';
+import { ACTIVITY_TRIGGER_CLASS, ToolActivityGroup } from './ToolActivityGroup';
 
 export interface ChatRowProps {
   row: PromptView;
@@ -102,7 +102,7 @@ export function ChatRow({
       <div
         data-testid={`chat-row-${row.id}`}
         data-role="user"
-        className="mx-auto flex w-full max-w-[760px] flex-col items-end gap-2 py-2 rounded-2xl"
+        className="mx-auto flex w-full max-w-[760px] flex-col items-end gap-2 py-3 rounded-2xl"
       >
         {headerBadges.length > 0 && <SlotBadges badges={headerBadges} />}
         {row.images.length > 0 && (
@@ -145,7 +145,7 @@ export function ChatRow({
     <div
       data-testid={`chat-row-${row.id}`}
       data-role="assistant"
-      className="mx-auto flex w-full max-w-[760px] flex-col gap-2.5 rounded-xl py-2.5 select-text"
+      className="mx-auto flex w-full max-w-[760px] flex-col gap-2.5 rounded-xl py-[5px] select-text"
     >
       {headerBadges.length > 0 && <SlotBadges badges={headerBadges} />}
 
@@ -162,9 +162,13 @@ export function ChatRow({
               data-testid="thinking-block"
               open={open}
               onOpenChange={() => onToggleActivity(key)}
-              className="py-0.5"
             >
-              <CollapsibleTrigger className="inline-flex w-fit items-center gap-1.5 bg-transparent py-0.5 text-left text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none select-none">
+              <CollapsibleTrigger
+                className={cn(
+                  ACTIVITY_TRIGGER_CLASS,
+                  'w-fit font-medium text-muted-foreground hover:text-foreground',
+                )}
+              >
                 {open ? (
                   <ChevronDown size={14} className={chevronClass} />
                 ) : (
@@ -219,9 +223,13 @@ export function ChatRow({
               data-testid="folded-block"
               open={open}
               onOpenChange={() => onToggleActivity(key)}
-              className="py-0.5"
             >
-              <CollapsibleTrigger className="inline-flex w-fit items-center gap-1.5 bg-transparent py-0.5 text-left text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer outline-none select-none">
+              <CollapsibleTrigger
+                className={cn(
+                  ACTIVITY_TRIGGER_CLASS,
+                  'w-fit font-medium text-muted-foreground hover:text-foreground',
+                )}
+              >
                 {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 <span>{header}</span>
                 {fold.summary && (

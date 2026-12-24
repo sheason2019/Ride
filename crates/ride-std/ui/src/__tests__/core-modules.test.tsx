@@ -1507,7 +1507,19 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(thinkingBlock.classList.contains('glass-mosaic-card')).toBe(false);
     expect(thinkingBlock.style.boxShadow).toBe('');
     expect(thinkingBlock.closest('[data-testid="activity-group"]')).toBeNull();
-    fireEvent.click(thinkingBlock.querySelector('button')!);
+    const thinkingTrigger = thinkingBlock.querySelector('button')!;
+    const activityGroupBeforeExpand = screen.getByTestId('activity-group');
+    const toolTrigger = activityGroupBeforeExpand.querySelector('button')!;
+    const assistantRowEl = screen.getByTestId('chat-row-a-1');
+    for (const trigger of [thinkingTrigger, toolTrigger]) {
+      expect(trigger).toHaveClass('flex', 'items-center', 'py-1', 'leading-5', 'text-[12.5px]');
+      expect(trigger).not.toHaveClass('inline-flex', 'py-0.5');
+    }
+    expect(thinkingBlock).not.toHaveClass('py-0.5');
+    expect(activityGroupBeforeExpand).not.toHaveClass('py-0.5');
+    expect(activityGroupBeforeExpand).toHaveClass('gap-2.5');
+    expect(assistantRowEl).toHaveClass('gap-2.5', 'py-[5px]');
+    fireEvent.click(thinkingTrigger);
     expect(onToggleActivity).toHaveBeenCalledWith('a-1:thinking:0');
 
     rowRender.rerender(
