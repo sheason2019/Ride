@@ -237,15 +237,15 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.getByTestId('central-settings-popover')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('settings-theme-dark'));
-    expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' }, undefined);
+    expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' });
     await user.click(screen.getByTestId('settings-locale-zh'));
-    expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'zh' }, undefined);
+    expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'zh' });
     await waitFor(() => {
       expect(screen.getByTestId('central-list-title')).toHaveTextContent('选择 Central');
       expect(screen.getByTestId('central-add-connection-btn')).toHaveTextContent('添加 Central');
     });
     await user.click(screen.getByTestId('settings-locale-en'));
-    expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'en' }, undefined);
+    expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'en' });
     await waitFor(() => {
       expect(screen.getByTestId('central-list-title')).toHaveTextContent('Select Central');
       expect(screen.getByTestId('central-add-connection-btn')).toHaveTextContent('Add Central');
@@ -367,7 +367,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('module-frame-iframe-ride-std-chat')).toBeInTheDocument();
     });
     await waitFor(() => {
       expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
@@ -733,7 +733,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('module-frame-iframe-ride-std-chat')).toBeInTheDocument();
     });
   });
 
@@ -1245,7 +1245,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('module-frame-iframe-ride-std-chat')).toBeInTheDocument();
     });
   });
 
@@ -1419,7 +1419,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
       });
       await user.click(screen.getByTestId('settings-theme-dark'));
-      expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' }, undefined);
+      expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' });
       await user.keyboard('{Escape}');
 
       // Drilling into ride-std module detail still works cleanly without opening the incompatibility dialog

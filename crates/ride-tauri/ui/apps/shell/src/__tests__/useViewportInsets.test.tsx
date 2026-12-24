@@ -16,7 +16,7 @@ import {
 import '../i18n';
 import i18n from '../i18n';
 import { ResponsiveScaffold } from '../layout/ResponsiveScaffold';
-import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
+import { ModuleFrame } from '../components/ModuleFrame';
 import { useViewportInsets } from '../state/useViewportInsets';
 
 function InsetsProbe() {
@@ -242,7 +242,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(document.documentElement.style.getPropertyValue('--keyboard-height')).toBe('290px');
   });
 
-  it('applies horizontal safe-area insets and narrow-screen scroll/bounds across scaffold, overlays, and L2SandboxHost', async () => {
+  it('applies horizontal safe-area insets and narrow-screen scroll/bounds across scaffold, overlays, and ModuleFrame', async () => {
     await i18n.changeLanguage('en');
     const manyModules = Array.from({ length: 6 }, (_, idx) => ({
       id: `local/mod-${idx}`,
@@ -289,19 +289,10 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
         <ToastProvider>
           <ResponsiveScaffold breakpoint="compact">
             <div>Body</div>
-            <L2SandboxHost
+            <ModuleFrame
               mod={manyModules[0]}
-              isCompact
               themeSnapshot={{ mode: 'light' }}
-              context={{
-                centralConnected: true,
-                moduleIdentity: { id: 'local/mod-0', storageKey: 'local_mod-0' },
-                routePath: '/0',
-                routeParams: {},
-                theme: 'light',
-                locale: 'en',
-                nativeVibrancy: false,
-              }}
+              locale="en"
             />
           </ResponsiveScaffold>
           <OverlayHarness />
@@ -311,7 +302,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     );
 
     // Host Shell Tier-2 is a pure full-bleed container: no rail, bottom bar,
-    // compact header, or host top-fab-bar (navigation & top bars live inside L2).
+    // compact header, or host top-fab-bar (navigation & top bars live inside modules).
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
     expect(screen.queryByTestId('navigation-bar')).not.toBeInTheDocument();
@@ -332,12 +323,12 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(mainContent.style.paddingBottom).toBe('');
     expect(document.querySelector('[data-slot="scaffold-main-content-insets"]')).toBeNull();
 
-    const sandboxHost = screen.getByTestId('l2-sandbox-host-main');
-    const sandboxIframe = screen.getByTestId('l2-sandbox-iframe-mod-0');
-    expect(sandboxHost.className).toContain('min-h-0');
-    expect(sandboxHost.className).not.toContain('min-h-80');
-    expect(sandboxIframe.className).toContain('min-h-0');
-    expect(sandboxIframe.className).not.toContain('min-h-80');
+    const frameHost = screen.getByTestId('module-frame-host');
+    const frameIframe = screen.getByTestId('module-frame-iframe-mod-0');
+    expect(frameHost.className).toContain('min-h-0');
+    expect(frameHost.className).not.toContain('min-h-80');
+    expect(frameIframe.className).toContain('min-h-0');
+    expect(frameIframe.className).not.toContain('min-h-80');
 
     const sheetEl = document.querySelector('[data-slot="sheet-content"]') as HTMLElement;
     expect(sheetEl.className).toContain('ride-sheet-bottom-bounds');

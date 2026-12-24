@@ -63,37 +63,20 @@ function makeChatSdk(
     initialStream: streamPayloads,
   });
   return {
-    context: {
-      get: vi.fn().mockResolvedValue({
-        centralConnected: true,
-        moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
-        routePath: '/chat',
-        routeParams: {},
-        theme: 'light',
-        locale: 'en',
-        nativeVibrancy: false,
-      }),
-      subscribe: vi.fn().mockReturnValue(() => {}),
-    },
     theme: {
       getSnapshot: () => ({ mode: 'light', nativeVibrancy: false }),
       onChange: () => () => {},
     },
-    state: {
-      getSnapshot: () => ({}),
-      get: () => undefined,
-      load: vi.fn().mockResolvedValue({}),
-      patch: vi.fn().mockResolvedValue({}),
-      set: vi.fn().mockResolvedValue({}),
+    preferences: {
+      get: () => ({ theme: 'system', locale: 'system' }),
+      setTheme: vi.fn().mockResolvedValue({ theme: 'system', locale: 'system' }),
+      setLocale: vi.fn().mockResolvedValue({ theme: 'system', locale: 'system' }),
       subscribe: vi.fn().mockReturnValue(() => {}),
     },
     navigation: {
-      getSubPath: () => '/chat',
-      pushSubPath: vi.fn(),
       navigateApp: vi.fn().mockResolvedValue(undefined),
-      navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
-      getState: vi.fn().mockResolvedValue({
+      getState: () => ({
         routes: [],
         activeNavKey: null,
         activeAppPath: '/chat',

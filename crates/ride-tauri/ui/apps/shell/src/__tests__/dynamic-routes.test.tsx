@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import { createSandboxGuestSdk, type RideModuleSdk } from '@ride/sdk';
+import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 import type {
   ModuleView,
   HostEventFrame,
@@ -67,25 +67,6 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-
-    const connectIframe = async (iframe: HTMLIFrameElement): Promise<RideModuleSdk> => {
-      const sdkPromise = createSandboxGuestSdk();
-      Object.defineProperty(iframe, 'contentWindow', {
-        configurable: true,
-        value: {
-          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-            window.dispatchEvent(
-              new MessageEvent('message', {
-                data,
-                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-              }),
-            );
-          },
-        },
-      });
-      fireEvent.load(iframe);
-      return sdkPromise;
-    };
 
     const uiModules: SyncedUiModule[] = [
       {
@@ -170,22 +151,22 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     });
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
 
-    // Default election picks beta's is_default:true route (/index) inside uniform L2 iframe
+    // Default election picks beta's is_default:true route (/index) inside ModuleFrame iframe
     const betaIframe = await waitFor(() => {
-      const el = screen.getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
+      const el = screen.getByTestId('module-frame-iframe-beta-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
         'http://beta-shared-name.localhost:17433/index.html?v=sha-beta',
       );
-      expect(el.getAttribute('sandbox')).toBeNull();
+      expect(el.getAttribute('sandbox')).toContain('allow-scripts');
+      expect(el.getAttribute('sandbox')).not.toContain('allow-top-navigation');
       return el;
     });
-    const latestSdk = await connectIframe(betaIframe);
-    expect(latestSdk.navigation.getSubPath()).toBe('/index');
+    const { sdk: betaSdk } = attachModuleFrameGuest(betaIframe);
 
     // Sidebar ordering by (order, id, path) + secondary settings_tab route
-    // exposed in L2 navigationState:
+    // exposed in navigationState:
     // 1. Beta Second (order 10), 2. Alpha Main (order 30), 3. Beta Default (order 50), 4. Alpha Prefs
-    const navState = await latestSdk.navigation.getState!();
+    const navState = betaSdk.navigation.getState!()!;
     expect(navState.routes.map((r) => r.titleI18n?.zh ?? r.title)).toEqual([
       '贝塔次页',
       '阿尔法主页',
@@ -193,30 +174,33 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
       '阿尔法设置',
     ]);
 
-    // Navigate to Alpha Main via /m/<encoded-id><route.path> SDK navigation over MessageChannel
+    // Navigate to Alpha Main via /m/<encoded-id><route.path> over postMessage
     await act(async () => {
-      await latestSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
+      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
     });
-    await waitFor(() => {
-      const el = screen.getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+    betaSdk.dispose?.();
+    const alphaIframe = await waitFor(() => {
+      const el = screen.getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
       expect(
-        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
         'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
+      return el;
     });
+    const { sdk: alphaSdk } = attachModuleFrameGuest(alphaIframe);
 
-    // Navigating to dynamic settings_tab route opens that route directly in the main L2 guest host
+    // Navigating to dynamic settings_tab route opens that route directly in the main ModuleFrame host
     await act(async () => {
-      await latestSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/prefs`);
+      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/prefs`);
     });
     await waitFor(() => {
       expect(screen.queryByTestId('settings-screen')).not.toBeInTheDocument();
-      const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      const mainHost = screen.getByTestId('module-frame-host');
+      const el = within(mainHost).getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
       expect(
-        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
         'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
@@ -225,28 +209,29 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
 
     // Navigate back to Alpha Main so it's the remembered route, then update uiModules keeping alpha/shared-name enabled
     await act(async () => {
-      await latestSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
+      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha/shared-name')}/index`);
     });
     await waitFor(() => {
-      const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      const mainHost = screen.getByTestId('module-frame-host');
+      const el = within(mainHost).getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
       expect(
-        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
         'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
     });
+    alphaSdk.dispose?.();
 
     // Re-sync uiModules keeping alpha/shared-name enabled -> remembered route stays on Alpha Main instead of jumping to Beta Default
     act(() => {
       eventCb!({ type: 'ui_modules', data: [...uiModules] });
     });
     await waitFor(() => {
-      const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      const mainHost = screen.getByTestId('module-frame-host');
+      const el = within(mainHost).getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
       expect(
-        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
         'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
@@ -268,10 +253,10 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
       eventCb!({ type: 'ui_modules', data: uiModules });
     });
     await waitFor(() => {
-      const mainHost = screen.getByTestId('l2-sandbox-host-main');
-      const el = within(mainHost).getByTestId('l2-sandbox-iframe-alpha-shared-name') as HTMLIFrameElement;
+      const mainHost = screen.getByTestId('module-frame-host');
+      const el = within(mainHost).getByTestId('module-frame-iframe-alpha-shared-name') as HTMLIFrameElement;
       expect(
-        el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        el.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
         'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
@@ -358,109 +343,6 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     await user.click(within(dialog).getByTestId('central-open-candidates-upgrade-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
-    });
-  });
-
-  it('scopes navigateModule route overrides so switching to another route on the same module keeps its own subPath', async () => {
-    await i18n.changeLanguage('zh');
-    const user = userEvent.setup();
-    const connectIframe = async (iframe: HTMLIFrameElement): Promise<RideModuleSdk> => {
-      const sdkPromise = createSandboxGuestSdk();
-      Object.defineProperty(iframe, 'contentWindow', {
-        configurable: true,
-        value: {
-          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-            window.dispatchEvent(
-              new MessageEvent('message', {
-                data,
-                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-              }),
-            );
-          },
-        },
-      });
-      fireEvent.load(iframe);
-      return sdkPromise;
-    };
-
-    const multiRouteMod: SyncedUiModule = {
-      id: 'ghcr.io/sheason2019/ride-std-workspace',
-      storage_key: 'ride-std-workspace',
-      version: '0.2.0',
-      provides: ['ghcr.io/sheason2019/ride-api/workspace@0.1.0'],
-      ui_sha256: 'sha-ws',
-      assets_base_url: 'http://ride-std-workspace.localhost:17433',
-      ui: {
-        assets: 'ui/workspace',
-        entry: 'ui/workspace/index.html',
-        routes: [
-          {
-            path: '/workspace',
-            title: 'Workspace',
-            title_i18n: { zh: '工作区' },
-            placement: 'sidebar',
-            icon: 'workspace',
-            order: 20,
-            is_default: true,
-          },
-          {
-            path: '/models',
-            title: 'Models',
-            title_i18n: { zh: '模型' },
-            placement: 'settings_tab',
-            icon: 'bot',
-            order: 10,
-          },
-        ],
-      },
-    };
-
-    const bridge = makeBridge({
-      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
-      uiModulesList: vi.fn().mockResolvedValue([multiRouteMod]),
-    });
-
-    render(<App bridge={bridge} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
-
-    const iframe = await waitFor(() => {
-      const el = screen.getByTestId('l2-sandbox-iframe-ride-std-workspace') as HTMLIFrameElement;
-      expect(el.getAttribute('src')).toBe(
-        'http://ride-std-workspace.localhost:17433/index.html?v=sha-ws',
-      );
-      return el;
-    });
-
-    const sdk = await connectIframe(iframe);
-    expect(sdk.navigation.getSubPath()).toBe('/workspace');
-
-    await act(async () => {
-      await sdk.navigation.navigateModule(
-        'interface:ghcr.io/sheason2019/ride-api/workspace',
-        '/models',
-        { tab: 'providers' },
-      );
-    });
-    await waitFor(() => {
-      expect(sdk.navigation.getSubPath()).toBe('/models');
-    });
-
-    await act(async () => {
-      await sdk.navigation.navigateApp(
-        `/m/${encodeURIComponent('ghcr.io/sheason2019/ride-std-workspace')}/workspace`,
-      );
-    });
-    await waitFor(() => {
-      expect(sdk.navigation.getSubPath()).toBe('/workspace');
     });
   });
 });

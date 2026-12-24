@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event';
 import { ToastProvider, formatCjkSpacing } from '@ride/ui';
 import {
   installNativeContextMenuGuard,
-  type RideModuleContext,
   type RideModuleSdk,
 } from '@ride/sdk';
 import stdEn from '../i18n/en.json';
@@ -51,28 +50,11 @@ afterEach(() => {
   cleanup();
 });
 
-const dummyContext: RideModuleContext = {
-  centralConnected: true,
-  moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
-  routePath: '/',
-  routeParams: {},
-  theme: 'light',
-  locale: 'en',
-  nativeVibrancy: false,
-};
-
 function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
   return {
-    context: {
-      get: vi.fn().mockResolvedValue(dummyContext),
-      subscribe: () => () => {},
-    },
     theme: { getSnapshot: () => ({ mode: 'light' }), onChange: () => () => {} },
     navigation: {
-      getSubPath: () => '/',
-      pushSubPath: vi.fn(),
       navigateApp: vi.fn().mockResolvedValue(undefined),
-      navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
     },
     layout: {
@@ -1002,12 +984,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         );
 
       mockHttp(configRpc, false);
-      const configSdk = makeSdk({
-        context: {
-          get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
-          subscribe: () => () => {},
-        },
-      });
+      const configSdk = makeSdk();
 
       render(
         <ToastProvider>
@@ -1182,12 +1159,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       );
 
     mockHttp(rpcCall, false);
-    const sdk = makeSdk({
-      context: {
-        get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
-        subscribe: () => () => {},
-      },
-    });
+    const sdk = makeSdk();
 
     render(
       <ToastProvider>

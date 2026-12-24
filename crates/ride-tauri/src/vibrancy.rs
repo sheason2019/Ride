@@ -171,6 +171,10 @@ mod tests {
             perms.contains(&"core:window:allow-toggle-maximize"),
             "capabilities/default.json must allow core:window:allow-toggle-maximize"
         );
+        assert!(
+            !perms.contains(&"opener:default"),
+            "capabilities/default.json must not expose opener:default to WebView JS"
+        );
     }
 
     #[test]

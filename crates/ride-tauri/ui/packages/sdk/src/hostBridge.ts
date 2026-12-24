@@ -1,0 +1,366 @@
+import { normalizeSystemInsets, sameSystemInsets, ZERO_SYSTEM_INSETS } from './insets';
+import {
+  detectPlatform,
+  resolveSystemLocale,
+  type HostLayoutMeta,
+  type LocalePreference,
+  type NavigationStateSnapshot,
+  type PlatformName,
+  type RideModuleSdk,
+  type RideShellPreferences,
+  type RideThemeSnapshot,
+  type SubscribeInsetsOptions,
+  type SystemInsets,
+  type ThemePreference,
+} from './types';
+
+export type HostBridgeRpcKind =
+  | 'navigation:navigateApp'
+  | 'navigation:goBack'
+  | 'preferences:setTheme'
+  | 'preferences:setLocale';
+
+export interface HostBridgeEnvPayload {
+  type: 'ride:env';
+  theme: RideThemeSnapshot;
+  locale: string;
+  platform: PlatformName;
+  insets?: SystemInsets;
+  windowChromeTop?: number;
+  keyboardAnimating?: boolean;
+  navigation?: NavigationStateSnapshot;
+  preferences?: RideShellPreferences;
+}
+
+export type HostToModuleMessage =
+  | HostBridgeEnvPayload
+  | { type: 'ride:theme'; theme: RideThemeSnapshot }
+  | { type: 'ride:locale'; locale: string }
+  | {
+      type: 'ride:insets';
+      insets: SystemInsets;
+      keyboardAnimating?: boolean;
+      windowChromeTop?: number;
+    }
+  | { type: 'ride:nav-state'; navigation: NavigationStateSnapshot }
+  | { type: 'ride:preferences'; preferences: RideShellPreferences }
+  | {
+      type: 'ride:rpc-result';
+      id: number;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+    };
+
+export type ModuleToHostMessage =
+  | { type: 'ride:ready' }
+  | {
+      type: 'ride:rpc';
+      id: number;
+      kind: HostBridgeRpcKind;
+      payload?: unknown;
+    };
+
+const DEFAULT_PREFERENCES: RideShellPreferences = {
+  theme: 'system',
+  locale: 'system',
+};
+
+function normalizeChromeTop(raw: unknown): number {
+  const num = Number(raw ?? 0);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function normalizeTheme(raw: RideThemeSnapshot): RideThemeSnapshot {
+  return {
+    mode: raw.mode,
+    nativeVibrancy: raw.nativeVibrancy,
+    glassTier: raw.glassTier ?? (raw.nativeVibrancy ? 'native-vibrancy' : undefined),
+  };
+}
+
+function detectInitialTheme(): RideThemeSnapshot {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  ) {
+    return { mode: 'dark' };
+  }
+  return { mode: 'light' };
+}
+
+function isHttpOrigin(origin: string | null): origin is string {
+  return Boolean(origin && (origin.startsWith('http://') || origin.startsWith('https://')));
+}
+
+/**
+ * Non-blocking progressive-enhancement bridge between a cross-origin module web page
+ * and the embedding Ride Tauri shell over standard `window.postMessage`.
+ *
+ * When opened standalone in a browser, returns immediately with browser defaults
+ * (no blocking handshake). When embedded in a Ride host iframe, announces `ride:ready`
+ * to `window.parent` and applies incremental host updates (theme, locale, insets,
+ * host navigation, and shell UI preferences).
+ */
+export function connectHostBridge(): RideModuleSdk {
+  let nextId = 1;
+  const hostSource: Window | null =
+    typeof window !== 'undefined' && window.parent !== window ? window.parent : null;
+  let hostOrigin: string | null = null;
+  let currentPlatform: PlatformName = detectPlatform();
+  let currentTheme: RideThemeSnapshot = detectInitialTheme();
+  let currentLocale: string = resolveSystemLocale();
+  let currentNavState: NavigationStateSnapshot | null = null;
+  let currentPreferences: RideShellPreferences = { ...DEFAULT_PREFERENCES };
+  let hasHostPreferences = false;
+  let currentInsets: SystemInsets = { ...ZERO_SYSTEM_INSETS };
+  let currentWindowChromeTop = 0;
+  let currentKeyboardAnimating = false;
+  let lastSettledInsets: SystemInsets = currentInsets;
+  let lastSettledWindowChromeTop = 0;
+
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (err: Error) => void }
+  >();
+  const themeListeners = new Set<(snap: RideThemeSnapshot) => void>();
+  const localeListeners = new Set<(locale: string) => void>();
+  const insetListeners = new Set<(insets: SystemInsets, meta: HostLayoutMeta) => void>();
+  const frameInsetListeners = new Set<(insets: SystemInsets, meta: HostLayoutMeta) => void>();
+  const navStateListeners = new Set<(state: NavigationStateSnapshot) => void>();
+  const preferenceListeners = new Set<(prefs: RideShellPreferences) => void>();
+
+  const currentMeta = (): HostLayoutMeta => ({
+    windowChromeTop: currentWindowChromeTop,
+    keyboardAnimating: currentKeyboardAnimating,
+  });
+
+  const commitTheme = (raw: RideThemeSnapshot): void => {
+    const next = normalizeTheme(raw);
+    if (
+      next.mode === currentTheme.mode &&
+      next.nativeVibrancy === currentTheme.nativeVibrancy &&
+      next.glassTier === currentTheme.glassTier
+    ) {
+      return;
+    }
+    currentTheme = next;
+    for (const cb of [...themeListeners]) cb({ ...currentTheme });
+  };
+
+  const commitLocale = (raw: string): void => {
+    if (!raw || raw === currentLocale) return;
+    currentLocale = raw;
+    for (const cb of [...localeListeners]) cb(currentLocale);
+  };
+
+  const commitPreferences = (next: RideShellPreferences): RideShellPreferences => {
+    currentPreferences = { ...next };
+    hasHostPreferences = true;
+    for (const cb of [...preferenceListeners]) cb({ ...currentPreferences });
+    return { ...currentPreferences };
+  };
+
+  const commitInsets = (
+    rawInsets: SystemInsets | undefined,
+    rawKeyboardAnimating: boolean | undefined,
+    rawWindowChromeTop: number | undefined,
+  ): void => {
+    const next = normalizeSystemInsets(rawInsets);
+    const nextWindowChromeTop =
+      rawWindowChromeTop !== undefined
+        ? normalizeChromeTop(rawWindowChromeTop)
+        : currentWindowChromeTop;
+    const nextAnimating = rawKeyboardAnimating ?? currentKeyboardAnimating;
+    if (
+      sameSystemInsets(next, currentInsets) &&
+      nextWindowChromeTop === currentWindowChromeTop &&
+      nextAnimating === currentKeyboardAnimating
+    ) {
+      return;
+    }
+    currentInsets = next;
+    currentWindowChromeTop = nextWindowChromeTop;
+    currentKeyboardAnimating = nextAnimating;
+    const meta = currentMeta();
+    for (const cb of [...frameInsetListeners]) {
+      cb({ ...currentInsets }, meta);
+    }
+    if (
+      !currentKeyboardAnimating &&
+      (!sameSystemInsets(currentInsets, lastSettledInsets) ||
+        currentWindowChromeTop !== lastSettledWindowChromeTop)
+    ) {
+      lastSettledInsets = currentInsets;
+      lastSettledWindowChromeTop = currentWindowChromeTop;
+      for (const cb of [...insetListeners]) {
+        cb({ ...currentInsets }, meta);
+      }
+    }
+  };
+
+  const onMessage = (event: MessageEvent<HostToModuleMessage>): void => {
+    if (!hostSource || event.source !== hostSource) {
+      return;
+    }
+    const data = event.data;
+    if (!data || typeof data !== 'object' || typeof data.type !== 'string') {
+      return;
+    }
+    if (hostOrigin && event.origin !== hostOrigin) {
+      return;
+    }
+
+    switch (data.type) {
+      case 'ride:env': {
+        if (event.origin && event.origin !== 'null') {
+          hostOrigin = event.origin;
+        }
+        currentPlatform = data.platform;
+        commitTheme(data.theme);
+        commitLocale(data.locale);
+        commitInsets(data.insets, data.keyboardAnimating ?? false, data.windowChromeTop);
+        if (data.navigation) {
+          currentNavState = data.navigation;
+          for (const cb of [...navStateListeners]) cb(currentNavState);
+        }
+        if (data.preferences) {
+          commitPreferences(data.preferences);
+        }
+        break;
+      }
+      case 'ride:theme':
+        commitTheme(data.theme);
+        break;
+      case 'ride:locale':
+        commitLocale(data.locale);
+        break;
+      case 'ride:insets':
+        commitInsets(data.insets, data.keyboardAnimating, data.windowChromeTop);
+        break;
+      case 'ride:nav-state':
+        currentNavState = data.navigation;
+        for (const cb of [...navStateListeners]) cb(currentNavState);
+        break;
+      case 'ride:preferences':
+        commitPreferences(data.preferences);
+        break;
+      case 'ride:rpc-result': {
+        const entry = pending.get(data.id);
+        if (!entry) return;
+        pending.delete(data.id);
+        if (data.ok) {
+          entry.resolve(data.result);
+        } else {
+          entry.reject(new Error(data.error ?? 'Host bridge call failed'));
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  };
+
+  const call = <T>(kind: HostBridgeRpcKind, payload?: unknown): Promise<T> => {
+    if (!hostSource || typeof hostSource.postMessage !== 'function') {
+      return Promise.reject(new Error('Ride host bridge is not connected'));
+    }
+    return new Promise<T>((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject,
+      });
+      const targetOrigin = isHttpOrigin(hostOrigin) ? hostOrigin : '*';
+      hostSource.postMessage(
+        { type: 'ride:rpc', id, kind, payload } satisfies ModuleToHostMessage,
+        targetOrigin,
+      );
+    });
+  };
+
+  if (typeof window !== 'undefined' && hostSource) {
+    window.addEventListener('message', onMessage);
+    hostSource.postMessage({ type: 'ride:ready' } satisfies ModuleToHostMessage, '*');
+  }
+
+  return {
+    theme: {
+      getSnapshot: () => ({ ...currentTheme }),
+      onChange: (cb) => {
+        themeListeners.add(cb);
+        return () => themeListeners.delete(cb);
+      },
+    },
+    navigation: {
+      navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
+      goBack: () => call('navigation:goBack'),
+      getState: () => currentNavState,
+      subscribeState: (cb) => {
+        navStateListeners.add(cb);
+        if (currentNavState) cb(currentNavState);
+        return () => navStateListeners.delete(cb);
+      },
+    },
+    preferences: {
+      get: () => ({ ...currentPreferences }),
+      setTheme: async (theme: ThemePreference) => {
+        const updated = await call<RideShellPreferences>('preferences:setTheme', { theme });
+        return commitPreferences(updated);
+      },
+      setLocale: async (locale: LocalePreference) => {
+        const updated = await call<RideShellPreferences>('preferences:setLocale', { locale });
+        return commitPreferences(updated);
+      },
+      subscribe: (cb) => {
+        preferenceListeners.add(cb);
+        if (hasHostPreferences) cb({ ...currentPreferences });
+        return () => preferenceListeners.delete(cb);
+      },
+    },
+    layout: {
+      getSafeAreaInsets: () => ({
+        top: currentInsets.top,
+        right: currentInsets.right,
+        bottom: currentInsets.bottom,
+        left: currentInsets.left,
+      }),
+      getKeyboardHeight: () => currentInsets.ime,
+      getWindowChromeTop: () => currentWindowChromeTop,
+      isKeyboardAnimating: () => currentKeyboardAnimating,
+      subscribeInsets: (
+        cb: (insets: SystemInsets, meta: HostLayoutMeta) => void,
+        opts?: SubscribeInsetsOptions,
+      ) => {
+        const targetSet = opts?.includeAnimationFrames ? frameInsetListeners : insetListeners;
+        targetSet.add(cb);
+        cb({ ...currentInsets }, currentMeta());
+        return () => {
+          targetSet.delete(cb);
+        };
+      },
+      getPlatform: () => currentPlatform,
+      getLocale: () => currentLocale,
+      onLocaleChange: (cb) => {
+        localeListeners.add(cb);
+        return () => localeListeners.delete(cb);
+      },
+    },
+    dispose: () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('message', onMessage);
+      }
+      for (const [, entry] of pending) {
+        entry.reject(new Error('Host bridge disposed'));
+      }
+      pending.clear();
+      themeListeners.clear();
+      localeListeners.clear();
+      insetListeners.clear();
+      frameInsetListeners.clear();
+      navStateListeners.clear();
+      preferenceListeners.clear();
+    },
+  };
+}

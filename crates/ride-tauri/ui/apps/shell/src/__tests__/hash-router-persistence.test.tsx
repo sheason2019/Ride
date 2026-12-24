@@ -1,15 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import {
-  bindChildFrameHashSync,
-  createSandboxGuestSdk,
-  type RideModuleSdk,
-} from '@ride/sdk';
+import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 import type {
   BootStatus,
   ModuleView,
@@ -74,26 +70,7 @@ function makePersistedBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-async function connectGuestIframe(iframe: HTMLIFrameElement): Promise<RideModuleSdk> {
-  const sdkPromise = createSandboxGuestSdk();
-  Object.defineProperty(iframe, 'contentWindow', {
-    configurable: true,
-    value: {
-      postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data,
-            ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-          }),
-        );
-      },
-    },
-  });
-  fireEvent.load(iframe);
-  return sdkPromise;
-}
-
-describe('HashRouter persistence and two-way L2 subPath synchronization', () => {
+describe('HashRouter persistence across boot hydration and sync', () => {
   it('restores deep workspace routes across reload without flashing the Central screen during async boot hydration', async () => {
     await i18n.changeLanguage('en');
     const providerMod: SyncedUiModule = {
@@ -156,16 +133,19 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
 
     // Once mounted, the 404 page transitions in-place into the live module iframe.
     const iframe = (await screen.findByTestId(
-      'l2-sandbox-iframe-demo-provider--abc123',
+      'module-frame-iframe-demo-provider--abc123',
     )) as HTMLIFrameElement;
     await waitFor(() => {
       expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     });
-    const sdk = await connectGuestIframe(iframe);
-    expect(sdk.navigation.getSubPath()).toBe('/models?filter=openai');
+    const { sdk } = attachModuleFrameGuest(iframe);
+    expect(sdk.navigation.getState?.()?.activeAppPath).toBe(
+      '/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai',
+    );
     expect(window.location.hash).toBe(
       '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai',
     );
+    sdk.dispose?.();
   });
 
   it('restores Tier-1 central detail and module detail routes on reload and unwinds via back clicks', async () => {
@@ -212,105 +192,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     expect(window.location.hash).toBe('#/central');
   });
 
-  it('synchronizes L2 pushSubPath to the Host Hash URL without remounting and pushes popstate changes back to the guest', async () => {
-    await i18n.changeLanguage('en');
-    const mod: SyncedUiModule = {
-      id: 'local/workspace-app',
-      storage_key: 'local_workspace-app',
-      version: '0.1.0',
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [
-          {
-            path: '/threads',
-            title: 'Threads',
-            placement: 'sidebar',
-            order: 10,
-            is_default: true,
-          },
-        ],
-      },
-      ui_sha256: 'sha-threads',
-      assets_base_url: 'http://demo-mod.localhost:17433',
-    };
-    const bridge = makePersistedBridge({
-      uiModulesList: vi.fn().mockResolvedValue([mod]),
-    });
-
-    window.location.hash = '#/m/local%2Fworkspace-app/threads';
-    render(<App bridge={bridge} />);
-
-    const iframe = (await screen.findByTestId(
-      'l2-sandbox-iframe-local_workspace-app',
-    )) as HTMLIFrameElement;
-    const sdk = await connectGuestIframe(iframe);
-    const subSpy = vi.fn();
-    const unsub = sdk.navigation.subscribeSubPath?.(subSpy);
-
-    expect(sdk.navigation.getSubPath()).toBe('/threads');
-
-    act(() => {
-      sdk.navigation.pushSubPath('/threads/abc?tab=files');
-    });
-
-    await waitFor(() => {
-      expect(window.location.hash).toBe('#/m/local%2Fworkspace-app/threads/abc?tab=files');
-    });
-    expect(screen.getByTestId('l2-sandbox-iframe-local_workspace-app')).toBe(iframe);
-
-    subSpy.mockClear();
-
-    act(() => {
-      window.location.hash = '#/m/local%2Fworkspace-app/threads';
-      window.dispatchEvent(new PopStateEvent('popstate'));
-    });
-
-    await waitFor(() => {
-      expect(sdk.navigation.getSubPath()).toBe('/threads');
-      expect(subSpy).toHaveBeenCalledWith('/threads');
-    });
-    expect(screen.getByTestId('l2-sandbox-iframe-local_workspace-app')).toBe(iframe);
-    unsub?.();
-  });
-
-  it('listens to child-iframe hashchange without ever mutating window.location', () => {
-    const onFrameHashChange = vi.fn();
-    let currentSubPath = '/orders/42';
-    const originalParentDescriptor = Object.getOwnPropertyDescriptor(window, 'parent');
-    window.location.hash = '#/initial-guest';
-    Object.defineProperty(window, 'parent', { configurable: true, value: {} });
-    const sync = bindChildFrameHashSync({
-      getSubPath: () => currentSubPath,
-      onFrameHashChange: (next) => {
-        currentSubPath = next;
-        onFrameHashChange(next);
-      },
-    });
-    try {
-      // Never calls window.location.replace on custom-scheme sandboxed iframes
-      expect(window.location.hash).toBe('#/initial-guest');
-      expect(onFrameHashChange).not.toHaveBeenCalled();
-
-      window.location.hash = '#/orders/99';
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-      expect(onFrameHashChange).toHaveBeenCalledTimes(1);
-      expect(onFrameHashChange).toHaveBeenCalledWith('/orders/99');
-
-      // Duplicate hashchange matching current subPath is ignored cleanly
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-      expect(onFrameHashChange).toHaveBeenCalledTimes(1);
-    } finally {
-      sync.dispose();
-      if (originalParentDescriptor) {
-        Object.defineProperty(window, 'parent', originalParentDescriptor);
-      } else {
-        Object.defineProperty(window, 'parent', { configurable: true, value: window });
-      }
-    }
-  });
-
-  it('hydrates target L2 iframe directly from reused HostState ui_modules in bootStatus before uiModulesList resolves', async () => {
+  it('hydrates target module iframe directly from reused HostState ui_modules in bootStatus before uiModulesList resolves', async () => {
     await i18n.changeLanguage('en');
     const providerMod: SyncedUiModule = {
       id: 'ghcr.io/example/demo-provider',
@@ -349,11 +231,14 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     render(<App bridge={bridge} />);
 
     const iframe = (await screen.findByTestId(
-      'l2-sandbox-iframe-demo-provider--abc123',
+      'module-frame-iframe-demo-provider--abc123',
     )) as HTMLIFrameElement;
     expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
-    const sdk = await connectGuestIframe(iframe);
-    expect(sdk.navigation.getSubPath()).toBe('/models');
+    const { sdk } = attachModuleFrameGuest(iframe);
+    expect(sdk.navigation.getState?.()?.activeAppPath).toBe(
+      '/m/ghcr.io%2Fexample%2Fdemo-provider/models',
+    );
+    sdk.dispose?.();
     pendingList.resolve([providerMod]);
   });
 
@@ -447,14 +332,17 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     });
 
     const iframe = (await screen.findByTestId(
-      'l2-sandbox-iframe-demo-provider--abc123',
+      'module-frame-iframe-demo-provider--abc123',
     )) as HTMLIFrameElement;
     await waitFor(() => {
       expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
     });
-    const sdk = await connectGuestIframe(iframe);
-    expect(sdk.navigation.getSubPath()).toBe('/models');
+    const { sdk } = attachModuleFrameGuest(iframe);
+    expect(sdk.navigation.getState?.()?.activeAppPath).toBe(
+      '/m/ghcr.io%2Fexample%2Fdemo-provider/models',
+    );
     expect(window.location.hash).toBe('#/m/ghcr.io%2Fexample%2Fdemo-provider/models');
+    sdk.dispose?.();
   });
 
   it('stays on 404 for undefined routes and returns home only when the user clicks Back to home', async () => {

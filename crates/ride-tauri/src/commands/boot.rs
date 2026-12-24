@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ride_kernel::auth::{load_central_prefs, peer_connect_id};
-use ride_kernel::{
-    CanonicalId, KernelConfig, KernelRuntime, SharedStateMap, authorize_state_patch,
-};
+use ride_kernel::{KernelConfig, KernelRuntime, SharedStateMap, authorize_state_patch};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::{Channel, Response};
@@ -164,35 +162,9 @@ const SHELL_STATE_CAPS: &[&str] = &["state:theme", "state:locale", "state:glass_
 pub async fn state_patch(
     state: State<'_, HostState>,
     patch: BTreeMap<String, Value>,
-    caller: Option<String>,
 ) -> Result<SharedStateMap, Failure> {
-    match caller.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None | Some("shell") => {
-            let shell_caps: Vec<String> =
-                SHELL_STATE_CAPS.iter().map(|s| (*s).to_string()).collect();
-            authorize_state_patch(Some(&shell_caps), "shell/ui", &patch).map_err(Failure::from)?;
-        }
-        Some(raw_caller) if raw_caller.starts_with("shell/") => {
-            let shell_caps: Vec<String> =
-                SHELL_STATE_CAPS.iter().map(|s| (*s).to_string()).collect();
-            authorize_state_patch(Some(&shell_caps), raw_caller, &patch).map_err(Failure::from)?;
-        }
-        Some(raw_caller) if raw_caller == "host" || raw_caller.starts_with("host/") => {
-            return Err(Failure::from(ride_kernel::KernelError::Forbidden(
-                "webview callers cannot impersonate kernel host principal".into(),
-            )));
-        }
-        Some(raw_caller) => {
-            CanonicalId::parse(raw_caller).map_err(Failure::invalid)?;
-            let peer = state.peer()?;
-            let modules = peer.current_modules();
-            let caps = modules
-                .iter()
-                .find(|m| m.id == raw_caller)
-                .map(|m| m.capabilities.as_slice());
-            authorize_state_patch(caps, raw_caller, &patch).map_err(Failure::from)?;
-        }
-    }
+    let shell_caps: Vec<String> = SHELL_STATE_CAPS.iter().map(|s| (*s).to_string()).collect();
+    authorize_state_patch(Some(&shell_caps), "shell/ui", &patch).map_err(Failure::from)?;
     let updated = state
         .shared_state()
         .patch(patch)

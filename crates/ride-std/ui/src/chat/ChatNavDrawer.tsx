@@ -22,7 +22,7 @@ import type {
   NavigationRouteItem,
   NavigationStateSnapshot,
   RideModuleSdk,
-  SharedStateMap,
+  RideShellPreferences,
   ThemePreference,
 } from '@ride/sdk';
 import {
@@ -98,33 +98,27 @@ export function ChatNavDrawer({
 }: ChatNavDrawerProps) {
   const { t, i18n } = useTranslation();
   const [navState, setNavState] = useState<NavigationStateSnapshot | null>(null);
-  const [sharedState, setSharedState] = useState<SharedStateMap | null>(null);
+  const [preferences, setPreferences] = useState<RideShellPreferences | null>(null);
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   useEffect(() => {
     let alive = true;
-    let unsubNav: (() => void) | undefined;
-    try {
-      unsubNav = sdk.navigation.subscribeState?.((next) => {
-        if (alive) setNavState(next);
-      });
-    } catch {
-      void sdk.navigation
-        .getState?.()
-        .then((next) => {
-          if (alive) setNavState(next);
-        })
-        .catch(() => {});
+    const initialNav = sdk.navigation.getState?.() ?? null;
+    if (initialNav) {
+      setNavState(initialNav);
     }
+    const unsubNav = sdk.navigation.subscribeState?.((next) => {
+      if (alive) setNavState(next);
+    });
 
-    const unsubState = sdk.state?.subscribe((next) => {
-      if (alive) setSharedState(next);
+    const unsubPreferences = sdk.preferences?.subscribe((next) => {
+      if (alive) setPreferences(next);
     });
 
     return () => {
       alive = false;
       unsubNav?.();
-      unsubState?.();
+      unsubPreferences?.();
     };
   }, [sdk]);
 
@@ -280,7 +274,7 @@ export function ChatNavDrawer({
           />
         </button>
 
-        {sharedState && sdk.state && (
+        {preferences && sdk.preferences && (
           <Popover modal>
             <PopoverTrigger
               render={
@@ -306,26 +300,18 @@ export function ChatNavDrawer({
               <PreferenceRadioGroup
                 label={t('colorTheme')}
                 headerIcon={<Monitor size={12} aria-hidden="true" />}
-                value={
-                  sharedState.theme === 'light' || sharedState.theme === 'dark'
-                    ? (sharedState.theme as ThemePreference)
-                    : 'system'
-                }
+                value={preferences.theme}
                 options={getThemeOptions(t)}
                 testIdPrefix="drawer-pref-theme"
-                onChange={(next) => void sdk.state?.set('theme', next)}
+                onChange={(next) => void sdk.preferences?.setTheme(next as ThemePreference)}
               />
               <PreferenceRadioGroup
                 label={t('language')}
                 headerIcon={<Languages size={12} aria-hidden="true" />}
-                value={
-                  sharedState.locale === 'en' || sharedState.locale === 'zh'
-                    ? (sharedState.locale as LocalePreference)
-                    : 'system'
-                }
+                value={preferences.locale}
                 options={getLocaleOptions(t, true)}
                 testIdPrefix="drawer-pref-locale"
-                onChange={(next) => void sdk.state?.set('locale', next as LocalePreference)}
+                onChange={(next) => void sdk.preferences?.setLocale(next as LocalePreference)}
               />
             </PopoverContent>
           </Popover>

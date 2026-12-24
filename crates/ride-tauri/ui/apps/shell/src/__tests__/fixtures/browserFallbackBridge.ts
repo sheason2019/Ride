@@ -1,5 +1,4 @@
-import type { SharedStateMap } from '@ride/sdk';
-import type { CentralPrefsSnapshot } from '../../state/hostTypes';
+import type { CentralPrefsSnapshot, SharedStateMap } from '../../state/hostTypes';
 import type { HostBridge } from '../../state/hostBridge';
 
 export function createBrowserFallbackBridge(): HostBridge {

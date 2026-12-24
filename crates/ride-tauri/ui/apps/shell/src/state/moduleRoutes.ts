@@ -1,4 +1,3 @@
-import { normalizeGuestSubPath } from '@ride/sdk';
 import type { ModuleUiPlacement, SyncedUiModule } from './hostTypes';
 
 export type ModuleRouteKey = `mod:${string}:${string}`;
@@ -29,10 +28,11 @@ export function makeModuleRouteKey(id: string, routePath: string): ModuleRouteKe
 }
 
 export function makeModuleAppPath(id: string, routePath: string): string {
-  const cleanSubPath = normalizeGuestSubPath(routePath);
-  const qIdx = cleanSubPath.indexOf('?');
-  const pathPart = qIdx < 0 ? cleanSubPath : cleanSubPath.slice(0, qIdx);
-  const queryPart = qIdx < 0 ? '' : cleanSubPath.slice(qIdx);
+  const trimmed = routePath.trim().replace(/^#/, '').trim();
+  const qIdx = trimmed.indexOf('?');
+  const pathPart = normalizeRoutePath(qIdx < 0 ? trimmed : trimmed.slice(0, qIdx));
+  const rawQuery = qIdx < 0 ? '' : trimmed.slice(qIdx);
+  const queryPart = rawQuery === '?' ? '' : rawQuery;
   const encodedId = encodeURIComponent(id);
   const base = pathPart === '/' ? `/m/${encodedId}` : `/m/${encodedId}${pathPart}`;
   return `${base}${queryPart}`;
@@ -93,21 +93,6 @@ export function matchNavForWorkspaceLocation(
   const root = modRoutes.find((r) => r.path === '/');
   if (root) return root.key;
   return modRoutes[0]?.key ?? makeModuleRouteKey(moduleId, pathOnly);
-}
-
-export function resolveModuleByTarget(
-  target: string,
-  uiModules: SyncedUiModule[],
-): SyncedUiModule | null {
-  const trimmed = target.trim();
-  if (trimmed.startsWith('interface:')) {
-    const iface = trimmed.slice('interface:'.length);
-    const matches = uiModules.filter((m) =>
-      (m.provides ?? []).some((p) => p === iface || p.startsWith(`${iface}@`)),
-    );
-    return matches.length === 1 ? matches[0] : null;
-  }
-  return uiModules.find((m) => m.id === trimmed) ?? null;
 }
 
 export function resolveLocalizedTitle(

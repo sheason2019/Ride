@@ -1,39 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import * as rideSdk from '@ride/sdk';
-import {
-  createSandboxGuestSdk,
-  type RideModuleContext,
-  type RideThemeSnapshot,
-} from '@ride/sdk';
-import { attachSandboxChannel } from '../microfrontends/sandboxChannel';
-import { SandboxLruPool } from '../microfrontends/sandboxPool';
-import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
+import { connectHostBridge } from '@ride/sdk';
+import { ModuleFrame } from '../components/ModuleFrame';
 import type { SyncedUiModule } from '../state/hostApi';
+import { installMockParentWindow } from './fixtures/moduleFrameHarness';
 
-function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
-  return {
-    centralConnected: true,
-    moduleIdentity: {
-      id: 'local/notes',
-      storageKey: 'local_notes',
-    },
-    routePath: '/notes',
-    routeParams: { agentId: 'agent-1' },
-    theme: 'light',
-    locale: 'en',
-    nativeVibrancy: false,
-    ...overrides,
-  };
-}
-
-function makeTheme(mode: 'light' | 'dark', nativeVibrancy = false): RideThemeSnapshot {
-  return { mode, nativeVibrancy };
-}
-
-function makeSandboxMod(module: string): SyncedUiModule {
+function makeMod(module: string): SyncedUiModule {
   return {
     id: `local/${module}`,
     storage_key: module,
@@ -48,187 +23,145 @@ function makeSandboxMod(module: string): SyncedUiModule {
   };
 }
 
-describe('Cross-Origin Module Frame Host & Thin @ride/sdk Shell Bridge', () => {
-  it('syncs theme, context, and host bridge calls over MessageChannel without DOM mutations', async () => {
-    let transferredPort: MessagePort | null = null;
-    const fakeIframe = {
-      contentWindow: {
-        postMessage: vi.fn((data: unknown, _targetOrigin: string, transfer?: Transferable[]) => {
-          transferredPort = (transfer?.[0] as MessagePort) ?? null;
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transferredPort ? [transferredPort] : [],
-            }),
-          );
-        }),
-      },
-    } as unknown as HTMLIFrameElement;
-
-    const onRequest = vi.fn().mockResolvedValue(makeContext({ nativeVibrancy: true }));
-    const sdkPromise = createSandboxGuestSdk();
-
-    const channel = attachSandboxChannel({
-      iframe: fakeIframe,
-      id: 'local/notes',
-      storageKey: 'local_notes',
-      themeSnapshot: makeTheme('light', true),
-      context: makeContext({ nativeVibrancy: true }),
-      platform: 'macos',
-      onRequest,
-    });
-
-    const guestSdk = await sdkPromise;
-    expect(guestSdk.theme.getSnapshot()).toMatchObject(makeTheme('light', true));
-    expect(document.documentElement.getAttribute('data-theme')).toBeNull();
-    expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
-
-    await expect(guestSdk.context.get()).resolves.toMatchObject({ nativeVibrancy: true });
-    expect(onRequest).toHaveBeenCalledTimes(1);
-
-    // Structured Failure objects reject with `.message` instead of "[object Object]".
-    onRequest.mockRejectedValueOnce({ code: 'internal', message: 'host bridge failed' });
-    await expect(guestSdk.context.get()).rejects.toThrow('host bridge failed');
-
-    const themeSpy = vi.fn();
-    guestSdk.theme.onChange(themeSpy);
-    channel.pushTheme(makeTheme('dark', false));
-    await waitFor(() => {
-      expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark', false));
-    });
-    expect(guestSdk.theme.getSnapshot()).toMatchObject(makeTheme('dark', false));
-    expect(document.documentElement.getAttribute('data-theme')).toBeNull();
-
-    channel.dispose();
-  });
-
-  it('evicts least-recently-used entries in SandboxLruPool and preserves subPath', () => {
-    const evictedKeys: string[] = [];
-    const pool = new SandboxLruPool<string>(2, (entry) => evictedKeys.push(entry.key));
-
-    pool.put('a/one', 'slot-1', '/tab-a');
-    pool.put('b/two', 'slot-2', '/tab-b');
-    expect(pool.get('a/one')?.subPath).toBe('/tab-a');
-
-    pool.put('c/three', 'slot-3', '/tab-c');
-    expect(evictedKeys).toEqual(['b/two']);
-    expect(pool.keys()).toEqual(['a/one', 'c/three']);
-
-    pool.setMaxSize(1);
-    expect(evictedKeys).toEqual(['b/two', 'a/one']);
-    expect(pool.keys()).toEqual(['c/three']);
-  });
-
-  it('mounts cross-origin module iframes without legacy sandbox attribute and enforces compact LRU=2', async () => {
-    const ctx = makeContext();
-    const modA = makeSandboxMod('mod-a');
-    const modB = makeSandboxMod('mod-b');
-    const modC = makeSandboxMod('mod-c');
+describe('Cross-Origin ModuleFrame & Thin @ride/sdk postMessage Bridge', () => {
+  it('mounts a single cross-origin iframe with hardened sandbox attribute and replaces it directly on module switch', () => {
+    const modA = makeMod('mod-a');
+    const modB = makeMod('mod-b');
 
     const { rerender } = render(
-      <L2SandboxHost
+      <ModuleFrame
         mod={modA}
-        context={ctx}
-        themeSnapshot={makeTheme('light')}
-        isCompact={true}
+        themeSnapshot={{ mode: 'light' }}
+        locale="en"
       />,
     );
 
-    const frameA = screen.getByTestId('l2-sandbox-iframe-mod-a') as HTMLIFrameElement;
-    expect(frameA.getAttribute('sandbox')).toBeNull();
+    const frameA = screen.getByTestId('module-frame-iframe-mod-a') as HTMLIFrameElement;
+    const sandboxTokens = (frameA.getAttribute('sandbox') ?? '').split(/\s+/);
+    expect(sandboxTokens).toEqual(
+      expect.arrayContaining(['allow-scripts', 'allow-same-origin', 'allow-forms', 'allow-popups']),
+    );
+    expect(sandboxTokens).not.toContain('allow-top-navigation');
+    expect(sandboxTokens).not.toContain('allow-top-navigation-by-user-activation');
+    expect(sandboxTokens).not.toContain('allow-modals');
     expect(frameA.getAttribute('allow')).toBe('clipboard-write');
     expect(frameA.getAttribute('src')).toBe('http://mod-a.localhost:17433/index.html?v=sha-mod-a');
     expect(frameA.style.backgroundColor).toBe('transparent');
     fireEvent.load(frameA);
 
     rerender(
-      <L2SandboxHost
+      <ModuleFrame
         mod={modB}
-        context={ctx}
-        themeSnapshot={makeTheme('light')}
-        isCompact={true}
+        themeSnapshot={{ mode: 'light' }}
+        locale="en"
       />,
     );
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
-
-    rerender(
-      <L2SandboxHost
-        mod={modC}
-        context={ctx}
-        themeSnapshot={makeTheme('light')}
-        isCompact={true}
-      />,
-    );
-    await waitFor(() => {
-      expect(screen.queryByTestId('l2-sandbox-iframe-mod-a')).not.toBeInTheDocument();
-    });
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-b')).toBeInTheDocument();
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-c')).toBeInTheDocument();
+    expect(screen.queryByTestId('module-frame-iframe-mod-a')).not.toBeInTheDocument();
+    expect(screen.getByTestId('module-frame-iframe-mod-b')).toBeInTheDocument();
   });
 
-  it('connects cross-origin iframe to host shell context, navigation, and shared state', async () => {
-    const statePatch = vi.fn().mockResolvedValue({ theme: 'dark' });
-    const notesMod: SyncedUiModule = {
-      id: 'local/esm-notes',
-      storage_key: 'esm-notes',
-      version: '0.1.0',
-      ui: {
-        assets: 'ui',
-        entry: 'ui/index.html',
-        routes: [{ path: '/notes', title: 'Notes', placement: 'sidebar', order: 30 }],
-      },
-      ui_sha256: 'abc',
-      assets_base_url: 'http://esm-notes.localhost:17433',
-    };
+  it('enforces exact origin checks on ride:ready and ride:rpc, validates preferences, and propagates host errors', async () => {
+    const setTheme = vi.fn().mockResolvedValue(undefined);
+    const setLocale = vi.fn().mockResolvedValue(undefined);
+    const navigateApp = vi.fn().mockResolvedValue(undefined);
+    const notesMod = makeMod('esm-notes');
 
     render(
-      <L2SandboxHost
+      <ModuleFrame
         mod={notesMod}
-        host={{ statePatch }}
-        context={makeContext({
-          moduleIdentity: {
-            id: 'local/esm-notes',
-            storageKey: 'esm-notes',
-          },
-        })}
-        themeSnapshot={makeTheme('light')}
-        isCompact={false}
+        host={{ setTheme, setLocale, navigateApp }}
+        themeSnapshot={{ mode: 'light', nativeVibrancy: true }}
+        locale="en"
+        preferences={{ theme: 'system', locale: 'system' }}
       />,
     );
 
-    const iframe = screen.getByTestId('l2-sandbox-iframe-esm-notes') as HTMLIFrameElement;
-    expect(iframe.getAttribute('sandbox')).toBeNull();
-    expect(iframe.getAttribute('src')).toBe('http://esm-notes.localhost:17433/index.html?v=abc');
-
-    const guestSdkPromise = createSandboxGuestSdk();
+    const iframe = screen.getByTestId('module-frame-iframe-esm-notes') as HTMLIFrameElement;
+    let parentWindow!: Window;
+    const postMessageSpy = vi.fn((data: unknown) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data,
+          origin: 'http://tauri.localhost',
+          source: parentWindow,
+        }),
+      );
+    });
+    const fakeContentWindow = { postMessage: postMessageSpy } as unknown as Window;
     Object.defineProperty(iframe, 'contentWindow', {
       configurable: true,
-      value: {
-        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-            }),
-          );
-        },
-      },
+      value: fakeContentWindow,
     });
-    fireEvent.load(iframe);
-    const guestSdk = await guestSdkPromise;
 
-    await expect(guestSdk.context.get()).resolves.toMatchObject({
-      routeParams: { agentId: 'agent-1' },
+    // Wrong-origin ride:ready is ignored.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'ride:ready' },
+        origin: 'https://evil.example',
+        source: fakeContentWindow,
+      }),
+    );
+    expect(postMessageSpy).not.toHaveBeenCalled();
+
+    // Wrong-origin ride:rpc is ignored.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'ride:rpc', id: 99, kind: 'navigation:navigateApp', payload: { targetRoute: '/central' } },
+        origin: 'https://evil.example',
+        source: fakeContentWindow,
+      }),
+    );
+    expect(navigateApp).not.toHaveBeenCalled();
+
+    const parentMock = installMockParentWindow((guestMsg) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: guestMsg,
+          origin: 'http://esm-notes.localhost:17433',
+          source: fakeContentWindow,
+        }),
+      );
     });
-    await expect(guestSdk.navigation.getState?.()).resolves.toMatchObject({
-      activeAppPath: '/',
-    });
-    await guestSdk.state?.set('theme', 'dark');
-    expect(statePatch).toHaveBeenCalledWith('local/esm-notes', { theme: 'dark' });
+    parentWindow = parentMock.parentWindow;
+
+    const guestSdk = connectHostBridge();
+    try {
+      expect(postMessageSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'ride:env' }),
+        'http://esm-notes.localhost:17433',
+      );
+      expect(guestSdk.theme.getSnapshot()).toMatchObject({ mode: 'light', nativeVibrancy: true });
+
+      // Sequential setTheme + setLocale keep authoritative latest preference state.
+      await expect(guestSdk.preferences?.setTheme('dark')).resolves.toEqual({
+        theme: 'dark',
+        locale: 'system',
+      });
+      expect(setTheme).toHaveBeenCalledWith('dark');
+      await expect(guestSdk.preferences?.setLocale('zh')).resolves.toEqual({
+        theme: 'dark',
+        locale: 'zh',
+      });
+      expect(setLocale).toHaveBeenCalledWith('zh');
+
+      // Invalid preferences reject cleanly.
+      await expect(
+        guestSdk.preferences?.setTheme('bogus' as unknown as rideSdk.ThemePreference),
+      ).rejects.toThrow('Invalid theme preference');
+      await expect(
+        guestSdk.preferences?.setLocale('bogus' as unknown as rideSdk.LocalePreference),
+      ).rejects.toThrow('Invalid locale preference');
+
+      // Structured Failure objects reject with `.message` instead of "[object Object]".
+      navigateApp.mockRejectedValueOnce({ code: 'internal', message: 'host bridge failed' });
+      await expect(guestSdk.navigation.navigateApp('/central')).rejects.toThrow('host bridge failed');
+    } finally {
+      guestSdk.dispose?.();
+      parentMock.restore();
+    }
   });
 
-  it('keeps @ride/sdk zero-dependency and free of host-only or legacy data-proxy exports', () => {
+  it('keeps @ride/sdk zero-dependency and free of sandbox pool or host-only exports', () => {
     const sdkPkgPath = path.resolve(import.meta.dirname, '../../../../packages/sdk/package.json');
     const sdkPkg = JSON.parse(fs.readFileSync(sdkPkgPath, 'utf8')) as {
       dependencies?: Record<string, string>;
@@ -241,6 +174,9 @@ describe('Cross-Origin Module Frame Host & Thin @ride/sdk Shell Bridge', () => {
       'attachSandboxChannel',
       'formatSandboxError',
       'SandboxLruPool',
+      'createSandboxGuestSdk',
+      'createSubPathController',
+      'bindChildFrameHashSync',
       'entryRelToAssets',
       'isAllowedRemoteUiUrl',
       'resolveL2ModuleEntry',

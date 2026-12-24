@@ -25,6 +25,6 @@
   },
   "capabilities": [
     "config:reload",
-    "state:write"
+    "state:ride-std.active-agent"
   ]
 }

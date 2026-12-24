@@ -1,47 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
-import { waitFor } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import {
   applyRemainingInsets,
-  createSandboxGuestSdk,
+  connectHostBridge,
   normalizeSystemInsets,
-  type RideModuleContext,
-  type RideThemeSnapshot,
-  type SandboxLayoutMeta,
+  type HostLayoutMeta,
+  type HostToModuleMessage,
   type SystemInsets,
 } from '@ride/sdk';
-import { attachSandboxChannel } from '../microfrontends/sandboxChannel';
-
-function makeTheme(): RideThemeSnapshot {
-  return { mode: 'light', nativeVibrancy: false };
-}
-
-function makeContext(): RideModuleContext {
-  return {
-    centralConnected: true,
-    moduleIdentity: { id: 'local/notes' },
-    routePath: '/',
-    routeParams: {},
-    theme: 'light',
-    locale: 'en',
-    nativeVibrancy: false,
-  };
-}
-
-function makeFakeIframe(): HTMLIFrameElement {
-  return {
-    contentWindow: {
-      postMessage: vi.fn((data: unknown, _targetOrigin: string, transfer?: Transferable[]) => {
-        const transferredPort = (transfer?.[0] as MessagePort) ?? null;
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data,
-            ports: transferredPort ? [transferredPort] : [],
-          }),
-        );
-      }),
-    },
-  } as unknown as HTMLIFrameElement;
-}
+import { installMockParentWindow } from './fixtures/moduleFrameHarness';
 
 describe('normalizeSystemInsets', () => {
   it('normalizes negative and non-finite inputs to zero', () => {
@@ -51,8 +17,8 @@ describe('normalizeSystemInsets', () => {
   });
 });
 
-describe('read-only sandbox insets channel (zero DOM injection)', () => {
-  it('delivers insets, windowChromeTop, and theme metadata without mutating documentElement', async () => {
+describe('read-only host bridge insets channel (zero DOM injection)', () => {
+  it('delivers insets, windowChromeTop, and theme metadata over postMessage without mutating documentElement', () => {
     const root = document.documentElement;
     root.removeAttribute('style');
     root.removeAttribute('data-theme');
@@ -61,99 +27,148 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
     root.removeAttribute('data-keyboard-animating');
     root.className = '';
 
-    const initial: SystemInsets = { top: 0, right: 6, bottom: 18, left: 0, ime: 0 };
-    const sdkPromise = createSandboxGuestSdk();
-    const channel = attachSandboxChannel({
-      iframe: makeFakeIframe(),
-      id: 'local/notes',
-      storageKey: 'local_notes--000000000000',
-      themeSnapshot: makeTheme(),
-      context: makeContext(),
-      platform: 'android',
-      insets: initial,
-      windowChromeTop: 36,
-      onRequest: vi.fn().mockResolvedValue(null),
-    });
-    const guestSdk = await sdkPromise;
+    const parentMock = installMockParentWindow(() => {});
+    const dispatchFromHost = (
+      message: HostToModuleMessage,
+      origin = 'http://tauri.localhost',
+      source: MessageEventSource = parentMock.parentWindow,
+    ): void => {
+      window.dispatchEvent(new MessageEvent('message', { data: message, origin, source }));
+    };
 
-    // Pure read-only: ZERO DOM mutations on init
-    expect(root.getAttribute('style')).toBeNull();
-    expect(root.getAttribute('data-theme')).toBeNull();
-    expect(root.getAttribute('data-native-vibrancy')).toBeNull();
-    expect(root.getAttribute('data-glass-tier')).toBeNull();
-    expect(root.className).toBe('');
+    const guestSdk = connectHostBridge();
+    try {
+      // Non-parent source ride:env is ignored even when embedded.
+      dispatchFromHost(
+        {
+          type: 'ride:env',
+          theme: { mode: 'dark', nativeVibrancy: true },
+          locale: 'zh',
+          platform: 'ios',
+          insets: { top: 99, right: 0, bottom: 0, left: 0, ime: 0 },
+        },
+        'http://tauri.localhost',
+        {} as Window,
+      );
+      expect(guestSdk.layout.getSafeAreaInsets().top).toBe(0);
 
-    expect(guestSdk.layout.getSafeAreaInsets()).toEqual({
-      top: 0,
-      right: 6,
-      bottom: 18,
-      left: 0,
-    });
-    expect(guestSdk.layout.getKeyboardHeight()).toBe(0);
-    expect(guestSdk.layout.getWindowChromeTop()).toBe(36);
-    expect(guestSdk.layout.isKeyboardAnimating()).toBe(false);
+      const initial: SystemInsets = { top: 0, right: 6, bottom: 18, left: 0, ime: 0 };
+      dispatchFromHost({
+        type: 'ride:env',
+        theme: { mode: 'light', nativeVibrancy: false },
+        locale: 'en',
+        platform: 'android',
+        insets: initial,
+        windowChromeTop: 36,
+        keyboardAnimating: false,
+      });
 
-    const settled: Array<{ insets: SystemInsets; meta: SandboxLayoutMeta }> = [];
-    const frames: Array<{ insets: SystemInsets; meta: SandboxLayoutMeta }> = [];
-    const unsubSettled = guestSdk.layout.subscribeInsets((insets, meta) =>
-      settled.push({ insets, meta }),
-    );
-    const unsubFrames = guestSdk.layout.subscribeInsets(
-      (insets, meta) => frames.push({ insets, meta }),
-      { includeAnimationFrames: true },
-    );
+      // Pure read-only: ZERO DOM mutations on init
+      expect(root.getAttribute('style')).toBeNull();
+      expect(root.getAttribute('data-theme')).toBeNull();
+      expect(root.getAttribute('data-native-vibrancy')).toBeNull();
+      expect(root.getAttribute('data-glass-tier')).toBeNull();
+      expect(root.className).toBe('');
 
-    expect(settled).toEqual([
-      { insets: initial, meta: { windowChromeTop: 36, keyboardAnimating: false } },
-    ]);
-    expect(frames).toEqual([
-      { insets: initial, meta: { windowChromeTop: 36, keyboardAnimating: false } },
-    ]);
+      expect(guestSdk.layout.getSafeAreaInsets()).toEqual({
+        top: 0,
+        right: 6,
+        bottom: 18,
+        left: 0,
+      });
+      expect(guestSdk.layout.getKeyboardHeight()).toBe(0);
+      expect(guestSdk.layout.getWindowChromeTop()).toBe(36);
+      expect(guestSdk.layout.isKeyboardAnimating()).toBe(false);
 
-    // Theme push stays read-only and leaves documentElement untouched
-    channel.pushTheme({ mode: 'dark', nativeVibrancy: true, glassTier: 'native-vibrancy' });
-    await waitFor(() => {
+      const settled: Array<{ insets: SystemInsets; meta: HostLayoutMeta }> = [];
+      const frames: Array<{ insets: SystemInsets; meta: HostLayoutMeta }> = [];
+      const unsubSettled = guestSdk.layout.subscribeInsets((insets, meta) =>
+        settled.push({ insets, meta }),
+      );
+      const unsubFrames = guestSdk.layout.subscribeInsets(
+        (insets, meta) => frames.push({ insets, meta }),
+        { includeAnimationFrames: true },
+      );
+
+      expect(settled).toEqual([
+        { insets: initial, meta: { windowChromeTop: 36, keyboardAnimating: false } },
+      ]);
+      expect(frames).toEqual([
+        { insets: initial, meta: { windowChromeTop: 36, keyboardAnimating: false } },
+      ]);
+
+      // Theme push stays read-only and leaves documentElement untouched
+      dispatchFromHost({
+        type: 'ride:theme',
+        theme: { mode: 'dark', nativeVibrancy: true, glassTier: 'native-vibrancy' },
+      });
       expect(guestSdk.theme.getSnapshot().mode).toBe('dark');
-    });
-    expect(root.getAttribute('data-theme')).toBeNull();
-    expect(root.getAttribute('style')).toBeNull();
+      expect(root.getAttribute('data-theme')).toBeNull();
+      expect(root.getAttribute('style')).toBeNull();
 
-    // Per-frame animating pushes go only to includeAnimationFrames subscribers
-    channel.pushInsets({ ...initial, ime: 140 }, true, 36);
-    await waitFor(() => {
+      // Spoofed-origin and non-parent-source messages after ride:env are ignored
+      dispatchFromHost(
+        {
+          type: 'ride:theme',
+          theme: { mode: 'light', nativeVibrancy: false },
+        },
+        'https://evil.example',
+      );
+      dispatchFromHost(
+        {
+          type: 'ride:theme',
+          theme: { mode: 'light', nativeVibrancy: false },
+        },
+        'http://tauri.localhost',
+        {} as Window,
+      );
+      expect(guestSdk.theme.getSnapshot().mode).toBe('dark');
+
+      // Per-frame animating pushes go only to includeAnimationFrames subscribers
+      dispatchFromHost({
+        type: 'ride:insets',
+        insets: { ...initial, ime: 140 },
+        keyboardAnimating: true,
+        windowChromeTop: 36,
+      });
       expect(guestSdk.layout.getKeyboardHeight()).toBe(140);
-    });
-    expect(guestSdk.layout.isKeyboardAnimating()).toBe(true);
-    expect(root.hasAttribute('data-keyboard-animating')).toBe(false);
-    expect(settled).toHaveLength(1);
-    expect(frames).toHaveLength(2);
+      expect(guestSdk.layout.isKeyboardAnimating()).toBe(true);
+      expect(root.hasAttribute('data-keyboard-animating')).toBe(false);
+      expect(settled).toHaveLength(1);
+      expect(frames).toHaveLength(2);
 
-    // Settle triggers settled listeners once
-    channel.pushInsets({ ...initial, ime: 300 }, false, 0);
-    await waitFor(() => {
+      // Settle triggers settled listeners once
+      dispatchFromHost({
+        type: 'ride:insets',
+        insets: { ...initial, ime: 300 },
+        keyboardAnimating: false,
+        windowChromeTop: 0,
+      });
       expect(settled).toHaveLength(2);
-    });
-    expect(settled[1]).toEqual({
-      insets: { ...initial, ime: 300 },
-      meta: { windowChromeTop: 0, keyboardAnimating: false },
-    });
-    expect(guestSdk.layout.getWindowChromeTop()).toBe(0);
+      expect(settled[1]).toEqual({
+        insets: { ...initial, ime: 300 },
+        meta: { windowChromeTop: 0, keyboardAnimating: false },
+      });
+      expect(guestSdk.layout.getWindowChromeTop()).toBe(0);
 
-    // Explicit opt-in DOM helper still works when a module calls it directly
-    const el = document.createElement('div');
-    applyRemainingInsets({ top: 1, right: 2, bottom: 3, left: 4, ime: 5 }, el, true, 36);
-    expect(el.style.getPropertyValue('--inset-top')).toBe('1px');
-    expect(el.style.getPropertyValue('--ride-window-chrome-top')).toBe('36px');
-    expect(el.hasAttribute('data-keyboard-animating')).toBe(true);
-    applyRemainingInsets({ top: 9, right: 0, bottom: 0, left: 0, ime: 0 }, el);
-    expect(el.style.getPropertyValue('--ride-window-chrome-top')).toBe('36px');
-    expect(el.hasAttribute('data-keyboard-animating')).toBe(true);
-    applyRemainingInsets({ top: 9, right: 0, bottom: 0, left: 0, ime: 0 }, el, false, 0);
-    expect(el.style.getPropertyValue('--ride-window-chrome-top')).toBe('0px');
-    expect(el.hasAttribute('data-keyboard-animating')).toBe(false);
+      // Explicit opt-in DOM helper still works when a module calls it directly
+      const el = document.createElement('div');
+      applyRemainingInsets({ top: 1, right: 2, bottom: 3, left: 4, ime: 5 }, el, true, 36);
+      expect(el.style.getPropertyValue('--inset-top')).toBe('1px');
+      expect(el.style.getPropertyValue('--ride-window-chrome-top')).toBe('36px');
+      expect(el.hasAttribute('data-keyboard-animating')).toBe(true);
+      applyRemainingInsets({ top: 9, right: 0, bottom: 0, left: 0, ime: 0 }, el);
+      expect(el.style.getPropertyValue('--ride-window-chrome-top')).toBe('36px');
+      expect(el.hasAttribute('data-keyboard-animating')).toBe(true);
+      applyRemainingInsets({ top: 9, right: 0, bottom: 0, left: 0, ime: 0 }, el, false, 0);
+      expect(el.style.getPropertyValue('--ride-window-chrome-top')).toBe('0px');
+      expect(el.hasAttribute('data-keyboard-animating')).toBe(false);
 
-    unsubSettled();
-    unsubFrames();
-    channel.dispose();
+      unsubSettled();
+      unsubFrames();
+    } finally {
+      guestSdk.dispose?.();
+      parentMock.restore();
+    }
   });
 });

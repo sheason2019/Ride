@@ -1,0 +1,371 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  detectPlatform,
+  normalizeSystemInsets,
+  type HostToModuleMessage,
+  type LocalePreference,
+  type ModuleToHostMessage,
+  type NavigationStateSnapshot,
+  type RideShellPreferences,
+  type RideThemeSnapshot,
+  type SystemInsets,
+  type ThemePreference,
+} from '@ride/sdk';
+import { ViewLayer, cn } from '@ride/ui';
+import { resolveModuleEntryUrl, type SyncedUiModule } from '../state/hostApi';
+import {
+  getKeyboardAnimatingSnapshot,
+  getViewportInsetsSnapshot,
+  subscribeViewportInsets,
+} from '../state/useViewportInsets';
+
+export const MODULE_IFRAME_SANDBOX =
+  'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads';
+
+const DEFAULT_PREFERENCES: RideShellPreferences = {
+  theme: 'system',
+  locale: 'system',
+};
+
+export interface ModuleFrameHostActions {
+  navigateApp?: (route: string) => Promise<void>;
+  goBack?: () => Promise<void>;
+  setTheme?: (theme: ThemePreference) => Promise<RideShellPreferences | void>;
+  setLocale?: (locale: LocalePreference) => Promise<RideShellPreferences | void>;
+}
+
+export interface ModuleFrameProps {
+  mod: SyncedUiModule | null;
+  host?: ModuleFrameHostActions;
+  themeSnapshot: RideThemeSnapshot;
+  locale: string;
+  navigationState?: NavigationStateSnapshot;
+  preferences?: RideShellPreferences;
+  windowChromeTopPx?: number;
+  className?: string;
+}
+
+export function resolveModuleOrigin(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (!parsed.origin || parsed.origin === 'null') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function formatBridgeError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    'message' in err &&
+    typeof (err as { message?: unknown }).message === 'string' &&
+    (err as { message: string }).message.length > 0
+  ) {
+    return (err as { message: string }).message;
+  }
+  return String(err);
+}
+
+function parseThemePreference(raw: unknown): ThemePreference {
+  if (raw === 'system' || raw === 'light' || raw === 'dark') {
+    return raw;
+  }
+  throw new Error(`Invalid theme preference: ${String(raw)}`);
+}
+
+function parseLocalePreference(raw: unknown): LocalePreference {
+  if (raw === 'system' || raw === 'en' || raw === 'zh') {
+    return raw;
+  }
+  throw new Error(`Invalid locale preference: ${String(raw)}`);
+}
+
+/**
+ * Single cross-origin module iframe host.
+ *
+ * Isolation comes from per-module HTTP(S) subdomain origins plus the standard
+ * HTML `sandbox` attribute (blocking top-level navigation and native modals).
+ * Incremental shell capabilities (theme, locale, insets, navigation, shell UI
+ * preferences) are exchanged directly over `window.postMessage` with exact
+ * `event.source` and `targetOrigin` checks.
+ */
+export function ModuleFrame({
+  mod,
+  host,
+  themeSnapshot,
+  locale,
+  navigationState,
+  preferences,
+  windowChromeTopPx,
+  className,
+}: ModuleFrameProps) {
+  const platform = detectPlatform();
+  const src = mod ? resolveModuleEntryUrl(mod) : '';
+  const targetOrigin = resolveModuleOrigin(src);
+  const frameKey = mod
+    ? `${mod.id}:${src}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.ui.remote_url ?? ''}`
+    : null;
+
+  const [loadedFrameKey, setLoadedFrameKey] = useState<string | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const lastPushedInsetsRef = useRef<string | null>(null);
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const themeRef = useRef(themeSnapshot);
+  themeRef.current = themeSnapshot;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const navRef = useRef(navigationState);
+  navRef.current = navigationState;
+  const prefsRef = useRef(preferences);
+  prefsRef.current = preferences;
+  const chromeTopRef = useRef(windowChromeTopPx);
+  chromeTopRef.current = windowChromeTopPx;
+  const targetOriginRef = useRef(targetOrigin);
+  targetOriginRef.current = targetOrigin;
+
+  const postToFrame = useCallback((message: HostToModuleMessage): boolean => {
+    const win = iframeRef.current?.contentWindow;
+    const origin = targetOriginRef.current;
+    if (!win || !origin) return false;
+    win.postMessage(message, origin);
+    return true;
+  }, []);
+
+  const pushInsets = useCallback(
+    (insets: SystemInsets, animating: boolean, chromeTop: number | undefined): void => {
+      const normalized = normalizeSystemInsets(insets);
+      const fingerprint = JSON.stringify({
+        insets: normalized,
+        windowChromeTop: chromeTop,
+        keyboardAnimating: animating,
+      });
+      if (lastPushedInsetsRef.current === fingerprint) return;
+      if (
+        postToFrame({
+          type: 'ride:insets',
+          insets: normalized,
+          keyboardAnimating: animating,
+          windowChromeTop: chromeTop,
+        })
+      ) {
+        lastPushedInsetsRef.current = fingerprint;
+      }
+    },
+    [postToFrame],
+  );
+
+  const pushEnv = useCallback((): void => {
+    const insets = normalizeSystemInsets(getViewportInsetsSnapshot());
+    const animating = getKeyboardAnimatingSnapshot();
+    const chromeTop = chromeTopRef.current;
+    const theme = themeRef.current;
+    const sent = postToFrame({
+      type: 'ride:env',
+      theme: {
+        mode: theme.mode,
+        nativeVibrancy: theme.nativeVibrancy,
+        glassTier: theme.glassTier,
+      },
+      locale: localeRef.current,
+      platform,
+      insets,
+      windowChromeTop: chromeTop,
+      keyboardAnimating: animating,
+      navigation: navRef.current,
+      preferences: prefsRef.current ? { ...prefsRef.current } : undefined,
+    });
+    if (sent) {
+      lastPushedInsetsRef.current = JSON.stringify({
+        insets,
+        windowChromeTop: chromeTop,
+        keyboardAnimating: animating,
+      });
+    }
+  }, [platform, postToFrame]);
+
+  useEffect(() => {
+    lastPushedInsetsRef.current = null;
+  }, [frameKey]);
+
+  useEffect(() => {
+    if (!mod) return undefined;
+    return subscribeViewportInsets(() => {
+      pushInsets(
+        getViewportInsetsSnapshot(),
+        getKeyboardAnimatingSnapshot(),
+        chromeTopRef.current,
+      );
+    }, true);
+  }, [mod, pushInsets]);
+
+  useEffect(() => {
+    if (!mod) return;
+    pushInsets(getViewportInsetsSnapshot(), getKeyboardAnimatingSnapshot(), windowChromeTopPx);
+  }, [mod, windowChromeTopPx, pushInsets]);
+
+  useEffect(() => {
+    if (!mod) return;
+    postToFrame({
+      type: 'ride:theme',
+      theme: {
+        mode: themeSnapshot.mode,
+        nativeVibrancy: themeSnapshot.nativeVibrancy,
+        glassTier: themeSnapshot.glassTier,
+      },
+    });
+  }, [mod, themeSnapshot, postToFrame]);
+
+  useEffect(() => {
+    if (!mod) return;
+    postToFrame({ type: 'ride:locale', locale });
+  }, [mod, locale, postToFrame]);
+
+  useEffect(() => {
+    if (!mod || !navigationState) return;
+    postToFrame({ type: 'ride:nav-state', navigation: navigationState });
+  }, [mod, navigationState, postToFrame]);
+
+  useEffect(() => {
+    if (!mod || !preferences) return;
+    postToFrame({ type: 'ride:preferences', preferences: { ...preferences } });
+  }, [mod, preferences, postToFrame]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !mod) return undefined;
+
+    const handleRpc = async (kind: string, payload: unknown): Promise<unknown> => {
+      const actions = hostRef.current;
+      switch (kind) {
+        case 'navigation:navigateApp': {
+          const p = (payload ?? {}) as { targetRoute?: unknown };
+          if (typeof p.targetRoute !== 'string') {
+            throw new Error('Invalid navigation targetRoute');
+          }
+          await actions?.navigateApp?.(p.targetRoute);
+          return null;
+        }
+        case 'navigation:goBack':
+          await actions?.goBack?.();
+          return null;
+        case 'preferences:setTheme': {
+          const p = (payload ?? {}) as { theme?: unknown };
+          const theme = parseThemePreference(p.theme);
+          if (!actions?.setTheme) {
+            throw new Error('Host theme preference updates are unavailable');
+          }
+          const authoritative = await actions.setTheme(theme);
+          const next: RideShellPreferences = authoritative
+            ? { ...authoritative }
+            : { ...(prefsRef.current ?? DEFAULT_PREFERENCES), theme };
+          prefsRef.current = next;
+          return next;
+        }
+        case 'preferences:setLocale': {
+          const p = (payload ?? {}) as { locale?: unknown };
+          const nextLocale = parseLocalePreference(p.locale);
+          if (!actions?.setLocale) {
+            throw new Error('Host locale preference updates are unavailable');
+          }
+          const authoritative = await actions.setLocale(nextLocale);
+          const next: RideShellPreferences = authoritative
+            ? { ...authoritative }
+            : { ...(prefsRef.current ?? DEFAULT_PREFERENCES), locale: nextLocale };
+          prefsRef.current = next;
+          return next;
+        }
+        default:
+          throw new Error(`Unsupported host bridge request: ${kind}`);
+      }
+    };
+
+    const onMessage = (event: MessageEvent<ModuleToHostMessage>): void => {
+      const iframe = iframeRef.current;
+      const expectedOrigin = targetOriginRef.current;
+      if (!iframe || !expectedOrigin) return;
+      if (event.source !== iframe.contentWindow || event.origin !== expectedOrigin) {
+        return;
+      }
+      const data = event.data;
+      if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
+      if (data.type === 'ride:ready') {
+        pushEnv();
+        return;
+      }
+      if (data.type === 'ride:rpc' && typeof data.id === 'number' && typeof data.kind === 'string') {
+        const reqId = data.id;
+        void handleRpc(data.kind, data.payload).then(
+          (result) => {
+            if (iframeRef.current === iframe && targetOriginRef.current === expectedOrigin) {
+              iframe.contentWindow?.postMessage(
+                { type: 'ride:rpc-result', id: reqId, ok: true, result } satisfies HostToModuleMessage,
+                expectedOrigin,
+              );
+            }
+          },
+          (err) => {
+            if (iframeRef.current === iframe && targetOriginRef.current === expectedOrigin) {
+              iframe.contentWindow?.postMessage(
+                {
+                  type: 'ride:rpc-result',
+                  id: reqId,
+                  ok: false,
+                  error: formatBridgeError(err),
+                } satisfies HostToModuleMessage,
+                expectedOrigin,
+              );
+            }
+          },
+        );
+      }
+    };
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [mod, pushEnv]);
+
+  if (!mod || !frameKey) {
+    return null;
+  }
+
+  const loaded = loadedFrameKey === frameKey;
+
+  return (
+    <div
+      data-testid="module-frame-host"
+      className={cn(
+        'relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-transparent',
+        className,
+      )}
+    >
+      <ViewLayer active shown={loaded} testId={`module-frame-slot-${mod.storage_key}`}>
+        <iframe
+          key={frameKey}
+          ref={iframeRef}
+          data-testid={`module-frame-iframe-${mod.storage_key}`}
+          title={mod.id}
+          src={src || undefined}
+          sandbox={MODULE_IFRAME_SANDBOX}
+          allow="clipboard-write"
+          onLoad={() => {
+            setLoadedFrameKey(frameKey);
+            pushEnv();
+          }}
+          className="h-full min-h-0 w-full flex-1 border-0 bg-transparent"
+          style={{ backgroundColor: 'transparent' }}
+        />
+      </ViewLayer>
+    </div>
+  );
+}

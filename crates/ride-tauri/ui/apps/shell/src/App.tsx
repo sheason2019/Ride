@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { HashRouter, useLocation, useNavigate } from 'react-router';
 import { AnimatePresence, useIsPresent } from 'motion/react';
 import * as m from 'motion/react-m';
@@ -12,25 +12,17 @@ import {
   useToast,
 } from '@ride/ui';
 import {
-  detectPlatform,
   installNativeContextMenuGuard,
-  normalizeGuestSubPath,
   type NavigationRouteItem,
   type NavigationStateSnapshot,
-  type RideModuleContext,
   type RideThemeSnapshot,
 } from '@ride/sdk';
+import { ModuleFrame, type ModuleFrameHostActions } from './components/ModuleFrame';
 import {
   DesktopWindowChromeOverlay,
   useDesktopWindowChrome,
 } from './layout/DesktopWindowChrome';
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
-import { L2SandboxHost } from './microfrontends/L2SandboxHost';
-import {
-  SandboxPoolContext,
-  SandboxPoolManager,
-  type L2HostAdapter,
-} from './microfrontends/SandboxPoolManager';
 import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
 import type { HostBridge } from './state/hostBridge';
@@ -39,7 +31,6 @@ import {
   makeModuleAppPath,
   normalizeRoutePath,
   resolveAppRouteTarget,
-  resolveModuleByTarget,
   safeDecodeUriComponent,
 } from './state/moduleRoutes';
 import { installRideBackHandler, useBackHandler } from './state/backStack';
@@ -81,29 +72,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const breakpoint = useBreakpoint();
   const themeState = useTheme(shell.theme);
   useViewportInsets();
-  const [moduleRouteParams, setModuleRouteParams] = useState<
-    Record<string, { path: string; params: Record<string, unknown> }>
-  >({});
   const desktopChrome = useDesktopWindowChrome();
   const windowChromeTopPx = desktopChrome.windowChromeTopPx;
 
-  const activeModuleView = useMemo(() => {
+  const activeModule = useMemo(() => {
     if (!shell.connectionReady) return null;
     const loc = shell.workspaceLoc;
     if (!loc) return null;
-    const mod = shell.uiModules.find((m) => m.id === loc.moduleId);
-    if (!mod) return null;
-    const override = moduleRouteParams[mod.id];
-    const matchesRoute =
-      override &&
-      (override.path === loc.pathOnly ||
-        override.path.startsWith(loc.pathOnly === '/' ? '/' : `${loc.pathOnly}/`));
-    return {
-      mod,
-      subPath: loc.subPath,
-      routeParams: matchesRoute ? override.params : {},
-    };
-  }, [shell.connectionReady, shell.workspaceLoc, shell.uiModules, moduleRouteParams]);
+    return shell.uiModules.find((m) => m.id === loc.moduleId) ?? null;
+  }, [shell.connectionReady, shell.workspaceLoc, shell.uiModules]);
 
   const viewKind = useMemo<'central' | 'workspace' | 'not-found'>(() => {
     const p = location.pathname;
@@ -117,10 +94,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       return shell.modules.some((b) => b.id === modId) ? 'central' : 'not-found';
     }
     if (shell.workspaceLoc) {
-      return activeModuleView ? 'workspace' : 'not-found';
+      return activeModule ? 'workspace' : 'not-found';
     }
     return 'not-found';
-  }, [location.pathname, shell.modules, shell.workspaceLoc, activeModuleView]);
+  }, [location.pathname, shell.modules, shell.workspaceLoc, activeModule]);
 
   const pendingModuleCount = useMemo(
     () => shell.modules.filter((b) => hasPendingApprovals(b)).length,
@@ -237,26 +214,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     [themeState.resolved, themeState.nativeVibrancy, themeState.glassTier],
   );
 
-  const moduleContext: RideModuleContext = useMemo(
-    () => ({
-      centralConnected: shell.connectionReady,
-      moduleIdentity: { id: '' },
-      routePath: '/',
-      routeParams: {},
-      theme: themeState.resolved,
-      locale: i18n.language,
-      nativeVibrancy: themeState.nativeVibrancy,
-      glassTier: themeState.glassTier,
-    }),
-    [
-      shell.connectionReady,
-      themeState.resolved,
-      i18n.language,
-      themeState.nativeVibrancy,
-      themeState.glassTier,
-    ],
-  );
-
   const centralLabel = shell.remoteUrl || t('centralLocal');
 
   const navigationState: NavigationStateSnapshot = useMemo(() => {
@@ -299,54 +256,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     pendingModuleCount,
   ]);
 
-  const platform = detectPlatform();
-  const isMobile = platform === 'ios' || platform === 'android';
-  // Mobile retains all three Tier-2 guests so page transitions cross-fade
-  // between warm slots instead of reloading the incoming iframe.
-  const maxPool = isMobile ? 3 : breakpoint === 'compact' ? 2 : 5;
-
-  const poolManagerRef = useRef<SandboxPoolManager | null>(null);
-  if (!poolManagerRef.current) {
-    poolManagerRef.current = new SandboxPoolManager(maxPool, {
-      themeSnapshot,
-      locale: i18n.language,
-      baseContext: moduleContext,
-      platform,
-      windowChromeTop: windowChromeTopPx,
-      navigationState,
-      sharedState: shell.sharedState,
-    });
-  }
-  const poolManager = poolManagerRef.current;
-
-  useEffect(() => {
-    poolManager.setMaxSize(maxPool);
-  }, [poolManager, maxPool]);
-
-  useEffect(() => {
-    poolManager.syncEnvironment({
-      themeSnapshot,
-      locale: i18n.language,
-      baseContext: moduleContext,
-      platform,
-      windowChromeTop: windowChromeTopPx,
-      navigationState,
-      sharedState: shell.sharedState,
-    });
-  }, [
-    poolManager,
-    themeSnapshot,
-    i18n.language,
-    moduleContext,
-    platform,
-    windowChromeTopPx,
-    navigationState,
-    shell.sharedState,
-  ]);
-
-  useEffect(() => {
-    poolManager.reconcileModules(shell.uiModules);
-  }, [poolManager, shell.uiModules]);
+  const shellPreferences = useMemo(
+    () => ({
+      theme: shell.theme,
+      locale: shell.locale,
+    }),
+    [shell.theme, shell.locale],
+  );
 
   const lastToastedSeqRef = useRef(0);
   useEffect(() => {
@@ -371,71 +287,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
   }, [shell.lastModulesUpdate, showToast, t]);
 
-  const prevCentralUrlRef = useRef(shell.url);
-  useEffect(() => {
-    if (prevCentralUrlRef.current !== shell.url) {
-      prevCentralUrlRef.current = shell.url;
-      poolManager.resetForCentralSwitch();
-      setModuleRouteParams({});
-    }
-  }, [poolManager, shell.url]);
-
-  useEffect(() => {
-    if (!shell.connectionReady) {
-      poolManager.resetForCentralSwitch();
-    }
-  }, [poolManager, shell.connectionReady]);
-
-  useEffect(() => {
-    return () => {
-      poolManager.dispose();
-    };
-  }, [poolManager]);
-
-  const navigateModule = useCallback(
-    async (
-      target: string,
-      path = '/',
-      params: Record<string, unknown> = {},
-    ) => {
-      const cleanSubPath = normalizeGuestSubPath(path);
-      const qIdx = cleanSubPath.indexOf('?');
-      const cleanPathOnly = normalizeRoutePath(qIdx < 0 ? cleanSubPath : cleanSubPath.slice(0, qIdx));
-      const resolvedMod = resolveModuleByTarget(target, shell.uiModules);
-      const canonicalId = resolvedMod?.id ?? target;
-      setModuleRouteParams((prev) => ({
-        ...prev,
-        [canonicalId]: { path: cleanPathOnly, params },
-      }));
-      const targetAppPath = makeModuleAppPath(canonicalId, cleanSubPath);
-      const resolved = resolveAppRouteTarget(
-        targetAppPath,
-        shell.sidebarRoutes,
-        shell.settingsRoutes,
-        shell.defaultNav,
-      );
-      if (resolved?.kind === 'nav') {
-        navigate(resolved.appPath);
-        return;
-      }
-      if (resolved?.kind === 'central') {
-        shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
-        return;
-      }
-      if (resolvedMod) {
-        navigate(targetAppPath);
-      }
-    },
-    [shell, navigate],
-  );
-
-  const hostAdapter: L2HostAdapter = useMemo(
+  const hostActions: ModuleFrameHostActions = useMemo(
     () => ({
-      onPushSubPath: (moduleId, nextSubPath, pushOpts) => {
-        navigate(makeModuleAppPath(moduleId, nextSubPath), {
-          replace: Boolean(pushOpts?.replace),
-        });
-      },
       navigateApp: async (targetRoute) => {
         const resolved = resolveAppRouteTarget(
           targetRoute,
@@ -453,17 +306,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         }
         navigate(resolved.appPath);
       },
-      navigateModule,
       goBack: async () => {
         const allRoutes = [...shell.sidebarRoutes, ...shell.settingsRoutes];
         const defaultRoute = shell.defaultNav
           ? (allRoutes.find((r) => r.key === shell.defaultNav) ?? null)
           : null;
-        const warmDefaultSlot = defaultRoute
-          ? poolManager.getSlots().find((s) => s.mod.id === defaultRoute.id)
-          : undefined;
         const appPath = defaultRoute
-          ? makeModuleAppPath(defaultRoute.id, warmDefaultSlot?.subPath ?? defaultRoute.path)
+          ? makeModuleAppPath(defaultRoute.id, defaultRoute.path)
           : null;
         const currentAppPath = `${location.pathname}${location.search}`;
         const alreadyOnDefault = Boolean(
@@ -475,95 +324,83 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           shell.openCentralPage();
         }
       },
-      stateLoad: shell.bridge.stateLoad,
-      statePatch: (caller, entries) => shell.patchSharedState(entries, caller),
+      setTheme: shell.setTheme,
+      setLocale: shell.setLocale,
     }),
-    [shell, poolManager, navigateModule, navigate, location.pathname, location.search],
-  );
-
-  const poolContextValue = useMemo(
-    () => ({
-      manager: poolManager,
-      uiModules: shell.uiModules,
-      host: hostAdapter,
-    }),
-    [poolManager, shell.uiModules, hostAdapter],
+    [shell, navigate, location.pathname, location.search],
   );
 
   return (
-    <SandboxPoolContext.Provider value={poolContextValue}>
-      <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
-        {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
+    <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
+      {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
 
-        <AnimatePresence initial={false}>
-          {viewKind === 'central' ? (
-            <TierLayer key="tier-1-central">
-              <CentralScreen
-                bridge={shell.bridge}
-                booting={shell.booting}
-                ready={shell.ready}
-                connectionReady={shell.connectionReady}
-                hasAvailableRoutes={shell.hasAvailableRoutes}
-                url={shell.url}
-                remoteUrl={shell.remoteUrl}
-                centrals={shell.centrals}
-                modules={shell.modules}
-                moduleSync={shell.moduleSync}
-                error={shell.error}
-                theme={shell.theme}
-                locale={shell.locale}
-                onChangeTheme={(theme) => void shell.setTheme(theme)}
-                onChangeLocale={(locale) => void shell.setLocale(locale)}
-                onRetryBoot={shell.retryBoot}
-                onRetrySync={shell.retrySync}
-                onSwitchCentral={shell.switchCentral}
-                onForgetCentral={shell.forgetCentral}
-                onRefreshModules={shell.refreshModules}
-                onEnterWorkspace={shell.enterWorkspace}
-              />
-            </TierLayer>
-          ) : viewKind === 'not-found' ? (
-            <TierLayer key="tier-not-found">
-              <NotFoundScreen
-                currentPath={`${location.pathname}${location.search}`}
-                onGoHome={() => shell.openCentralPage(false)}
-              />
-            </TierLayer>
-          ) : (
-            <TierLayer key="tier-2-workspace">
-              <ResponsiveScaffold
-                chrome={desktopChrome}
-                renderWindowChrome={false}
-                breakpoint={breakpoint}
+      <AnimatePresence initial={false}>
+        {viewKind === 'central' ? (
+          <TierLayer key="tier-1-central">
+            <CentralScreen
+              bridge={shell.bridge}
+              booting={shell.booting}
+              ready={shell.ready}
+              connectionReady={shell.connectionReady}
+              hasAvailableRoutes={shell.hasAvailableRoutes}
+              url={shell.url}
+              remoteUrl={shell.remoteUrl}
+              centrals={shell.centrals}
+              modules={shell.modules}
+              moduleSync={shell.moduleSync}
+              error={shell.error}
+              theme={shell.theme}
+              locale={shell.locale}
+              onChangeTheme={(theme) => void shell.setTheme(theme)}
+              onChangeLocale={(locale) => void shell.setLocale(locale)}
+              onRetryBoot={shell.retryBoot}
+              onRetrySync={shell.retrySync}
+              onSwitchCentral={shell.switchCentral}
+              onForgetCentral={shell.forgetCentral}
+              onRefreshModules={shell.refreshModules}
+              onEnterWorkspace={shell.enterWorkspace}
+            />
+          </TierLayer>
+        ) : viewKind === 'not-found' ? (
+          <TierLayer key="tier-not-found">
+            <NotFoundScreen
+              currentPath={`${location.pathname}${location.search}`}
+              onGoHome={() => shell.openCentralPage(false)}
+            />
+          </TierLayer>
+        ) : (
+          <TierLayer key="tier-2-workspace">
+            <ResponsiveScaffold
+              chrome={desktopChrome}
+              renderWindowChrome={false}
+              breakpoint={breakpoint}
+            >
+              <div
+                data-testid="host-ready-screen"
+                className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
               >
-                <div
-                  data-testid="host-ready-screen"
-                  className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-                >
-                  <ViewLayer active={Boolean(activeModuleView)} testId="tier-page-module">
-                    <L2SandboxHost
-                      mod={activeModuleView?.mod ?? null}
-                      host={hostAdapter}
-                      context={moduleContext}
-                      themeSnapshot={themeSnapshot}
-                      isCompact={breakpoint === 'compact'}
-                      windowChromeTopPx={windowChromeTopPx}
-                      subPath={activeModuleView?.subPath ?? '/'}
-                      routeParams={activeModuleView?.routeParams ?? {}}
-                    />
-                  </ViewLayer>
-                </div>
-              </ResponsiveScaffold>
-            </TierLayer>
-          )}
-        </AnimatePresence>
+                <ViewLayer active={Boolean(activeModule)} testId="tier-page-module">
+                  <ModuleFrame
+                    mod={activeModule}
+                    host={hostActions}
+                    themeSnapshot={themeSnapshot}
+                    locale={i18n.language}
+                    navigationState={navigationState}
+                    preferences={shellPreferences}
+                    windowChromeTopPx={windowChromeTopPx}
+                  />
+                </ViewLayer>
+              </div>
+            </ResponsiveScaffold>
+          </TierLayer>
+        )}
+      </AnimatePresence>
 
-        <DesktopWindowChromeOverlay
-          chrome={desktopChrome}
-          fallbackTestId={viewKind !== 'workspace' ? 'central-drag-region' : undefined}
-        />
-      </div>
-    </SandboxPoolContext.Provider>
+      <DesktopWindowChromeOverlay
+        chrome={desktopChrome}
+        fallbackTestId={viewKind !== 'workspace' ? 'central-drag-region' : undefined}
+      />
+    </div>
   );
 }
 

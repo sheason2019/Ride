@@ -8,23 +8,11 @@ import {
   VIEW_SWITCH_TRANSITION,
   ViewLayer,
 } from '@ride/ui';
-import type { RideModuleContext, RideThemeSnapshot } from '@ride/sdk';
+import type { RideThemeSnapshot } from '@ride/sdk';
 import type { SyncedUiModule } from '../state/hostTypes';
-import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
+import { ModuleFrame } from '../components/ModuleFrame';
 
 const themeSnapshot: RideThemeSnapshot = { mode: 'light' };
-
-function makeContext(id: string): RideModuleContext {
-  return {
-    centralConnected: true,
-    moduleIdentity: { id },
-    routePath: '/',
-    routeParams: {},
-    theme: 'light',
-    locale: 'en',
-    nativeVibrancy: true,
-  };
-}
 
 function makeMod(id: string): SyncedUiModule {
   return {
@@ -40,17 +28,12 @@ function makeMod(id: string): SyncedUiModule {
   };
 }
 
-function fireLoad(iframe: HTMLIFrameElement) {
+function fireLoad(iframe: HTMLIFrameElement, onHostPost?: (data: unknown) => void) {
   Object.defineProperty(iframe, 'contentWindow', {
     configurable: true,
     value: {
-      postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-        window.dispatchEvent(
-          new MessageEvent('message', {
-            data,
-            ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-          }),
-        );
+      postMessage: (data: unknown) => {
+        onHostPost?.(data);
       },
     },
   });
@@ -322,7 +305,7 @@ describe('PageTransition & ViewLayer shared motion language', () => {
   });
 });
 
-describe('L2SandboxHost slot page transitions', () => {
+describe('ModuleFrame transitions and inset forwarding', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -331,24 +314,22 @@ describe('L2SandboxHost slot page transitions', () => {
   function renderHost(module: string) {
     return (
       <RideMotionProvider>
-        <L2SandboxHost
+        <ModuleFrame
           mod={makeMod(module)}
-          context={makeContext(module)}
           themeSnapshot={themeSnapshot}
-          isCompact={false}
+          locale="en"
         />
       </RideMotionProvider>
     );
   }
 
-  it('gates the enter fade on iframe load, cross-fades slots, and never remounts the kept-alive iframe', async () => {
+  it('gates the enter fade on iframe load and replaces the iframe on module switch', async () => {
     const { rerender } = render(renderHost('mod-a'));
     await settleFeatures();
-    const wrapperA = screen.getByTestId('l2-sandbox-slot-mod-a');
-    const iframeA = screen.getByTestId('l2-sandbox-iframe-mod-a') as HTMLIFrameElement;
+    const wrapperA = screen.getByTestId('module-frame-slot-mod-a');
+    const iframeA = screen.getByTestId('module-frame-iframe-mod-a') as HTMLIFrameElement;
 
-    // Cold load: the slot is logically active but not yet shown, so the
-    // empty shell never fades in.
+    // Cold load: logically active but not yet shown, so an empty frame never fades in.
     expect(wrapperA).toHaveAttribute('data-view-active', 'true');
     expect(wrapperA.style.visibility).toBe('hidden');
     expect(wrapperA.style.opacity).toBe('0');
@@ -360,69 +341,32 @@ describe('L2SandboxHost slot page transitions', () => {
     expect(wrapperA).toHaveAttribute('data-view-shown', 'true');
 
     rerender(renderHost('mod-b'));
-    const wrapperB = screen.getByTestId('l2-sandbox-slot-mod-b');
-
-    // Inactive slot loses hit-testing/focus/screen-reader exposure at once,
-    // but stays painted while its exit leg runs.
-    expect(wrapperA).toHaveAttribute('inert');
-    expect(wrapperA).toHaveAttribute('aria-hidden', 'true');
-    expect(wrapperA.style.pointerEvents).toBe('none');
-    expect(wrapperA.style.visibility).not.toBe('hidden');
+    expect(screen.queryByTestId('module-frame-iframe-mod-a')).not.toBeInTheDocument();
+    const wrapperB = screen.getByTestId('module-frame-slot-mod-b');
+    const iframeB = screen.getByTestId('module-frame-iframe-mod-b') as HTMLIFrameElement;
     expect(wrapperB).toHaveAttribute('data-view-active', 'true');
-
-    const iframeB = screen.getByTestId('l2-sandbox-iframe-mod-b') as HTMLIFrameElement;
     fireLoad(iframeB);
     await waitFor(() => {
       expect(wrapperB.style.opacity).toBe('1');
     });
-
-    // Exit finished: the retired slot leaves the paint order, yet its guest
-    // iframe is the very same DOM node — pooled, not reloaded.
-    await waitFor(() => {
-      expect(wrapperA.style.visibility).toBe('hidden');
-    });
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBe(iframeA);
     expect(wrapperB).not.toHaveAttribute('inert');
-
-    // Switching back reuses the same warm slot and iframe node.
-    rerender(renderHost('mod-a'));
-    expect(screen.getByTestId('l2-sandbox-iframe-mod-a')).toBe(iframeA);
-    await waitFor(() => {
-      expect(wrapperA.style.opacity).toBe('1');
-      expect(wrapperA).not.toHaveAttribute('inert');
-    });
   });
 
-  it('forwards per-frame native keyboard frames to the guest slot before any ride:insets event', async () => {
+  it('forwards per-frame native keyboard frames to the iframe before any ride:insets event', async () => {
     render(renderHost('mod-a'));
-    const iframeA = (await screen.findByTestId('l2-sandbox-iframe-mod-a')) as HTMLIFrameElement;
-
-    // Capture the transferred guest port from the init handshake so the
-    // test can observe exactly what the host pushes to the slot.
-    let guestPort: MessagePort | null = null;
-    const capturePort = (event: MessageEvent) => {
-      if (event.ports?.[0]) guestPort = event.ports[0];
-    };
-    window.addEventListener('message', capturePort);
-    fireLoad(iframeA);
-    await settleFeatures();
-    window.removeEventListener('message', capturePort);
-    expect(guestPort).not.toBeNull();
+    const iframeA = (await screen.findByTestId('module-frame-iframe-mod-a')) as HTMLIFrameElement;
 
     const pushed: Array<{ ime: number; keyboardAnimating?: boolean }> = [];
-    (guestPort as unknown as MessagePort).onmessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; insets?: { ime?: number }; keyboardAnimating?: boolean };
+    fireLoad(iframeA, (raw) => {
+      const data = raw as { type?: string; insets?: { ime?: number }; keyboardAnimating?: boolean };
       if (data?.type === 'ride:insets') {
         pushed.push({ ime: data.insets?.ime ?? -1, keyboardAnimating: data.keyboardAnimating });
       }
-    };
+    });
+    await settleFeatures();
 
     const root = document.documentElement;
     try {
-      // Native WindowInsetsAnimation onProgress writes only the host
-      // root var + animating marker (no ride:insets event). The guest
-      // must receive each frame immediately so its composer tracks the
-      // keyboard 1:1 instead of waiting for the settle dispatch.
       root.style.setProperty('--keyboard-height', '150px');
       root.setAttribute('data-keyboard-animating', 'true');
       await waitFor(() => {
@@ -434,7 +378,6 @@ describe('L2SandboxHost slot page transitions', () => {
         expect(pushed).toContainEqual({ ime: 300, keyboardAnimating: true });
       });
 
-      // Settle: marker removal forwards the final frame unlocked.
       root.removeAttribute('data-keyboard-animating');
       await waitFor(() => {
         expect(pushed).toContainEqual({ ime: 300, keyboardAnimating: false });
@@ -447,29 +390,17 @@ describe('L2SandboxHost slot page transitions', () => {
 
   it('keeps guest insets stable when the slot wrapper scale-transforms', async () => {
     render(renderHost('mod-a'));
-    const iframeA = (await screen.findByTestId('l2-sandbox-iframe-mod-a')) as HTMLIFrameElement;
-
-    let guestPort: MessagePort | null = null;
-    const capturePort = (event: MessageEvent) => {
-      if (event.ports?.[0]) guestPort = event.ports[0];
-    };
-    window.addEventListener('message', capturePort);
-    fireLoad(iframeA);
-    await settleFeatures();
-    window.removeEventListener('message', capturePort);
-    expect(guestPort).not.toBeNull();
+    const iframeA = (await screen.findByTestId('module-frame-iframe-mod-a')) as HTMLIFrameElement;
 
     const pushed: Array<{ top: number; bottom: number }> = [];
-    (guestPort as unknown as MessagePort).onmessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; insets?: { top?: number; bottom?: number } };
+    fireLoad(iframeA, (raw) => {
+      const data = raw as { type?: string; insets?: { top?: number; bottom?: number } };
       if (data?.type === 'ride:insets') {
         pushed.push({ top: data.insets?.top ?? -1, bottom: data.insets?.bottom ?? -1 });
       }
-    };
+    });
+    await settleFeatures();
 
-    // jsdom has no layout: give the iframe/layer/host-box stable layout
-    // offsets so the host must measure layout geometry, not the
-    // transformed bounding rect.
     const layer = iframeA.parentElement as HTMLElement;
     const hostBox = layer.parentElement as HTMLElement;
     const defineOffset = (el: HTMLElement, prop: string, value: number) =>
@@ -483,7 +414,6 @@ describe('L2SandboxHost slot page transitions', () => {
     hostBox.getBoundingClientRect = () =>
       ({ top: 0, left: 0, width: 394, height: 800, right: 394, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
 
-    // Settle raw insets once; remaining derives from the layout rect.
     window.dispatchEvent(
       new CustomEvent('ride:insets', { detail: { top: 47, right: 0, bottom: 26, left: 0, ime: 0 } }),
     );
@@ -491,14 +421,8 @@ describe('L2SandboxHost slot page transitions', () => {
     const baseline = pushed[pushed.length - 1];
     expect(baseline).toBeDefined();
 
-    // ViewLayer scale animation end-state: the bounding rect shrinks by
-    // the scale delta while layout geometry is unchanged. A resize /
-    // transitionend resync must not push different remaining insets.
     iframeA.getBoundingClientRect = () =>
       ({ top: 6, left: 3, width: 388, height: 788, right: 391, bottom: 794, x: 3, y: 6, toJSON: () => ({}) }) as DOMRect;
-    // Ancestor layers (TierLayer/ViewLayer/PageTransition) scale too:
-    // the host box's own bounding rect shrinks by the same delta and
-    // must not leak into the guest's remaining insets either.
     hostBox.getBoundingClientRect = () =>
       ({ top: 6, left: 3, width: 388, height: 788, right: 391, bottom: 794, x: 3, y: 6, toJSON: () => ({}) }) as DOMRect;
     window.dispatchEvent(new Event('resize'));
@@ -506,25 +430,15 @@ describe('L2SandboxHost slot page transitions', () => {
     expect(pushed[pushed.length - 1]).toEqual(baseline);
   });
 
-  it('hides the retired slot immediately under prefers-reduced-motion', async () => {
+  it('shows the loaded frame immediately under prefers-reduced-motion', async () => {
     mockReducedMotion(true);
-    const { rerender } = render(renderHost('mod-a'));
+    render(renderHost('mod-a'));
     await settleFeatures();
-    const wrapperA = screen.getByTestId('l2-sandbox-slot-mod-a');
-    fireLoad(screen.getByTestId('l2-sandbox-iframe-mod-a') as HTMLIFrameElement);
+    const wrapperA = screen.getByTestId('module-frame-slot-mod-a');
+    fireLoad(screen.getByTestId('module-frame-iframe-mod-a') as HTMLIFrameElement);
     await waitFor(() => {
       expect(wrapperA.style.opacity).toBe('1');
     });
-
-    rerender(renderHost('mod-b'));
-    fireLoad(screen.getByTestId('l2-sandbox-iframe-mod-b') as HTMLIFrameElement);
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
-    expect(wrapperA.style.visibility).toBe('hidden');
-    expect(wrapperA).toHaveAttribute('inert');
-    const wrapperB = screen.getByTestId('l2-sandbox-slot-mod-b');
-    expect(wrapperB.style.opacity).toBe('1');
+    expect(wrapperA).not.toHaveAttribute('inert');
   });
 });

@@ -25,7 +25,7 @@ export function sameSystemInsets(a: SystemInsets, b: SystemInsets): boolean {
 
 /** Write remaining insets onto a root element across every variable layer so
  *  raw, remaining, and keyboard reads all agree. This helper is strictly
- *  opt-in: createSandboxGuestSdk() never calls it automatically. */
+ *  opt-in: connectHostBridge() never calls it automatically. */
 export function applyRemainingInsets(
   insets: SystemInsets,
   root?: HTMLElement,

@@ -30,29 +30,13 @@ export interface RideThemeSnapshot {
   glassTier?: GlassTier;
 }
 
-export interface SandboxLayoutMeta {
+export interface HostLayoutMeta {
   windowChromeTop: number;
   keyboardAnimating: boolean;
 }
 
 export interface SubscribeInsetsOptions {
   includeAnimationFrames?: boolean;
-}
-
-export interface RideModuleIdentity {
-  id: string;
-  storageKey?: string;
-}
-
-export interface RideModuleContext {
-  centralConnected: boolean;
-  moduleIdentity: RideModuleIdentity;
-  routePath: string;
-  routeParams: Record<string, unknown>;
-  theme: ResolvedThemeMode;
-  locale: string;
-  nativeVibrancy: boolean;
-  glassTier?: GlassTier;
 }
 
 export interface NavigationRouteItem {
@@ -78,15 +62,16 @@ export interface NavigationStateSnapshot {
   pendingModuleCount: number;
 }
 
-export type SharedStateMap = Record<string, unknown>;
+export interface RideShellPreferences {
+  theme: ThemePreference;
+  locale: LocalePreference;
+}
 
-export interface RideSharedStateSdk {
-  getSnapshot(): SharedStateMap;
-  get<T = unknown>(key: string): T | undefined;
-  load(): Promise<SharedStateMap>;
-  patch(entries: Record<string, unknown>): Promise<SharedStateMap>;
-  set(key: string, value: unknown): Promise<SharedStateMap>;
-  subscribe(cb: (state: SharedStateMap, changedKeys: string[]) => void): () => void;
+export interface RidePreferencesSdk {
+  get(): RideShellPreferences;
+  setTheme(theme: ThemePreference): Promise<RideShellPreferences>;
+  setLocale(locale: LocalePreference): Promise<RideShellPreferences>;
+  subscribe(cb: (preferences: RideShellPreferences) => void): () => void;
 }
 
 export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
@@ -102,29 +87,17 @@ export function detectPlatform(): PlatformName {
 }
 
 export interface RideModuleSdk {
-  context: {
-    get(): Promise<RideModuleContext>;
-    subscribe(cb: (ctx: RideModuleContext) => void): () => void;
-  };
   theme: {
     getSnapshot(): RideThemeSnapshot;
     onChange(cb: (snapshot: RideThemeSnapshot) => void): () => void;
   };
   navigation: {
-    getSubPath(): string;
-    pushSubPath(subPath: string, opts?: { replace?: boolean }): void;
-    subscribeSubPath?(cb: (subPath: string) => void): () => void;
     navigateApp(targetRoute: string): Promise<void>;
-    navigateModule(
-      target: string,
-      path?: string,
-      params?: Record<string, unknown>,
-    ): Promise<void>;
     goBack(): Promise<void>;
-    getState?(): Promise<NavigationStateSnapshot>;
+    getState?(): NavigationStateSnapshot | null;
     subscribeState?(cb: (state: NavigationStateSnapshot) => void): () => void;
   };
-  state?: RideSharedStateSdk;
+  preferences?: RidePreferencesSdk;
   layout: {
     /** Remaining system-bar/cutout insets for this module's box (already
      *  reduced by whatever the host chrome consumed), in CSS px. */
@@ -139,10 +112,12 @@ export interface RideModuleSdk {
      *  with the current value. Set includeAnimationFrames to receive
      *  per-frame keyboard updates. Returns the unsubscribe function. */
     subscribeInsets(
-      cb: (insets: SystemInsets, meta: SandboxLayoutMeta) => void,
+      cb: (insets: SystemInsets, meta: HostLayoutMeta) => void,
       opts?: SubscribeInsetsOptions,
     ): () => void;
     getPlatform(): PlatformName;
     getLocale(): string;
+    onLocaleChange?(cb: (locale: string) => void): () => void;
   };
+  dispose?(): void;
 }

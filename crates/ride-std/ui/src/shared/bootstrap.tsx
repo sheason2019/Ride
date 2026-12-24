@@ -5,9 +5,8 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import {
   applyRemainingInsets,
-  createSandboxGuestSdk,
+  connectHostBridge,
   installNativeContextMenuGuard,
-  type RideModuleContext,
   type RideModuleSdk,
   type RideThemeSnapshot,
 } from '@ride/sdk';
@@ -40,18 +39,17 @@ function applyRideStdTheme(snapshot: RideThemeSnapshot): void {
 }
 
 export async function mountRideModule(
-  render: (sdk: RideModuleSdk, context: RideModuleContext) => ReactNode,
+  render: (sdk: RideModuleSdk) => ReactNode,
 ): Promise<void> {
   installNativeContextMenuGuard();
-  const sdk = await createSandboxGuestSdk();
-  const initialCtx = await sdk.context.get();
+  const sdk = connectHostBridge();
 
   applyRideStdTheme(sdk.theme.getSnapshot());
   sdk.theme.onChange(applyRideStdTheme);
 
-  const platform = sdk.layout.getPlatform();
   sdk.layout.subscribeInsets(
     (insets, meta) => {
+      const platform = sdk.layout.getPlatform();
       applyRemainingInsets(
         insets,
         document.documentElement,
@@ -76,20 +74,24 @@ export async function mountRideModule(
         en: { translation: en },
         zh: { translation: zh },
       },
-      lng: normalizeLang(initialCtx.locale || sdk.layout.getLocale()),
+      lng: normalizeLang(sdk.layout.getLocale()),
       fallbackLng: 'en',
       interpolation: { escapeValue: false },
     });
   } else {
-    await i18n.changeLanguage(normalizeLang(initialCtx.locale || sdk.layout.getLocale()));
+    await i18n.changeLanguage(normalizeLang(sdk.layout.getLocale()));
   }
 
-  sdk.context.subscribe((ctx) => {
-    const next = normalizeLang(ctx.locale || sdk.layout.getLocale());
+  sdk.layout.onLocaleChange?.((locale) => {
+    const next = normalizeLang(locale);
     if (i18n.language !== next) {
       void i18n.changeLanguage(next);
     }
   });
+  const latestLocale = normalizeLang(sdk.layout.getLocale());
+  if (i18n.language !== latestLocale) {
+    await i18n.changeLanguage(latestLocale);
+  }
 
   const rootEl = document.getElementById('root');
   if (!rootEl) return;
@@ -101,7 +103,7 @@ export async function mountRideModule(
           <ToastProvider>
             <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
               <div aria-hidden="true" className="ride-ambient-canvas" />
-              {render(sdk, initialCtx)}
+              {render(sdk)}
             </div>
           </ToastProvider>
         </TooltipProvider>

@@ -1,23 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import {
-  createSandboxGuestSdk,
-  type NavigationStateSnapshot,
-} from '@ride/sdk';
+import type { NavigationStateSnapshot } from '@ride/sdk';
 import {
   isAllowedRemoteUiUrl,
-  resolveL2ModuleEntry,
+  resolveModuleEntryUrl,
   type ModuleView,
   type HostEventFrame,
   type SyncedUiModule,
 } from '../state/hostApi';
-import { L2SandboxHost } from '../microfrontends/L2SandboxHost';
-import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
+import { ModuleFrame } from '../components/ModuleFrame';
+import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 
 function makeMod(
   id: string,
@@ -97,7 +94,7 @@ function makeBridge(
 }
 
 describe('UI hot-swap & cache busting', () => {
-  it('appends ?v=<ui_sha256> to iframeSrc for cache isolation', () => {
+  it('appends ?v=<ui_sha256> to module entry URL for cache isolation', () => {
     const modV1 = makeMod(
       'ghcr.io/sheason2019/ride-std-ext-notes',
       '0.1.0',
@@ -107,7 +104,7 @@ describe('UI hot-swap & cache busting', () => {
       'ride-std-ext-notes--abc123',
       'http://ride-std-ext-notes--abc123.localhost:17433',
     );
-    expect(resolveL2ModuleEntry(modV1).iframeSrc).toBe(
+    expect(resolveModuleEntryUrl(modV1)).toBe(
       'http://ride-std-ext-notes--abc123.localhost:17433/index.html?v=sha256-v1',
     );
     const modRemote = makeMod(
@@ -119,7 +116,7 @@ describe('UI hot-swap & cache busting', () => {
       'ride-std-ext-notes--abc123',
       'https://ride-std-ext-notes--abc123.ride.example.com/',
     );
-    expect(resolveL2ModuleEntry(modRemote, 'https://tauri.localhost').iframeSrc).toBe(
+    expect(resolveModuleEntryUrl(modRemote, 'https://tauri.localhost')).toBe(
       'https://ride-std-ext-notes--abc123.ride.example.com/index.html?v=sha256-v1',
     );
     const modNoBase = makeMod(
@@ -131,176 +128,52 @@ describe('UI hot-swap & cache busting', () => {
       'ride-std-ext-notes--abc123',
       '',
     );
-    expect(resolveL2ModuleEntry(modNoBase).iframeSrc).toBe('');
+    expect(resolveModuleEntryUrl(modNoBase)).toBe('');
   });
 
-  it('partially hot-replaces only changed module slots', () => {
-    const manager = new SandboxPoolManager(8, {
-      themeSnapshot: { mode: 'light', nativeVibrancy: false },
-      locale: 'zh',
-      platform: 'macos',
-      baseContext: {
-        centralConnected: true,
-        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
-        routePath: '/main',
-        routeParams: {},
-        theme: 'light',
-        locale: 'zh',
-        nativeVibrancy: false,
-      },
-    });
-
+  it('remounts ModuleFrame when ui_sha256 or origin changes while preserving the iframe on metadata-only updates', () => {
     const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha');
-    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta');
-
-    const slotA1 = manager.activate({
-      mod: alphaV1,
-      subPath: '/main',
-    });
-    const slotB1 = manager.activate({
-      mod: betaV1,
-      subPath: '/main',
-    });
-    const pushContext = vi.fn();
-    const disposeA = vi.fn();
-    slotA1.channel = {
-      pushContext: vi.fn(),
-      pushTheme: vi.fn(),
-      pushSubPath: vi.fn(),
-      pushInsets: vi.fn(),
-      pushNavigationState: vi.fn(),
-      pushSharedState: vi.fn(),
-      dispose: disposeA,
-    };
-    slotB1.channel = {
-      pushContext,
-      pushTheme: vi.fn(),
-      pushSubPath: vi.fn(),
-      pushInsets: vi.fn(),
-      pushNavigationState: vi.fn(),
-      pushSharedState: vi.fn(),
-      dispose: vi.fn(),
-    };
-
-    // Upgrade alpha to v2 while beta only updates route title (same version & ui_sha256)
-    const alphaV2 = makeMod('alpha-module/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
-    const betaMeta = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta Renamed');
-    manager.reconcileModules([alphaV2, betaMeta]);
-
-    expect(disposeA).toHaveBeenCalledTimes(1);
-    const remaining = manager.getSlots();
-    expect(remaining).toHaveLength(1);
-    expect(remaining[0]).toBe(slotB1);
-    expect(remaining[0].mountSeq).toBe(slotB1.mountSeq);
-    expect(remaining[0].mod.ui.routes[0].title).toBe('Beta Renamed');
-    expect(pushContext).toHaveBeenCalledTimes(1);
-
-    const slotA2 = manager.activate({
-      mod: alphaV2,
-      subPath: '/main',
-    });
-    expect(slotA2.mountSeq).toBeGreaterThan(slotA1.mountSeq);
-    expect(slotA2.src).toContain('?v=sha-a-2');
-
-    manager.resetForCentralSwitch();
-  });
-
-  it('evicts and disposes warm slots when module origin changes with identical version and ui_sha256', () => {
-    const manager = new SandboxPoolManager(4, {
-      themeSnapshot: { mode: 'light', nativeVibrancy: false },
-      locale: 'en',
-      platform: 'macos',
-      baseContext: {
-        centralConnected: true,
-        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
-        routePath: '/main',
-        routeParams: {},
-        theme: 'light',
-        locale: 'en',
-        nativeVibrancy: false,
-      },
-    });
-    const modOriginA = makeMod(
-      'alpha-module/alpha',
-      '0.1.0',
-      'sha-same',
-      'Alpha',
-      {},
-      'alpha',
-      'http://alpha.localhost:17433',
+    const { rerender } = render(
+      <ModuleFrame mod={alphaV1} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
-    const slot = manager.activate({ mod: modOriginA, subPath: '/main' });
-    const dispose = vi.fn();
-    slot.channel = {
-      pushContext: vi.fn(),
-      pushTheme: vi.fn(),
-      pushSubPath: vi.fn(),
-      pushInsets: vi.fn(),
-      pushNavigationState: vi.fn(),
-      pushSharedState: vi.fn(),
-      dispose,
-    };
+    const frameV1 = screen.getByTestId('module-frame-iframe-alpha');
+    expect(frameV1).toHaveAttribute('src', 'http://alpha.localhost:17433/index.html?v=sha-a-1');
 
-    const modOriginB = makeMod(
+    // Route title metadata change with same version/sha/origin keeps the exact iframe DOM node.
+    const alphaMeta = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha Renamed');
+    rerender(<ModuleFrame mod={alphaMeta} themeSnapshot={{ mode: 'light' }} locale="en" />);
+    expect(screen.getByTestId('module-frame-iframe-alpha')).toBe(frameV1);
+
+    // Changing ui_sha256 remounts the iframe with the new cache-busted src.
+    const alphaV2 = makeMod('alpha-module/alpha', '0.2.0', 'sha-a-2', 'Alpha v2');
+    rerender(<ModuleFrame mod={alphaV2} themeSnapshot={{ mode: 'light' }} locale="en" />);
+    const frameV2 = screen.getByTestId('module-frame-iframe-alpha');
+    expect(frameV2).not.toBe(frameV1);
+    expect(frameV2).toHaveAttribute('src', 'http://alpha.localhost:17433/index.html?v=sha-a-2');
+
+    // Changing assets_base_url origin with identical version and sha also remounts cleanly.
+    const alphaOriginB = makeMod(
       'alpha-module/alpha',
-      '0.1.0',
-      'sha-same',
-      'Alpha',
+      '0.2.0',
+      'sha-a-2',
+      'Alpha v2',
       {},
       'alpha',
       'http://alpha.localhost:18433',
     );
-    manager.reconcileModules([modOriginB]);
-
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(manager.getSlots()).toHaveLength(0);
-
-    const nextSlot = manager.activate({ mod: modOriginB, subPath: '/main' });
-    expect(nextSlot.src).toBe('http://alpha.localhost:18433/index.html?v=sha-same');
-    manager.resetForCentralSwitch();
+    rerender(<ModuleFrame mod={alphaOriginB} themeSnapshot={{ mode: 'light' }} locale="en" />);
+    const frameOriginB = screen.getByTestId('module-frame-iframe-alpha');
+    expect(frameOriginB).not.toBe(frameV2);
+    expect(frameOriginB).toHaveAttribute('src', 'http://alpha.localhost:18433/index.html?v=sha-a-2');
   });
 
-  it('notifies slot-disposed listeners on reconcile replacement and activate replacement', () => {
-    const manager = new SandboxPoolManager(4, {
-      themeSnapshot: { mode: 'light', nativeVibrancy: false },
-      locale: 'en',
-      platform: 'android',
-      baseContext: {
-        centralConnected: true,
-        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
-        routePath: '/',
-        routeParams: {},
-        theme: 'light',
-        locale: 'en',
-        nativeVibrancy: false,
-      },
-    });
-    const v1 = makeMod('demo/notes', '0.1.0', 'sha-1', 'Notes');
-    const slotV1 = manager.activate({ mod: v1, subPath: '/' });
-    expect(manager.getSlots()).toEqual([slotV1]);
-    const v2 = makeMod('demo/notes', '0.2.0', 'sha-2', 'Notes');
-    manager.reconcileModules([v2]);
-    expect(manager.getSlots()).toHaveLength(0);
-
-    manager.activate({ mod: v2, subPath: '/' });
-    expect(manager.getSlots()).toHaveLength(1);
-    const v3 = makeMod('demo/notes', '0.3.0', 'sha-3', 'Notes');
-    manager.activate({ mod: v3, subPath: '/' });
-    expect(manager.getSlots()[0].mod.version).toBe('0.3.0');
-
-    manager.resetForCentralSwitch();
-    expect(manager.getSlots()).toHaveLength(0);
-    manager.dispose();
-  });
-
-  it('keeps Layer 2 alive on modules_updated + runtime sync warning and updates guest navigationState', async () => {
+  it('keeps workspace alive on modules_updated + runtime sync warning and updates guest navigationState', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
     const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
-    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta V1', {
-    });
+    const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta V1', {});
     const bridge = makeBridge([alphaV1, betaV1], (cb) => {
       eventCb = cb;
     });
@@ -317,38 +190,19 @@ describe('UI hot-swap & cache busting', () => {
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
 
     const alphaIframe = await waitFor(() =>
-      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
 
-    const connectIframe = async (iframe: HTMLIFrameElement) => {
-      const sdkPromise = createSandboxGuestSdk();
-      Object.defineProperty(iframe, 'contentWindow', {
-        configurable: true,
-        value: {
-          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-            window.dispatchEvent(
-              new MessageEvent('message', {
-                data,
-                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-              }),
-            );
-          },
-        },
-      });
-      fireEvent.load(iframe);
-      return sdkPromise;
-    };
-
-    const alphaSdk = await connectIframe(alphaIframe);
+    const { sdk: alphaSdk } = attachModuleFrameGuest(alphaIframe);
     const latestNav: { current: NavigationStateSnapshot | null } = { current: null };
     alphaSdk.navigation.subscribeState?.((s) => {
       latestNav.current = s;
     });
     expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
 
-    // Runtime module_sync error must NOT kick user back to Layer 1 BootScreen
+    // Runtime module_sync error must NOT kick user back to BootScreen
     act(() => {
       eventCb?.({
         type: 'module_sync',
@@ -358,15 +212,16 @@ describe('UI hot-swap & cache busting', () => {
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
     expect(latestNav.current?.routes.map((r) => r.title)).toContain('Alpha V1');
 
-    // Switch to Beta V1 via SDK navigateApp, then disable alpha via modules_updated -> stays in Layer 2 cleanly
+    // Switch to Beta V1 via SDK navigateApp, then disable alpha via modules_updated
     const betaRoute = latestNav.current!.routes.find((r) => r.title === 'Beta V1')!;
     await act(async () => {
       await alphaSdk.navigation.navigateApp(betaRoute.appPath);
     });
+    alphaSdk.dispose?.();
     const betaIframe = await waitFor(() =>
-      screen.getByTestId('l2-sandbox-iframe-beta') as HTMLIFrameElement,
+      screen.getByTestId('module-frame-iframe-beta') as HTMLIFrameElement,
     );
-    const betaSdk = await connectIframe(betaIframe);
+    const { sdk: betaSdk } = attachModuleFrameGuest(betaIframe);
     const betaNav: { current: NavigationStateSnapshot | null } = { current: null };
     betaSdk.navigation.subscribeState?.((s) => {
       betaNav.current = s;
@@ -391,81 +246,14 @@ describe('UI hot-swap & cache busting', () => {
     });
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
     expect(betaNav.current?.routes.map((r) => r.title)).toContain('Beta V1');
-  });
-
-  it('reuses the warm slot iframe on nav round-trip', async () => {
-    await i18n.changeLanguage('en');
-    const user = userEvent.setup();
-    const alpha = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha', {});
-    const beta = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta', {
-    });
-    const bridge = makeBridge([alpha, beta], () => {});
-
-    render(<App bridge={bridge} />);
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
-    });
-    await user.click(screen.getByTestId('central-enter-workspace-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBeInTheDocument();
-    });
-
-    const handshake = async (module: string) => {
-      const iframe = screen.getByTestId('l2-sandbox-iframe-' + module) as HTMLIFrameElement;
-      const guestPromise = createSandboxGuestSdk();
-      Object.defineProperty(iframe, 'contentWindow', {
-        configurable: true,
-        value: {
-          postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-            window.dispatchEvent(
-              new MessageEvent('message', {
-                data,
-                ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-              }),
-            );
-          },
-        },
-      });
-      fireEvent.load(iframe);
-      return { iframe, guestSdk: await guestPromise };
-    };
-
-    const { iframe: alphaIframe, guestSdk: alphaSdk } = await handshake('alpha');
-    const alphaNav: { current: NavigationStateSnapshot | null } = { current: null };
-    alphaSdk.navigation.subscribeState?.((s) => {
-      alphaNav.current = s;
-    });
-    expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-module/alpha:/main');
-
-    // Switch to beta via SDK navigation.
-    await act(async () => {
-      await alphaSdk.navigation.navigateApp(`/m/${encodeURIComponent('beta-module/beta')}/main`);
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('l2-sandbox-iframe-beta')).toBeInTheDocument();
-    });
-    const { guestSdk: betaSdk } = await handshake('beta');
-
-    // Round-trip back to alpha: the warm iframe DOM node is reused as-is.
-    await act(async () => {
-      await betaSdk.navigation.navigateApp(`/m/${encodeURIComponent('alpha-module/alpha')}/main`);
-    });
-    await waitFor(() => {
-      expect(alphaNav.current?.activeNavKey).toBe('mod:alpha-module/alpha:/main');
-    });
-    expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBe(alphaIframe);
+    betaSdk.dispose?.();
   });
 
   it('guides a newly pending module from toast to approval and pushes pending count to guests', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-    });
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -504,24 +292,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
     const alphaIframe = await waitFor(() =>
-      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
-    const sdkPromise = createSandboxGuestSdk();
-    Object.defineProperty(alphaIframe, 'contentWindow', {
-      configurable: true,
-      value: {
-        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-            }),
-          );
-        },
-      },
-    });
-    fireEvent.load(alphaIframe);
-    const guestSdk = await sdkPromise;
+    const { sdk: guestSdk } = attachModuleFrameGuest(alphaIframe);
     const navState: { current: NavigationStateSnapshot | null } = { current: null };
     guestSdk.navigation.subscribeState?.((s) => {
       navState.current = s;
@@ -536,12 +309,13 @@ describe('UI hot-swap & cache busting', () => {
     expect(screen.queryByText(/运行前需要你的批准/)).not.toBeInTheDocument();
 
     // A module published at runtime announces itself with a Review action,
-    // and the pending count pushes to L2 navigationState.
+    // and the pending count pushes to navigationState.
     pushModules([calm, oldRisky, agentRisky]);
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
     expect(navState.current?.pendingModuleCount).toBe(2);
 
     await user.click(screen.getByRole('button', { name: '去审批' }));
+    guestSdk.dispose?.();
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
@@ -574,10 +348,13 @@ describe('UI hot-swap & cache busting', () => {
       });
     });
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
-    await waitFor(() => {
-      expect(navState.current?.pendingModuleCount).toBe(0);
-    });
-    expect(navState.current?.routes.map((r) => r.title)).toContain('Agent Risky');
+    const nextAlphaIframe = await waitFor(() =>
+      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
+    );
+    const { sdk: nextSdk } = attachModuleFrameGuest(nextAlphaIframe);
+    expect(nextSdk.navigation.getState?.()?.pendingModuleCount).toBe(0);
+    expect(nextSdk.navigation.getState?.()?.routes.map((r) => r.title)).toContain('Agent Risky');
+    nextSdk.dispose?.();
 
     // A second pending module re-toasts, and Review jumps back to Central Detail.
     pushModules([
@@ -601,8 +378,7 @@ describe('UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-    });
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -629,24 +405,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
     const alphaIframe = await waitFor(() =>
-      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
-    const sdkPromise = createSandboxGuestSdk();
-    Object.defineProperty(alphaIframe, 'contentWindow', {
-      configurable: true,
-      value: {
-        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-            }),
-          );
-        },
-      },
-    });
-    fireEvent.load(alphaIframe);
-    const guestSdk = await sdkPromise;
+    const { sdk: guestSdk } = attachModuleFrameGuest(alphaIframe);
     const navState: { current: NavigationStateSnapshot | null } = { current: null };
     guestSdk.navigation.subscribeState?.((s) => {
       navState.current = s;
@@ -658,6 +419,7 @@ describe('UI hot-swap & cache busting', () => {
     });
     expect(await screen.findByText(/first-risky 已安装/)).toBeInTheDocument();
     expect(navState.current?.pendingModuleCount).toBe(1);
+    guestSdk.dispose?.();
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
       expect(screen.getByTestId('central-module-row-first-risky')).toBeInTheDocument();
@@ -668,8 +430,7 @@ describe('UI hot-swap & cache busting', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-    });
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
     });
@@ -697,24 +458,9 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-enter-workspace-btn'));
     const alphaIframe = await waitFor(() =>
-      screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
+      screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
-    const sdkPromise = createSandboxGuestSdk();
-    Object.defineProperty(alphaIframe, 'contentWindow', {
-      configurable: true,
-      value: {
-        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-            }),
-          );
-        },
-      },
-    });
-    fireEvent.load(alphaIframe);
-    const guestSdk = await sdkPromise;
+    const { sdk: guestSdk } = attachModuleFrameGuest(alphaIframe);
     const navState: { current: NavigationStateSnapshot | null } = { current: null };
     guestSdk.navigation.subscribeState?.((s) => {
       navState.current = s;
@@ -735,6 +481,7 @@ describe('UI hot-swap & cache busting', () => {
       eventCb?.({ type: 'modules', data: [view('old-risky'), view('agent-risky')] });
     });
     expect(await screen.findByText(/agent-risky 已安装/)).toBeInTheDocument();
+    guestSdk.dispose?.();
   });
 
   it('resolves remote_url, blocks internal tauri origins, and preserves remote iframe across backend hot-swaps', () => {
@@ -747,8 +494,9 @@ describe('UI hot-swap & cache busting', () => {
       entry: '',
       remote_url: 'http://127.0.0.1:5173',
     });
-    const resolvedIframe = resolveL2ModuleEntry(remoteIframeMod, 'tauri://localhost');
-    expect(resolvedIframe.iframeSrc).toBe('http://127.0.0.1:5173');
+    expect(resolveModuleEntryUrl(remoteIframeMod, 'tauri://localhost')).toBe(
+      'http://127.0.0.1:5173',
+    );
 
     const blockedRemoteMod: SyncedUiModule = {
       ...remoteIframeMod,
@@ -758,69 +506,35 @@ describe('UI hot-swap & cache busting', () => {
         remote_url: 'https://tauri.localhost',
       },
     };
-    expect(resolveL2ModuleEntry(blockedRemoteMod, 'tauri://localhost').iframeSrc).toBe(
+    expect(resolveModuleEntryUrl(blockedRemoteMod, 'tauri://localhost')).toBe(
       'http://live-iframe.localhost:17433/index.html',
     );
 
-    const manager = new SandboxPoolManager(4, {
-      themeSnapshot: { mode: 'light', nativeVibrancy: false },
-      locale: 'en',
-      platform: 'macos',
-      baseContext: {
-        centralConnected: true,
-        moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
-        routePath: '/',
-        routeParams: {},
-        theme: 'light',
-        locale: 'en',
-        nativeVibrancy: false,
-      },
-    });
-    const dispose = vi.fn();
-    const slot1 = manager.activate({
-      mod: remoteIframeMod,
-      subPath: '/',
-    });
-    slot1.channel = {
-      pushContext: vi.fn(),
-      pushTheme: vi.fn(),
-      pushSubPath: vi.fn(),
-      pushInsets: vi.fn(),
-      pushNavigationState: vi.fn(),
-      pushSharedState: vi.fn(),
-      dispose,
-    };
-
-    // Backend WASM hot-swap with unchanged version/ui_sha256/ui.remote_url preserves slot
-    manager.reconcileModules([{ ...remoteIframeMod }]);
-    expect(dispose).not.toHaveBeenCalled();
-    expect(manager.getSlots()[0].mountSeq).toBe(slot1.mountSeq);
-
     const { rerender } = render(
-      <L2SandboxHost
-        mod={remoteIframeMod}
-        context={manager.getEnvironment().baseContext}
-        themeSnapshot={manager.getEnvironment().themeSnapshot}
-        isCompact={false}
-      />,
+      <ModuleFrame mod={remoteIframeMod} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
-    const liveFrame = screen.getByTestId('l2-sandbox-iframe-live-iframe');
-    expect(liveFrame).not.toHaveAttribute('sandbox');
+    const liveFrame = screen.getByTestId('module-frame-iframe-live-iframe');
+    expect(liveFrame).toHaveAttribute('sandbox');
+    expect(liveFrame.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(liveFrame.getAttribute('sandbox')).not.toContain('allow-top-navigation');
     expect(liveFrame).toHaveAttribute('src', 'http://127.0.0.1:5173');
+
+    // Backend WASM hot-swap with unchanged version/ui_sha256/ui.remote_url preserves iframe DOM node
+    rerender(
+      <ModuleFrame mod={{ ...remoteIframeMod }} themeSnapshot={{ mode: 'light' }} locale="en" />,
+    );
+    expect(screen.getByTestId('module-frame-iframe-live-iframe')).toBe(liveFrame);
 
     const staticMod = makeMod('local/static-iframe', '0.1.0', 'sha-static', 'Static', {
       assets: 'dist',
       entry: 'index.html',
     });
     rerender(
-      <L2SandboxHost
-        mod={staticMod}
-        context={manager.getEnvironment().baseContext}
-        themeSnapshot={manager.getEnvironment().themeSnapshot}
-        isCompact={false}
-      />,
+      <ModuleFrame mod={staticMod} themeSnapshot={{ mode: 'light' }} locale="en" />,
     );
-    const staticFrame = screen.getByTestId('l2-sandbox-iframe-static-iframe');
-    expect(staticFrame).not.toHaveAttribute('sandbox');
+    const staticFrame = screen.getByTestId('module-frame-iframe-static-iframe');
+    expect(staticFrame).toHaveAttribute('sandbox');
+    expect(staticFrame.getAttribute('sandbox')).toContain('allow-scripts');
+    expect(staticFrame.getAttribute('sandbox')).not.toContain('allow-top-navigation');
   });
 });

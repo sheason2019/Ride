@@ -1,4 +1,3 @@
-import type { SharedStateMap } from '@ride/sdk';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
   BatchInstallReport,
@@ -12,12 +11,13 @@ import type {
   HostEventFrame,
   HostFailure,
   RemoteModulePreview,
+  SharedStateMap,
   SyncedUiModule,
 } from './hostTypes';
 
 export interface HostBridge {
   stateLoad(): Promise<SharedStateMap>;
-  statePatch(patch: Record<string, unknown>, caller?: string | null): Promise<SharedStateMap>;
+  statePatch(patch: Record<string, unknown>): Promise<SharedStateMap>;
   centralsLoad(): Promise<CentralPrefsSnapshot>;
   bootStatus(): Promise<BootStatus>;
   bootRetry?(): Promise<BootStatus>;

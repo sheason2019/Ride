@@ -556,11 +556,11 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(cardTsx).not.toContain('bg-card/70');
     expect(cardTsx).not.toMatch(/\boutline(d)?:/);
 
-    const sandboxHostTsx = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../microfrontends/L2SandboxHost.tsx'),
+    const moduleFrameTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../components/ModuleFrame.tsx'),
       'utf8',
     );
-    expect(sandboxHostTsx).not.toContain('border-border/70');
+    expect(moduleFrameTsx).not.toContain('border-border/70');
 
     const scaffoldTsx = fs.readFileSync(
       path.resolve(import.meta.dirname, '../layout/ResponsiveScaffold.tsx'),

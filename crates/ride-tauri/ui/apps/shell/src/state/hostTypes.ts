@@ -1,4 +1,4 @@
-import type { SharedStateMap } from '@ride/sdk';
+export type SharedStateMap = Record<string, unknown>;
 
 export interface HostFailure {
   code: string;

@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../i18n';
-import { createSandboxGuestSdk } from '@ride/sdk';
+import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 import type { SyncedUiModule } from '../state/hostTypes';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
@@ -328,32 +328,18 @@ describe('Android back through the shell', () => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
     });
 
-    const chatFrameEl = screen.getByTestId('l2-sandbox-iframe-local_chat-mod') as HTMLIFrameElement;
-    const guestSdkPromise = createSandboxGuestSdk();
-    Object.defineProperty(chatFrameEl, 'contentWindow', {
-      configurable: true,
-      value: {
-        postMessage: (data: unknown, _origin: string, transfer?: Transferable[]) => {
-          window.dispatchEvent(
-            new MessageEvent('message', {
-              data,
-              ports: transfer?.[0] ? [transfer[0] as MessagePort] : [],
-            }),
-          );
-        },
-      },
-    });
-    fireEvent.load(chatFrameEl);
-    const guestSdk = await guestSdkPromise;
+    const chatFrameEl = screen.getByTestId('module-frame-iframe-local_chat-mod') as HTMLIFrameElement;
+    const { sdk: guestSdk } = attachModuleFrameGuest(chatFrameEl);
     await act(async () => {
       await guestSdk.navigation.navigateApp('/m/local%2Fmodels-mod/models-mod');
     });
+    guestSdk.dispose?.();
     await waitFor(() => {
       const modelsFrame = screen.getByTestId(
-        'l2-sandbox-iframe-local_models-mod',
+        'module-frame-iframe-local_models-mod',
       ) as HTMLIFrameElement;
       expect(
-        modelsFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        modelsFrame.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
     });
 
@@ -362,10 +348,10 @@ describe('Android back through the shell', () => {
     });
     await waitFor(() => {
       const chatFrame = screen.getByTestId(
-        'l2-sandbox-iframe-local_chat-mod',
+        'module-frame-iframe-local_chat-mod',
       ) as HTMLIFrameElement;
       expect(
-        chatFrame.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
+        chatFrame.closest('[data-testid^="module-frame-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
     });
 

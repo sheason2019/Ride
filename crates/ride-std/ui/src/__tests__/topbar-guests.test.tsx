@@ -9,9 +9,8 @@ import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type {
   NavigationStateSnapshot,
-  RideModuleContext,
   RideModuleSdk,
-  SharedStateMap,
+  RideShellPreferences,
 } from '@ride/sdk';
 import en from '../i18n/en.json';
 import zh from '../i18n/zh.json';
@@ -40,18 +39,6 @@ afterEach(() => {
   activeMock = null;
 });
 
-function guestContext(): RideModuleContext {
-  return {
-    centralConnected: true,
-    moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
-    routePath: '/',
-    routeParams: {},
-    theme: 'light',
-    locale: 'en',
-    nativeVibrancy: false,
-  };
-}
-
 function makeNavState(): NavigationStateSnapshot {
   return {
     routes: [
@@ -79,16 +66,14 @@ function makeNavState(): NavigationStateSnapshot {
 function makeGuestSdk(opts: {
   rpcCall?: (arg: { target?: string; request: unknown }) => Promise<unknown>;
   navigateApp?: ReturnType<typeof vi.fn>;
-  navigateModule?: ReturnType<typeof vi.fn>;
   goBack?: ReturnType<typeof vi.fn>;
   navState?: NavigationStateSnapshot;
   setTheme?: ReturnType<typeof vi.fn>;
   setLocale?: ReturnType<typeof vi.fn>;
   initialStream?: PeerStreamPayload[];
 }): RideModuleSdk {
-  const ctx = guestContext();
   const navState = opts.navState ?? makeNavState();
-  const state: SharedStateMap = { theme: 'light', locale: 'en' };
+  const preferences: RideShellPreferences = { theme: 'light', locale: 'en' };
   const baseRpc = opts.rpcCall ?? vi.fn().mockResolvedValue({});
   activeMock?.restore();
   activeMock = installHttpApiMock({
@@ -100,42 +85,28 @@ function makeGuestSdk(opts: {
     initialStream: opts.initialStream,
   });
   return {
-    context: {
-      get: vi.fn().mockResolvedValue(ctx),
-      subscribe: (cb: (c: RideModuleContext) => void) => {
-        cb(ctx);
-        return () => {};
-      },
-    },
     theme: { getSnapshot: () => ({ mode: 'light' }), onChange: () => () => {} },
     navigation: {
-      getSubPath: () => '/',
-      pushSubPath: vi.fn(),
       navigateApp: opts.navigateApp ?? vi.fn().mockResolvedValue(undefined),
-      navigateModule: opts.navigateModule ?? vi.fn().mockResolvedValue(undefined),
       goBack: opts.goBack ?? vi.fn().mockResolvedValue(undefined),
-      getState: vi.fn().mockResolvedValue(navState),
+      getState: () => navState,
       subscribeState: (cb) => {
         cb(navState);
         return () => {};
       },
     },
-    state: {
-      getSnapshot: () => ({ ...state }),
-      get: <T = unknown>(key: string) => state[key] as T | undefined,
-      load: vi.fn().mockResolvedValue(state),
-      patch: vi.fn().mockImplementation(async (entries: Record<string, unknown>) => {
-        if ('theme' in entries) await opts.setTheme?.(entries.theme);
-        if ('locale' in entries) await opts.setLocale?.(entries.locale);
-        return { ...state, ...entries };
+    preferences: {
+      get: () => ({ ...preferences }),
+      setTheme: vi.fn().mockImplementation(async (theme: RideShellPreferences['theme']) => {
+        await opts.setTheme?.(theme);
+        return { ...preferences, theme };
       }),
-      set: vi.fn().mockImplementation(async (key: string, value: unknown) => {
-        if (key === 'theme') await opts.setTheme?.(value);
-        if (key === 'locale') await opts.setLocale?.(value);
-        return { ...state, [key]: value };
+      setLocale: vi.fn().mockImplementation(async (locale: RideShellPreferences['locale']) => {
+        await opts.setLocale?.(locale);
+        return { ...preferences, locale };
       }),
       subscribe: (cb) => {
-        cb(state, Object.keys(state));
+        cb({ ...preferences });
         return () => {};
       },
     },
@@ -505,5 +476,61 @@ describe('autonomous L2 top bars and navigation', () => {
     const newNameInput = screen.getByPlaceholderText(namePlaceholder) as HTMLInputElement;
     expect(newNameInput.value).toBe('');
     expect(screen.getAllByPlaceholderText(namePlaceholder)).toHaveLength(1);
+  });
+
+  it('mountRideModule reconciles host locale when ride:env arrives while i18n language setup is in flight', async () => {
+    const { mountRideModule } = await import('../shared/bootstrap');
+    await i18n.changeLanguage('en');
+
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    document.body.appendChild(rootEl);
+
+    const originalParentDescriptor = Object.getOwnPropertyDescriptor(window, 'parent');
+    let parentWindow!: Window;
+    const origChangeLanguage = i18n.changeLanguage.bind(i18n);
+    let intercepted = false;
+    const changeSpy = vi.spyOn(i18n, 'changeLanguage').mockImplementation(async (lng, cb) => {
+      if (!intercepted) {
+        intercepted = true;
+        // Simulate host ride:env arriving while the initial await i18n.changeLanguage('en') is still pending.
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'ride:env',
+              theme: { mode: 'dark' },
+              locale: 'zh',
+              platform: 'macos',
+            },
+            origin: 'http://tauri.localhost',
+            source: parentWindow,
+          }),
+        );
+      }
+      return origChangeLanguage(lng, cb);
+    });
+
+    parentWindow = { postMessage: vi.fn() } as unknown as Window;
+    Object.defineProperty(window, 'parent', { configurable: true, value: parentWindow });
+
+    let capturedSdk: RideModuleSdk | null = null;
+    try {
+      await mountRideModule((sdk) => {
+        capturedSdk = sdk;
+        return <div data-testid="mounted-locale">{i18n.language}</div>;
+      });
+      expect(i18n.language).toBe('zh');
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    } finally {
+      (capturedSdk as RideModuleSdk | null)?.dispose?.();
+      changeSpy.mockRestore();
+      if (originalParentDescriptor) {
+        Object.defineProperty(window, 'parent', originalParentDescriptor);
+      } else {
+        Object.defineProperty(window, 'parent', { configurable: true, value: window });
+      }
+      rootEl.remove();
+      await i18n.changeLanguage('en');
+    }
   });
 });

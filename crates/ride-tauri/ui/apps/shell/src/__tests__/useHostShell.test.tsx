@@ -440,9 +440,9 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     expect(result.current.uiModules).toEqual([sampleModule]);
   });
 
-  it('keeps sharedState, theme, and locale at the authoritative snapshot when statePatch rejects', async () => {
+  it('keeps theme and locale at the authoritative snapshot when statePatch rejects', async () => {
     const bridge = makeBridge({
-      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en', custom: 'ok' }),
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
       statePatch: vi.fn().mockRejectedValue(new Error('forbidden key')),
     });
 
@@ -451,17 +451,14 @@ describe('useHostShell Tier-1 Central-first boot and explicit workspace entry', 
     await waitFor(() => {
       expect(result.current.booting).toBe(false);
     });
-    expect(result.current.sharedState).toEqual({ theme: 'light', locale: 'en', custom: 'ok' });
     expect(result.current.theme).toBe('light');
     expect(result.current.locale).toBe('en');
 
     await act(async () => {
-      await expect(
-        result.current.patchSharedState({ theme: 'dark', locale: 'zh', custom: 'mutated' }),
-      ).rejects.toThrow('forbidden key');
+      await expect(result.current.setTheme('dark')).rejects.toThrow('forbidden key');
+      await expect(result.current.setLocale('zh')).rejects.toThrow('forbidden key');
     });
 
-    expect(result.current.sharedState).toEqual({ theme: 'light', locale: 'en', custom: 'ok' });
     expect(result.current.theme).toBe('light');
     expect(result.current.locale).toBe('en');
   });

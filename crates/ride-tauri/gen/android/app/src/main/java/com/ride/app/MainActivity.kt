@@ -50,10 +50,7 @@ class MainActivity : TauriActivity() {
     )
   }
 
-  private inner class RideAndroidBridge(private val machineId: String) {
-    @JavascriptInterface
-    fun machineId(): String = machineId
-
+  private inner class RideAndroidBridge {
     @JavascriptInterface
     fun insetsJson(): String = (cachedInsets.get() ?: CachedInsets()).toJson()
   }
@@ -167,14 +164,12 @@ class MainActivity : TauriActivity() {
 
   private fun dispatchInsetsToWebView(
     webView: WebView,
-    machineId: String,
     insets: CachedInsets,
   ) {
     val js = String.format(
       Locale.US,
       """
       (function() {
-        window.__RIDE_ANDROID_MACHINE_ID__ = %s;
         var root = document.documentElement;
         if (root) {
           root.style.setProperty('--safe-area-top', '%.2fpx');
@@ -189,7 +184,6 @@ class MainActivity : TauriActivity() {
         }));
       })();
       """.trimIndent(),
-      org.json.JSONObject.quote(machineId),
       insets.top,
       insets.right,
       insets.bottom,
@@ -233,8 +227,7 @@ class MainActivity : TauriActivity() {
     webView.isVerticalScrollBarEnabled = false
     webView.isHorizontalScrollBarEnabled = false
 
-    val machineId = resolveMachineIdentifier()
-    val bridge = RideAndroidBridge(machineId)
+    val bridge = RideAndroidBridge()
     webView.addJavascriptInterface(bridge, "RideAndroidBridge")
     webView.addJavascriptInterface(bridge, "RideAndroid")
 
@@ -249,7 +242,7 @@ class MainActivity : TauriActivity() {
       val prev = cachedInsets.getAndSet(next)
       if (prev != next) {
         (view as? WebView)?.let { target ->
-          dispatchInsetsToWebView(target, machineId, next)
+          dispatchInsetsToWebView(target, next)
         }
       }
       windowInsets
@@ -305,12 +298,12 @@ class MainActivity : TauriActivity() {
             liveImeDp = settled.ime
             val prev = cachedInsets.getAndSet(settled)
             if (prev != settled) {
-              dispatchInsetsToWebView(webView, machineId, settled)
+              dispatchInsetsToWebView(webView, settled)
             }
           } else {
             val settled = (cachedInsets.get() ?: CachedInsets()).copy(ime = liveImeDp)
             cachedInsets.set(settled)
-            dispatchInsetsToWebView(webView, machineId, settled)
+            dispatchInsetsToWebView(webView, settled)
           }
         }
       },
@@ -328,7 +321,7 @@ class MainActivity : TauriActivity() {
             val prev = cachedInsets.getAndSet(current)
             if (prev != current) {
               (v as? WebView)?.let { target ->
-                dispatchInsetsToWebView(target, machineId, current)
+                dispatchInsetsToWebView(target, current)
               }
             }
           }

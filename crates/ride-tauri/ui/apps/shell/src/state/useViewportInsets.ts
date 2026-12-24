@@ -72,7 +72,7 @@ function applyCssInsets(insets: SystemInsets) {
   root.removeAttribute('data-keyboard-animating');
 }
 
-// Shared store so L2SandboxHost forwards settled & per-frame insets without
+// Shared store so ModuleFrame forwards settled & per-frame insets without
 // scraping getComputedStyle or installing a second MutationObserver.
 let currentInsets: SystemInsets = readAndroidBridgeInsets() ?? ZERO_INSETS;
 let currentAnimating = false;

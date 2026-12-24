@@ -1,10 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import {
-  type SharedStateMap,
-  type SystemInsets,
-} from '@ride/sdk';
+import type { SystemInsets } from '@ride/sdk';
 import type {
   BatchInstallReport,
   BootStatus,
@@ -16,6 +13,7 @@ import type {
   CentralPrefsSnapshot,
   HostEventFrame,
   RemoteModulePreview,
+  SharedStateMap,
   SyncedUiModule,
 } from './hostTypes';
 
@@ -66,23 +64,18 @@ export function isAllowedRemoteUiUrl(
   }
 }
 
-export function resolveL2ModuleEntry(
-  mod: SyncedUiModule,
-  pageOrigin?: string,
-): { iframeSrc: string } {
+export function resolveModuleEntryUrl(mod: SyncedUiModule, pageOrigin?: string): string {
   if (isAllowedRemoteUiUrl(mod.ui.remote_url, pageOrigin)) {
-    return { iframeSrc: mod.ui.remote_url!.trim() };
+    return mod.ui.remote_url!.trim();
   }
   const baseUrl = mod.assets_base_url?.trim().replace(/\/+$/, '');
   if (!baseUrl || !isAllowedRemoteUiUrl(baseUrl, pageOrigin)) {
-    return { iframeSrc: '' };
+    return '';
   }
   const rel = (entryRelToAssets(mod.ui.assets, mod.ui.entry) || 'index.html').replace(/^\/+/, '');
   const url = `${baseUrl}/${rel}`;
   const v = mod.ui_sha256?.trim();
-  return {
-    iframeSrc: v ? `${url}?v=${encodeURIComponent(v)}` : url,
-  };
+  return v ? `${url}?v=${encodeURIComponent(v)}` : url;
 }
 
 const decoder = new TextDecoder();
@@ -106,8 +99,8 @@ export const hostApi = {
   bootStatus: () => invoke<BootStatus>('boot_status'),
   bootRetry: () => invoke<BootStatus>('boot_retry'),
   stateLoad: () => invoke<SharedStateMap>('state_load'),
-  statePatch: (patch: Record<string, unknown>, caller?: string | null) =>
-    invoke<SharedStateMap>('state_patch', { patch, caller: caller ?? null }),
+  statePatch: (patch: Record<string, unknown>) =>
+    invoke<SharedStateMap>('state_patch', { patch }),
   centralsLoad: () => invoke<CentralPrefsSnapshot>('centrals_load'),
   windowAction: (
     action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen',

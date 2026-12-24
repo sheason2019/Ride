@@ -9,9 +9,10 @@ import type {
   CentralEntry,
   HostEventFrame,
   HostFailure,
+  SharedStateMap,
   SyncedUiModule,
 } from './hostTypes';
-import type { SharedStateMap } from '@ride/sdk';
+import type { RideShellPreferences } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
@@ -49,7 +50,6 @@ export interface HostShellState {
   error: HostFailure | null;
   theme: ThemePreference;
   locale: LocalePreference;
-  sharedState: SharedStateMap;
   activeNav: NavDestination | null;
   defaultNav: NavDestination | null;
   workspaceLoc: { moduleId: string; pathOnly: string; subPath: string } | null;
@@ -110,14 +110,6 @@ export function useHostShell(customBridge?: HostBridge) {
   const [rawSharedState, setRawSharedState] = useState<SharedStateMap | null>(null);
   const [rememberedNav, setRememberedNav] = useState<NavDestination | null>(null);
 
-  const sharedState = useMemo<SharedStateMap>(
-    () =>
-      rawSharedState ?? {
-        theme: readInitialThemePreference(),
-        locale: 'system',
-      },
-    [rawSharedState],
-  );
   const modules = rawModules ?? EMPTY_MODULES;
   const modulesLoaded = rawModules !== null;
   const theme = rawSharedState ? themeFromState(rawSharedState) : readInitialThemePreference();
@@ -398,8 +390,8 @@ export function useHostShell(customBridge?: HostBridge) {
   );
 
   const patchSharedState = useCallback(
-    async (entries: Record<string, unknown>, caller?: string | null): Promise<SharedStateMap> => {
-      const next = await bridge.statePatch(entries, caller);
+    async (entries: Record<string, unknown>): Promise<SharedStateMap> => {
+      const next = await bridge.statePatch(entries);
       setRawSharedState(next);
       return next;
     },
@@ -407,15 +399,17 @@ export function useHostShell(customBridge?: HostBridge) {
   );
 
   const setTheme = useCallback(
-    async (next: ThemePreference) => {
-      await patchSharedState({ theme: next });
+    async (next: ThemePreference): Promise<RideShellPreferences> => {
+      const updated = await patchSharedState({ theme: next });
+      return { theme: themeFromState(updated), locale: localeFromState(updated) };
     },
     [patchSharedState],
   );
 
   const setLocale = useCallback(
-    async (next: LocalePreference) => {
-      await patchSharedState({ locale: next });
+    async (next: LocalePreference): Promise<RideShellPreferences> => {
+      const updated = await patchSharedState({ locale: next });
+      return { theme: themeFromState(updated), locale: localeFromState(updated) };
     },
     [patchSharedState],
   );
@@ -526,7 +520,6 @@ export function useHostShell(customBridge?: HostBridge) {
     error,
     theme,
     locale,
-    sharedState,
     activeNav,
     defaultNav,
     workspaceLoc,
@@ -539,7 +532,6 @@ export function useHostShell(customBridge?: HostBridge) {
     reconnectCentral,
     setTheme,
     setLocale,
-    patchSharedState,
     switchCentral,
     forgetCentral,
     refreshModules,
