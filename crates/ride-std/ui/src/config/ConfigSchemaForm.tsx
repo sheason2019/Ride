@@ -441,7 +441,7 @@ function NamedMapEditor({
           const displayName = formatCjkSpacing(
             entry.key.trim() || t('untitledEntry', { item: itemLabel }),
           );
-          const summary = summarizeNamedEntry(entry, node.summary_fields);
+          const summary = summarizeNamedEntry(entry, node.summary_fields, node.fields);
           return (
             <div key={entry.idKey} className="flex flex-col">
               <div

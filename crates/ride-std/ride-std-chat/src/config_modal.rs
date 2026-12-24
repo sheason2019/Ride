@@ -11,13 +11,9 @@ use crate::ride::ratatui::types::{
     Dimension, InputProps, KeyEvent, ListItem, LogLevel, SurfaceTone, TextAlign, TextWrap, Tone,
     UiEvent,
 };
-use crate::ride::std_provider::provider::{IntegrationEntry, IntegrationsSaveResponse};
 use crate::ui::{SurfaceMux, SurfaceWake, col, modal_list_frame, pad, span, text};
 
 enum EditAction {
-    SetIntegrationKey {
-        id: String,
-    },
     SetString {
         path: Vec<String>,
     },
@@ -137,51 +133,31 @@ impl MountedDom {
             }
             None => "模块配置".to_string(),
         };
-        let title_text = if state.on_integrations_tab && state.has_integrations_tab() {
-            if state.is_dirty() {
-                format!("{base_title} · 官方集成 *")
-            } else {
-                format!("{base_title} · 官方集成")
-            }
-        } else {
-            match state.current_entry() {
-                Some(entry) => {
-                    let name = pick_i18n(
-                        &entry.contribution.title,
-                        &entry.contribution.title_i18n,
-                        "zh",
-                    );
-                    if state.is_dirty() {
-                        format!("{base_title} · {name} *")
-                    } else {
-                        format!("{base_title} · {name}")
-                    }
+        let title_text = match state.current_entry() {
+            Some(entry) => {
+                let name = pick_i18n(
+                    &entry.contribution.title,
+                    &entry.contribution.title_i18n,
+                    "zh",
+                );
+                if state.is_dirty() {
+                    format!("{base_title} · {name} *")
+                } else {
+                    format!("{base_title} · {name}")
                 }
-                None => base_title,
             }
+            None => base_title,
         };
         self.title
             .set_text(&title_text, TextWrap::Truncate, TextAlign::Left);
 
         let mut tab_parts = Vec::new();
-        if state.has_integrations_tab() {
-            let label = if state.integrations.is_dirty() {
-                "官方集成*"
-            } else {
-                "官方集成"
-            };
-            if state.on_integrations_tab {
-                tab_parts.push(format!("[{label}]"));
-            } else {
-                tab_parts.push(label.to_string());
-            }
-        }
         for (i, m) in state.modules.iter().enumerate() {
             let mut label = pick_i18n(&m.contribution.title, &m.contribution.title_i18n, "zh");
             if state.dirty.get(i).copied().unwrap_or(false) {
                 label.push('*');
             }
-            if !state.on_integrations_tab && i == state.active_module {
+            if i == state.active_module {
                 tab_parts.push(format!("[{label}]"));
             } else {
                 tab_parts.push(label);
@@ -250,13 +226,11 @@ impl MountedDom {
                 password: false,
                 intercept_keys: vec!["Esc".into()],
             });
-            let bar = if state.on_integrations_tab {
-                "Tab 切换标签   ↵ 设置 API Key   d 清除密钥   s / Ctrl+S 保存   R 重载   Esc 关闭"
-            } else {
-                "Tab 切换模块   ↵ 编辑/展开   a 新增   r 重命名   d 删除/清除   s / Ctrl+S 保存   R 重载   Esc 关闭"
-            };
-            self.keybar
-                .set_text(bar, TextWrap::Truncate, TextAlign::Left);
+            self.keybar.set_text(
+                "Tab 切换模块   ↵ 编辑/展开   a 新增   r 重命名   d 删除/清除   s / Ctrl+S 保存   R 重载   Esc 关闭",
+                TextWrap::Truncate,
+                TextAlign::Left,
+            );
         }
     }
 }
@@ -295,24 +269,15 @@ pub async fn run_surface(surface: Surface) {
     }
 }
 
-pub(crate) fn parse_configs_response(
-    val: Value,
-) -> Result<(Vec<IntegrationEntry>, Vec<ModuleConfigEntry>), String> {
+pub(crate) fn parse_configs_response(val: Value) -> Result<Vec<ModuleConfigEntry>, String> {
     let raw_modules = val
         .get("modules")
         .ok_or_else(|| "config response missing `modules` field".to_string())?;
     if !raw_modules.is_array() {
         return Err("config response `modules` must be an array".into());
     }
-    let modules = serde_json::from_value(raw_modules.clone())
-        .map_err(|err| format!("invalid config schema entry: {err}"))?;
-    let integrations = match val.get("integrations") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(raw) if raw.is_array() => serde_json::from_value(raw.clone())
-            .map_err(|err| format!("invalid integrations entry: {err}"))?,
-        Some(_) => return Err("config response `integrations` must be an array".into()),
-    };
-    Ok((integrations, modules))
+    serde_json::from_value(raw_modules.clone())
+        .map_err(|err| format!("invalid config schema entry: {err}"))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -350,7 +315,7 @@ async fn load_configs(state: &mut ConfigTreeState, preferred: Option<&str>, surf
     };
     match call_center_config(&req).await {
         Ok(val) => match parse_configs_response(val) {
-            Ok((integrations, modules)) => state.load_all(integrations, modules, preferred),
+            Ok(modules) => state.load_modules(modules, preferred),
             Err(err) => {
                 state.issues = vec![err.clone()];
                 surface.toast(LogLevel::Error, &err);
@@ -363,44 +328,25 @@ async fn load_configs(state: &mut ConfigTreeState, preferred: Option<&str>, surf
     }
 }
 
-pub(crate) fn save_targets(state: &ConfigTreeState) -> (bool, Vec<usize>) {
-    let save_integrations = state.integrations.is_dirty();
-    let module_indices = if state.any_dirty() {
+pub(crate) fn save_targets(state: &ConfigTreeState) -> Vec<usize> {
+    if state.any_dirty() {
         state
             .dirty
             .iter()
             .enumerate()
             .filter_map(|(i, &d)| d.then_some(i))
             .collect()
-    } else if !state.on_integrations_tab && state.active_module < state.modules.len() {
+    } else if state.active_module < state.modules.len() {
         vec![state.active_module]
     } else {
         Vec::new()
-    };
-    (save_integrations, module_indices)
+    }
 }
 
 async fn save_dirty(state: &mut ConfigTreeState, surface: &Surface) {
-    let (should_save_integrations, target_indices) = save_targets(state);
+    let target_indices = save_targets(state);
     let mut saved_sections = Vec::new();
     let mut all_issues = Vec::new();
-
-    if should_save_integrations {
-        let updates = state.integrations.pending_updates();
-        match call_center_config(&ChatConfigRpc::SaveIntegrations { updates }).await {
-            Ok(raw) => match serde_json::from_value::<IntegrationsSaveResponse>(raw) {
-                Ok(resp) if resp.ok => {
-                    state.integrations.load(resp.integrations);
-                    saved_sections.push("官方集成".to_string());
-                }
-                Ok(resp) => {
-                    all_issues.extend(resp.issues);
-                }
-                Err(err) => all_issues.push(err.to_string()),
-            },
-            Err(err) => all_issues.push(err),
-        }
-    }
 
     for idx in target_indices {
         let Some(entry) = state.modules.get(idx) else {
@@ -535,14 +481,6 @@ fn activate_selected(
         return;
     };
     match row.kind.clone() {
-        RowKind::Integration { id, name } => begin_edit(
-            editing,
-            dom,
-            format!("设置 {name} API Key（留空取消）："),
-            String::new(),
-            true,
-            EditAction::SetIntegrationKey { id },
-        ),
         RowKind::MapEntry { .. }
         | RowKind::ObjectHeader { .. }
         | RowKind::MultiSelectHeader { .. }
@@ -673,7 +611,6 @@ fn activate_selected(
 
 fn apply_edit(state: &mut ConfigTreeState, action: EditAction, raw: String, surface: &Surface) {
     match action {
-        EditAction::SetIntegrationKey { id } => state.integrations.set_key(&id, raw),
         EditAction::SetString { path } => state.set_value_at(&path, Value::String(raw)),
         EditAction::SetSecret { path } => state.set_secret_at(&path, raw),
         EditAction::SetInteger { path } => {
@@ -780,8 +717,8 @@ async fn handle_key(
             };
             match call_center_config(&req).await {
                 Ok(val) => match parse_configs_response(val) {
-                    Ok((integrations, modules)) => {
-                        state.load_all(integrations, modules, None);
+                    Ok(modules) => {
+                        state.load_modules(modules, None);
                         surface.toast(LogLevel::Info, toast_msg);
                     }
                     Err(err) => {
@@ -841,7 +778,6 @@ async fn handle_key(
             let rows = state.rows("zh");
             if let Some(row) = rows.get(state.selected) {
                 match row.kind.clone() {
-                    RowKind::Integration { id, .. } => state.integrations.clear_key(&id),
                     RowKind::FieldString { path, secret: true } => state.clear_secret_at(&path),
                     RowKind::MapEntry {
                         map_path,
@@ -870,27 +806,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_configs_response_validates_modules_and_integrations() {
+    fn parse_configs_response_validates_modules_array() {
         assert!(parse_configs_response(json!({})).is_err());
         assert!(parse_configs_response(json!({ "modules": "bad" })).is_err());
         assert!(parse_configs_response(json!({ "modules": [{ "module_id": "x" }] })).is_err());
-        assert!(parse_configs_response(json!({ "modules": [], "integrations": "bad" })).is_err());
-        let (integrations, modules) = parse_configs_response(json!({
-            "modules": [],
-            "integrations": [
-                {
-                    "id": "zhipu",
-                    "name": "Zhipu (GLM Coding Plan)",
-                    "configured": true,
-                    "key_hint": "sk-...1234",
-                    "models": []
-                }
-            ]
-        }))
-        .unwrap();
+        let modules = parse_configs_response(json!({ "modules": [] })).unwrap();
         assert_eq!(modules.len(), 0);
-        assert_eq!(integrations.len(), 1);
-        assert_eq!(integrations[0].id, "zhipu");
     }
 
     #[test]
@@ -925,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn save_targets_skips_unmodified_active_module_when_only_integrations_are_dirty() {
+    fn save_targets_returns_only_dirty_modules_or_active_when_clean() {
         let mut state = ConfigTreeState::default();
         let mcp: ModuleConfigEntry = serde_json::from_value(json!({
             "module_id": "ghcr.io/sheason2019/ride-std-ext-mcp",
@@ -936,24 +857,7 @@ mod tests {
             "value": {}
         }))
         .unwrap();
-        state.load_all(
-            vec![IntegrationEntry {
-                id: "zhipu".into(),
-                name: "Zhipu (GLM Coding Plan)".into(),
-                configured: false,
-                key_hint: None,
-                models: vec![],
-            }],
-            vec![mcp],
-            None,
-        );
-        state
-            .integrations
-            .set_key("zhipu", "sk-zhipu-123456".into());
-        // Switch away to an unmodified module tab before saving.
-        state.switch_module(1);
-        assert!(!state.on_integrations_tab);
-        assert_eq!(state.active_module, 0);
-        assert_eq!(save_targets(&state), (true, Vec::new()));
+        state.load_modules(vec![mcp], None);
+        assert_eq!(save_targets(&state), vec![0]);
     }
 }

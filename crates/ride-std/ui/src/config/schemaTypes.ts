@@ -100,33 +100,6 @@ export interface ConfigApplyResponse {
   value?: unknown;
 }
 
-export interface IntegrationModel {
-  name: string;
-  id: string;
-  context_length?: number | null;
-  max_output_tokens: number;
-  efforts: string[];
-  vision: boolean;
-}
-
-export interface IntegrationEntry {
-  id: string;
-  name: string;
-  configured: boolean;
-  key_hint?: string | null;
-  models: IntegrationModel[];
-}
-
-export type IntegrationUpdateWire =
-  | { action: 'set'; id: string; api_key: string }
-  | { action: 'clear'; id: string };
-
-export interface IntegrationsSaveResponse {
-  ok: boolean;
-  issues: string[];
-  integrations: IntegrationEntry[];
-}
-
 export interface NamedEntryDraft {
   idKey: string;
   key: string;
@@ -423,10 +396,15 @@ export function collectDraftIssues(
 export function summarizeNamedEntry(
   entry: NamedEntryDraft,
   summaryFields?: string[],
+  fields?: ConfigField[],
 ): string {
   if (!summaryFields || summaryFields.length === 0) return '';
   const parts: string[] = [];
   for (const key of summaryFields) {
+    if (fields) {
+      const decl = fields.find((f) => f.key === key);
+      if (decl && !isFieldVisible(decl, entry.fields, fields)) continue;
+    }
     const val = entry.fields[key];
     if (typeof val === 'string' && val.trim().length > 0) {
       parts.push(val.trim());

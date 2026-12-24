@@ -190,49 +190,12 @@ interface provider {
         models: list<public-model>,
     }
 
-    record integration-model {
-        name: string,
-        id: string,
-        context-length: option<u32>,
-        max-output-tokens: u32,
-        efforts: list<effort>,
-        vision: bool,
-    }
-
-    record integration-entry {
+    record integration-descriptor {
         id: string,
         name: string,
-        configured: bool,
-        key-hint: option<string>,
-        models: list<integration-model>,
     }
 
-    record integrations-response {
-        integrations: list<integration-entry>,
-    }
-
-    variant integration-action {
-        set(string),
-        clear,
-    }
-
-    record integration-update {
-        id: string,
-        action: integration-action,
-    }
-
-    variant integrations-request {
-        get,
-        save(list<integration-update>),
-    }
-
-    record integrations-save-response {
-        ok: bool,
-        issues: list<string>,
-        integrations: list<integration-entry>,
-    }
-
-    record custom-model-spec {
+    record provider-model-spec {
         id: option<string>,
         context-length: option<u32>,
         max-output-tokens: option<u32>,
@@ -240,39 +203,42 @@ interface provider {
         effort: list<string>,
     }
 
-    record custom-provider-view {
+    record provider-view {
         name: string,
-        api-type: string,
+        integration: option<string>,
+        api-type: option<string>,
         auth-header: option<string>,
-        base-url: string,
+        base-url: option<string>,
         api-key-configured: bool,
         api-key-hint: option<string>,
-        models: map<string, custom-model-spec>,
+        models: map<string, provider-model-spec>,
     }
 
-    record custom-provider-input {
+    record provider-input {
         name: string,
-        api-type: string,
+        integration: option<string>,
+        api-type: option<string>,
         auth-header: option<string>,
-        base-url: string,
+        base-url: option<string>,
         api-key: option<string>,
         clear-api-key: bool,
-        models: map<string, custom-model-spec>,
+        models: map<string, provider-model-spec>,
     }
 
-    variant custom-providers-request {
+    variant providers-request {
         get,
-        validate(list<custom-provider-input>),
-        save(list<custom-provider-input>),
+        validate(list<provider-input>),
+        save(list<provider-input>),
     }
 
-    record custom-providers-response {
-        providers: list<custom-provider-view>,
+    record providers-response {
+        integrations: list<integration-descriptor>,
+        providers: list<provider-view>,
     }
 
-    record custom-providers-apply-response {
+    record providers-apply-response {
         ok: bool,
         issues: list<string>,
-        providers: list<custom-provider-view>,
+        providers: list<provider-view>,
     }
 }

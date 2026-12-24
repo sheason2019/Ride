@@ -6,7 +6,7 @@ use crate::ride::kernel::bus::{
     self, CongestionControl, Delivery, Priority, PublishOptions, PublishTarget,
 };
 use crate::ride::std_provider::provider::{
-    CatalogResponse, CustomProvidersApplyResponse, CustomProvidersRequest, PublicModel,
+    CatalogResponse, ProvidersApplyResponse, ProvidersRequest, PublicModel,
 };
 use crate::ride::std_provider::types::{Effort, ModelConfig, ProviderConfig};
 use serde::Deserialize;
@@ -140,47 +140,48 @@ pub(crate) fn handle_catalog() -> Result<Vec<u8>, String> {
 }
 
 pub(crate) async fn handle_providers(d: &Delivery) -> Result<Vec<u8>, String> {
-    let req: CustomProvidersRequest = serde_json::from_slice(&d.payload())
-        .map_err(|err| format!("invalid custom providers request: {err}"))?;
+    let req: ProvidersRequest = serde_json::from_slice(&d.payload())
+        .map_err(|err| format!("invalid providers request: {err}"))?;
     match req {
-        CustomProvidersRequest::Get => {
+        ProvidersRequest::Get => {
             let cfg = current_config()?;
-            let resp = cfg.to_custom_providers();
+            let resp = cfg.to_providers();
             serde_json::to_vec(&resp).map_err(|err| err.to_string())
         }
-        CustomProvidersRequest::Validate(inputs) => {
+        ProvidersRequest::Validate(inputs) => {
             let existing = current_config()?;
-            let resp = match existing.apply_custom_providers(inputs) {
-                Ok(_) => CustomProvidersApplyResponse {
+            let providers = existing.to_providers().providers;
+            let resp = match existing.apply_providers(inputs) {
+                Ok(_) => ProvidersApplyResponse {
                     ok: true,
                     issues: Vec::new(),
-                    providers: existing.to_custom_providers().providers,
+                    providers,
                 },
-                Err(issues) => CustomProvidersApplyResponse {
+                Err(issues) => ProvidersApplyResponse {
                     ok: false,
                     issues,
-                    providers: existing.to_custom_providers().providers,
+                    providers,
                 },
             };
             serde_json::to_vec(&resp).map_err(|err| err.to_string())
         }
-        CustomProvidersRequest::Save(inputs) => {
+        ProvidersRequest::Save(inputs) => {
             let existing = current_config()?;
-            let resp = match existing.apply_custom_providers(inputs) {
+            let resp = match existing.apply_providers(inputs) {
                 Ok(next) => {
                     save_config(&next).await?;
-                    let view = next.to_custom_providers();
+                    let providers = next.to_providers().providers;
                     reload_config(next).await?;
-                    CustomProvidersApplyResponse {
+                    ProvidersApplyResponse {
                         ok: true,
                         issues: Vec::new(),
-                        providers: view.providers,
+                        providers,
                     }
                 }
-                Err(issues) => CustomProvidersApplyResponse {
+                Err(issues) => ProvidersApplyResponse {
                     ok: false,
                     issues,
-                    providers: existing.to_custom_providers().providers,
+                    providers: existing.to_providers().providers,
                 },
             };
             serde_json::to_vec(&resp).map_err(|err| err.to_string())

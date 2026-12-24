@@ -1,74 +1,42 @@
-import type { IntegrationEntry, ModuleConfigEntry } from '../../config/schemaTypes';
+import type { ModuleConfigEntry } from '../../config/schemaTypes';
 
-export const SAMPLE_INTEGRATIONS: IntegrationEntry[] = [
-  {
-    id: 'zhipu',
-    name: 'Zhipu (GLM Coding Plan)',
-    configured: true,
-    key_hint: 'sk-...9988',
-    models: [
-      {
-        name: 'zhipu/glm-5.4',
-        id: 'glm-5.4',
-        context_length: 1048576,
-        max_output_tokens: 131072,
-        efforts: [],
-        vision: true,
-      },
-    ],
-  },
-  {
-    id: 'kimi',
-    name: 'Kimi (Kimi Code)',
-    configured: false,
-    key_hint: null,
-    models: [
-      {
-        name: 'kimi/k3.2-flash',
-        id: 'k3.2-flash',
-        context_length: 1048576,
-        max_output_tokens: 65536,
-        efforts: ['low', 'high', 'max'],
-        vision: true,
-      },
-    ],
-  },
-  {
-    id: 'minimax',
-    name: 'MiniMax (M Plan)',
-    configured: false,
-    key_hint: null,
-    models: [
-      {
-        name: 'minimax/MiniMax-M4',
-        id: 'MiniMax-M4',
-        context_length: 1000000,
-        max_output_tokens: 131072,
-        efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        vision: true,
-      },
-    ],
-  },
-];
+const CUSTOM_ONLY = { field: 'integration', equals: 'custom' } as const;
 
 export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
   module_id: 'ghcr.io/sheason2019/ride-std-provider',
   section: 'providers',
-  title: 'Custom Providers',
-  title_i18n: { zh: '自定义供应商' },
-  description: 'Configure custom LLM endpoints and models.',
+  title: 'Model Providers',
+  title_i18n: { zh: '模型供应商' },
+  description: 'Configure LLM API providers, official integrations, write-only credentials, and models.',
   order: 10,
   root: {
     kind: 'named_map',
     item_label: 'Provider',
     key_label: 'Provider name',
-    key_placeholder: 'e.g. openai, anthropic',
-    summary_fields: ['apiType', 'base_url'],
+    key_placeholder: 'e.g. openai, anthropic, zhipu',
+    summary_fields: ['integration', 'apiType', 'base_url'],
     fields: [
+      {
+        key: 'integration',
+        label: 'Provider',
+        label_i18n: { zh: '提供商' },
+        required: true,
+        schema: {
+          kind: 'select',
+          default: 'zhipu',
+          options: [
+            { value: 'zhipu', label: 'Zhipu (GLM Coding Plan)' },
+            { value: 'kimi', label: 'Kimi (Kimi Code)' },
+            { value: 'minimax', label: 'MiniMax (M Plan)' },
+            { value: 'custom', label: 'Custom', label_i18n: { zh: '自定义' } },
+          ],
+        },
+      },
       {
         key: 'apiType',
         label: 'Protocol',
         required: true,
+        visible_when: CUSTOM_ONLY,
         schema: {
           kind: 'select',
           default: 'openai_responses',
@@ -83,6 +51,7 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
         key: 'base_url',
         label: 'Base URL',
         required: true,
+        visible_when: CUSTOM_ONLY,
         schema: { kind: 'string', placeholder: 'https://api.openai.com/v1' },
       },
       {
@@ -93,6 +62,7 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
       {
         key: 'models',
         label: 'Models',
+        visible_when: CUSTOM_ONLY,
         schema: {
           kind: 'named_map',
           item_label: 'Model',
@@ -127,6 +97,7 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
   },
   value: {
     openai: {
+      integration: 'custom',
       apiType: 'openai_responses',
       base_url: 'https://api.openai.com/v1',
       api_key_configured: true,
@@ -134,6 +105,11 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
       models: {
         'gpt-5': { id: 'gpt-5-upstream', effort: ['high'] },
       },
+    },
+    zhipu: {
+      integration: 'zhipu',
+      api_key_configured: true,
+      api_key_hint: 'sk-...9988',
     },
   },
 };

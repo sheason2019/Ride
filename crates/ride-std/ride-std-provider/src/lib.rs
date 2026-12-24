@@ -46,7 +46,6 @@ async fn start_center(ctx: ModuleContext) -> Result<(), String> {
         control::CONFIG_CHANGED_CHANNEL,
         control::CATALOG_CHANNEL,
         control::PROVIDERS_CHANNEL,
-        integrations::INTEGRATIONS_CHANNEL,
         streams::STREAM_CHANNEL,
     ];
     let mut subs = Vec::with_capacity(channels.len());
@@ -82,7 +81,6 @@ async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
         control::RELOAD_CHANNEL => control::handle_reload().await,
         control::CATALOG_CHANNEL => control::handle_catalog(),
         control::PROVIDERS_CHANNEL => control::handle_providers(d).await,
-        integrations::INTEGRATIONS_CHANNEL => integrations::handle_integrations(d).await,
         control::CONFIG_CHANGED_CHANNEL => {
             control::handle_config_changed(&d.payload()).await?;
             Ok(Vec::new())

@@ -439,7 +439,7 @@ describe('autonomous L2 top bars and navigation', () => {
     await waitFor(() => {
       expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Custom Providers');
+    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Model Providers');
     expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
 
     fireEvent.click(screen.getByTestId('top-fab-back'));
@@ -459,7 +459,7 @@ describe('autonomous L2 top bars and navigation', () => {
       expect.objectContaining({ request: expect.objectContaining({ op: 'save_config' }) }),
     );
 
-    const keyInput = screen.getByPlaceholderText('e.g. openai, anthropic');
+    const keyInput = screen.getByPlaceholderText('e.g. openai, anthropic, zhipu');
     fireEvent.change(keyInput, { target: { value: 'anthropic' } });
     fireEvent.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {

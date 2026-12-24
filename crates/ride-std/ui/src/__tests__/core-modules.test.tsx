@@ -21,7 +21,6 @@ import {
   fieldValueToDraft,
 } from '../config/schemaTypes';
 import {
-  SAMPLE_INTEGRATIONS,
   SAMPLE_MCP_ENTRY,
   SAMPLE_PROVIDERS_ENTRY,
 } from './fixtures/configSchemas';
@@ -1303,7 +1302,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('renders Official Integrations above custom providers with redacted key hints, unified save_integrations, and write-only custom secrets', async () => {
+  it('unifies integration and custom providers under a single Providers section with a dedicated Provider select gating custom protocol fields', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const rpcCall = vi
@@ -1312,24 +1311,10 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         async ({
           request,
         }: {
-          request: { op?: string; updates?: unknown; module_id?: string; value?: unknown };
+          request: { op?: string; module_id?: string; value?: unknown };
         }) => {
           if (request?.op === 'list_configs') {
-            return {
-              integrations: SAMPLE_INTEGRATIONS,
-              modules: [SAMPLE_PROVIDERS_ENTRY],
-            };
-          }
-          if (request?.op === 'save_integrations') {
-            return {
-              ok: true,
-              issues: [],
-              integrations: [
-                { ...SAMPLE_INTEGRATIONS[0], configured: false, key_hint: null },
-                { ...SAMPLE_INTEGRATIONS[1], configured: true, key_hint: 'sk-...4321' },
-                SAMPLE_INTEGRATIONS[2],
-              ],
-            };
+            return { modules: [SAMPLE_PROVIDERS_ENTRY] };
           }
           if (request?.op === 'save_config') {
             return {
@@ -1337,9 +1322,20 @@ describe('Chat, Workspace, Models & Settings modules', () => {
               issues: [],
               value: {
                 openai: {
+                  integration: 'custom',
                   apiType: 'openai_responses',
                   base_url: 'https://api.openai.com/v1',
                   models: { 'gpt-5': { id: 'gpt-5-upstream', effort: ['high'] } },
+                },
+                zhipu: {
+                  integration: 'zhipu',
+                  api_key_configured: true,
+                  api_key_hint: 'sk-...9988',
+                },
+                'kimi-work': {
+                  integration: 'kimi',
+                  api_key_configured: true,
+                  api_key_hint: 'sk-...4321',
                 },
               },
             };
@@ -1363,108 +1359,88 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('config-section-integrations')).toBeInTheDocument();
       expect(screen.getByTestId('config-section-providers')).toBeInTheDocument();
-      expect(screen.getByTestId('config-toc-integrations')).toBeInTheDocument();
     });
-
-    const intSection = screen.getByTestId('config-section-integrations');
+    expect(screen.queryByTestId('config-section-integrations')).toBeNull();
     const provSection = screen.getByTestId('config-section-providers');
-    expect(
-      Boolean(intSection.compareDocumentPosition(provSection) & Node.DOCUMENT_POSITION_FOLLOWING),
-    ).toBe(true);
-    expect(intSection).toHaveTextContent('sk-...9988');
-    expect(intSection).toHaveTextContent('zhipu/glm-5.4');
-    expect(intSection).toHaveTextContent('kimi/k3.2-flash');
-    expect(intSection).toHaveTextContent('minimax/MiniMax-M4');
+    expect(provSection).toHaveTextContent('Model Providers');
+    expect(provSection).toHaveTextContent('openai');
+    expect(provSection).toHaveTextContent('zhipu');
 
-    // Clear Zhipu and set Kimi key, then save via unified TopFab.
-    await user.click(screen.getByTestId('integration-clear-zhipu'));
-    const kimiInput = screen.getByTestId('integration-key-input-kimi') as HTMLInputElement;
-    expect(kimiInput.value).toBe('');
-    fireEvent.change(kimiInput, { target: { value: 'sk-kimi-secret-4321' } });
+    // Collapsed summaries must omit hidden custom-only fields on integration rows.
+    const openaiExpandBtn = screen.getByRole('button', { name: /expand provider openai/i });
+    const zhipuExpandBtn = screen.getByRole('button', { name: /expand provider zhipu/i });
+    expect(openaiExpandBtn).toHaveTextContent('custom · openai_responses · https://api.openai.com/v1');
+    expect(zhipuExpandBtn).toHaveTextContent('zhipu');
+    expect(zhipuExpandBtn.textContent).not.toContain('openai_responses');
+    expect(zhipuExpandBtn.textContent).not.toContain('openai_chat_complete');
+
+    // Existing integration provider hides custom-only fields and preserves write-only secret hint.
+    await user.click(zhipuExpandBtn);
+    const zhipuKeyInput = screen.getByPlaceholderText(
+      'Configured (sk-...9988) · leave blank to keep',
+    ) as HTMLInputElement;
+    expect(zhipuKeyInput.value).toBe('');
+    expect(screen.queryByPlaceholderText('https://api.openai.com/v1')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /collapse provider zhipu/i }));
+
+    // Clicking "Add Provider" defaults to an official integration (custom protocol/URL hidden);
+    // selecting Custom reveals Protocol/Base URL/Models, and switching to Kimi hides them again.
+    await user.click(screen.getByTestId('add-entry-btn-0'));
+    const nameInput = screen.getByPlaceholderText('e.g. openai, anthropic, zhipu');
+    fireEvent.change(nameInput, { target: { value: 'kimi-work' } });
+    expect(screen.queryByPlaceholderText('https://api.openai.com/v1')).toBeNull();
+
+    await user.click(screen.getByRole('combobox'));
+    expect(await screen.findByRole('option', { name: 'Zhipu (GLM Coding Plan)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'MiniMax (M Plan)' })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: 'Custom' }));
+    expect(screen.getByPlaceholderText('https://api.openai.com/v1')).toBeInTheDocument();
+
+    const comboboxes = screen.getAllByRole('combobox');
+    await user.click(comboboxes[0]);
+    await user.click(await screen.findByRole('option', { name: 'Kimi (Kimi Code)' }));
+    expect(screen.queryByPlaceholderText('https://api.openai.com/v1')).toBeNull();
+
+    const kimiKeyInput = screen.getByPlaceholderText('sk-...') as HTMLInputElement;
+    fireEvent.change(kimiKeyInput, { target: { value: 'sk-kimi-secret-4321' } });
+
+    // Also clear custom provider openai's write-only secret in the same unified save.
+    await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
+    const clearButtons = Array.from(provSection.querySelectorAll('button')).filter((btn) =>
+      btn.textContent?.includes('Clear key'),
+    );
+    expect(clearButtons).toHaveLength(1);
+    await user.click(clearButtons[0]);
 
     await waitFor(() => {
-      expect(screen.getByTestId('config-dirty-integrations')).toBeInTheDocument();
       expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
     });
-
     await user.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith({
         target: 'self',
         request: {
-          op: 'save_integrations',
-          updates: [
-            { action: 'clear', id: 'zhipu' },
-            { action: 'set', id: 'kimi', api_key: 'sk-kimi-secret-4321' },
-          ],
+          op: 'save_config',
+          module_id: SAMPLE_PROVIDERS_ENTRY.module_id,
+          value: expect.objectContaining({
+            openai: expect.objectContaining({
+              integration: 'custom',
+              apiType: 'openai_responses',
+              clear_api_key: true,
+            }),
+            zhipu: expect.objectContaining({
+              integration: 'zhipu',
+              api_key_configured: true,
+              api_key_hint: 'sk-...9988',
+            }),
+            'kimi-work': {
+              integration: 'kimi',
+              api_key: 'sk-kimi-secret-4321',
+            },
+          }),
         },
       });
-    });
-
-    await waitFor(() => {
-      expect((screen.getByTestId('integration-key-input-kimi') as HTMLInputElement).value).toBe('');
-      expect(screen.getByTestId('integration-row-kimi')).toHaveTextContent('sk-...4321');
-    });
-
-    // Verify custom provider secret is write-only (empty input with hint placeholder) and clearable.
-    await user.click(screen.getByRole('button', { name: /expand provider openai/i }));
-    const secretInput = screen.getByPlaceholderText(
-      'Configured (sk-...test) · leave blank to keep',
-    ) as HTMLInputElement;
-    expect(secretInput.value).toBe('');
-    const clearButtons = Array.from(provSection.querySelectorAll('button')).filter(
-      (btn) => btn.textContent?.includes('Clear key'),
-    );
-    expect(clearButtons).toHaveLength(1);
-    await user.click(clearButtons[0]);
-    await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:save');
-    });
-    await user.click(screen.getByTestId('top-fab-action'));
-    await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: expect.objectContaining({
-            op: 'save_config',
-            module_id: SAMPLE_PROVIDERS_ENTRY.module_id,
-            value: expect.objectContaining({
-              openai: expect.objectContaining({
-                clear_api_key: true,
-              }),
-            }),
-          }),
-        }),
-      );
-    });
-  });
-
-  it('surfaces an explicit error when list_configs returns a non-array integrations field', async () => {
-    await i18n.changeLanguage('en');
-    const sdk = makeSdk({
-      rpc: {
-        call: vi.fn().mockResolvedValue({
-          modules: [],
-          integrations: 'invalid-shape',
-        }),
-      },
-      context: {
-        get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
-        subscribe: () => () => {},
-      },
-    });
-
-    render(
-      <ToastProvider>
-        <ModuleConfigView sdk={sdk} />
-      </ToastProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId('config-issues-banner')).toHaveTextContent(
-        'config response `integrations` must be an array',
-      );
     });
   });
 
@@ -2236,6 +2212,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
   it('preserves undeclared pass-through config keys while stripping hidden conditional fields', () => {
     const providersWithPricing = {
       glm: {
+        integration: 'custom',
         apiType: 'anthropic_messages',
         base_url: 'https://open.bigmodel.cn/api/anthropic',
         models: {

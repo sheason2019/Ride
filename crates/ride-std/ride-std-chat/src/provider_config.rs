@@ -1,6 +1,7 @@
 //! Provider configuration adapter inside `ride-std-chat`: consumes the strongly
-//! typed `ghcr.io/sheason2019/ride-api/provider#{integrations,providers}` bus
-//! channels and owns the UI form schema projection for custom providers.
+//! typed `ghcr.io/sheason2019/ride-api/provider#providers` bus channel and owns
+//! the unified UI form schema projection for both official integration
+//! providers and custom providers.
 //!
 //! `ride-std-provider` never exposes plaintext secrets or UI config schemas;
 //! all secret fields projected here are strictly write-only with redacted hints.
@@ -8,111 +9,24 @@
 use crate::config_schema::{ConfigNode, ModuleConfigContribution, ModuleConfigEntry};
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::std_provider::provider::{
-    CustomModelSpec, CustomProviderInput, CustomProviderView, CustomProvidersApplyResponse,
-    CustomProvidersRequest, CustomProvidersResponse, IntegrationAction, IntegrationEntry,
-    IntegrationUpdate, IntegrationsRequest, IntegrationsResponse, IntegrationsSaveResponse,
+    IntegrationDescriptor, ProviderInput, ProviderModelSpec, ProviderView, ProvidersApplyResponse,
+    ProvidersRequest, ProvidersResponse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub const PROVIDER_MODULE_ID: &str = "ghcr.io/sheason2019/ride-std-provider";
-const PROVIDER_INTEGRATIONS_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#integrations";
-const PROVIDER_CUSTOM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#providers";
+const PROVIDER_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#providers";
 const REQUEST_TIMEOUT_MS: u64 = 15_000;
-
-/// Wire request item from GUI/TUI to `chat#config` (`save_integrations`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum IntegrationUpdateWire {
-    Set { id: String, api_key: String },
-    Clear { id: String },
-}
-
-impl IntegrationUpdateWire {
-    pub fn into_wit(self) -> IntegrationUpdate {
-        match self {
-            Self::Set { id, api_key } => IntegrationUpdate {
-                id,
-                action: IntegrationAction::Set(api_key),
-            },
-            Self::Clear { id } => IntegrationUpdate {
-                id,
-                action: IntegrationAction::Clear,
-            },
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct IntegrationsTabState {
-    pub entries: Vec<IntegrationEntry>,
-    pub edits: BTreeMap<String, IntegrationAction>,
-}
-
-impl IntegrationsTabState {
-    pub fn load(&mut self, entries: Vec<IntegrationEntry>) {
-        self.entries = entries;
-        self.edits.clear();
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn is_dirty(&self) -> bool {
-        !self.edits.is_empty()
-    }
-
-    pub fn set_key(&mut self, id: &str, api_key: String) {
-        let trimmed = api_key.trim();
-        if !trimmed.is_empty() {
-            self.edits
-                .insert(id.to_string(), IntegrationAction::Set(trimmed.to_string()));
-        }
-    }
-
-    pub fn clear_key(&mut self, id: &str) {
-        if self.entries.iter().any(|e| e.id == id && e.configured) {
-            self.edits.insert(id.to_string(), IntegrationAction::Clear);
-        } else {
-            self.edits.remove(id);
-        }
-    }
-
-    pub fn pending_updates(&self) -> Vec<IntegrationUpdateWire> {
-        self.edits
-            .iter()
-            .map(|(id, action)| match action {
-                IntegrationAction::Set(api_key) => IntegrationUpdateWire::Set {
-                    id: id.clone(),
-                    api_key: api_key.clone(),
-                },
-                IntegrationAction::Clear => IntegrationUpdateWire::Clear { id: id.clone() },
-            })
-            .collect()
-    }
-
-    pub fn badge_for(&self, entry: &IntegrationEntry) -> String {
-        match self.edits.get(&entry.id) {
-            Some(IntegrationAction::Set(_)) => "•••••• (待保存)".to_string(),
-            Some(IntegrationAction::Clear) => "(待清除)".to_string(),
-            None if entry.configured => match entry.key_hint.as_deref() {
-                Some(hint) => format!("已配置 ({hint})"),
-                None => "已配置".to_string(),
-            },
-            None => "(未配置)".to_string(),
-        }
-    }
-}
+const CUSTOM_PROVIDER_OPTION: &str = "custom";
 
 async fn provider_request<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
-    channel: &str,
     req: &Req,
 ) -> Result<Resp, String> {
     let payload = serde_json::to_vec(req).map_err(|err| err.to_string())?;
     let raw = bus::request(
-        channel.to_string(),
+        PROVIDER_CHANNEL.to_string(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -125,44 +39,22 @@ async fn provider_request<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
     serde_json::from_slice(&raw).map_err(|err| format!("invalid provider response: {err}"))
 }
 
-pub async fn fetch_integrations() -> Result<Vec<IntegrationEntry>, String> {
-    let resp: IntegrationsResponse =
-        provider_request(PROVIDER_INTEGRATIONS_CHANNEL, &IntegrationsRequest::Get).await?;
-    Ok(resp.integrations)
+pub async fn fetch_providers_module() -> Result<ModuleConfigEntry, String> {
+    let resp: ProvidersResponse = provider_request(&ProvidersRequest::Get).await?;
+    Ok(providers_config_entry(&resp.integrations, &resp.providers))
 }
 
-pub async fn save_integrations(
-    updates: Vec<IntegrationUpdateWire>,
-) -> Result<IntegrationsSaveResponse, String> {
-    let wit_updates = updates
-        .into_iter()
-        .map(IntegrationUpdateWire::into_wit)
-        .collect();
-    provider_request(
-        PROVIDER_INTEGRATIONS_CHANNEL,
-        &IntegrationsRequest::Save(wit_updates),
-    )
-    .await
-}
-
-pub async fn fetch_custom_providers_module() -> Result<ModuleConfigEntry, String> {
-    let resp: CustomProvidersResponse =
-        provider_request(PROVIDER_CUSTOM_CHANNEL, &CustomProvidersRequest::Get).await?;
-    Ok(providers_config_entry(&resp.providers))
-}
-
-pub async fn apply_custom_providers(op: &str, value: Value) -> Result<Value, String> {
-    let inputs = match custom_provider_inputs_from_value(value) {
+pub async fn apply_providers(op: &str, value: Value) -> Result<Value, String> {
+    let inputs = match provider_inputs_from_value(value) {
         Ok(inputs) => inputs,
         Err(issues) => return Ok(json!({ "ok": false, "issues": issues })),
     };
     let req = match op {
-        "validate" => CustomProvidersRequest::Validate(inputs),
-        "save" => CustomProvidersRequest::Save(inputs),
+        "validate" => ProvidersRequest::Validate(inputs),
+        "save" => ProvidersRequest::Save(inputs),
         other => return Err(format!("unsupported provider apply op `{other}`")),
     };
-    let resp: CustomProvidersApplyResponse =
-        provider_request(PROVIDER_CUSTOM_CHANNEL, &req).await?;
+    let resp: ProvidersApplyResponse = provider_request(&req).await?;
     let mut out = json!({
         "ok": resp.ok,
         "issues": resp.issues,
@@ -246,23 +138,60 @@ fn model_fields_schema() -> Value {
     })
 }
 
-pub fn providers_config_entry(views: &[CustomProviderView]) -> ModuleConfigEntry {
+pub fn providers_config_entry(
+    integrations: &[IntegrationDescriptor],
+    views: &[ProviderView],
+) -> ModuleConfigEntry {
     let models_schema = model_fields_schema();
+    let custom_only = json!({
+        "field": "integration",
+        "equals": CUSTOM_PROVIDER_OPTION,
+    });
+    let mut vendor_options: Vec<Value> = integrations
+        .iter()
+        .map(|spec| {
+            json!({
+                "value": spec.id,
+                "label": spec.name,
+            })
+        })
+        .collect();
+    vendor_options.push(json!({
+        "value": CUSTOM_PROVIDER_OPTION,
+        "label": "Custom",
+        "label_i18n": { "zh": "自定义" },
+    }));
+    let default_vendor = integrations
+        .first()
+        .map_or(CUSTOM_PROVIDER_OPTION, |spec| spec.id.as_str());
+
     let root: ConfigNode = serde_json::from_value(json!({
         "kind": "named_map",
         "item_label": "Provider",
         "item_label_i18n": { "zh": "供应商" },
         "key_label": "Provider name",
         "key_label_i18n": { "zh": "供应商名称" },
-        "key_placeholder": "e.g. openai, anthropic",
-        "key_placeholder_i18n": { "zh": "例如 openai、anthropic" },
-        "summary_fields": ["apiType", "base_url"],
+        "key_placeholder": "e.g. openai, anthropic, zhipu",
+        "key_placeholder_i18n": { "zh": "例如 openai、anthropic、zhipu" },
+        "summary_fields": ["integration", "apiType", "base_url"],
         "fields": [
+            {
+                "key": "integration",
+                "label": "Provider",
+                "label_i18n": { "zh": "提供商" },
+                "required": true,
+                "schema": {
+                    "kind": "select",
+                    "default": default_vendor,
+                    "options": vendor_options
+                }
+            },
             {
                 "key": "apiType",
                 "label": "Protocol",
                 "label_i18n": { "zh": "协议" },
                 "required": true,
+                "visible_when": custom_only,
                 "schema": {
                     "kind": "select",
                     "default": "openai_chat_complete",
@@ -277,6 +206,7 @@ pub fn providers_config_entry(views: &[CustomProviderView]) -> ModuleConfigEntry
                 "key": "authHeader",
                 "label": "Auth header",
                 "label_i18n": { "zh": "鉴权头" },
+                "visible_when": custom_only,
                 "schema": {
                     "kind": "select",
                     "default": "",
@@ -292,6 +222,7 @@ pub fn providers_config_entry(views: &[CustomProviderView]) -> ModuleConfigEntry
                 "label": "Base URL",
                 "label_i18n": { "zh": "接口地址" },
                 "required": true,
+                "visible_when": custom_only,
                 "schema": {
                     "kind": "string",
                     "placeholder": "https://api.openai.com/v1"
@@ -310,25 +241,26 @@ pub fn providers_config_entry(views: &[CustomProviderView]) -> ModuleConfigEntry
                 "key": "models",
                 "label": "Models",
                 "label_i18n": { "zh": "模型列表" },
+                "visible_when": custom_only,
                 "schema": models_schema
             }
         ]
     }))
-    .expect("valid custom providers schema");
+    .expect("valid providers schema");
 
     ModuleConfigEntry {
         module_id: PROVIDER_MODULE_ID.to_string(),
         contribution: ModuleConfigContribution {
             section: "providers".to_string(),
-            title: "Custom Providers".to_string(),
-            title_i18n: BTreeMap::from([("zh".to_string(), "自定义供应商".to_string())]),
+            title: "Model Providers".to_string(),
+            title_i18n: BTreeMap::from([("zh".to_string(), "模型供应商".to_string())]),
             description: Some(
-                "Configure custom LLM API endpoints, write-only credentials, and models."
+                "Configure LLM API providers, official integrations, write-only credentials, and models."
                     .to_string(),
             ),
             description_i18n: BTreeMap::from([(
                 "zh".to_string(),
-                "配置自定义大模型 API 端点、只写密钥与可用模型。".to_string(),
+                "配置大模型供应商、官方集成、只写密钥与可用模型。".to_string(),
             )]),
             icon: Some("bot".to_string()),
             order: 10,
@@ -338,55 +270,65 @@ pub fn providers_config_entry(views: &[CustomProviderView]) -> ModuleConfigEntry
     }
 }
 
-/// Projects redacted `CustomProviderView` entries into the form value map.
+/// Projects redacted `ProviderView` entries into the form value map.
 /// Plaintext `api_key` is intentionally absent; only write-only status metadata
 /// (`api_key_configured` and `api_key_hint`) is emitted.
-pub fn providers_value_from_views(views: &[CustomProviderView]) -> Value {
+pub fn providers_value_from_views(views: &[ProviderView]) -> Value {
     let mut root = Map::new();
     for view in views {
         let mut obj = Map::new();
-        obj.insert("apiType".into(), Value::String(view.api_type.clone()));
-        if let Some(auth) = view.auth_header.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("authHeader".into(), Value::String(auth.to_string()));
+        if let Some(int_id) = view.integration.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("integration".into(), Value::String(int_id.to_string()));
+        } else {
+            obj.insert(
+                "integration".into(),
+                Value::String(CUSTOM_PROVIDER_OPTION.to_string()),
+            );
+            if let Some(api_type) = view.api_type.as_deref() {
+                obj.insert("apiType".into(), Value::String(api_type.to_string()));
+            }
+            if let Some(auth) = view.auth_header.as_deref().filter(|s| !s.is_empty()) {
+                obj.insert("authHeader".into(), Value::String(auth.to_string()));
+            }
+            if let Some(base_url) = view.base_url.as_deref() {
+                obj.insert("base_url".into(), Value::String(base_url.to_string()));
+            }
+            if !view.models.is_empty() {
+                let mut models = Map::new();
+                for (model_name, spec) in &view.models {
+                    let mut m = Map::new();
+                    if let Some(id) = spec.id.as_deref().filter(|s| !s.is_empty()) {
+                        m.insert("id".into(), Value::String(id.to_string()));
+                    }
+                    if let Some(ctx) = spec.context_length {
+                        m.insert("context_length".into(), json!(ctx));
+                    }
+                    if let Some(max_out) = spec.max_output_tokens {
+                        m.insert("max_output_tokens".into(), json!(max_out));
+                    }
+                    if !spec.input.is_empty() {
+                        m.insert("input".into(), json!(spec.input));
+                    }
+                    if !spec.effort.is_empty() {
+                        m.insert("effort".into(), json!(spec.effort));
+                    }
+                    models.insert(model_name.clone(), Value::Object(m));
+                }
+                obj.insert("models".into(), Value::Object(models));
+            }
         }
-        obj.insert("base_url".into(), Value::String(view.base_url.clone()));
         if view.api_key_configured {
             obj.insert("api_key_configured".into(), Value::Bool(true));
         }
         if let Some(hint) = view.api_key_hint.as_deref().filter(|s| !s.is_empty()) {
             obj.insert("api_key_hint".into(), Value::String(hint.to_string()));
         }
-        if !view.models.is_empty() {
-            let mut models = Map::new();
-            for (model_name, spec) in &view.models {
-                let mut m = Map::new();
-                if let Some(id) = spec.id.as_deref().filter(|s| !s.is_empty()) {
-                    m.insert("id".into(), Value::String(id.to_string()));
-                }
-                if let Some(ctx) = spec.context_length {
-                    m.insert("context_length".into(), json!(ctx));
-                }
-                if let Some(max_out) = spec.max_output_tokens {
-                    m.insert("max_output_tokens".into(), json!(max_out));
-                }
-                if !spec.input.is_empty() {
-                    m.insert("input".into(), json!(spec.input));
-                }
-                if !spec.effort.is_empty() {
-                    m.insert("effort".into(), json!(spec.effort));
-                }
-                models.insert(model_name.clone(), Value::Object(m));
-            }
-            obj.insert("models".into(), Value::Object(models));
-        }
         root.insert(view.name.clone(), Value::Object(obj));
     }
     Value::Object(root)
 }
 
-pub fn custom_provider_inputs_from_value(
-    value: Value,
-) -> Result<Vec<CustomProviderInput>, Vec<String>> {
+pub fn provider_inputs_from_value(value: Value) -> Result<Vec<ProviderInput>, Vec<String>> {
     if value.is_null() {
         return Ok(Vec::new());
     }
@@ -400,11 +342,9 @@ pub fn custom_provider_inputs_from_value(
             issues.push(format!("provider `{name}` must be a JSON object"));
             continue;
         };
-        let api_type = parse_optional_string(name, "apiType", obj, &mut issues).unwrap_or_default();
-        let auth_header =
-            parse_optional_string(name, "authHeader", obj, &mut issues).filter(|s| !s.is_empty());
-        let base_url =
-            parse_optional_string(name, "base_url", obj, &mut issues).unwrap_or_default();
+        let integration = parse_optional_string(name, "integration", obj, &mut issues)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != CUSTOM_PROVIDER_OPTION);
         let api_key = parse_optional_string(name, "api_key", obj, &mut issues)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -418,6 +358,25 @@ pub fn custom_provider_inputs_from_value(
                 false
             }
         };
+
+        if let Some(int_id) = integration {
+            inputs.push(ProviderInput {
+                name: name.clone(),
+                integration: Some(int_id),
+                api_type: None,
+                auth_header: None,
+                base_url: None,
+                api_key,
+                clear_api_key,
+                models: BTreeMap::new(),
+            });
+            continue;
+        }
+
+        let api_type = parse_optional_string(name, "apiType", obj, &mut issues);
+        let auth_header =
+            parse_optional_string(name, "authHeader", obj, &mut issues).filter(|s| !s.is_empty());
+        let base_url = parse_optional_string(name, "base_url", obj, &mut issues);
 
         let mut models = BTreeMap::new();
         match obj.get("models") {
@@ -454,7 +413,7 @@ pub fn custom_provider_inputs_from_value(
                     let effort = parse_string_vec(name, model_name, "effort", m_obj, &mut issues);
                     models.insert(
                         model_name.clone(),
-                        CustomModelSpec {
+                        ProviderModelSpec {
                             id,
                             context_length,
                             max_output_tokens,
@@ -469,8 +428,9 @@ pub fn custom_provider_inputs_from_value(
             }
         }
 
-        inputs.push(CustomProviderInput {
+        inputs.push(ProviderInput {
             name: name.clone(),
+            integration: None,
             api_type,
             auth_header,
             base_url,
@@ -562,103 +522,149 @@ mod tests {
     use super::*;
 
     #[test]
-    fn integrations_tab_state_tracks_set_clear_and_badges_via_wit_action() {
-        let mut state = IntegrationsTabState::default();
-        let zhipu = IntegrationEntry {
-            id: "zhipu".into(),
-            name: "Zhipu (GLM Coding Plan)".into(),
-            configured: true,
-            key_hint: Some("sk-...9988".into()),
-            models: vec![],
-        };
-        let kimi = IntegrationEntry {
-            id: "kimi".into(),
-            name: "Kimi (Kimi Code)".into(),
-            configured: false,
-            key_hint: None,
-            models: vec![],
-        };
-        state.load(vec![zhipu.clone(), kimi.clone()]);
-        assert!(!state.is_dirty());
-        assert_eq!(state.badge_for(&zhipu), "已配置 (sk-...9988)");
-        assert_eq!(state.badge_for(&kimi), "(未配置)");
+    fn projects_unified_providers_schema_with_vendor_select_and_custom_protocol_gate() {
+        let integrations = vec![
+            IntegrationDescriptor {
+                id: "zhipu".into(),
+                name: "Zhipu (GLM Coding Plan)".into(),
+            },
+            IntegrationDescriptor {
+                id: "kimi".into(),
+                name: "Kimi (Kimi Code)".into(),
+            },
+        ];
+        let views = vec![
+            ProviderView {
+                name: "openai".into(),
+                integration: None,
+                api_type: Some("openai_responses".into()),
+                auth_header: Some("bearer".into()),
+                base_url: Some("https://api.openai.com/v1".into()),
+                api_key_configured: true,
+                api_key_hint: Some("sk-...9999".into()),
+                models: BTreeMap::from([(
+                    "gpt-5".into(),
+                    ProviderModelSpec {
+                        id: None,
+                        context_length: Some(128_000),
+                        max_output_tokens: Some(8192),
+                        input: vec!["text".into(), "image".into()],
+                        effort: vec!["low".into(), "high".into()],
+                    },
+                )]),
+            },
+            ProviderView {
+                name: "zhipu-work".into(),
+                integration: Some("zhipu".into()),
+                api_type: None,
+                auth_header: None,
+                base_url: None,
+                api_key_configured: true,
+                api_key_hint: Some("sk-...8888".into()),
+                models: BTreeMap::new(),
+            },
+        ];
 
-        state.set_key("kimi", "  sk-kimi-1234  ".into());
-        state.clear_key("zhipu");
-        assert!(state.is_dirty());
+        let entry = providers_config_entry(&integrations, &views);
+        assert_eq!(entry.module_id, PROVIDER_MODULE_ID);
+        assert_eq!(entry.contribution.section, "providers");
+        assert_eq!(entry.contribution.title, "Model Providers");
         assert_eq!(
-            state.edits.get("kimi"),
-            Some(&IntegrationAction::Set("sk-kimi-1234".into()))
+            entry.contribution.title_i18n.get("zh").map(String::as_str),
+            Some("模型供应商")
         );
-        assert_eq!(state.edits.get("zhipu"), Some(&IntegrationAction::Clear));
-        assert_eq!(state.badge_for(&kimi), "•••••• (待保存)");
-        assert_eq!(state.badge_for(&zhipu), "(待清除)");
+
+        let ConfigNode::NamedMap { fields, .. } = &entry.contribution.root else {
+            panic!("expected named_map root");
+        };
+        let vendor_field = fields.iter().find(|f| f.key == "integration").unwrap();
+        let ConfigNode::Select {
+            default, options, ..
+        } = &vendor_field.schema
+        else {
+            panic!("expected select integration field");
+        };
+        assert_eq!(default.as_deref(), Some("zhipu"));
+        let vendor_values: Vec<&str> = options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(vendor_values, vec!["zhipu", "kimi", "custom"]);
+
+        let protocol_field = fields.iter().find(|f| f.key == "apiType").unwrap();
         assert_eq!(
-            state.pending_updates(),
+            protocol_field
+                .visible_when
+                .as_ref()
+                .map(|v| (v.field.as_str(), v.equals.as_str())),
+            Some(("integration", Some("custom")))
+        );
+        let ConfigNode::Select {
+            options: protocol_options,
+            ..
+        } = &protocol_field.schema
+        else {
+            panic!("expected select protocol field");
+        };
+        let protocol_values: Vec<&str> =
+            protocol_options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(
+            protocol_values,
             vec![
-                IntegrationUpdateWire::Set {
-                    id: "kimi".into(),
-                    api_key: "sk-kimi-1234".into(),
-                },
-                IntegrationUpdateWire::Clear { id: "zhipu".into() },
+                "openai_chat_complete",
+                "openai_responses",
+                "anthropic_messages",
             ]
         );
 
-        // Clearing an unconfigured integration removes its pending Set without emitting Clear.
-        state.clear_key("kimi");
-        assert_eq!(state.edits.get("kimi"), None);
-    }
-
-    #[test]
-    fn projects_redacted_custom_provider_without_plaintext_secret() {
-        let views = vec![CustomProviderView {
-            name: "openai".into(),
-            api_type: "openai_responses".into(),
-            auth_header: Some("bearer".into()),
-            base_url: "https://api.openai.com/v1".into(),
-            api_key_configured: true,
-            api_key_hint: Some("sk-...9999".into()),
-            models: BTreeMap::from([(
-                "gpt-5".into(),
-                CustomModelSpec {
-                    id: None,
-                    context_length: Some(128_000),
-                    max_output_tokens: Some(8192),
-                    input: vec!["text".into(), "image".into()],
-                    effort: vec!["low".into(), "high".into()],
-                },
-            )]),
-        }];
-
-        let entry = providers_config_entry(&views);
-        assert_eq!(entry.module_id, PROVIDER_MODULE_ID);
-        assert_eq!(entry.contribution.section, "providers");
         let openai = &entry.contribution.value["openai"];
+        assert_eq!(openai["integration"], "custom");
+        assert_eq!(openai["apiType"], "openai_responses");
         assert!(openai.get("api_key").is_none());
         assert_eq!(openai["api_key_configured"], true);
         assert_eq!(openai["api_key_hint"], "sk-...9999");
+
+        let zhipu = &entry.contribution.value["zhipu-work"];
+        assert_eq!(zhipu["integration"], "zhipu");
+        assert!(zhipu.get("apiType").is_none());
+        assert!(zhipu.get("base_url").is_none());
+        assert!(zhipu.get("api_key").is_none());
+        assert_eq!(zhipu["api_key_configured"], true);
+        assert_eq!(zhipu["api_key_hint"], "sk-...8888");
     }
 
     #[test]
-    fn converts_form_json_to_custom_provider_inputs_with_clear_and_validation() {
+    fn converts_form_json_to_provider_inputs_for_custom_and_integration() {
         let ok = json!({
             "openai": {
+                "integration": "custom",
                 "apiType": "openai_responses",
                 "base_url": "https://api.openai.com/v1",
                 "clear_api_key": true,
                 "models": {
                     "gpt-5": { "context_length": 128000 }
                 }
+            },
+            "my-zhipu": {
+                "integration": "zhipu",
+                "api_key": "  sk-zhipu-123  "
             }
         });
-        let inputs = custom_provider_inputs_from_value(ok).unwrap();
-        assert_eq!(inputs.len(), 1);
-        assert!(inputs[0].clear_api_key);
-        assert_eq!(inputs[0].api_key, None);
-        assert_eq!(inputs[0].models["gpt-5"].context_length, Some(128_000));
+        let inputs = provider_inputs_from_value(ok).unwrap();
+        assert_eq!(inputs.len(), 2);
+        let openai = inputs.iter().find(|p| p.name == "openai").unwrap();
+        assert_eq!(openai.integration, None);
+        assert_eq!(openai.api_type.as_deref(), Some("openai_responses"));
+        assert!(openai.clear_api_key);
+        assert_eq!(openai.api_key, None);
+        assert_eq!(openai.models["gpt-5"].context_length, Some(128_000));
+
+        let zhipu = inputs.iter().find(|p| p.name == "my-zhipu").unwrap();
+        assert_eq!(zhipu.integration.as_deref(), Some("zhipu"));
+        assert_eq!(zhipu.api_type, None);
+        assert_eq!(zhipu.base_url, None);
+        assert_eq!(zhipu.api_key.as_deref(), Some("sk-zhipu-123"));
 
         let bad = json!({
             "p": {
+                "integration": "custom",
                 "apiType": 123,
                 "authHeader": true,
                 "base_url": 456,
@@ -667,7 +673,7 @@ mod tests {
                 "models": { "m": { "context_length": 0, "max_output_tokens": "1.5" } }
             }
         });
-        let issues = custom_provider_inputs_from_value(bad).unwrap_err();
+        let issues = provider_inputs_from_value(bad).unwrap_err();
         assert!(
             issues
                 .iter()

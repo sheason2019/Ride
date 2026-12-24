@@ -16,19 +16,12 @@ import type { RideModuleSdk } from '@ride/sdk';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ConfigSchemaForm } from './ConfigSchemaForm';
 import {
-  OfficialIntegrationsSection,
-  type IntegrationDraft,
-} from './OfficialIntegrationsSection';
-import {
   collectDraftIssues,
   draftToValue,
   fieldValueToDraft,
   formatCjkSpacing,
   pickSchemaText,
   type ConfigApplyResponse,
-  type IntegrationEntry,
-  type IntegrationsSaveResponse,
-  type IntegrationUpdateWire,
   type ModuleConfigEntry,
 } from './schemaTypes';
 
@@ -41,7 +34,6 @@ export interface ModuleConfigViewProps {
   onSaved?: (section: string) => void;
 }
 
-const INTEGRATIONS_SECTION_KEY = 'official:integrations';
 const CHROME_TOP_EXPR = 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))';
 
 export function computeActiveSectionKey(
@@ -98,11 +90,6 @@ export function ModuleConfigView({
 }: ModuleConfigViewProps) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
-  const [integrations, setIntegrations] = useState<IntegrationEntry[]>([]);
-  const [integrationDrafts, setIntegrationDrafts] = useState<
-    Record<string, IntegrationDraft>
-  >({});
-  const [integrationsIssues, setIntegrationsIssues] = useState<string[]>([]);
   const [modules, setModules] = useState<ModuleConfigEntry[]>([]);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, unknown>>({});
@@ -121,11 +108,7 @@ export function ModuleConfigView({
   showToastRef.current = showToast;
 
   const hydrate = useCallback(
-    (
-      integrationList: IntegrationEntry[],
-      list: ModuleConfigEntry[],
-      preferredSection?: string | null,
-    ) => {
+    (list: ModuleConfigEntry[], preferredSection?: string | null) => {
       const nextDrafts: Record<string, unknown> = {};
       const nextSnaps: Record<string, string> = {};
       for (const mod of list) {
@@ -134,30 +117,17 @@ export function ModuleConfigView({
         nextDrafts[key] = draft;
         nextSnaps[key] = JSON.stringify(draftToValue(mod.root, draft));
       }
-      setIntegrations(integrationList);
-      setIntegrationDrafts({});
-      setIntegrationsIssues([]);
       setModules(list);
       setDrafts(nextDrafts);
       setSavedSnapshots(nextSnaps);
       setGlobalIssues([]);
       setSectionIssues({});
 
-      if (preferredSection === 'integrations' && integrationList.length > 0) {
-        pendingJumpKeyRef.current = INTEGRATIONS_SECTION_KEY;
-      } else {
-        const preferred = preferredSection
-          ? list.find((m) => m.section === preferredSection)
-          : undefined;
-        pendingJumpKeyRef.current = preferred ? entryKey(preferred) : null;
-      }
-      const firstKey =
-        integrationList.length > 0
-          ? INTEGRATIONS_SECTION_KEY
-          : list[0]
-            ? entryKey(list[0])
-            : null;
-      setActiveKey(firstKey);
+      const preferred = preferredSection
+        ? list.find((m) => m.section === preferredSection)
+        : undefined;
+      pendingJumpKeyRef.current = preferred ? entryKey(preferred) : null;
+      setActiveKey(list[0] ? entryKey(list[0]) : null);
     },
     [],
   );
@@ -166,7 +136,6 @@ export function ModuleConfigView({
     setLoading(true);
     try {
       const res = await sdk.rpc.call<{
-        integrations?: unknown;
         modules?: ModuleConfigEntry[];
       }>({
         target: 'self',
@@ -175,15 +144,7 @@ export function ModuleConfigView({
       if (!Array.isArray(res?.modules)) {
         throw new Error('config response missing `modules` array');
       }
-      if (
-        res.integrations !== undefined &&
-        res.integrations !== null &&
-        !Array.isArray(res.integrations)
-      ) {
-        throw new Error('config response `integrations` must be an array');
-      }
-      const nextIntegrations = (res.integrations ?? []) as IntegrationEntry[];
-      hydrate(nextIntegrations, res.modules, initialSection);
+      hydrate(res.modules, initialSection);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setGlobalIssues([msg]);
@@ -197,16 +158,10 @@ export function ModuleConfigView({
     void loadAll();
   }, [loadAll]);
 
-  const orderedSectionKeys = useMemo(() => {
-    const keys: string[] = [];
-    if (integrations.length > 0) {
-      keys.push(INTEGRATIONS_SECTION_KEY);
-    }
-    for (const mod of modules) {
-      keys.push(entryKey(mod));
-    }
-    return keys;
-  }, [integrations.length, modules]);
+  const orderedSectionKeys = useMemo(
+    () => modules.map((mod) => entryKey(mod)),
+    [modules],
+  );
 
   const syncActiveFromScroll = useCallback(() => {
     const next = computeActiveSectionKey(
@@ -259,23 +214,6 @@ export function ModuleConfigView({
     [syncActiveFromScroll],
   );
 
-  const pendingIntegrationUpdates = useMemo<IntegrationUpdateWire[]>(() => {
-    const updates: IntegrationUpdateWire[] = [];
-    for (const entry of integrations) {
-      const draft = integrationDrafts[entry.id];
-      if (!draft) continue;
-      const trimmed = draft.apiKey.trim();
-      if (trimmed.length > 0) {
-        updates.push({ action: 'set', id: entry.id, api_key: trimmed });
-      } else if (draft.clear && entry.configured) {
-        updates.push({ action: 'clear', id: entry.id });
-      }
-    }
-    return updates;
-  }, [integrationDrafts, integrations]);
-
-  const integrationsDirty = pendingIntegrationUpdates.length > 0;
-
   const currentValues = useMemo(() => {
     const map: Record<string, unknown> = {};
     for (const mod of modules) {
@@ -299,7 +237,7 @@ export function ModuleConfigView({
     [dirtyModules],
   );
 
-  const isDirty = integrationsDirty || dirtyModules.length > 0;
+  const isDirty = dirtyModules.length > 0;
 
   const handleSave = useCallback(async () => {
     if (!isDirty || saving) return;
@@ -330,40 +268,8 @@ export function ModuleConfigView({
     const nextSectionIssues: Record<string, string[]> = {};
     const savedTitles: string[] = [];
     let firstFailedKey: string | null = null;
-    let nextIntIssues: string[] = [];
 
     try {
-      if (integrationsDirty) {
-        try {
-          const res = await sdk.rpc.call<IntegrationsSaveResponse>({
-            target: 'self',
-            request: {
-              op: 'save_integrations',
-              updates: pendingIntegrationUpdates,
-            },
-          });
-          if (!res?.ok) {
-            nextIntIssues =
-              Array.isArray(res?.issues) && res.issues.length > 0
-                ? res.issues
-                : ['Validation failed'];
-            firstFailedKey = INTEGRATIONS_SECTION_KEY;
-          } else {
-            if (Array.isArray(res.integrations)) {
-              setIntegrations(res.integrations);
-            }
-            setIntegrationDrafts({});
-            savedTitles.push(formatCjkSpacing(t('integrationsTitle')));
-            onSaved?.('integrations');
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          nextIntIssues = [msg];
-          firstFailedKey = INTEGRATIONS_SECTION_KEY;
-          showToast(t('saveFailed', { error: msg }), 'error');
-        }
-      }
-
       for (const mod of dirtyModules) {
         const key = entryKey(mod);
         const value = currentValues[key];
@@ -410,7 +316,6 @@ export function ModuleConfigView({
         setDrafts((prev) => ({ ...prev, ...nextDraftUpdates }));
         setSavedSnapshots((prev) => ({ ...prev, ...nextSnapUpdates }));
       }
-      setIntegrationsIssues(nextIntIssues);
       setSectionIssues(nextSectionIssues);
       if (firstFailedKey) {
         jumpToSection(firstFailedKey);
@@ -429,11 +334,9 @@ export function ModuleConfigView({
     dirtyModules,
     drafts,
     i18n.language,
-    integrationsDirty,
     isDirty,
     jumpToSection,
     onSaved,
-    pendingIntegrationUpdates,
     saving,
     sdk,
     showToast,
@@ -444,7 +347,6 @@ export function ModuleConfigView({
     setLoading(true);
     try {
       const res = await sdk.rpc.call<{
-        integrations?: unknown;
         modules?: ModuleConfigEntry[];
       }>({
         target: 'self',
@@ -453,19 +355,8 @@ export function ModuleConfigView({
       if (!Array.isArray(res?.modules)) {
         throw new Error('config reload response missing `modules` array');
       }
-      if (
-        res.integrations !== undefined &&
-        res.integrations !== null &&
-        !Array.isArray(res.integrations)
-      ) {
-        throw new Error('config reload response `integrations` must be an array');
-      }
-      const nextIntegrations = (res.integrations ?? []) as IntegrationEntry[];
-      const activeSection =
-        activeKey === INTEGRATIONS_SECTION_KEY
-          ? 'integrations'
-          : modules.find((m) => entryKey(m) === activeKey)?.section;
-      hydrate(nextIntegrations, res.modules, activeSection);
+      const activeSection = modules.find((m) => entryKey(m) === activeKey)?.section;
+      hydrate(res.modules, activeSection);
       showToast(agentId ? t('reloadedAgentConfig') : t('reloadedModuleConfig'), 'info');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -487,7 +378,7 @@ export function ModuleConfigView({
   const totalSections = orderedSectionKeys.length;
   const topTitle = agentId
     ? formatCjkSpacing(t('agentConfigTitle', { name: agentName?.trim() || agentId }))
-    : totalSections === 1 && modules.length === 1 && integrations.length === 0
+    : modules.length === 1
       ? formatCjkSpacing(
           pickSchemaText(modules[0].title, modules[0].title_i18n, i18n.language),
         )
@@ -520,22 +411,9 @@ export function ModuleConfigView({
 
   const outlineItems = useMemo(() => {
     const currentActive = activeKey ?? orderedSectionKeys[0] ?? null;
-    const items = [];
-    if (integrations.length > 0) {
-      items.push({
-        key: INTEGRATIONS_SECTION_KEY,
-        label: formatCjkSpacing(t('integrationsTitle')),
-        active: currentActive === INTEGRATIONS_SECTION_KEY,
-        dirty: integrationsDirty,
-        dirtyLabel: t('unsavedChanges'),
-        testId: 'config-toc-integrations',
-        dirtyTestId: 'config-dirty-integrations',
-        onSelect: () => jumpToSection(INTEGRATIONS_SECTION_KEY),
-      });
-    }
-    for (const mod of modules) {
+    return modules.map((mod) => {
       const key = entryKey(mod);
-      items.push({
+      return {
         key,
         label: formatCjkSpacing(pickSchemaText(mod.title, mod.title_i18n, i18n.language)),
         active: currentActive === key,
@@ -544,20 +422,9 @@ export function ModuleConfigView({
         testId: `config-toc-${mod.section}`,
         dirtyTestId: `config-dirty-${mod.section}`,
         onSelect: () => jumpToSection(key),
-      });
-    }
-    return items;
-  }, [
-    activeKey,
-    dirtyKeys,
-    i18n.language,
-    integrations.length,
-    integrationsDirty,
-    jumpToSection,
-    modules,
-    orderedSectionKeys,
-    t,
-  ]);
+      };
+    });
+  }, [activeKey, dirtyKeys, i18n.language, jumpToSection, modules, orderedSectionKeys, t]);
 
   const scrollMarginTop = `calc(${CHROME_TOP_EXPR} + 12px)`;
 
@@ -616,29 +483,6 @@ export function ModuleConfigView({
                 </GlassSection>
               ) : (
                 <>
-                  {integrations.length > 0 && (
-                    <OfficialIntegrationsSection
-                      integrations={integrations}
-                      drafts={integrationDrafts}
-                      onChangeDraft={(id, next) => {
-                        setIntegrationDrafts((prev) => ({ ...prev, [id]: next }));
-                        if (integrationsIssues.length > 0) {
-                          setIntegrationsIssues([]);
-                        }
-                      }}
-                      dirty={integrationsDirty}
-                      banner={
-                        integrationsIssues.length > 0 ? (
-                          <IssueBanner issues={integrationsIssues} />
-                        ) : undefined
-                      }
-                      sectionRef={(el) => {
-                        sectionRefs.current[INTEGRATIONS_SECTION_KEY] = el;
-                      }}
-                      scrollMarginTop={scrollMarginTop}
-                    />
-                  )}
-
                   {modules.map((mod) => {
                     const key = entryKey(mod);
                     const dirty = dirtyKeys.has(key);

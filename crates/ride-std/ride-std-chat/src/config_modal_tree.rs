@@ -4,17 +4,11 @@ use crate::config_schema::{
     ConfigField, ConfigNode, ModuleConfigEntry, field_default, is_field_visible, pick_i18n,
     strip_hidden_fields,
 };
-use crate::provider_config::IntegrationsTabState;
-use crate::ride::std_provider::provider::IntegrationEntry;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowKind {
-    Integration {
-        id: String,
-        name: String,
-    },
     MapEntry {
         map_path: Vec<String>,
         entry_key: String,
@@ -97,8 +91,6 @@ pub struct FlatRow {
 pub struct ConfigTreeState {
     pub agent_id: Option<String>,
     pub agent_name: Option<String>,
-    pub integrations: IntegrationsTabState,
-    pub on_integrations_tab: bool,
     pub modules: Vec<ModuleConfigEntry>,
     pub active_module: usize,
     pub drafts: Vec<Value>,
@@ -109,24 +101,14 @@ pub struct ConfigTreeState {
 }
 
 impl ConfigTreeState {
-    pub fn has_integrations_tab(&self) -> bool {
-        !self.integrations.is_empty()
-    }
-
-    pub fn load_all(
+    pub fn load_modules(
         &mut self,
-        integrations: Vec<IntegrationEntry>,
         modules: Vec<ModuleConfigEntry>,
         preferred_section: Option<&str>,
     ) {
-        let prev_section = preferred_section.map(str::to_string).or_else(|| {
-            if self.on_integrations_tab {
-                Some("integrations".into())
-            } else {
-                self.current_entry().map(|e| e.contribution.section.clone())
-            }
-        });
-        self.integrations.load(integrations);
+        let prev_section = preferred_section
+            .map(str::to_string)
+            .or_else(|| self.current_entry().map(|e| e.contribution.section.clone()));
         self.drafts = modules
             .iter()
             .map(|m| {
@@ -141,53 +123,29 @@ impl ConfigTreeState {
         self.modules = modules;
         self.issues.clear();
 
-        if prev_section.as_deref() == Some("integrations") && self.has_integrations_tab() {
-            self.on_integrations_tab = true;
-        } else if let Some(sec) = prev_section.as_deref()
+        if let Some(sec) = prev_section.as_deref()
             && let Some(idx) = self
                 .modules
                 .iter()
                 .position(|m| m.contribution.section == sec)
         {
-            self.on_integrations_tab = false;
             self.active_module = idx;
-        } else if self.has_integrations_tab() {
-            self.on_integrations_tab = true;
+        } else if self.active_module >= self.modules.len() {
             self.active_module = 0;
-        } else {
-            self.on_integrations_tab = false;
-            if self.active_module >= self.modules.len() {
-                self.active_module = 0;
-            }
         }
         self.selected = 0;
     }
 
-    #[cfg(test)]
-    pub fn load_modules(
-        &mut self,
-        modules: Vec<ModuleConfigEntry>,
-        preferred_section: Option<&str>,
-    ) {
-        self.load_all(Vec::new(), modules, preferred_section);
-    }
-
     pub fn current_entry(&self) -> Option<&ModuleConfigEntry> {
-        (!self.on_integrations_tab)
-            .then(|| self.modules.get(self.active_module))
-            .flatten()
+        self.modules.get(self.active_module)
     }
 
     pub fn current_draft(&self) -> Option<&Value> {
-        (!self.on_integrations_tab)
-            .then(|| self.drafts.get(self.active_module))
-            .flatten()
+        self.drafts.get(self.active_module)
     }
 
     pub fn current_draft_mut(&mut self) -> Option<&mut Value> {
-        (!self.on_integrations_tab)
-            .then(|| self.drafts.get_mut(self.active_module))
-            .flatten()
+        self.drafts.get_mut(self.active_module)
     }
 
     pub fn mark_dirty(&mut self) {
@@ -197,35 +155,20 @@ impl ConfigTreeState {
     }
 
     pub fn is_dirty(&self) -> bool {
-        if self.on_integrations_tab {
-            self.integrations.is_dirty()
-        } else {
-            self.dirty.get(self.active_module).copied().unwrap_or(false)
-        }
+        self.dirty.get(self.active_module).copied().unwrap_or(false)
     }
 
     pub fn any_dirty(&self) -> bool {
-        self.integrations.is_dirty() || self.dirty.iter().any(|&d| d)
+        self.dirty.iter().any(|&d| d)
     }
 
     pub fn switch_module(&mut self, delta: isize) {
-        let offset = usize::from(self.has_integrations_tab());
-        let total = offset + self.modules.len();
+        let total = self.modules.len();
         if total == 0 {
             return;
         }
-        let cur = if self.on_integrations_tab {
-            0
-        } else {
-            offset + self.active_module
-        };
-        let next = (cur as isize + delta).rem_euclid(total as isize) as usize;
-        if offset == 1 && next == 0 {
-            self.on_integrations_tab = true;
-        } else {
-            self.on_integrations_tab = false;
-            self.active_module = next - offset;
-        }
+        self.active_module =
+            (self.active_module as isize + delta).rem_euclid(total as isize) as usize;
         self.selected = 0;
         self.issues.clear();
     }
@@ -237,31 +180,6 @@ impl ConfigTreeState {
     }
 
     pub fn rows(&self, lang: &str) -> Vec<FlatRow> {
-        if self.on_integrations_tab && self.has_integrations_tab() {
-            return self
-                .integrations
-                .entries
-                .iter()
-                .map(|entry| {
-                    let models = entry
-                        .models
-                        .iter()
-                        .map(|m| m.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    FlatRow {
-                        row_id: format!("integration:{}", entry.id),
-                        label: entry.name.clone(),
-                        subtitle: (!models.is_empty()).then_some(models),
-                        badge: Some(self.integrations.badge_for(entry)),
-                        kind: RowKind::Integration {
-                            id: entry.id.clone(),
-                            name: entry.name.clone(),
-                        },
-                    }
-                })
-                .collect();
-        }
         let (Some(entry), Some(draft)) = (self.current_entry(), self.current_draft()) else {
             return Vec::new();
         };
@@ -475,10 +393,16 @@ fn fields_lite(fields: &[ConfigField]) -> Vec<ConfigFieldLite> {
         .collect()
 }
 
-fn entry_summary(val: &Value, summary_fields: &[String]) -> Option<String> {
+fn entry_summary(val: &Value, summary_fields: &[String], fields: &[ConfigField]) -> Option<String> {
     let obj = val.as_object()?;
     let parts: Vec<&str> = summary_fields
         .iter()
+        .filter(|k| {
+            fields
+                .iter()
+                .find(|f| f.key == **k)
+                .is_none_or(|f| is_field_visible(f, obj, fields))
+        })
         .filter_map(|k| obj.get(k).and_then(Value::as_str))
         .filter(|s| !s.trim().is_empty())
         .collect();
@@ -870,7 +794,7 @@ fn flatten_node(
                     out.push(FlatRow {
                         row_id: id,
                         label: indent(depth, &format!("{glyph} {entry_key}")),
-                        subtitle: entry_summary(entry_val, summary_fields),
+                        subtitle: entry_summary(entry_val, summary_fields, fields),
                         badge: Some(localized_item.clone()),
                         kind: RowKind::MapEntry {
                             map_path: path.to_vec(),
@@ -1036,32 +960,55 @@ mod tests {
     }
 
     #[test]
-    fn integrations_tab_is_first_and_tracks_write_only_edits() {
-        let mut tree = ConfigTreeState::default();
-        tree.load_all(
-            vec![IntegrationEntry {
+    fn switching_provider_between_integration_and_custom_toggles_protocol_fields() {
+        use crate::provider_config::providers_config_entry;
+        use crate::ride::std_provider::provider::IntegrationDescriptor;
+
+        let entry = providers_config_entry(
+            &[IntegrationDescriptor {
                 id: "zhipu".into(),
                 name: "Zhipu (GLM Coding Plan)".into(),
-                configured: true,
-                key_hint: Some("sk-...9988".into()),
-                models: vec![],
             }],
-            vec![mcp_entry()],
-            None,
+            &[],
         );
-        assert!(tree.on_integrations_tab);
-        let rows = tree.rows("zh");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].badge.as_deref(), Some("已配置 (sk-...9988)"));
+        let ConfigNode::NamedMap { fields, .. } = &entry.contribution.root else {
+            panic!("expected named_map root");
+        };
+        let defaults = fields_lite(fields);
 
-        tree.integrations.clear_key("zhipu");
-        assert!(tree.is_dirty());
-        assert_eq!(tree.rows("zh")[0].badge.as_deref(), Some("(待清除)"));
+        let mut tree = ConfigTreeState::default();
+        tree.load_modules(vec![entry], Some("providers"));
+        tree.add_map_entry(&[], "zhipu-work", &defaults).unwrap();
 
-        tree.switch_module(1);
-        assert!(!tree.on_integrations_tab);
-        assert_eq!(tree.active_module, 0);
-        tree.switch_module(-1);
-        assert!(tree.on_integrations_tab);
+        // Default is the official integration: protocol/base_url/authHeader are hidden,
+        // and the row subtitle must omit hidden custom-only `apiType` default.
+        let int_rows = tree.rows("zh");
+        let zhipu_row = int_rows.iter().find(|r| r.row_id == "zhipu-work").unwrap();
+        assert_eq!(zhipu_row.subtitle.as_deref(), Some("zhipu"));
+        assert!(int_rows.iter().any(|r| r.label.contains("提供商")));
+        assert!(!int_rows.iter().any(|r| r.label.contains("协议")));
+        assert!(!int_rows.iter().any(|r| r.label.contains("接口地址")));
+        assert!(!int_rows.iter().any(|r| r.label.contains("鉴权头")));
+        assert!(int_rows.iter().any(|r| r.label.contains("API 密钥")));
+
+        // Switching to custom reveals protocol, auth header, base_url, and models,
+        // and surfaces `apiType` in the row subtitle.
+        tree.set_value_at(
+            &["zhipu-work".into(), "integration".into()],
+            json!("custom"),
+        );
+        let custom_rows = tree.rows("zh");
+        let custom_row = custom_rows
+            .iter()
+            .find(|r| r.row_id == "zhipu-work")
+            .unwrap();
+        assert_eq!(
+            custom_row.subtitle.as_deref(),
+            Some("custom · openai_chat_complete")
+        );
+        assert!(custom_rows.iter().any(|r| r.label.contains("协议")));
+        assert!(custom_rows.iter().any(|r| r.label.contains("接口地址")));
+        assert!(custom_rows.iter().any(|r| r.label.contains("鉴权头")));
+        assert!(custom_rows.iter().any(|r| r.label.contains("API 密钥")));
     }
 }
