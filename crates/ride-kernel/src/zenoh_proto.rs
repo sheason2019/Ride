@@ -1,6 +1,6 @@
 //! Layer-2 Zenoh wire protocol helpers: key expressions, attachment envelopes,
 //! QoS mappings, session config builders, query/stream RPC helpers, and the
-//! [`NetworkLink`] abstraction implemented by `zenoh_net::{ZenohCenter, ZenohPeer}`.
+//! [`NetworkLink`] abstraction implemented by `zenoh_net::{ZenohCentral, ZenohPeer}`.
 
 use std::time::Duration;
 
@@ -11,14 +11,14 @@ use tokio::sync::watch;
 use zenoh::query::{ConsolidationMode, Query};
 use zenoh::sample::SampleKind;
 
-use crate::auth::{ClientAuth, RouterAuth};
+use crate::auth::{PeerAuth, RouterAuth};
 use crate::foundation::{KernelError, ModuleKey, ensure_rustls_provider};
 use crate::host::host_machine_code;
 use crate::identity::{decode_channel_tail, decode_seg, encode_channel_tail, encode_seg};
 
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub const CENTER_NODE_SEG: &str = "center";
+pub const CENTRAL_NODE_SEG: &str = "central";
 pub const KEY_INFO: &str = "ride/v1/info";
 pub const KEY_BUS_PUB_PREFIX: &str = "ride/v1/bus/pub/";
 pub const KEY_LIVELINESS_PREFIX: &str = "ride/v1/liveliness/";
@@ -55,7 +55,7 @@ pub enum RequestNode {
     #[default]
     Auto,
     Local,
-    Center,
+    Central,
     Peer(String),
 }
 
@@ -74,7 +74,7 @@ pub enum GatherScope {
     #[default]
     All,
     Local,
-    Center,
+    Central,
 }
 
 /// Host options for `Bus::gather_from` matching `ride:kernel/bus.gather-options`.
@@ -90,7 +90,7 @@ pub enum PublishTarget {
     #[default]
     Broadcast,
     Local,
-    Center,
+    Central,
     Peer(String),
 }
 
@@ -103,10 +103,10 @@ pub struct LivelinessEventData {
     pub alive: bool,
 }
 
-/// Abstract link implemented by `ZenohCenter` and `ZenohPeer` so `wasm::Bus`
+/// Abstract link implemented by `ZenohCentral` and `ZenohPeer` so `wasm::Bus`
 /// never imports concrete `zenoh_net` types or creates strong `Arc` cycles.
 pub(crate) trait NetworkLink: Send + Sync {
-    fn is_center(&self) -> bool;
+    fn is_central(&self) -> bool;
     fn peer_uid(&self) -> Option<&str>;
     fn is_linked(&self) -> bool;
     fn linked_watch(&self) -> Option<watch::Receiver<bool>>;
@@ -391,10 +391,10 @@ pub async fn classify_zenoh_connect_error(locator: &str, err_msg: &str) -> Kerne
     .any(|needle| lower.contains(needle));
     if explicit_auth || (lower.contains("unable to connect") && endpoint_reachable(locator).await) {
         KernelError::Unauthorized(format!(
-            "daemon on {locator} rejected credentials: {err_msg}"
+            "central on {locator} rejected credentials: {err_msg}"
         ))
     } else {
-        KernelError::Transport(format!("no daemon answered on {locator}: {err_msg}"))
+        KernelError::Transport(format!("no central answered on {locator}: {err_msg}"))
     }
 }
 
@@ -486,7 +486,7 @@ pub async fn subscribe_guest_liveliness_stream(
             let Ok((node_id, caller, channel)) = decode_guest_liveliness_key(raw_key) else {
                 continue;
             };
-            let peer = (node_id != "center").then_some(node_id);
+            let peer = (node_id != CENTRAL_NODE_SEG).then_some(node_id);
             let alive = sample.kind() != SampleKind::Delete;
             return Some((
                 LivelinessEventData {
@@ -597,9 +597,9 @@ pub fn build_router_config(
     Ok(cfg)
 }
 
-pub fn build_client_config(
+pub fn build_peer_config(
     connect_locator: &str,
-    auth: &ClientAuth,
+    auth: &PeerAuth,
     connect_timeout_ms: i64,
     exit_on_failure: bool,
     retry_init_ms: u64,

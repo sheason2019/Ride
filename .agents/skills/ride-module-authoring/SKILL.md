@@ -1,6 +1,6 @@
 ---
 name: ride-module-authoring
-description: Write and publish Ride modules: module.json, ESM or iframe UI, kernel/client WASM, TUI, local pack/install, GHCR/oras publish, and per-module toggles.
+description: Write and publish Ride modules: module.json, ESM or iframe UI, central/peer WASM, TUI, local pack/install, GHCR/oras publish, and per-module toggles.
 ---
 
 # Ride Module Authoring
@@ -11,22 +11,22 @@ Copy a starter from `templates/` next to this file, set its canonical `id` in `m
 
 - `templates/esm-ui/` — zero-build ESM UI (works everywhere, including Android embedded)
 - `templates/iframe-ui/` — zero-build iframe UI speaking the sandbox port protocol directly
-- `templates/kernel-wasm/` — Rust kernel/client WASM guest against `wit/kernel.wit`
+- `templates/kernel-wasm/` — Rust central/peer WASM guest against `wit/kernel.wit`
 - `templates/ghcr-publish.yml` — GitHub Actions example that packs one module and pushes it to GHCR with `oras`
 
 ## 1. Pick the module form
 
 | Form | Manifest shape | Runs where | Build needed |
 | --- | --- | --- | --- |
-| **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Desktop GUI, remote Linux daemon, **Android embedded daemon** | None for plain JS/CSS UI assets + tiny guest WASM |
+| **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Desktop GUI, remote Linux central, **Android embedded central** | None for plain JS/CSS UI assets + tiny guest WASM |
 | **iframe UI** (`mode: "iframe"`) | `wasm` registers a `mode: "iframe"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
-| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Center (`NodeRole::Center`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
-| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux daemons with a Ratatui client | Rust + `wasm32-wasip3`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
+| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Central (`NodeRole::Central`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
+| **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
 Boundary rules:
 
-- **Android embedded daemon is zero-build for in-device authoring.** Do not try to compile WASM on the device, and do not assume a host filesystem path or shell is reachable from the agent context. Build WASM/UI artifacts on desktop/Linux and install them as finished OCI packages via the daemon's standard install UI / sync pipeline.
-- **Desktop / remote Linux daemon supports every form**, including kernel/client WASM and TUI views, local directory installs, and registry installs.
+- **Android embedded central is zero-build for in-device authoring.** Do not try to compile WASM on the device, and do not assume a host filesystem path or shell is reachable from the agent context. Build WASM/UI artifacts on desktop/Linux and install them as finished OCI packages via the central's standard install UI / sync pipeline.
+- **Desktop / remote Linux central supports every form**, including central/peer WASM and TUI views, local directory installs, and registry installs.
 - There is **no `ride module init` scaffolding and no dev-server/HMR override**: iteration uses the real install pipeline — `ride module dev ./my-module` (or `edit → pack/install → the shell reloads by content hash`). Pure-UI republish is the fast loop (no build step, and the kernel skips recompiling unchanged server WASM).
 
 ## 2. `module.json` contract
@@ -78,11 +78,11 @@ export function mount(container, sdk) {
 
 ### iframe UI (zero build or framework build)
 
-The page receives a one-time `ride:init` message carrying a `MessagePort` (`event.ports[0]`). Either use `@ride/sdk`'s `createSandboxClientSdk()` (the normal path when you build with Vite/React), or speak the same port protocol directly — requests are `{ id, kind, payload }`, replies are `{ id, ok, result | error }`, with kinds such as `storage:get`, `ui:toast`, `module:rpc`, `ext:http`. `templates/iframe-ui/ui/index.html` (with its external `main.js`) is a complete zero-build example of the direct protocol. **Never inline `<script>` in the iframe HTML**: the L2 CSP `script-src` has no `'unsafe-inline'`, so inline blocks are blocked by the host — reference same-directory `.js` files with `<script type="module" src="./...">` instead. If you use Vite, set `build.modulePreload: { polyfill: false }` (the sandbox CSP blocks the preload polyfill's connections).
+The page receives a one-time `ride:init` message carrying a `MessagePort` (`event.ports[0]`). Either use `@ride/sdk`'s `createSandboxGuestSdk()` (the normal path when you build with Vite/React), or speak the same port protocol directly — requests are `{ id, kind, payload }`, replies are `{ id, ok, result | error }`, with kinds such as `storage:get`, `ui:toast`, `module:rpc`, `ext:http`. `templates/iframe-ui/ui/index.html` (with its external `main.js`) is a complete zero-build example of the direct protocol. **Never inline `<script>` in the iframe HTML**: the L2 CSP `script-src` has no `'unsafe-inline'`, so inline blocks are blocked by the host — reference same-directory `.js` files with `<script type="module" src="./...">` instead. If you use Vite, set `build.modulePreload: { polyfill: false }` (the sandbox CSP blocks the preload polyfill's connections).
 
 ### Isomorphic WASM (`ride:kernel/ride-module@0.1.2`)
 
-Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.1.2` from `wit/kernel.wit` (keep it byte-identical with `crates/ride-kernel/wit/kernel.wit`). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`center` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to semantic channels (`#rpc`, `<iface>#<path>`) via `ctx.subscribe(...)`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
+Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.1.2` from `wit/kernel.wit` (keep it byte-identical with `crates/ride-kernel/wit/kernel.wit`). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`central` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to semantic channels (`#rpc`, `<iface>#<path>`) via `ctx.subscribe(...)`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
 
 ```sh
 rustup target add wasm32-wasip3
@@ -92,15 +92,15 @@ cp target/wasm32-wasip3/release/<lib_name>.wasm <dir named in module.json>
 
 ## 4. SDK surface and sandbox iron rules
 
-UI code talks to the host only through the injected `sdk` (ESM) / `createSandboxClientSdk()` (iframe). Capability domains: `ext.http`, `rpc.call`, `stream.subscribe`, `slots.*`, `media.*`, `storage.*`, `topics.*`, `context.*`, `theme.*`, `navigation.*`, `ui.*` (toast, clipboard, open URL, pick files, preview), `layout.*` (insets, platform, locale, top bar). Declare what you use in `capabilities`; undeclared calls are denied.
+UI code talks to the host only through the injected `sdk` (ESM) / `createSandboxGuestSdk()` (iframe). Capability domains: `ext.http`, `rpc.call`, `stream.subscribe`, `slots.*`, `media.*`, `storage.*`, `topics.*`, `context.*`, `theme.*`, `navigation.*`, `ui.*` (toast, clipboard, open URL, pick files, preview), `layout.*` (insets, platform, locale, top bar). Declare what you use in `capabilities`; undeclared calls are denied.
 
 - The guest iframe runs `sandbox="allow-scripts"` under `connect-src 'none'`: **never `fetch()` the network or localhost from UI code.** Route HTTP through `sdk.ext.http` and backend calls through `sdk.rpc.call` / `sdk.stream.subscribe` to a WASM module holding the dangerous permission.
 - **No inline `<script>` in iframe HTML**: L2 `script-src` allows only the module's own `ride-mod://` origin and has no `'unsafe-inline'`. Ship scripts as external files in `assets` and reference them (`<script type="module" src="./main.js">`); a framework build satisfies this by emitting external JS bundles.
-- Never parse tool JSON or daemon internals in the client to guess view state; capability calls are the only door.
+- Never parse tool JSON or central internals in the peer to guess view state; capability calls are the only door.
 
 ## 5. Local iteration: pack and install
 
-From a terminal (desktop or against a remote daemon):
+From a terminal (desktop or against a remote central):
 
 ```sh
 ride module install ./my-module            # plain directory, packed automatically
@@ -111,7 +111,7 @@ ride module list
 ride module info ghcr.io/<owner>/<repo>    # preview name/digest/dangerous permissions before installing
 ```
 
-After any republish the shell reloads UI by its new content hash — no restart, no cache busting by hand. For full hot-reload setups (Vite/Cargo watch pairings, daemon targeting, permission inheritance, `settings_tab` layout rules, and `scripts/dev-ride-std.mjs`), see the [ride-module-hotload](../ride-module-hotload/SKILL.md) skill.
+After any republish the shell reloads UI by its new content hash — no restart, no cache busting by hand. For full hot-reload setups (Vite/Cargo watch pairings, central targeting, permission inheritance, `settings_tab` layout rules, and `scripts/dev-ride-std.mjs`), see the [ride-module-hotload](../ride-module-hotload/SKILL.md) skill.
 
 ## 6. Per-module enable/disable (current API)
 
@@ -122,7 +122,7 @@ ride module enable <id> [--approve <perm>...] # enable (and optionally approve d
 ride module disable <id>                      # disable one module while the rest keep running
 ```
 
-The Shell's Daemon Detail view draws the same per-module switches and approval dialogs, allowing any module to be toggled or approved individually inline.
+The Shell's Central Detail view draws the same per-module switches and approval dialogs, allowing any module to be toggled or approved individually inline.
 
 State lives host-side in `<home>/modules/<storage_key>/state.json` (`format: 2`) under `disabled` and `approved_permissions`:
 
@@ -133,7 +133,7 @@ Use module toggles to isolate a broken module instead of uninstalling it.
 
 ## 7. Pack, publish to GHCR, share offline
 
-Packing is a pure local operation (no daemon needed) and is deterministic:
+Packing is a pure local operation (no central needed) and is deterministic:
 
 ```sh
 ride module pack ./my-module -o my-module.oci.tar

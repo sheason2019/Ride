@@ -1,4 +1,4 @@
-//! Shared `ride:std-client/view@0.1.0` DTO re-exports and TUI-specific view
+//! Shared `ride:std-peer/view@0.1.0` DTO re-exports and TUI-specific view
 //! helpers for `ride-std-chat`.
 //!
 //! Zero knowledge of any extension module: renders generic badges, folded cards,
@@ -7,19 +7,19 @@
 use serde::Deserialize;
 
 #[cfg(test)]
-pub use crate::ride::std_client::view::{
+pub use crate::ride::std_peer::view::{
     AgentState, ContentPart, PanelKeyBinding, ToolDisplayStyle, ToolSection,
 };
-pub use crate::ride::std_client::view::{
-    AgentView, BadgeTone, ChatPart, ChromeSlotItem, ClientSnapshot, CommandAction, CommandScope,
-    ConversationMove, FoldedPart, LiveState, MessageDraft, ModelView, NoticePart, PanelSlotRow,
+pub use crate::ride::std_peer::view::{
+    AgentView, BadgeTone, ChatPart, ChromeSlotItem, CommandAction, CommandScope, ConversationMove,
+    FoldedPart, LiveState, MessageDraft, ModelView, NoticePart, PanelSlotRow, PeerSnapshot,
     PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge, ThinkingPart,
     ToolPart, ToolStatus,
 };
 
-pub const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
-pub const CLIENT_STREAM: &str = "ghcr.io/sheason2019/ride-api/client#stream";
-pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/client#ext/paste";
+pub const PEER_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/peer";
+pub const PEER_STREAM: &str = "ghcr.io/sheason2019/ride-api/peer#stream";
+pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/peer#ext/paste";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 
@@ -49,7 +49,7 @@ pub fn chrome_slot_text(slots: &[ChromeSlotItem], name: &str) -> Option<String> 
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ClientStreamEvent {
+pub enum PeerStreamEvent {
     Agents {
         data: Vec<AgentView>,
     },
@@ -205,7 +205,7 @@ pub fn route_slash_answer(ans: Option<&SlashAnswer>, has_agent: bool) -> SlashRo
 
 #[cfg(test)]
 pub fn sample_agent(id: &str, name: &str, state_label: &str) -> AgentView {
-    use crate::ride::std_client::view::TokenMeter;
+    use crate::ride::std_peer::view::TokenMeter;
     AgentView {
         id: id.into(),
         name: name.into(),

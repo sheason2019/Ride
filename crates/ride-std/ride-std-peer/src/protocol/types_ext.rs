@@ -1,0 +1,61 @@
+//! Peer-side helpers on the generated `ride:std-provider/types` records.
+
+use crate::ride::std_provider::types::{Effort, Prompt, ToolCall, Usage};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Ordered JSON object a prompt carries as channel-specific context.
+pub type Extra = BTreeMap<String, Value>;
+
+impl Prompt {
+    pub fn extra(&self) -> Extra {
+        self.extra_json
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default()
+    }
+}
+
+impl Effort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+impl Usage {
+    pub fn empty() -> Self {
+        Self {
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+        }
+    }
+}
+
+impl ToolCall {
+    pub fn input(&self) -> Value {
+        serde_json::from_str(&self.input_json).unwrap_or(Value::Null)
+    }
+}
+
+#[cfg(test)]
+impl Prompt {
+    pub fn with_extra(
+        role: crate::ride::std_provider::types::Role,
+        content: Vec<crate::ride::std_provider::types::ContentBlock>,
+        extra: Extra,
+    ) -> Self {
+        Self {
+            role,
+            content,
+            extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap()),
+        }
+    }
+}

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use wit_bindgen::StreamReader;
 use wit_bindgen::rt::async_support::spawn_local;
 
-use crate::model::{CLIENT_STREAM, CLIENT_TARGET, TOPIC_ACTIVE_AGENT};
+use crate::model::{PEER_STREAM, PEER_TARGET, TOPIC_ACTIVE_AGENT};
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{
@@ -145,7 +145,7 @@ pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
 ) -> Result<Resp, String> {
     let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let out = bus::request(
-        "ghcr.io/sheason2019/ride-api/client#rpc".to_string(),
+        "ghcr.io/sheason2019/ride-api/peer#rpc".to_string(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -158,14 +158,14 @@ pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
     serde_json::from_slice(&out).map_err(|e| e.to_string())
 }
 
-pub async fn open_client_stream() -> Result<StreamReader<Result<Vec<u8>, String>>, String> {
+pub async fn open_peer_stream() -> Result<StreamReader<Result<Vec<u8>, String>>, String> {
     bus::request_stream(
-        CLIENT_STREAM.to_string(),
+        PEER_STREAM.to_string(),
         Vec::new(),
         RequestOptions {
             node: RequestNode::Local,
             allow_draining: false,
-            target: Some(CLIENT_TARGET.to_string()),
+            target: Some(PEER_TARGET.to_string()),
             timeout_ms: None,
         },
     )
@@ -236,7 +236,7 @@ pub fn parse_state_changed_active_agent(payload: &[u8]) -> Option<Option<String>
 
 pub enum SurfaceWake {
     Event(crate::ride::ratatui::types::UiEvent),
-    ClientStream(String),
+    PeerStream(String),
     StateChanged(Vec<u8>),
     PendingModel,
     Closed,
@@ -263,7 +263,7 @@ pub struct SurfaceMux {
 }
 
 impl SurfaceMux {
-    pub async fn open(surface: &Surface, client_stream: bool, state_changed: bool) -> Self {
+    pub async fn open(surface: &Surface, peer_stream: bool, state_changed: bool) -> Self {
         let state = Rc::new(RefCell::new(MuxState::default()));
         {
             let mut events = surface.events().await;
@@ -278,7 +278,7 @@ impl SurfaceMux {
                 }
             });
         }
-        if client_stream && let Ok(mut rx) = open_client_stream().await {
+        if peer_stream && let Ok(mut rx) = open_peer_stream().await {
             let weak = Rc::downgrade(&state);
             spawn_local(async move {
                 while let Some(chunk) = rx.next().await {
@@ -286,7 +286,7 @@ impl SurfaceMux {
                     if let Ok(bytes) = chunk
                         && let Ok(text) = String::from_utf8(bytes)
                     {
-                        rc.borrow_mut().push(SurfaceWake::ClientStream(text));
+                        rc.borrow_mut().push(SurfaceWake::PeerStream(text));
                     }
                 }
             });

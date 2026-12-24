@@ -31,13 +31,13 @@ export const MODULE_CONFIGS = {
     manifestPath: "crates/ride-std/ride-std-agent/module.json",
     description: "Ride core agent conversation turn loop",
   },
-  "ride-std-client": {
+  "ride-std-peer": {
     group: "ride-std",
-    displayName: "Ride Client",
+    displayName: "Ride Peer",
     category: "core",
-    tags: ["core", "client", "session"],
-    manifestPath: "crates/ride-std/ride-std-client/module.json",
-    description: "Ride client session projection and RPC facade",
+    tags: ["core", "peer", "session"],
+    manifestPath: "crates/ride-std/ride-std-peer/module.json",
+    description: "Ride peer session projection and RPC facade",
   },
   "ride-std-chat": {
     group: "ride-std",

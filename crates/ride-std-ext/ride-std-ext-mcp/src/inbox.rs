@@ -195,14 +195,14 @@ pub(crate) async fn deliver_inbound(
     content.insert(0, ContentBlock::Info(tags.join(" ")));
     let extra_json = serde_json::to_string(&extra).ok();
     for subscriber in subscribers {
-        let resolved_id = match crate::agent_client::resolve_agent_id(subscriber).await {
+        let resolved_id = match crate::agent_rpc::resolve_agent_id(subscriber).await {
             Ok(id) => id,
             Err(err) => {
                 eprintln!("mcp `{server_name}`: cannot resolve subscriber `{subscriber}`: {err}");
                 continue;
             }
         };
-        let item = match crate::agent_client::post_to_agent(PostRequest {
+        let item = match crate::agent_rpc::post_to_agent(PostRequest {
             id: resolved_id.clone(),
             content: content.clone(),
             extra_json: extra_json.clone(),
@@ -317,7 +317,7 @@ async fn send_reply(
         Status::Idle => (
             "ok",
             None,
-            crate::agent_client::history_last_answer(agent_id)
+            crate::agent_rpc::history_last_answer(agent_id)
                 .await
                 .unwrap_or_default(),
         ),

@@ -201,16 +201,16 @@ pub fn build_module_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
     )
 }
 
-pub async fn boot_isolated_daemon() -> (KernelRuntime, KernelRuntime, Arc<TuiRouteRegistry>, TempDir)
-{
+pub async fn boot_isolated_central()
+-> (KernelRuntime, KernelRuntime, Arc<TuiRouteRegistry>, TempDir) {
     let home = TempDir::new().unwrap();
     let server = KernelRuntime::start(
-        KernelConfig::center(home.path())
+        KernelConfig::central(home.path())
             .with_bind("127.0.0.1:0".parse().unwrap())
             .with_initial_config(serde_json::json!({})),
     )
     .await
-    .expect("center runtime boots");
+    .expect("central runtime boots");
     let port = server.port().unwrap();
     let url = format!("http://127.0.0.1:{port}");
     for _ in 0..50 {
@@ -224,44 +224,43 @@ pub async fn boot_isolated_daemon() -> (KernelRuntime, KernelRuntime, Arc<TuiRou
     }
     let paths = RidePaths::new(home.path());
     let (registry, ext) = create_tui_extension();
-    let client = KernelRuntime::start(
+    let peer = KernelRuntime::start(
         KernelConfig::peer(url)
             .with_paths(paths)
             .with_extensions(vec![ext]),
     )
     .await
     .expect("peer runtime boots");
-    (server, client, registry, home)
+    (server, peer, registry, home)
 }
 
-pub fn make_host(client: KernelRuntime, registry: Arc<TuiRouteRegistry>) -> TuiAppHost {
-    make_host_with_limits(client, registry, SandboxLimits::default())
+pub fn make_host(peer: KernelRuntime, registry: Arc<TuiRouteRegistry>) -> TuiAppHost {
+    make_host_with_limits(peer, registry, SandboxLimits::default())
 }
 
 pub fn make_host_with_limits(
-    client: KernelRuntime,
+    peer: KernelRuntime,
     registry: Arc<TuiRouteRegistry>,
     limits: SandboxLimits,
 ) -> TuiAppHost {
     let clipboard = Arc::new(MemoryClipboard::default());
-    TuiAppHost::new(client, registry, clipboard, limits).expect("TuiAppHost initializes")
+    TuiAppHost::new(peer, registry, clipboard, limits).expect("TuiAppHost initializes")
 }
 
 pub async fn install_and_sync_routes(
-    client: &KernelRuntime,
+    peer: &KernelRuntime,
     host: &mut TuiAppHost,
     archives: Vec<Vec<u8>>,
 ) {
     let expected = archives.len();
     for archive in archives {
-        client
-            .modules_install(archive, &[])
+        peer.modules_install(archive, &[])
             .await
             .expect("modules_install succeeds");
     }
     wait_until(Duration::from_secs(30), || {
-        host.sync_from_client();
-        client.current_modules().len() >= expected && host.router.has_modules()
+        host.sync_from_peer();
+        peer.current_modules().len() >= expected && host.router.has_modules()
     })
     .await;
 }

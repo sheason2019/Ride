@@ -46,7 +46,7 @@ fi
 # Single invocation unifies dependency features once and checks all 8 crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-chat \
+    -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip3 --tests --message-format short -- -D warnings 2>&1); then
@@ -63,7 +63,7 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         --reporters console --no-tips \
         crates/ride-kernel/src \
         crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
-        crates/ride-std/ride-std-client/src \
+        crates/ride-std/ride-std-peer/src \
         crates/ride-std/ride-std-chat/src \
         crates/ride-std/ui/src \
         crates/ride-std-ext/ride-std-ext-dispatch/src \

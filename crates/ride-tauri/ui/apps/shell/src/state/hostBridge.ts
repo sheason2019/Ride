@@ -8,7 +8,7 @@ import type {
   ModuleView,
   CandidateCatalogSnapshot,
   CandidateSourceView,
-  DaemonPrefsSnapshot,
+  CentralPrefsSnapshot,
   HostEventFrame,
   HostFailure,
   RemoteModulePreview,
@@ -18,12 +18,12 @@ import type {
 export interface HostBridge {
   stateLoad(): Promise<SharedStateMap>;
   statePatch(patch: Record<string, unknown>, caller?: string | null): Promise<SharedStateMap>;
-  daemonsLoad(): Promise<DaemonPrefsSnapshot>;
+  centralsLoad(): Promise<CentralPrefsSnapshot>;
   bootStatus(): Promise<BootStatus>;
   bootRetry?(): Promise<BootStatus>;
-  daemonSwitch(url: string, secret?: string | null): Promise<BootStatus>;
-  daemonReconnect?(): Promise<void>;
-  daemonForget(url: string): Promise<DaemonPrefsSnapshot['daemons']>;
+  centralSwitch(url: string, secret?: string | null): Promise<BootStatus>;
+  centralReconnect?(): Promise<void>;
+  centralForget(url: string): Promise<CentralPrefsSnapshot['centrals']>;
   moduleInstallUrl(spec: string, approve?: string[]): Promise<ModuleReport>;
   moduleInstallBatch?(specs: string[]): Promise<BatchInstallReport>;
   moduleInspectRemote?(spec: string): Promise<RemoteModulePreview>;
@@ -32,7 +32,7 @@ export interface HostBridge {
   moduleRollback?(id: string): Promise<ModuleReport>;
   moduleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<ModuleReport>;
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
-  moduleVersion?(): Promise<{ client: unknown; daemon: unknown }>;
+  moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
   modulesList(): Promise<ModuleView[]>;
   candidateList?(): Promise<CandidateCatalogSnapshot>;
   candidateSubscribe?(reference: string): Promise<CandidateSourceView>;
@@ -46,8 +46,8 @@ export interface HostBridge {
   pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
 }
 
-const DEFAULT_DAEMONS: DaemonPrefsSnapshot = {
-  daemons: [],
+const DEFAULT_CENTRALS: CentralPrefsSnapshot = {
+  centrals: [],
   current: '',
   token: '',
 };
@@ -72,11 +72,11 @@ function createBrowserDevStub(): HostBridge {
       state = next;
       return { ...state };
     },
-    daemonsLoad: async () => ({ ...DEFAULT_DAEMONS }),
+    centralsLoad: async () => ({ ...DEFAULT_CENTRALS }),
     bootStatus: async () => unavailable(),
     bootRetry: async () => unavailable(),
-    daemonSwitch: async (url) => unavailable(url),
-    daemonForget: async () => [],
+    centralSwitch: async (url) => unavailable(url),
+    centralForget: async () => [],
     moduleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
     moduleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
     moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),

@@ -24,7 +24,7 @@
 | 6 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
 
 第 2 道覆盖**八个**目标 `wasm32-wasip3` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
-`ride-std-provider`、`ride-std-client`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`）。
+`ride-std-provider`、`ride-std-peer`、`ride-std-chat`）与 4 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`）。
 核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 4 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip3` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.3.0`。
 
@@ -45,14 +45,14 @@
   `guest.wit`、以及 `deps/` 下**恰好是它需要的**那几份拷贝。
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
-  `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `client.wit` 各在
+  `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `peer.wit` 各在
   `ride-std-<name>`，`ratatui.wit` 在 `crates/ride-ratatui/wit/ratatui.wit`（需要声明式 Ratatui TUI 的模块在 `wit/deps/ratatui.wit` vendor 并受第 5 道 `cmp` 门禁守卫），`tauri.wit` 在 `crates/ride-tauri/wit/tauri.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
   它按需保留 `clocks.wit` 与 `http.wit`（已裁去未用的 `service`/`middleware` world
   及 `cli`/`filesystem`/`random`/`sockets`），其余需要时钟的模块只保留 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进
   自己不用的 wasi：instructions 与扩展模块需要 `workspace.wit` 的 `ext`
   接口，不需要 workspace 自己 world 里的 `wasi:clocks`。
-- host shell（`ride-ratatui` / `ride-tauri`）不是 module，不拷贝：`ride-kernel` 自身同构提供 Center 与 Peer 运行时，各端直接依赖 `ride-kernel`。
+- host shell（`ride-ratatui` / `ride-tauri`）不是 module，不拷贝：`ride-kernel` 自身同构提供 Central 与 Peer 运行时，各端直接依赖 `ride-kernel`。
 - 所有 `crates/ride-std/ride-std-*` 都是独立 wasm `cdylib` 模块，不再保留任何
   跨模块共享的原生 rlib（原 `ride-std-core`、`ride-std-conversation` 均已删除）。
 
@@ -72,12 +72,12 @@
 
 `crates/ride-kernel/src`、十二个 `ride-std` wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、
 `crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-tauri/ui/{apps/shell,packages/sdk,packages/ui}/src`。
-`ride-std-core`、`ride-std-conversation`、`ride-std-client-adapter` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
+`ride-std-core`、`ride-std-conversation`、`ride-std-peer-adapter` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
 
 历史上把共享 rlib 补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」在存在共享 rlib 时是漏的：
 
 **`impl BusError` 有四份。** `ride-std-core/src/types.rs` 里那份纯数据孪生，与
-`ride-std-client/src/lib.rs`、`ride-std-workspace/src/lib.rs`（各自是 WIT 生成
+`ride-std-peer/src/lib.rs`、`ride-std-workspace/src/lib.rs`（各自是 WIT 生成
 类型的本地 `impl`）逐字节相同，各 58 行；`ride-kernel/src/wasm.rs` 的 host 侧
 也是同一份。拆之前只有 kernel ↔ `ride-std/src/lib.rs` 一对（`main` 上实测：两边
 各 58 行、`identical: True`），已经进过基线；拆开后一个 crate 变成三个，于是
@@ -178,7 +178,7 @@ SARIF 里的 `partialFingerprints["jscpdCloneHash/v1"]`）：文件里已接受�
 
 | 场景 | 结果 |
 |---|---|
-| 在 `ride-std-client/src/channel_dispatch.rs` 末尾追加注释 | 30 clones，**0 new** ✅ |
+| 在 `ride-std-peer/src/channel_dispatch.rs` 末尾追加注释 | 30 clones，**0 new** ✅ |
 | 在 `platform/paths.rs`、`workspace/view.rs`、`conversation/status.rs` 末尾各追加一行 | 30 clones，**0 new** ✅ |
 | 从 `ride-ratatui/src/text.rs` 逐字复制 35 行到新文件 | **1 new → 拦下，exit 1** ✅ |
 
@@ -206,11 +206,11 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 - 修掉一处重复后，规范做法是**降低**基线（重跑 `--update-baseline`，count 变少）
   或什么都不做——旧指纹留着不会误报，只是账上有条死记录。
 
-**引擎客户端已纯化并收拢进 `ride-kernel`。** 原先的 `crates/ride-client` 已合并进 `crates/ride-kernel`（`runtime` 与 `storage`），TUI（`ride-ratatui`）与 GUI（`ride-tauri`）均直接依赖 `ride_kernel`。
+**引擎Peer 端已纯化并收拢进 `ride-kernel`。** 原先的 `crates/ride-peer` 已合并进 `crates/ride-kernel`（`runtime` 与 `storage`），TUI（`ride-ratatui`）与 GUI（`ride-tauri`）均直接依赖 `ride_kernel`。
 
-**独立 wasm 模块之间的协议边界收敛在 `agent` ↔ `client` ↔ `provider`。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-agent` 统一持有权威会话 SQLite 存储、状态机与事件流，`ride-std-provider` 独立持有模型配置（`config.json` `"providers"`）、流式网关与 `/models` 设置页，`ride-std-ext-dispatch`（归入 `ride-std-ext` 可选扩展）持有节点执行机清单、工具派发与 `/machines` 设置页，`ride-std-client` 持有客户端只读副本缓存与 RPC 门面，`ride-std-chat` 持有纯 Peer 对话与会话/模型切页 UI/TUI（原 `ride-std-workspace` 已消解）。它们通过 `ride:std-provider/types`、`ride:std-agent/{events,api,ext}` 等 WIT 记录与 RPC/WS 线协议协作。这是取消共享 rlib 后的有意边界重复，已接受进基线；`ride-std-client/src/client/` 内部自己的重复**不**接受，必须复用一个函数。
+**独立 wasm 模块之间的协议边界收敛在 `agent` ↔ `peer` ↔ `provider`。** 共用的 `ride-std-conversation` rlib 取消之后，每个 `ride-std-*` crate 都是零内部 Rust 依赖的独立 wasm 模块：`ride-std-agent` 统一持有权威会话 SQLite 存储、状态机与事件流，`ride-std-provider` 独立持有模型配置（`config.json` `"providers"`）、流式网关与 `/models` 设置页，`ride-std-ext-dispatch`（归入 `ride-std-ext` 可选扩展）持有节点执行机清单、工具派发与 `/machines` 设置页，`ride-std-peer` 持有Peer 端只读副本缓存与 RPC 门面，`ride-std-chat` 持有纯 Peer 对话与会话/模型切页 UI/TUI（原 `ride-std-workspace` 已消解）。它们通过 `ride:std-provider/types`、`ride:std-agent/{events,api,ext}` 等 WIT 记录与 RPC/WS 线协议协作。这是取消共享 rlib 后的有意边界重复，已接受进基线；`ride-std-peer/src/peer/` 内部自己的重复**不**接受，必须复用一个函数。
 
-移除 `crates/ride-flutter` 并切到 `rust,typescript,tsx` 扫描时，`.jscpd-baseline.json` 同步移除了 21 条已废弃条目，同时收齐了 `main` 上既有独立 wasm 模块与 `ride-client` 测试夹具的 8 条边界指纹（`crates/ride-tauri` 自身 Rust 与 TypeScript/TSX 均保持 **0 clone**）。在后续微服务拆分中（撤销 `ride-std-persist` 并将服务端收敛进 `ride-std-agent`、`ride-std-provider` 与 `ride-std-client`），基线同步刷新为 **10 条**跨独立 wasm crate 的协议/投影/HTTP 辅助边界指纹（`agent` ↔ `client`、`agent` ↔ `provider`、`ext-persona` ↔ `ext-sources`、`ext-sources` ↔ `ext-subagents`；单 crate 内及 TS/TSX 均为 **0 clone**）。
+移除 `crates/ride-flutter` 并切到 `rust,typescript,tsx` 扫描时，`.jscpd-baseline.json` 同步移除了 21 条已废弃条目，同时收齐了 `main` 上既有独立 wasm 模块与 `ride-peer` 测试夹具的 8 条边界指纹（`crates/ride-tauri` 自身 Rust 与 TypeScript/TSX 均保持 **0 clone**）。在后续微服务拆分中（撤销 `ride-std-persist` 并将服务端收敛进 `ride-std-agent`、`ride-std-provider` 与 `ride-std-peer`），基线同步刷新为 **10 条**跨独立 wasm crate 的协议/投影/HTTP 辅助边界指纹（`agent` ↔ `peer`、`agent` ↔ `provider`、`ext-persona` ↔ `ext-sources`、`ext-sources` ↔ `ext-subagents`；单 crate 内及 TS/TSX 均为 **0 clone**）。
 
 刷新命令（目录清单必须与 `.githooks/pre-commit` 里的一致，否则基线与门禁各说各话）：
 
@@ -220,7 +220,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   --baseline .jscpd-baseline.json --update-baseline \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
-  crates/ride-std/ride-std-client/src \
+  crates/ride-std/ride-std-peer/src \
   crates/ride-std/ride-std-chat/src \
   crates/ride-std-ext/ride-std-ext-dispatch/src \
   crates/ride-std-ext/ride-std-ext-subagents/src \
@@ -247,7 +247,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 按总行数会误伤。
 
 当前**0 个**超标文件（全部 ≤ 1000 生产行）。原存量文件 `crates/ride-ratatui/src/app.rs` 已随旧 TUI 退场删除。新文件一落地超 1000 直接拦。
-`crates/ride-std/ride-std-workspace/src/doc/conversation/` 与 `crates/ride-std/ride-std-client/src/client/doc.rs` 均 <1000，不在名单里。
+`crates/ride-std/ride-std-workspace/src/doc/conversation/` 与 `crates/ride-std/ride-std-peer/src/peer/doc.rs` 均 <1000，不在名单里。
 
 `slack=25` 的理由：真实的小改动（补一段 SAFETY 注释、修一行逻辑）会让行数
 动几下，零容忍会把正当提交也拦下；25 行足够小改，不足以塞进一个功能或一层抽象。
@@ -309,7 +309,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
 | `ride-kernel/tests/*.rs`（×3） | `too_many_lines` | 端到端场景，每一步就是测试本身 |
 
 拆分把 `ride-std/src/platform/rt.rs` 一条变成了三份（machine、workspace、
-client 各一），这不是重复而是刻意的：一个 wasm 模块只把自己用到的那几行
+peer 各一），这不是重复而是刻意的：一个 wasm 模块只把自己用到的那几行
 平台胶水编进去，不跨模块共享平台层——`jscpd` 的基线里为此保留着
 `platform/rt.rs ↔ platform/rt.rs` 那几对。
 
@@ -408,7 +408,7 @@ sh .githooks/pre-commit
 # 单独跑某一道
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-provider \
-         ride-std-client ride-std-chat \
+         ride-std-peer ride-std-chat \
          ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-mcp ride-std-ext-time; do
   cargo clippy -p "$c" --target wasm32-wasip3 --tests -- -D warnings
 done
@@ -432,7 +432,7 @@ cargo fmt
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-chat \
+    -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip3

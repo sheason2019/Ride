@@ -20,7 +20,7 @@ use crate::types::RouteId;
 pub enum PaletteAction {
     Navigate(RouteId),
     OpenModal(RouteId),
-    OpenDaemonScreen,
+    OpenCentralScreen,
     CloseSplit,
     GoBack,
 }

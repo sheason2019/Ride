@@ -13,7 +13,7 @@
       "default_impl": "ghcr.io/sheason2019/ride-std-agent"
     },
     {
-      "interface": "ghcr.io/sheason2019/ride-api/client",
+      "interface": "ghcr.io/sheason2019/ride-api/peer",
       "version": "0.1.0",
       "optional": true
     },
@@ -26,6 +26,6 @@
     "dangerous": []
   },
   "capabilities": [
-    "rpc:interface:ghcr.io/sheason2019/ride-api/client"
+    "rpc:interface:ghcr.io/sheason2019/ride-api/peer"
   ]
 }

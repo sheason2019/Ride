@@ -725,7 +725,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                 }
               }
               if (ans.action === 'Modules') {
-                void sdk.navigation.navigateApp('/daemon/detail');
+                void sdk.navigation.navigateApp('/central/detail');
                 return;
               }
               if (ans.action === 'Reload') {

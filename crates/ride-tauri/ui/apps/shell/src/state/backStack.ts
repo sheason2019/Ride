@@ -4,11 +4,11 @@ import { useEffect, useRef } from 'react';
  * Unified Android system-back stack.
  *
  * Handlers register when their surface becomes active (a dialog opens, a
- * route becomes the daemon detail page, ...) and unregister when it closes.
+ * route becomes the central detail page, ...) and unregister when it closes.
  * `handleRideBack` walks the stack top-down: the first handler that returns
  * `true` consumes the press; `false` falls through to the layer below. The
  * shell's route handler sits at the bottom and returns `false` only at the
- * daemon list root, where the native side backgrounds the app.
+ * central list root, where the native side backgrounds the app.
  */
 export type RideBackHandler = () => boolean;
 

@@ -18,7 +18,7 @@ use crate::identity::{
     parse_interface_target, pattern_specificity_key, provided_interface_matches, same_publisher,
 };
 use crate::zenoh_proto::{
-    CENTER_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
+    CENTRAL_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
     bus_pub_key, decode_pub_channel, gather_selector, map_congestion, map_priority, node_pub_key,
     node_query_key, peer_node_seg, query_remote_stream, query_remote_unary, read_attachment,
     reply_kernel_err, reply_ok_bytes, sanitize_remote_caller, serve_delivery_stream,
@@ -41,11 +41,11 @@ type MatchedHandler = (
 
 enum DispatchTarget {
     RemotePeer {
-        center: Arc<dyn NetworkLink>,
+        central: Arc<dyn NetworkLink>,
         key_expr: String,
         opts: RequestOptions,
     },
-    RemoteCenter,
+    RemoteCentral,
     Local(MatchedHandler),
 }
 
@@ -237,7 +237,7 @@ impl Bus {
             .map_err(|err| err.guest_error())
     }
 
-    async fn prepare_center_remote(
+    async fn prepare_central_remote(
         &self,
         channel: &str,
         opts: &RequestOptions,
@@ -257,7 +257,7 @@ impl Bus {
         let session = zpeer
             .session()
             .ok_or_else(|| KernelError::Unavailable("peer link is offline".into()))?;
-        let key_expr = node_query_key(CENTER_NODE_SEG, channel).map_err(KernelError::invalid)?;
+        let key_expr = node_query_key(CENTRAL_NODE_SEG, channel).map_err(KernelError::invalid)?;
         Ok((
             session,
             zpeer.peer_uid().unwrap_or_default().to_string(),
@@ -266,14 +266,14 @@ impl Bus {
         ))
     }
 
-    async fn call_center_unary(
+    async fn call_central_unary(
         &self,
         caller: &ModuleKey,
         channel: &str,
         payload: &[u8],
         opts: &RequestOptions,
     ) -> Result<Vec<u8>, KernelError> {
-        let (session, peer_uid, key_expr, _) = self.prepare_center_remote(channel, opts).await?;
+        let (session, peer_uid, key_expr, _) = self.prepare_central_remote(channel, opts).await?;
         query_remote_unary(RemoteQuery {
             session: &session,
             peer_uid: Some(peer_uid),
@@ -285,7 +285,7 @@ impl Bus {
         .await
     }
 
-    async fn call_center_stream(
+    async fn call_central_stream(
         &self,
         caller: &ModuleKey,
         channel: &str,
@@ -293,7 +293,7 @@ impl Bus {
         opts: &RequestOptions,
     ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
         let (session, peer_uid, key_expr, linked) =
-            self.prepare_center_remote(channel, opts).await?;
+            self.prepare_central_remote(channel, opts).await?;
         let (responder, inner) = query_remote_stream(RemoteQuery {
             session: &session,
             peer_uid: Some(peer_uid),
@@ -320,20 +320,20 @@ impl Bus {
         {
             self.authorize_targeted_call(caller, target, cap_kind)?;
         }
-        let can_forward_center = match &opts.node {
+        let can_forward_central = match &opts.node {
             RequestNode::Peer(target_peer) if !from_network => {
-                if self.role() != NodeRole::Center {
+                if self.role() != NodeRole::Central {
                     return Err(KernelError::invalid(
-                        "only center nodes can target a specific peer",
+                        "only central nodes can target a specific peer",
                     ));
                 }
-                let center = self.center_link().ok_or_else(|| {
+                let central = self.central_link().ok_or_else(|| {
                     KernelError::Unavailable(format!("peer `{target_peer}` is unreachable"))
                 })?;
                 let key_expr = node_query_key(&peer_node_seg(target_peer), channel)
                     .map_err(KernelError::invalid)?;
                 return Ok(DispatchTarget::RemotePeer {
-                    center,
+                    central,
                     key_expr,
                     opts: RequestOptions {
                         node: RequestNode::Local,
@@ -341,13 +341,13 @@ impl Bus {
                     },
                 });
             }
-            RequestNode::Center if !from_network && self.role() == NodeRole::Peer => {
+            RequestNode::Central if !from_network && self.role() == NodeRole::Peer => {
                 if is_local_only_channel(channel) {
                     return Err(KernelError::invalid(format!(
                         "channel `{channel}` is local-only"
                     )));
                 }
-                return Ok(DispatchTarget::RemoteCenter);
+                return Ok(DispatchTarget::RemoteCentral);
             }
             node => {
                 matches!(node, RequestNode::Auto)
@@ -358,7 +358,7 @@ impl Bus {
         };
         match self.pick_local_handler(channel, opts)? {
             Some(matched) => Ok(DispatchTarget::Local(matched)),
-            None if can_forward_center => Ok(DispatchTarget::RemoteCenter),
+            None if can_forward_central => Ok(DispatchTarget::RemoteCentral),
             None => Err(missing_handler_error(opts.target.as_ref(), channel)),
         }
     }
@@ -457,14 +457,14 @@ impl Bus {
     ) -> Result<Vec<u8>, KernelError> {
         match self.prepare_dispatch(&caller, channel, &opts, from_network, "rpc")? {
             DispatchTarget::RemotePeer {
-                center,
+                central,
                 key_expr,
                 opts: inner_opts,
             } => {
                 query_remote_unary(RemoteQuery {
-                    session: &center
+                    session: &central
                         .session()
-                        .ok_or_else(|| KernelError::Unavailable("center session closed".into()))?,
+                        .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?,
                     peer_uid: None,
                     key_expr: &key_expr,
                     caller: &caller,
@@ -473,8 +473,8 @@ impl Bus {
                 })
                 .await
             }
-            DispatchTarget::RemoteCenter => {
-                self.call_center_unary(&caller, channel, &payload, &opts)
+            DispatchTarget::RemoteCentral => {
+                self.call_central_unary(&caller, channel, &payload, &opts)
                     .await
             }
             DispatchTarget::Local((key, module, subscription, _retired)) => {
@@ -517,14 +517,14 @@ impl Bus {
     ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
         match self.prepare_dispatch(&caller, channel, &opts, from_network, "stream")? {
             DispatchTarget::RemotePeer {
-                center,
+                central,
                 key_expr,
                 opts: inner_opts,
             } => {
                 query_remote_stream(RemoteQuery {
-                    session: &center
+                    session: &central
                         .session()
-                        .ok_or_else(|| KernelError::Unavailable("center session closed".into()))?,
+                        .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?,
                     peer_uid: None,
                     key_expr: &key_expr,
                     caller: &caller,
@@ -533,8 +533,8 @@ impl Bus {
                 })
                 .await
             }
-            DispatchTarget::RemoteCenter => {
-                self.call_center_stream(&caller, channel, &payload, &opts)
+            DispatchTarget::RemoteCentral => {
+                self.call_central_stream(&caller, channel, &payload, &opts)
                     .await
             }
             DispatchTarget::Local((key, module, subscription, retired)) => {
@@ -585,8 +585,8 @@ impl Bus {
             .unwrap_or(DEFAULT_RPC_TIMEOUT);
         let (want_local, want_remote) = match opts.scope {
             GatherScope::Local => (true, false),
-            GatherScope::Center if self.role() == NodeRole::Center => (true, false),
-            GatherScope::Center => {
+            GatherScope::Central if self.role() == NodeRole::Central => (true, false),
+            GatherScope::Central => {
                 if is_local_only_channel(channel) {
                     return Err(format!("channel `{channel}` is local-only"));
                 }
@@ -617,7 +617,7 @@ impl Bus {
                     ..Default::default()
                 })
                 .map_err(|err| err.to_string())?;
-                let remote_sel = gather_selector(CENTER_NODE_SEG, channel)?;
+                let remote_sel = gather_selector(CENTRAL_NODE_SEG, channel)?;
                 let remote_att = serde_json::to_vec(&WireQueryMeta {
                     peer_uid: zpeer.peer_uid().map(str::to_string),
                     caller: Some(caller.as_str().to_string()),
@@ -669,7 +669,7 @@ impl Bus {
                 .await?
             }
             (false, Some(zpeer)) => {
-                let remote_sel = gather_selector(CENTER_NODE_SEG, channel)?;
+                let remote_sel = gather_selector(CENTRAL_NODE_SEG, channel)?;
                 let remote_att = serde_json::to_vec(&WireQueryMeta {
                     peer_uid: zpeer.peer_uid().map(str::to_string),
                     caller: Some(caller.as_str().to_string()),
@@ -710,10 +710,10 @@ impl Bus {
                 Locality::SessionLocal,
                 true,
             ),
-            PublishTarget::Center => {
-                if self.role() == NodeRole::Center {
+            PublishTarget::Central => {
+                if self.role() == NodeRole::Central {
                     (
-                        node_pub_key(CENTER_NODE_SEG, channel)?,
+                        node_pub_key(CENTRAL_NODE_SEG, channel)?,
                         Locality::SessionLocal,
                         true,
                     )
@@ -725,17 +725,17 @@ impl Bus {
                         return Err("peer link is offline".to_string());
                     }
                     (
-                        node_pub_key(CENTER_NODE_SEG, channel)?,
+                        node_pub_key(CENTRAL_NODE_SEG, channel)?,
                         Locality::Remote,
                         false,
                     )
                 }
             }
             PublishTarget::Peer(target_peer) => {
-                if self.role() != NodeRole::Center {
-                    return Err("only center nodes can publish directly to a peer".into());
+                if self.role() != NodeRole::Central {
+                    return Err("only central nodes can publish directly to a peer".into());
                 }
-                if self.center_link().is_none() {
+                if self.central_link().is_none() {
                     return Err(format!("peer `{target_peer}` is unreachable"));
                 }
                 (
@@ -820,7 +820,7 @@ pub(super) async fn handle_inbound_node_query(
 ) {
     let att = read_attachment(&query);
     let (caller, peer_uid, unary_node) = match bus.role() {
-        NodeRole::Center => (
+        NodeRole::Central => (
             sanitize_remote_caller(att.caller.clone()),
             att.peer_uid.clone(),
             RequestNode::Auto,

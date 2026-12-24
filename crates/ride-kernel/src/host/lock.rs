@@ -1,8 +1,8 @@
-//! The `flock` that makes one home serve one daemon: whoever holds
-//! `<home>/daemon.lock` is the daemon, and everyone else is refused.
+//! The `flock` that makes one home serve one central: whoever holds
+//! `<home>/central.lock` is the central, and everyone else is refused.
 //!
 //! `flock` is advisory and process-wide, which is exactly the guarantee
-//! wanted here: a second `ride daemon` on the same home exits with "already
+//! wanted here: a second `ride central` on the same home exits with "already
 //! running" instead of fighting the first over the engine and the port.
 
 use std::fs::{File, OpenOptions, TryLockError};
@@ -57,15 +57,15 @@ pub fn read_holder(path: &Path) -> Option<Holder> {
     serde_json::from_str(&raw).ok()
 }
 
-pub fn running_daemon_url(paths: &super::RidePaths) -> Option<String> {
-    if is_file_locked(&paths.daemon_lock()) {
-        read_holder(&paths.daemon_holder())?.url
+pub fn running_central_url(paths: &super::RidePaths) -> Option<String> {
+    if is_file_locked(&paths.central_lock()) {
+        read_holder(&paths.central_holder())?.url
     } else {
         None
     }
 }
 
-pub fn last_daemon_port(paths: &super::RidePaths) -> Option<u16> {
-    let url = read_holder(&paths.daemon_holder())?.url?;
+pub fn last_central_port(paths: &super::RidePaths) -> Option<u16> {
+    let url = read_holder(&paths.central_holder())?.url?;
     url::Url::parse(&url).ok()?.port_or_known_default()
 }

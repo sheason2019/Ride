@@ -200,8 +200,8 @@ export function L2SandboxHost({
             routes: [],
             activeAppPath: '/',
             activeNavKey: null,
-            daemonLabel: '',
-            daemonReady: true,
+            centralLabel: '',
+            centralReady: true,
             connectionReady: true,
             pendingModuleCount: 0,
           }

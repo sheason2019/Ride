@@ -1,4 +1,4 @@
-//! Center conversation state backed by SQLite (`DbConn`) with a dirty write
+//! Central conversation state backed by SQLite (`DbConn`) with a dirty write
 //! buffer for hot streaming deltas, indexed context slicing, and search.
 
 use super::db::{ConversationMeta, DbConn};

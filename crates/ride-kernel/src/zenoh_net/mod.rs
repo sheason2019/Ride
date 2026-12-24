@@ -3,9 +3,9 @@
 //! CAS downloads, per-module isolated subdomain origins (`<storage_key>.*`),
 //! and native `auth_usrpwd` authentication.
 
-pub mod center;
-pub mod client;
+pub mod central;
 pub mod http_server;
+pub mod rpc;
 pub use crate::locator;
 pub mod peer;
 pub mod protocol;
@@ -17,10 +17,10 @@ pub use crate::locator::{
     socket_addr_to_locator, zenoh_ws_url,
 };
 pub use crate::zenoh_proto::{ProbeReply, format_peer_uid, fresh_connect_id};
-pub use center::ZenohCenter;
-pub use client::{ZenohRpcClient, login, open_oneshot_client, probe};
+pub use central::ZenohCentral;
 pub use http_server::resolve_confined_file;
 pub use peer::ZenohPeer;
+pub use rpc::{ZenohRpc, login, open_oneshot_peer, probe};
 pub use ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
 
 #[cfg(test)]
@@ -31,7 +31,7 @@ mod tests {
     use futures::future::BoxFuture;
 
     use super::*;
-    use crate::auth::{AuthGate, ClientCredential};
+    use crate::auth::{AuthGate, PeerCredential};
     use crate::host::RidePaths;
     use crate::wasm::{
         Bus, BusModule, Delivery, ModuleKey, ModuleManifest, NodeRole, Orchestrator,
@@ -134,19 +134,19 @@ mod tests {
         let paths = RidePaths::new(tmp.path());
         let gate = AuthGate::open(&paths).unwrap();
         gate.admit(Some("s3cr3t".into())).unwrap();
-        let opened = ZenohCenter::open_router("127.0.0.1:0".parse().unwrap(), &gate)
+        let opened = ZenohCentral::open_router("127.0.0.1:0".parse().unwrap(), &gate)
             .await
             .unwrap();
         assert!(opened.url.starts_with("http://127.0.0.1:"));
         let orch = Orchestrator::with_session(
-            NodeRole::Center,
+            NodeRole::Central,
             opened.session.clone(),
-            protocol::CENTER_NODE_SEG.to_string(),
+            protocol::CENTRAL_NODE_SEG.to_string(),
             fresh_connect_id(),
             true,
         );
-        let center = ZenohCenter::attach(orch, opened).await.unwrap();
-        let locator = center.locator();
+        let central = ZenohCentral::attach(orch, opened).await.unwrap();
+        let locator = central.locator();
 
         let unauth = probe(locator, Some("bad-token")).await.unwrap_err();
         assert!(
@@ -173,7 +173,7 @@ mod tests {
         assert!(ok.authenticated);
         assert_eq!(ok.protocol, crate::foundation::PROTOCOL_VERSION);
 
-        center.shutdown().await;
+        central.shutdown().await;
     }
 
     async fn wait_seen(
@@ -193,67 +193,67 @@ mod tests {
         .unwrap();
     }
 
-    async fn assert_usrpwd_blocks_unauthorized_client(locator: &str) {
+    async fn assert_usrpwd_blocks_unauthorized_peer(locator: &str) {
         let wrong_token = crate::auth::derive_remote_token("wrong-secret").unwrap();
-        let wrong_cred = ClientCredential::Token(Arc::from(wrong_token));
-        let err = open_oneshot_client(locator, &wrong_cred, Duration::from_secs(5))
+        let wrong_cred = PeerCredential::Token(Arc::from(wrong_token));
+        let err = open_oneshot_peer(locator, &wrong_cred, Duration::from_secs(5))
             .await
             .unwrap_err();
         assert!(
             err.is_unauthorized(),
-            "unauthorized client must be rejected at auth_usrpwd handshake, got {err:?}"
+            "unauthorized peer must be rejected at auth_usrpwd handshake, got {err:?}"
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn center_and_peer_bus_rpc_gather_pubsub_and_liveliness() {
+    async fn central_and_peer_bus_rpc_gather_pubsub_and_liveliness() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(tmp.path());
         let gate = AuthGate::open(&paths).unwrap();
-        let cred = ClientCredential::key(&paths).unwrap();
+        let cred = PeerCredential::key(&paths).unwrap();
 
         use futures::StreamExt;
-        let center_seen = Arc::new(Mutex::new(Vec::new()));
-        let opened_center = ZenohCenter::open_router("127.0.0.1:0".parse().unwrap(), &gate)
+        let central_seen = Arc::new(Mutex::new(Vec::new()));
+        let opened_central = ZenohCentral::open_router("127.0.0.1:0".parse().unwrap(), &gate)
             .await
             .unwrap();
-        let center_orch = Orchestrator::with_session(
-            NodeRole::Center,
-            opened_center.session.clone(),
-            protocol::CENTER_NODE_SEG.to_string(),
+        let central_orch = Orchestrator::with_session(
+            NodeRole::Central,
+            opened_central.session.clone(),
+            protocol::CENTRAL_NODE_SEG.to_string(),
             fresh_connect_id(),
             true,
         );
-        center_orch
+        central_orch
             .bus()
             .mount_local(Arc::new(TestModule {
-                id: "local/center-a",
+                id: "local/central-a",
                 subs: vec!["local/test#echo", "local/test#fan", "local/test#pub"],
-                seen: Arc::clone(&center_seen),
+                seen: Arc::clone(&central_seen),
                 reply_tag: "ca",
             }))
             .unwrap();
-        center_orch
+        central_orch
             .bus()
             .mount_local(Arc::new(TestModule {
-                id: "local/center-b",
+                id: "local/central-b",
                 subs: vec!["local/test#echo"],
                 seen: Arc::new(Mutex::new(Vec::new())),
                 reply_tag: "cb",
             }))
             .unwrap();
-        let center = ZenohCenter::attach(center_orch.clone(), opened_center)
+        let central = ZenohCentral::attach(central_orch.clone(), opened_central)
             .await
             .unwrap();
 
-        let mut guest_live = center_orch
+        let mut guest_live = central_orch
             .bus()
             .subscribe_liveliness("local/peer#*", true)
             .await
             .unwrap();
 
         let peer_seen = Arc::new(Mutex::new(Vec::new()));
-        let opened_peer = ZenohPeer::open_session(center.locator(), &cred)
+        let opened_peer = ZenohPeer::open_session(central.locator(), &cred)
             .await
             .unwrap();
         let peer_orch = Orchestrator::with_session(
@@ -286,12 +286,12 @@ mod tests {
                 "local/test#fan",
                 b"offline".to_vec(),
                 crate::wasm::GatherOptions {
-                    scope: crate::wasm::GatherScope::Center,
+                    scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
                 },
             )
             .await
-            .expect_err("center-scoped gather fails while peer link is offline");
+            .expect_err("central-scoped gather fails while peer link is offline");
         assert!(offline_err.contains("offline"), "got: {offline_err}");
 
         let peer =
@@ -324,7 +324,7 @@ mod tests {
                 "local/test#echo",
                 b"ping".to_vec(),
                 RequestOptions {
-                    node: RequestNode::Center,
+                    node: RequestNode::Central,
                     ..RequestOptions::default()
                 },
                 false,
@@ -366,37 +366,37 @@ mod tests {
         assert_eq!(local_only_gather.len(), 1);
         assert_eq!(local_only_gather[0].source.as_str(), "local/peer-worker");
         assert!(
-            !center_seen
+            !central_seen
                 .lock()
                 .unwrap()
                 .iter()
                 .any(|(ch, _)| ch == "local/test#fan"),
-            "GatherScope::Local must not dispatch to center"
+            "GatherScope::Local must not dispatch to central"
         );
 
-        let center_only_gather = peer_orch
+        let central_only_gather = peer_orch
             .bus()
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
                 "local/test#fan",
-                b"center-only".to_vec(),
+                b"central-only".to_vec(),
                 crate::wasm::GatherOptions {
-                    scope: crate::wasm::GatherScope::Center,
+                    scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
                 },
             )
             .await
             .unwrap();
-        assert_eq!(center_only_gather.len(), 1);
-        assert_eq!(center_only_gather[0].source.as_str(), "local/center-a");
+        assert_eq!(central_only_gather.len(), 1);
+        assert_eq!(central_only_gather[0].source.as_str(), "local/central-a");
         assert!(
             !peer_seen
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(ch, body)| ch == "local/test#fan" && body == "center-only"),
-            "GatherScope::Center must not dispatch to peer"
+                .any(|(ch, body)| ch == "local/test#fan" && body == "central-only"),
+            "GatherScope::Central must not dispatch to peer"
         );
 
         let all_gather = peer_orch
@@ -414,7 +414,7 @@ mod tests {
             .await
             .unwrap();
         let sources: Vec<&str> = all_gather.iter().map(|c| c.source.as_str()).collect();
-        assert_eq!(sources, vec!["local/center-a", "local/peer-worker"]);
+        assert_eq!(sources, vec!["local/central-a", "local/peer-worker"]);
 
         let flush_err = peer_orch
             .bus()
@@ -424,15 +424,15 @@ mod tests {
                 crate::foundation::KERNEL_FLUSH_CHANNEL,
                 b"\"Flush\"".to_vec(),
                 crate::wasm::GatherOptions {
-                    scope: crate::wasm::GatherScope::Center,
+                    scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
                 },
             )
             .await
-            .expect_err("local-only channel must be rejected for GatherScope::Center");
+            .expect_err("local-only channel must be rejected for GatherScope::Central");
         assert!(flush_err.contains("local-only"), "got: {flush_err}");
 
-        let peer_reply = center_orch
+        let peer_reply = central_orch
             .bus()
             .request_typed(
                 ModuleKey::host("host"),
@@ -449,11 +449,11 @@ mod tests {
             .unwrap();
         assert_eq!(peer_reply, b"pw:run");
 
-        // Verify unauthorized client cannot attach via auth_usrpwd.
-        assert_usrpwd_blocks_unauthorized_client(center.locator()).await;
+        // Verify unauthorized peer cannot attach via auth_usrpwd.
+        assert_usrpwd_blocks_unauthorized_peer(central.locator()).await;
 
-        // Verify segment-preserving wildcard Pub/Sub (`*` and `**`) across Center -> Peer.
-        center_orch
+        // Verify segment-preserving wildcard Pub/Sub (`*` and `**`) across Central -> Peer.
+        central_orch
             .bus()
             .publish_from(
                 ModuleKey::host("host"),
@@ -476,8 +476,8 @@ mod tests {
         })
         .await;
 
-        // Verify guest-scoped Liveliness across Center <-> Peer directly via Zenoh stream.
-        let mut center_live = center_orch
+        // Verify guest-scoped Liveliness across Central <-> Peer directly via Zenoh stream.
+        let mut central_live = central_orch
             .bus()
             .subscribe_liveliness("local/peer-worker#status/*", true)
             .await
@@ -491,7 +491,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let born = tokio::time::timeout(Duration::from_secs(3), center_live.next())
+        let born = tokio::time::timeout(Duration::from_secs(3), central_live.next())
             .await
             .unwrap()
             .unwrap();
@@ -499,19 +499,19 @@ mod tests {
         assert_eq!(born.channel, "local/peer-worker#status/a");
         assert_eq!(born.peer.as_deref(), Some("node-1@abc12345"));
         drop(peer_token);
-        let gone = tokio::time::timeout(Duration::from_secs(3), center_live.next())
+        let gone = tokio::time::timeout(Duration::from_secs(3), central_live.next())
             .await
             .unwrap()
             .unwrap();
         assert!(!gone.alive);
         assert_eq!(gone.channel, "local/peer-worker#status/a");
-        drop(center_live);
+        drop(central_live);
 
-        // Verify Peer A Broadcast fans out to BOTH Center AND Peer B,
-        // while Peer A Center-only publish reaches Center ONLY.
+        // Verify Peer A Broadcast fans out to BOTH Central AND Peer B,
+        // while Peer A Central-only publish reaches Central ONLY.
         let peer_b_seen = Arc::new(Mutex::new(Vec::new()));
-        let peer_b_cred = ClientCredential::key(&paths).unwrap();
-        let opened_peer_b = ZenohPeer::open_session(center.locator(), &peer_b_cred)
+        let peer_b_cred = PeerCredential::key(&paths).unwrap();
+        let opened_peer_b = ZenohPeer::open_session(central.locator(), &peer_b_cred)
             .await
             .unwrap();
         let peer_b_orch = Orchestrator::with_session(
@@ -554,7 +554,7 @@ mod tests {
             )
             .await
             .unwrap();
-        wait_seen(&center_seen, Duration::from_secs(3), |items| {
+        wait_seen(&central_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
                 .any(|(ch, body)| ch == "local/test#pub" && body == "peer-broadcast")
@@ -573,18 +573,18 @@ mod tests {
                 ModuleKey::new("local/peer-worker"),
                 Some("node-1@abc12345".into()),
                 "local/test#pub",
-                b"center-only".to_vec(),
+                b"central-only".to_vec(),
                 PublishOptions {
-                    target: PublishTarget::Center,
+                    target: PublishTarget::Central,
                     ..PublishOptions::default()
                 },
             )
             .await
             .unwrap();
-        wait_seen(&center_seen, Duration::from_secs(3), |items| {
+        wait_seen(&central_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/test#pub" && body == "center-only")
+                .any(|(ch, body)| ch == "local/test#pub" && body == "central-only")
         })
         .await;
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -593,7 +593,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(_, body)| body == "center-only")
+                .any(|(_, body)| body == "central-only")
         );
         peer_b.shutdown().await;
 
@@ -607,6 +607,6 @@ mod tests {
         assert_eq!(left.peer.as_deref(), Some("node-1@abc12345"));
         drop(guest_live);
 
-        center.shutdown().await;
+        central.shutdown().await;
     }
 }

@@ -1,6 +1,6 @@
-//! Single-port daemon HTTP server hosting:
+//! Single-port central HTTP server hosting:
 //! - Kernel apex (`127.0.0.1` / `localhost` / raw IP / apex domain):
-//!   - `GET /zenoh`: WebSocket bridge into the daemon's private loopback Zenoh router
+//!   - `GET /zenoh`: WebSocket bridge into the central's private loopback Zenoh router
 //!   - `GET /blobs/{sha256}`: Bearer-authenticated `.wasm` CAS blob download
 //! - Per-module isolated origins (`<storage_key>.localhost`,
 //!   `<storage_key>.<ip>.sslip.io`, `<storage_key>.<domain>`):
@@ -42,12 +42,12 @@ struct HttpState {
     resolve_http_handler: HttpHandlerResolver,
 }
 
-pub(crate) struct DaemonHttpServer {
+pub(crate) struct CentralHttpServer {
     shutdown_tx: Option<watch::Sender<bool>>,
     tasks: Vec<AbortHandle>,
 }
 
-impl DaemonHttpServer {
+impl CentralHttpServer {
     pub(crate) fn spawn(
         listeners: Vec<TcpListener>,
         auth: AuthGate,
@@ -96,7 +96,7 @@ impl DaemonHttpServer {
     }
 }
 
-impl Drop for DaemonHttpServer {
+impl Drop for CentralHttpServer {
     fn drop(&mut self) {
         self.shutdown();
     }
@@ -169,17 +169,17 @@ async fn dispatch_module_origin(
     serve_module_static(state, storage_key, req.method().clone(), req.uri().path()).await
 }
 
-async fn bridge_axum_to_zenoh(client_ws: WebSocket, internal_url: String) {
+async fn bridge_axum_to_zenoh(peer_ws: WebSocket, internal_url: String) {
     let Ok((zenoh_ws, _)) = connect_async(&internal_url).await else {
         return;
     };
-    let (mut client_tx, mut client_rx) = client_ws.split();
+    let (mut peer_tx, mut peer_rx) = peer_ws.split();
     let (mut zenoh_tx, mut zenoh_rx) = zenoh_ws.split();
 
     let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
 
     let c2z = async {
-        while let Some(msg) = client_rx.next().await {
+        while let Some(msg) = peer_rx.next().await {
             match msg {
                 Ok(AxumWsMessage::Binary(data)) => {
                     if zenoh_tx
@@ -208,18 +208,18 @@ async fn bridge_axum_to_zenoh(client_ws: WebSocket, internal_url: String) {
         loop {
             tokio::select! {
                 Some(payload) = pong_rx.recv() => {
-                    if client_tx.send(AxumWsMessage::Pong(payload.into())).await.is_err() {
+                    if peer_tx.send(AxumWsMessage::Pong(payload.into())).await.is_err() {
                         break;
                     }
                 }
                 next = zenoh_rx.next() => match next {
                     Some(Ok(TungMessage::Binary(data))) => {
-                        if client_tx.send(AxumWsMessage::Binary(data.into())).await.is_err() {
+                        if peer_tx.send(AxumWsMessage::Binary(data.into())).await.is_err() {
                             break;
                         }
                     }
                     Some(Ok(TungMessage::Close(_))) => {
-                        let _ = client_tx.send(AxumWsMessage::Close(None)).await;
+                        let _ = peer_tx.send(AxumWsMessage::Close(None)).await;
                         break;
                     }
                     Some(Ok(_)) => {}
@@ -227,7 +227,7 @@ async fn bridge_axum_to_zenoh(client_ws: WebSocket, internal_url: String) {
                 }
             }
         }
-        let _ = client_tx.close().await;
+        let _ = peer_tx.close().await;
     };
 
     tokio::select! {

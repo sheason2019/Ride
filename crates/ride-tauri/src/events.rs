@@ -30,7 +30,7 @@ pub fn encode_frame(value: &Value) -> Vec<u8> {
 }
 
 pub fn spawn_host_event_stream(
-    client: KernelRuntime,
+    peer: KernelRuntime,
     registry: Arc<TauriRouteRegistry>,
     shared_state: Arc<SharedStateStore>,
     channel: Channel<Response>,
@@ -46,34 +46,34 @@ pub fn spawn_host_event_stream(
             |update| serde_json::to_value(update).unwrap_or(Value::Null),
         ),
         spawn_watch_forwarder(
-            client.module_channel().expect("peer").watch(),
+            peer.module_channel().expect("peer").watch(),
             "modules",
             frame_tx.clone(),
             stopped.clone(),
             module_views_json,
         ),
         spawn_watch_forwarder(
-            client.sync_state(),
+            peer.sync_state(),
             "module_sync",
             frame_tx.clone(),
             stopped.clone(),
             |state| serde_json::to_value(state).unwrap_or(Value::Null),
         ),
         spawn_ui_modules_forwarder(
-            client.modules(),
+            peer.modules(),
             Arc::clone(&registry),
             frame_tx.clone(),
             stopped.clone(),
         ),
         spawn_watch_forwarder(
-            client.connection_state(),
+            peer.connection_state(),
             "connection_state",
             frame_tx.clone(),
             stopped.clone(),
             |state| serde_json::to_value(state).unwrap_or(Value::Null),
         ),
         spawn_modules_updated_forwarder(
-            client.modules_updated(),
+            peer.modules_updated(),
             registry,
             frame_tx.clone(),
             stopped.clone(),

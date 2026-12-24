@@ -1,6 +1,6 @@
 #!/bin/sh
 # Pack and hot-install `ride-std` / `ride-std-ext` OCI modules into a running
-# Zenoh daemon without restarting it.
+# Zenoh central without restarting it.
 #
 #   sh docs/verify-engine-hotplug.sh
 #
@@ -36,8 +36,8 @@ node scripts/package-ride-std.mjs \
     --dist-dir "$work/dist" \
     --tag dev
 
-start_daemon() {
-    "$ride" daemon --home "$work/home" --bind 127.0.0.1 --port "$port" &
+start_central() {
+    "$ride" central --home "$work/home" --bind 127.0.0.1 --port "$port" &
     pid=$!
     i=0
     while [ $i -lt 90 ]; do
@@ -45,11 +45,11 @@ start_daemon() {
         i=$((i + 1))
         ride_d --json >/dev/null 2>&1 && return 0
     done
-    fail "the daemon never answered on $url"
+    fail "the central never answered on $url"
 }
 
-say "starting daemon on $work/home, $url and installing ride-std OCI"
-start_daemon
+say "starting central on $work/home, $url and installing ride-std OCI"
+start_central
 ride_b install "$work/dist/ride-std.oci" \
     --approve host_fs --approve host_exec --approve host_env \
     >/dev/null 2>&1 || fail "initial OCI module install failed"
@@ -66,7 +66,7 @@ ride_b list | grep -q "ride-std" || fail "1/3: ride-std not listed after reinsta
 say "2/3 installing ride-std-ext OCI"
 ride_b install "$work/dist/ride-std-ext.oci" >/dev/null 2>&1 || fail "2/3: ride-std-ext install failed"
 
-say "3/3 verifying daemon health via doctor"
-ride_d --json >/dev/null || fail "3/3: daemon stopped answering after swap"
+say "3/3 verifying central health via doctor"
+ride_d --json >/dev/null || fail "3/3: central stopped answering after swap"
 
 say "all three steps passed"

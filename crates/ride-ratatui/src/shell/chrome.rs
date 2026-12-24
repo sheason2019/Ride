@@ -107,7 +107,7 @@ pub fn render_top_bar(
         left_spans.push(TextSpan::styled(" [分屏] ", Tone::Success).bold());
     }
 
-    let right_hint = "[Ctrl+D] Daemon ";
+    let right_hint = "[Ctrl+D] Central ";
     let show_right = (area.width as usize) > right_hint.width() + 10;
     let mut children = vec![h::rich_text_trunc(
         left_spans,
@@ -161,7 +161,7 @@ pub fn render_bottom_bar(
         String::new()
     };
     let tail = format!("{modal_badge}{input_badge} {uri}");
-    let right = " Ctrl+K 命令面板 · Ctrl+Tab 切换 · Ctrl+D Daemon · Ctrl+C 退出 ";
+    let right = " Ctrl+K 命令面板 · Ctrl+Tab 切换 · Ctrl+D Central · Ctrl+C 退出 ";
     let right_w = right.width();
     let show_right = w > right_w + 6;
     let left_w = if show_right {

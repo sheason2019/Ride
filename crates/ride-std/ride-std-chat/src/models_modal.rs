@@ -1,9 +1,9 @@
 //! Pure WIT `ride:ratatui@0.1.2` modal view controller for `ride-std-chat` (`/models`).
-//! Communicates exclusively via `ride-api/client` RPC (zero `provider` permissions).
+//! Communicates exclusively via `ride-api/peer` RPC (zero `provider` permissions).
 
 use serde_json::{Value, json};
 
-use crate::model::{AgentView, CLIENT_TARGET, ClientSnapshot, ModelView};
+use crate::model::{AgentView, ModelView, PEER_TARGET, PeerSnapshot};
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{
@@ -118,9 +118,9 @@ pub async fn run_surface(surface: Surface) {
         let (handled, focus_list, is_ev) = match wake {
             SurfaceWake::Closed => break,
             SurfaceWake::PendingModel => continue,
-            SurfaceWake::ClientStream(json) => {
-                if let Ok(ev) = serde_json::from_str::<crate::model::ClientStreamEvent>(&json)
-                    && matches!(ev, crate::model::ClientStreamEvent::Models)
+            SurfaceWake::PeerStream(json) => {
+                if let Ok(ev) = serde_json::from_str::<crate::model::PeerStreamEvent>(&json)
+                    && matches!(ev, crate::model::PeerStreamEvent::Models)
                 {
                     state.load_all().await;
                     (true, false, false)
@@ -292,7 +292,7 @@ impl ModelsModalState {
 
     async fn load_all(&mut self) {
         if let Ok(snap) =
-            rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" })).await
+            rpc_json::<_, PeerSnapshot>(PEER_TARGET, &json!({ "op": "snapshot" })).await
         {
             self.models = snap.models;
             self.active_agent_id = snap.selected;
@@ -313,7 +313,7 @@ impl ModelsModalState {
             return;
         };
         if let Ok(info) =
-            rpc_json::<_, AgentView>(CLIENT_TARGET, &json!({ "op": "get_agent", "id": id })).await
+            rpc_json::<_, AgentView>(PEER_TARGET, &json!({ "op": "get_agent", "id": id })).await
         {
             self.agent_info = Some(info);
         }
@@ -325,7 +325,7 @@ impl ModelsModalState {
         };
         if let Some(id) = self.active_agent_id.clone() {
             match rpc_json::<_, Value>(
-                CLIENT_TARGET,
+                PEER_TARGET,
                 &json!({ "op": "set_model", "agent_id": id, "model": model.name }),
             )
             .await
@@ -375,7 +375,7 @@ impl ModelsModalState {
             .unwrap_or(0);
         let next = efforts[idx].to_string();
         match rpc_json::<_, Value>(
-            CLIENT_TARGET,
+            PEER_TARGET,
             &json!({ "op": "set_effort", "agent_id": id, "effort": next }),
         )
         .await
@@ -389,7 +389,7 @@ impl ModelsModalState {
     }
 
     async fn reload_config(&mut self, surface: &Surface) {
-        match rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "reload_config" })).await {
+        match rpc_json::<_, Value>(PEER_TARGET, &json!({ "op": "reload_config" })).await {
             Ok(val) => {
                 self.load_all().await;
                 if let Some(models) = val

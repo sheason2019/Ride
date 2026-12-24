@@ -12,7 +12,7 @@ use super::{
     AbortGuard, BootSession, ConnectionState, KernelBootError, KernelConfig, KernelRuntime,
     KernelRuntimeInner, RuntimeMode, boot_orchestrator,
 };
-use crate::auth::ClientCredential;
+use crate::auth::PeerCredential;
 use crate::host::RidePaths;
 use crate::module::channel::ModuleChannelState;
 use crate::module::{ModuleLoader, PeerModuleEntry, storage_key};
@@ -198,7 +198,7 @@ pub(crate) async fn start_peer(
         crate::zenoh_net::normalize_locator(&remote_url).map_err(KernelBootError::Wasm)?;
     let credential = match config.credential {
         Some(cred) => cred,
-        None => ClientCredential::key(&config.paths)
+        None => PeerCredential::key(&config.paths)
             .map_err(|err| KernelBootError::Auth(err.to_string()))?,
     };
     let shared_state = match config.shared_state {
@@ -241,15 +241,15 @@ pub(crate) async fn start_peer(
             let hook: crate::zenoh_net::peer::TakeoverHook = Arc::new(move |locator: String| {
                 let paths = paths.clone();
                 Box::pin(async move {
-                    if crate::host::lock::running_daemon_url(&paths).is_some() {
+                    if crate::host::lock::running_central_url(&paths).is_some() {
                         return;
                     }
-                    if crate::host::lock::last_daemon_port(&paths)
+                    if crate::host::lock::last_central_port(&paths)
                         .is_some_and(|p| !locator.ends_with(&format!(":{p}")))
                     {
                         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                     }
-                    let _ = super::center::ensure_embedded_in(&paths).await;
+                    let _ = super::central::ensure_embedded_in(&paths).await;
                 })
             });
             hook

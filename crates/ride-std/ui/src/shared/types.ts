@@ -161,7 +161,7 @@ export interface LiveState {
   row_count: number;
 }
 
-export interface ClientSnapshot {
+export interface PeerSnapshot {
   agents: AgentView[];
   models: ModelView[];
   commands: SlashCommand[];
@@ -171,7 +171,7 @@ export interface ClientSnapshot {
   live_state: LiveState;
 }
 
-export type ClientStreamPayload =
+export type PeerStreamPayload =
   | { type: 'agents'; data: AgentView[] }
   | { type: 'models'; data: ModelView[] }
   | { type: 'commands'; data: SlashCommand[] }

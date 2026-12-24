@@ -1,7 +1,7 @@
 //! Generic bottom panel slot rendered below the status bar via WIT `ride:ratatui@0.1.2`.
 //!
 //! Displays whatever `PanelSlotRow` entries extensions contribute through
-//! `ride-std-client` without knowing anything about sub-agents or other extensions.
+//! `ride-std-peer` without knowing anything about sub-agents or other extensions.
 
 use crate::model::{BadgeTone, PanelSlotRow, format_badges, now_utc_ms};
 use crate::ride::ratatui::dom::{Node, Surface};

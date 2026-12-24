@@ -52,13 +52,13 @@ async fn boot_http_echo_server() -> HttpEchoHarness {
     ride_kernel::ensure_rustls_provider();
     let home = TempDir::new().expect("temp home");
     let server = KernelRuntime::start(
-        KernelConfig::center_from_home(home.path().to_path_buf())
+        KernelConfig::central_from_home(home.path().to_path_buf())
             .unwrap()
             .with_port(0),
     )
     .await
-    .expect("center boots");
-    let port = server.port().expect("center port");
+    .expect("central boots");
+    let port = server.port().expect("central port");
     let base_url = format!("http://127.0.0.1:{port}");
 
     let mod_id = "local/http-echo";
@@ -182,7 +182,7 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
         "body={sslip_body}"
     );
 
-    // 5. Default 0.0.0.0 center also binds IPv6 [::1]:port so *.localhost works directly over IPv6.
+    // 5. Default 0.0.0.0 central also binds IPv6 [::1]:port so *.localhost works directly over IPv6.
     if std::net::TcpListener::bind("[::1]:0").is_ok() {
         let v6_resp = client
             .get(format!("http://[::1]:{}/ipv6-direct", h.port))
@@ -342,21 +342,21 @@ async fn wasip3_sse_disconnect_cleans_up_guest_task_and_unmount_drains_promptly(
 async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_assets() {
     ride_kernel::ensure_rustls_provider();
     let home = TempDir::new().expect("temp home");
-    let client_home = TempDir::new().expect("temp client home");
-    let daemon_paths = ride_kernel::RidePaths::new(home.path());
-    let client_paths = ride_kernel::RidePaths::new(client_home.path());
+    let peer_home = TempDir::new().expect("temp peer home");
+    let central_paths = ride_kernel::RidePaths::new(home.path());
+    let peer_paths = ride_kernel::RidePaths::new(peer_home.path());
     let server = KernelRuntime::start(
-        KernelConfig::center(home.path())
+        KernelConfig::central(home.path())
             .with_bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
     )
     .await
-    .expect("center boots");
-    daemon_paths
-        .copy_local_auth_to(&client_paths)
+    .expect("central boots");
+    central_paths
+        .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
-    let port = server.port().expect("center port");
+    let port = server.port().expect("central port");
     let base_url = format!("http://127.0.0.1:{port}");
-    let peer = KernelRuntime::start(KernelConfig::peer(&base_url).with_paths(client_paths))
+    let peer = KernelRuntime::start(KernelConfig::peer(&base_url).with_paths(peer_paths))
         .await
         .expect("peer boots");
 
@@ -401,7 +401,7 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
         .unwrap();
     assert_eq!(body1, "asset-v1");
 
-    // Re-install with identical WASM bytes and updated assets only -> must swap Center WASM instance
+    // Re-install with identical WASM bytes and updated assets only -> must swap Central WASM instance
     // so /assets preopen serves the new asset content.
     let rep2 = peer
         .modules_install(pack("asset-v2"), &[])

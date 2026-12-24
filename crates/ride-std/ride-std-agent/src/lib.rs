@@ -40,7 +40,7 @@ pub struct AgentComponent;
 
 impl exports::ride::kernel::module_guest::Guest for AgentComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        if ctx.node_info().role != NodeRole::Center {
+        if ctx.node_info().role != NodeRole::Central {
             return Ok(());
         }
         foundation::set_retiring(false);

@@ -14,7 +14,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 ```
 ① cargo build --release -p ride-std-agent -p ride-std-provider \
-       -p ride-std-client -p ride-std-chat \
+       -p ride-std-peer -p ride-std-chat \
        -p ride-std-ext-dispatch -p ride-std-ext-subagents \
        -p ride-std-ext-mcp -p ride-std-ext-time \
        --target wasm32-wasip3
@@ -30,19 +30,19 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 `ride-std`。它启动时扫描 `<home>/modules/*/`，挂载其中 `state.json` 标记为启用且
 危险权限全部批准的 module。所以「引擎」和第三方 module 完全平等，都靠磁盘分发。
 
-这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 daemon 的 home 都必须先
+这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 central 的 home 都必须先
 把 `module.json` 与核心 wasm + `ui/` 放进 `modules/ride-std/code/`，并写一份 `state.json`
 （启用、批准 manifest 声明的权限）。`ride module install ride-std`（或从 GHCR 拉取
 `ghcr.io/sheason2019/ride-std:protocol-0.3.0`）会替你完成 CAS 校验与安装；各壳层 0-UI 空工作区也提供外置推荐目录一键安装入口。
 
 开发和正式环境走同一条磁盘与热安装路径：构建完 wasm 后运行 `node scripts/package-ride-std.mjs`
-产出 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar.gz`，通过 `ride module install ./dist/ride-std.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Daemon（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 module，没有任何环境变量旁路或 `target/` 回退。集成测试通过 `seed_module_from_dir` 从暂存目录（`--stage-only`）写入各自的临时测试 `home`。
+产出 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar.gz`，通过 `ride module install ./dist/ride-std.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Central（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 module，没有任何环境变量旁路或 `target/` 回退。集成测试通过 `seed_module_from_dir` 从暂存目录（`--stage-only`）写入各自的临时测试 `home`。
 
 **实测**（Linux，本树）：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-chat \
+    -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip3
@@ -74,13 +74,13 @@ node scripts/package-ride-std.mjs --module all --format oci --tag dev
 ```bash
 # ① 4 个纯安全核心 + 4 个扩展模块 + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-chat \
+    -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 
-# ② TUI（运行时从 home 的已安装 module 或远端 daemon 加载）
+# ② TUI（运行时从 home 的已安装 module 或远端 central 加载）
 cargo build --release -p ride-cli
 #   → target/release/ride
 
@@ -102,7 +102,7 @@ export ANDROID_NDK_HOME=$NDK_HOME
 
 ```bash
 cargo build --release -p ride-std-agent -p ride-std-provider \
-    -p ride-std-client -p ride-std-chat \
+    -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
     -p ride-std-ext-mcp -p ride-std-ext-time \
     --target wasm32-wasip3
@@ -147,7 +147,7 @@ macOS 特有陷阱（**均实测**）：
 
 ```sh
 adb reverse tcp:1420 tcp:1420    # @ride/shell 的 Vite dev server（tauri.conf.json devUrl / vite.config.ts port）
-adb reverse tcp:17433 tcp:17433  # daemon/API 默认端口（ride-kernel DEFAULT_PORT；改过端口则换成实际值）
+adb reverse tcp:17433 tcp:17433  # central/API 默认端口（ride-kernel DEFAULT_PORT；改过端口则换成实际值）
 adb reverse --list               # 完整性检查：以上两行都在才继续
 ```
 
@@ -157,7 +157,7 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 注意边界：这套映射只适用于「开发机跑 dev、设备经 adb 回环连过来」的调试形态，
 **不适用于 Android 真机 APK 的进程内环境**。真机 APK 是设备进程里的宿主，
 开发机 shell 里 `export` 的环境变量不会传进设备进程，开发机 `$PWD` 下的目录在
-设备上也不存在。真机上要用的 module 一律走 daemon 的正常安装与同步链路（桌面或远端 daemon 在线热安装 OCI module 后经 CAS/blob 同步到设备）。
+设备上也不存在。真机上要用的 module 一律走 central 的正常安装与同步链路（桌面或远端 central 在线热安装 OCI module 后经 CAS/blob 同步到设备）。
 
 ### 3.3 Windows（TUI / Tauri Desktop；PowerShell）
 
@@ -169,7 +169,7 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 ```powershell
 # ① 4 个纯安全核心 + 4 个扩展模块 + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider `
-    -p ride-std-client -p ride-std-chat `
+    -p ride-std-peer -p ride-std-chat `
     -p ride-std-ext-dispatch -p ride-std-ext-subagents `
     -p ride-std-ext-mcp -p ride-std-ext-time `
     --target wasm32-wasip3
@@ -194,7 +194,7 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
 | 没有 `sh` | 仓库不含 bash 脚本，用 PowerShell；要 POSIX 环境就进 WSL，按 §3.1 走 |
 | 产物名 | `ride.exe`；安装目标同样是 `%USERPROFILE%\.cargo\bin\ride.exe` |
 | `link.exe not found` | 缺 MSVC 工具链：装 Visual Studio Build Tools 的「C++ 生成工具」 |
-| 注册表与权限 | 若 `modules/` 下旧版测试数据损坏，Daemon 会自动隔离错误以便升级或卸载 |
+| 注册表与权限 | 若 `modules/` 下旧版测试数据损坏，Central 会自动隔离错误以便升级或卸载 |
 | 长路径 | 仓库过深时报路径超长：开注册表 `LongPathsEnabled` |
 | Android 打包 | `$env:JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"`、`$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"`，在 `crates\ride-tauri` 下运行 `node .\ui\node_modules\@tauri-apps\cli\tauri.js android build --apk` |
 
@@ -209,10 +209,10 @@ Copy-Item target\release\ride.exe "$env:USERPROFILE\.cargo\bin\ride.exe" -Force
   - TUI / Tauri 0-UI 空工作区：在节点扩展管理页直接输入标准 OCI 引用（如 `ghcr.io/<owner>/<module>`）或导入本地 `.oci.tar.gz` 包 -> 权限审批 -> 热替换秒进工作区。
 - **本地构建与 OCI 热安装**：运行
   `node scripts/package-ride-std.mjs --format oci --verify-determinism` 产出
-  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride module install` 或 GUI 扩展页直接热安装到运行中的 Daemon；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
+  `dist/ride-std.oci` 与可直接通过 GUI「选择本地包…」导入的 `dist/ride-std-<version>.oci.tar.gz`，随后通过 `ride module install` 或 GUI 扩展页直接热安装到运行中的 Central；跑 Rust 集成测试前另执行 `--stage-only` 写入 `target/wasm32-wasip3/release`。
 - **类 `tauri dev` 自动热监听（推荐本地迭代）**：
-  - 第三方/通用 module：`ride module dev ./my-module [--url <daemon-url>]`（监听变化并自动热安装给指定 Daemon）。
-  - `ride-std` 仓库内开发：`node scripts/dev-ride-std.mjs [--url <daemon-url>] [--watch-wasm]`（按改动的子模块增量重编 UI/wasm，刷新 `.oci` 后直接推给运行中的 Daemon，内核自动跳过未变更模块）。
+  - 第三方/通用 module：`ride module dev ./my-module [--url <central-url>]`（监听变化并自动热安装给指定 Central）。
+  - `ride-std` 仓库内开发：`node scripts/dev-ride-std.mjs [--url <central-url>] [--watch-wasm]`（按改动的子模块增量重编 UI/wasm，刷新 `.oci` 后直接推给运行中的 Central，内核自动跳过未变更模块）。
 
 ## 4. 验证 module 安装（唯一不能跳过的一步）
 
@@ -250,7 +250,7 @@ ride module install ./dist/ride-std-ext.oci --home "$home" \
 
 | 症状 | 原因 | 修法 |
 |---|---|---|
-| `no module handles \`ride:std-client/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装 `ride-std`；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std.oci` 到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
+| `no module handles \`ride:std-peer/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装 `ride-std`；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std.oci` 到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
 | 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip3/release` 里缺声明的 wasm 或 `module.json` | 按 §1 把全部 8 个 wasm 编进 `target/wasm32-wasip3/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `module.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
@@ -274,21 +274,21 @@ ride module install ./dist/ride-std-ext.oci --home "$home" \
 
 ## 7. 引擎 7 个 wasm 的体积
 
-**实测**（provider、client、workspace 行为 Linux x86_64，agent 与 instructions 行为 macOS arm64，
+**实测**（provider、peer、workspace 行为 Linux x86_64，agent 与 instructions 行为 macOS arm64，
 dispatch 行为 Windows x86_64；release，`wasm32-wasip2`）：
 
 | 模块 | wasm 字节 | gzip -9 字节 |
 |---|---|---|
 | `ride_std_provider.wasm` | 1 392 298 | 347 825 |
 | `ride_std_ext_dispatch.wasm` | 3 974 619 | 1 071 315 |
-| `ride_std_client.wasm` | 6 868 188 | 1 896 359 |
+| `ride_std_peer.wasm` | 6 868 188 | 1 896 359 |
 | `ride_std_workspace.wasm` | 10 985 571 | 3 020 045 |
 | `ride_std_agent.wasm` | 805 386 | 226 710 |
 | `ride_std_instructions.wasm` | 736 588 | 220 506 |
 | `ride_std_persist.wasm` | 未实测 | 未实测 |
 | **合计** | 未重测 | 未重测 |
 
-`module.json` 的九个模块与 7 个 wasm 一一对应（dispatch 与 persist 的 server / client 各自是两个模块、共用一个 wasm）。
+`module.json` 的九个模块与 7 个 wasm 一一对应（dispatch 与 persist 的 server / peer 各自是两个模块、共用一个 wasm）。
 
 **拆分前**：单体 `ride_std.wasm` 12 621 331 B（12.04 MiB），gzip ≈ 3.0 MiB
 （3 738 125 B，在 `253f34e` 的产物上实测）。

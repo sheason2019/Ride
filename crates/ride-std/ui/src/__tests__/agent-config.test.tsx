@@ -11,7 +11,7 @@ import { ChatApp } from '../chat/ChatApp';
 import { ModuleConfigView } from '../config/ModuleConfigView';
 import { SAMPLE_AGENT_PROFILE_ENTRY } from './fixtures/configSchemas';
 import { installHttpApiMock, type MockStreamHandle } from './fixtures/httpMock';
-import type { AgentView, ClientSnapshot, ClientStreamPayload } from '../shared/types';
+import type { AgentView, PeerSnapshot, PeerStreamPayload } from '../shared/types';
 
 if (!i18n.isInitialized) {
   void i18n.use(initReactI18next).init({
@@ -55,7 +55,7 @@ function makeAgent(id: string, name: string): AgentView {
 
 function makeChatSdk(
   rpcCall: ReturnType<typeof vi.fn>,
-  streamPayloads: ClientStreamPayload[] = [],
+  streamPayloads: PeerStreamPayload[] = [],
 ): RideModuleSdk {
   activeMock?.restore();
   activeMock = installHttpApiMock({
@@ -65,7 +65,7 @@ function makeChatSdk(
   return {
     context: {
       get: vi.fn().mockResolvedValue({
-        daemonConnected: true,
+        centralConnected: true,
         moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
         routePath: '/chat',
         routeParams: {},
@@ -97,9 +97,9 @@ function makeChatSdk(
         routes: [],
         activeNavKey: null,
         activeAppPath: '/chat',
-        daemonReady: true,
+        centralReady: true,
         connectionReady: true,
-        daemonLabel: 'Local',
+        centralLabel: 'Local',
         pendingModuleCount: 0,
       }),
       subscribeState: vi.fn().mockReturnValue(() => {}),
@@ -207,7 +207,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
               row_count: 0,
               inbox: [],
             },
-          } satisfies ClientSnapshot;
+          } satisfies PeerSnapshot;
         }
         if (request.op === 'list_configs') {
           return { modules: [SAMPLE_AGENT_PROFILE_ENTRY] };

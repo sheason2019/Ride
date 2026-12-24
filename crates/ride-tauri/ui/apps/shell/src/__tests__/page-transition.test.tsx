@@ -16,7 +16,7 @@ const themeSnapshot: RideThemeSnapshot = { mode: 'light' };
 
 function makeContext(id: string): RideModuleContext {
   return {
-    daemonConnected: true,
+    centralConnected: true,
     moduleIdentity: { id },
     routePath: '/',
     routeParams: {},

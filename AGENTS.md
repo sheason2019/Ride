@@ -26,7 +26,7 @@
 2. **追通道（How does it travel?）**：它走的是 `Conversation` 文档、`agent-events` WebSocket 还是内存 Channel？
 3. **追消费（Who reads/subscribes?）**：谁订阅了这个变化？
    - **警惕自激/重放风暴**：不要把状态回写动作再触发成新的 `AgentEvent` 广播，否则订阅端会无限循环。
-4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-client/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui` + `ride-std-chat`）和 GUI（`ride-tauri`）是否都只经各自引擎通道读这些类型？
+4. **追上下游展示（How is it viewed?）**：`crates/ride-std/ride-std-peer/src/view/row.rs` 的 `row` 是如何把记录转换成 `PromptView` / `ChatPart` 的？TUI（`ride-ratatui` + `ride-std-chat`）和 GUI（`ride-tauri`）是否都只经各自引擎通道读这些类型？
 
 ### Step 3：减法优先编码（Subtraction Over Addition）
 写代码前先问自己：**“能不能通过删除冗余代码、合并状态、复用现有函数解决这个问题？”**
@@ -39,12 +39,12 @@
   2. **禁同边界 Mirror DTO**：同一 crate 或同一运行边界内字段基本 1:1 对应的镜像结构体 + `From`/`TryFrom` 转换层，直接共用同一类型；
   3. **禁直通转发壳**：仅做参数透传、字段重命名或简单 `.map_err()` 包装的 `Adapter` / `Bridge` / `Wrapper` / `Shim`，直接内联或直调目标；
   4. **禁无需求双轨兜底**：未经用户明确要求迁移兼容，严禁写 `#[serde(default)]` 旧字段兜底、`if legacy` 分支或旧 RPC op 转发新 op。
-- **物理边界薄胶水，边界内强制扁平**：跨 Host ↔ WIT ↔ Guest、Center ↔ Zenoh ↔ Peer、Rust ↔ Tauri IPC ↔ TS 允许极薄编解码胶水；**单个边界内部禁止模仿跨进程架构再分层**；若某处物理边界胶水本身已严重膨胀，优先收敛跨边界协议动词或撤销多余边界，而非把厚胶水拆成多层小 adapter。
+- **物理边界薄胶水，边界内强制扁平**：跨 Host ↔ WIT ↔ Guest、Central ↔ Zenoh ↔ Peer、Rust ↔ Tauri IPC ↔ TS 允许极薄编解码胶水；**单个边界内部禁止模仿跨进程架构再分层**；若某处物理边界胶水本身已严重膨胀，优先收敛跨边界协议动词或撤销多余边界，而非把厚胶水拆成多层小 adapter。
 - **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：当某个函数、兼容分支、状态字段或中间类型在真实生产路径中已被简化或替代、只剩旧单测还在调用时，必须连同这些过时单测一起删掉或迁移到新契约，严禁为了“不改旧单测”而保留死代码或堆叠已被新架构覆盖的历史重复测试。
 
 ### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
 - **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build`、`cargo test`（原生业务逻辑单元测试与宿主轻量夹具测试）以及前端 Vitest 验证改动无回归；涉及 `ride-std` wasm crate 改动时，同步按 `BUILD.md` §1 构建 wasm 目标并通过各 wasm crate 的 `cargo clippy` 校验。
-- **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM module 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 daemon/client 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_module_hotload`、`e2e_headless`）进行验证。
+- **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM module 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 central/peer 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_module_hotload`、`e2e_headless`）进行验证。
 - **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
 ### Step 5：Worktree 提交、对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
@@ -54,7 +54,7 @@
   0. `cargo fmt --check`（Rust 格式化校验）
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
   2. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-client` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
+     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
   3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
   4. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
   5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 10 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
@@ -63,7 +63,7 @@
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。注意在 `.worktrees/<task>` 内提交时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`，确保跑的是当前分支自己的钩子。
 - **内核不含引擎，module 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
-  `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Daemon 并同步到客户端；
+  `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Central 并同步到Peer 端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-module`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI module 安装到目标 home 的 `modules/ride-std/`，再分发原生程序。
 - **阶段 A — Worktree 原子提交与本地验证（所有任务必做）**：
@@ -109,17 +109,17 @@
 | `crates/ride-tauri/gen/android/` 源码骨架（`MainActivity.kt` 等） | 同目录源码 | 直接维护源码，构建产物与 `.so` 已在 `.gitignore` 中忽略 |
 
 ### 3. 单一事实源与单一端口通信架构 (One truth, one port)
-- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-api/agent#events/stream` / `ghcr.io/sheason2019/ride-api/client#stream`）增量同步给客户端副本**：
+- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-api/agent#events/stream` / `ghcr.io/sheason2019/ride-api/peer#stream`）增量同步给Peer 端副本**：
   - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`）**全部在这个 `Conversation` 文档里**。
   - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**用 HTTP 轮询或 SSE 旁路同步会话业务状态。
 - **单端口 HTTP(S) 承载静态分发 + `/zenoh` WebSocket 承载纯 Zenoh 消息总线（`http(s)://<host>:17433`）**：
-  - Daemon 对外只暴露单个 HTTP(S) 端口，统一路由：
+  - Central 对外只暴露单个 HTTP(S) 端口，统一路由：
     - `GET /zenoh`（WebSocket 升级）：桥接回环 Zenoh 路由器，承载所有跨节点调用、事件流（`WireQueryMode::{Unary, Stream, Gather}`）与原生 Zenoh Session liveliness 活跃探测；
     - `GET /blobs/{sha256}`（Bearer Token 鉴权）：下发 `.wasm` CAS 构件；
-    - `GET/HEAD /mods/<ticket>/<storage_key>/*`（每次启动随机不透明访问令牌 + 严格每模块 CSP）：直接为客户端 WebView `<iframe>` 提供模块静态资源，客户端不再本地缓存或注册 `ride-mod://` 自定义协议。
-  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-api/client#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`）。
-- **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-client/src/view/row.rs` 计算**：
-  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_client::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-client/wit/client.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/client.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在客户端各自解析工具 JSON 参数去猜视图状态**。
+    - `GET/HEAD /mods/<ticket>/<storage_key>/*`（每次启动随机不透明访问令牌 + 严格每模块 CSP）：直接为Peer 端 WebView `<iframe>` 提供模块静态资源，Peer 端不再本地缓存或注册 `ride-mod://` 自定义协议。
+  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-api/peer#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`）。
+- **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-peer/src/view/row.rs` 计算**：
+  - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_peer::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-peer/wit/peer.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/peer.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在Peer 端各自解析工具 JSON 参数去猜视图状态**。
 
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
 - **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 10 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
@@ -137,7 +137,7 @@
 | **外层包装结构体**（如 `History` 包 `Conversation`） | 手写 20 个一模一样的转发函数：`pub fn foo(&self) { self.inner.foo() }` | 实现 `Deref<Target = Inner>` 或直接暴露内部类型，只保留真正有附加逻辑的方法 |
 | **修改函数签名或废弃参数** | 留下不再使用的参数写成 `_source: LogSource`，或永远传空切片 `answers(recorded, &[])` | 从函数签名中彻底删掉该参数，并更新所有调用点 |
 | **编译器报 unused 警告** | 加 `#[allow(dead_code)]` 或给字段加 `_` 前缀掩盖警告 | 顺着调用链把未使用的函数、结构体字段、枚举变体彻底删除 |
-| **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件无节制克隆给所有无关模块 | 通道只发给需要消费的活跃订阅者；`server::stream` 按 `PUSH_WINDOW` 合并高频流式事件后下发给客户端 `Conversation` |
+| **事件广播 (`broadcast::channel`)** | 把每个流式 token（`PromptDelta`）或无人监听的内部事件无节制克隆给所有无关模块 | 通道只发给需要消费的活跃订阅者；`server::stream` 按 `PUSH_WINDOW` 合并高频流式事件后下发给Peer 端 `Conversation` |
 | **测试代码与生产代码** | 在业务代码里写 `#[cfg(test)]` / `#[cfg(not(test))]` 分支，或者在测试里手写一套旁路数据结构拼装持久化文件 | 生产与测试走完全相同的代码路径；停机或测试断言前统一调 `persisted().await`；测试夹具统一用 `Conversation::new` / `AgentEvent` 投影 |
 | **重构与单测取舍** | 为了“让旧单测继续编过/跑过”而保留生产端已无人调用的兼容层、废弃字段或死分支，或把已被后续架构覆盖的历史里程碑测试原封不动留着堆叠 | **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：生产逻辑简化或下线时，旧单测及其独享的支撑代码必须同步删改、去重合并 |
 | **WASM 模块测试策略** | 为 `ride-std` 等真实 WASM module 编写或补回全链路端到端（E2E）测试、在测试中 seed 全量 WASM 与 UI 资源 | **WASM 不做 E2E**：只写基于业务逻辑的单元测试（Rust unit tests / Vitest）与宿主层极小夹具 WASM 契约测试；严禁其他 Agent 默认补回重型 WASM E2E 测试 |

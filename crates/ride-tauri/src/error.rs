@@ -77,20 +77,20 @@ impl From<KernelBootError> for Failure {
                 detail: Some(path.display().to_string()),
             },
             KernelBootError::Bind { addr, message } => Self {
-                code: "daemon_bind".into(),
+                code: "central_bind".into(),
                 message,
                 detail: Some(addr.to_string()),
             },
             KernelBootError::AlreadyRunning(pid) => Self {
-                code: "daemon_running".into(),
+                code: "central_running".into(),
                 message: format!(
-                    "ride daemon is already running{}; stop it first",
+                    "ride central is already running{}; stop it first",
                     pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
                 ),
                 detail: pid.map(|pid| pid.to_string()),
             },
             KernelBootError::Wasm(message) => Self {
-                code: "daemon_wasm".into(),
+                code: "central_wasm".into(),
                 message,
                 detail: None,
             },
@@ -100,7 +100,7 @@ impl From<KernelBootError> for Failure {
                 detail: None,
             },
             KernelBootError::Io(source) => Self {
-                code: "daemon_io".into(),
+                code: "central_io".into(),
                 message: source.to_string(),
                 detail: None,
             },
@@ -125,9 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn daemon_errors_preserve_detail_fields() {
+    fn central_errors_preserve_detail_fields() {
         let mapped: Failure = KernelBootError::AlreadyRunning(Some(4242)).into();
-        assert_eq!(mapped.code, "daemon_running");
+        assert_eq!(mapped.code, "central_running");
         assert_eq!(mapped.detail.as_deref(), Some("4242"));
     }
 }

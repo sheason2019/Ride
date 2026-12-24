@@ -1,10 +1,10 @@
 import type { SharedStateMap } from '@ride/sdk';
-import type { DaemonPrefsSnapshot } from '../../state/hostTypes';
+import type { CentralPrefsSnapshot } from '../../state/hostTypes';
 import type { HostBridge } from '../../state/hostBridge';
 
 export function createBrowserFallbackBridge(): HostBridge {
   let state: SharedStateMap = { theme: 'system', locale: 'system' };
-  let daemonPrefs: DaemonPrefsSnapshot = { daemons: [], current: '', token: '' };
+  let centralPrefs: CentralPrefsSnapshot = { centrals: [], current: '', token: '' };
   return {
     async stateLoad() {
       return { ...state };
@@ -18,15 +18,15 @@ export function createBrowserFallbackBridge(): HostBridge {
       state = next;
       return { ...state };
     },
-    async daemonsLoad() {
-      return { ...daemonPrefs };
+    async centralsLoad() {
+      return { ...centralPrefs };
     },
     async bootStatus() {
       return {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: daemonPrefs.current || 'http://127.0.0.1:17433',
+        url: centralPrefs.current || 'http://127.0.0.1:17433',
         module_sync: {
           phase: 'ready',
           module_count: 0,
@@ -39,7 +39,7 @@ export function createBrowserFallbackBridge(): HostBridge {
         ready: true,
         connection_ready: true,
         ui_module_count: 0,
-        url: daemonPrefs.current || 'http://127.0.0.1:17433',
+        url: centralPrefs.current || 'http://127.0.0.1:17433',
         module_sync: {
           phase: 'ready',
           module_count: 0,
@@ -47,19 +47,19 @@ export function createBrowserFallbackBridge(): HostBridge {
         },
       };
     },
-    async daemonSwitch(url) {
+    async centralSwitch(url) {
       const clean = url.trim();
       if (clean) {
-        daemonPrefs = {
-          ...daemonPrefs,
+        centralPrefs = {
+          ...centralPrefs,
           current: clean,
-          daemons: [
+          centrals: [
             { url: clean, token: '', last_used: new Date().toISOString() },
-            ...daemonPrefs.daemons.filter((d) => d.url !== clean),
+            ...centralPrefs.centrals.filter((d) => d.url !== clean),
           ].slice(0, 10),
         };
       } else {
-        daemonPrefs = { ...daemonPrefs, current: '' };
+        centralPrefs = { ...centralPrefs, current: '' };
       }
       return {
         ready: true,
@@ -73,14 +73,14 @@ export function createBrowserFallbackBridge(): HostBridge {
         },
       };
     },
-    async daemonForget(url) {
-      daemonPrefs = {
-        ...daemonPrefs,
-        daemons: daemonPrefs.daemons.filter((d) => d.url !== url),
+    async centralForget(url) {
+      centralPrefs = {
+        ...centralPrefs,
+        centrals: centralPrefs.centrals.filter((d) => d.url !== url),
       };
-      return daemonPrefs.daemons;
+      return centralPrefs.centrals;
     },
-    async daemonReconnect() {},
+    async centralReconnect() {},
     async moduleInstallUrl(spec) {
       return { id: spec, version: '0.1.0', enabled: true, pending: [] };
     },
@@ -100,7 +100,7 @@ export function createBrowserFallbackBridge(): HostBridge {
       return {};
     },
     async moduleVersion() {
-      return { client: { version: '0.1.0' }, daemon: null };
+      return { peer: { version: '0.1.0' }, central: null };
     },
     async modulesList() {
       return [];

@@ -7,7 +7,7 @@ import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import {
   bindChildFrameHashSync,
-  createSandboxClientSdk,
+  createSandboxGuestSdk,
   type RideModuleSdk,
 } from '@ride/sdk';
 import type {
@@ -31,7 +31,7 @@ function makePersistedBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
     statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
-    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+    centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
@@ -39,14 +39,14 @@ function makePersistedBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
     }),
-    daemonSwitch: vi.fn().mockResolvedValue({
+    centralSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
-    daemonForget: vi.fn().mockResolvedValue([]),
+    centralForget: vi.fn().mockResolvedValue([]),
     moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'local/demo',
       version: '0.1.0',
@@ -75,7 +75,7 @@ function makePersistedBridge(overrides: Partial<HostBridge> = {}): HostBridge {
 }
 
 async function connectGuestIframe(iframe: HTMLIFrameElement): Promise<RideModuleSdk> {
-  const sdkPromise = createSandboxClientSdk();
+  const sdkPromise = createSandboxGuestSdk();
   Object.defineProperty(iframe, 'contentWindow', {
     configurable: true,
     value: {
@@ -94,7 +94,7 @@ async function connectGuestIframe(iframe: HTMLIFrameElement): Promise<RideModule
 }
 
 describe('HashRouter persistence and two-way L2 subPath synchronization', () => {
-  it('restores deep workspace routes across reload without flashing the Daemon screen during async boot hydration', async () => {
+  it('restores deep workspace routes across reload without flashing the Central screen during async boot hydration', async () => {
     await i18n.changeLanguage('en');
     const providerMod: SyncedUiModule = {
       id: 'ghcr.io/example/demo-provider',
@@ -126,9 +126,9 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     window.location.hash = '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai';
     render(<App bridge={bridge} />);
 
-    // Before routes finish mounting, 404 renders at the exact target URL instead of pushing back to /daemon.
+    // Before routes finish mounting, 404 renders at the exact target URL instead of pushing back to /central.
     expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     expect(window.location.hash).toBe(
       '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai',
     );
@@ -145,7 +145,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
 
     // Still waiting on uiModulesList: stay on 404 at the preserved URL.
     expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     expect(window.location.hash).toBe(
       '#/m/ghcr.io%2Fexample%2Fdemo-provider/models?filter=openai',
     );
@@ -168,7 +168,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     );
   });
 
-  it('restores Tier-1 daemon detail and module detail routes on reload and unwinds via back clicks', async () => {
+  it('restores Tier-1 central detail and module detail routes on reload and unwinds via back clicks', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const modules: ModuleView[] = [
@@ -191,7 +191,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       modulesList: vi.fn().mockResolvedValue(modules),
     });
 
-    window.location.hash = '#/daemon/modules/local%2Fdemo-module';
+    window.location.hash = '#/central/modules/local%2Fdemo-module';
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
@@ -201,15 +201,15 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
 
     await user.click(screen.getByTestId('module-detail-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
-    expect(window.location.hash).toBe('#/daemon/detail');
+    expect(window.location.hash).toBe('#/central/detail');
 
-    await user.click(screen.getByTestId('daemon-back-btn'));
+    await user.click(screen.getByTestId('central-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    expect(window.location.hash).toBe('#/daemon');
+    expect(window.location.hash).toBe('#/central');
   });
 
   it('synchronizes L2 pushSubPath to the Host Hash URL without remounting and pushes popstate changes back to the guest', async () => {
@@ -412,10 +412,10 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       emit?.({ type: 'ui_modules', data: [] });
     });
 
-    // Still on Tier-2 URL via 404 while sync is in progress; must NOT bounce back to #/daemon.
+    // Still on Tier-2 URL via 404 while sync is in progress; must NOT bounce back to #/central.
     expect(window.location.hash).toBe('#/m/ghcr.io%2Fexample%2Fdemo-provider/models');
     expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
 
     act(() => {
       emit?.({ type: 'module_sync', data: { phase: 'fetching_manifest' } });
@@ -428,7 +428,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
 
     expect(window.location.hash).toBe('#/m/ghcr.io%2Fexample%2Fdemo-provider/models');
     expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
 
     // Now sync finishes: module_sync: ready arrives slightly ahead of ui_modules.
     currentUiModules = [providerMod];
@@ -470,12 +470,12 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
     });
     expect(screen.getByTestId('not-found-path')).toHaveTextContent('/unknown/deep/path?foo=1');
     expect(window.location.hash).toBe('#/unknown/deep/path?foo=1');
-    expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-list-view')).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('not-found-home-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    expect(window.location.hash).toBe('#/daemon');
+    expect(window.location.hash).toBe('#/central');
   });
 });

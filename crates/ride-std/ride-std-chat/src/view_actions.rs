@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::composer::StagedAttachment;
 use crate::dom::ChatDom;
 use crate::model::{
-    AgentView, CLIENT_TARGET, ROUTE_CONFIG, ROUTE_MODELS, SlashAnswer, SlashRouteDecision,
+    AgentView, PEER_TARGET, ROUTE_CONFIG, ROUTE_MODELS, SlashAnswer, SlashRouteDecision,
     WithdrawReply, route_slash_answer,
 };
 use crate::pending_model;
@@ -57,7 +57,7 @@ impl ChatView {
 
         if let Some(id) = self.active_agent_id.clone() {
             if let Err(err) = ui::rpc_json::<_, Value>(
-                CLIENT_TARGET,
+                PEER_TARGET,
                 &json!({ "op": "send_chat", "agent_id": id, "text": text, "media": media }),
             )
             .await
@@ -70,7 +70,7 @@ impl ChatView {
         }
 
         match ui::rpc_json::<_, AgentView>(
-            CLIENT_TARGET,
+            PEER_TARGET,
             &json!({
                 "op": "start_agent",
                 "name": "",
@@ -109,7 +109,7 @@ impl ChatView {
                 out.push(url.clone());
             } else if let Some(b64) = &item.bytes_base64 {
                 let reply = ui::rpc_json::<_, Value>(
-                    CLIENT_TARGET,
+                    PEER_TARGET,
                     &json!({
                         "op": "upload_media_bytes",
                         "scope": scope,
@@ -133,7 +133,7 @@ impl ChatView {
         selected: u32,
     ) {
         let ans = ui::rpc_json::<_, Option<SlashAnswer>>(
-            CLIENT_TARGET,
+            PEER_TARGET,
             &json!({ "op": "resolve_slash", "line": raw_line, "selected": selected }),
         )
         .await
@@ -154,8 +154,7 @@ impl ChatView {
                 let _ = surface.request_host_action(HostAction::Quit);
             }
             SlashRouteDecision::Reload => {
-                match ui::rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "reload_config" }))
-                    .await
+                match ui::rpc_json::<_, Value>(PEER_TARGET, &json!({ "op": "reload_config" })).await
                 {
                     Ok(v) => {
                         let summary = v["summary"].as_str().unwrap_or("配置已重载");
@@ -168,7 +167,7 @@ impl ChatView {
                 self.start_fresh_view(surface, dom).await;
             }
             SlashRouteDecision::NewAgent { name } => match ui::rpc_json::<_, AgentView>(
-                CLIENT_TARGET,
+                PEER_TARGET,
                 &json!({
                     "op": "create_agent",
                     "name": name,
@@ -215,7 +214,7 @@ impl ChatView {
             SlashRouteDecision::SetModel { model } => {
                 if let Some(id) = self.active_agent_id.clone() {
                     if let Err(err) = ui::rpc_json::<_, Value>(
-                        CLIENT_TARGET,
+                        PEER_TARGET,
                         &json!({ "op": "set_model", "agent_id": id, "model": model }),
                     )
                     .await
@@ -232,7 +231,7 @@ impl ChatView {
             }
             SlashRouteDecision::RunOnAgent(line) => {
                 if let Err(err) = ui::rpc_json::<_, Value>(
-                    CLIENT_TARGET,
+                    PEER_TARGET,
                     &json!({
                         "op": "run_slash",
                         "agent_id": self.active_agent_id,
@@ -252,7 +251,7 @@ impl ChatView {
             return;
         };
         if let Ok(Some(reply)) = ui::rpc_json::<_, Option<WithdrawReply>>(
-            CLIENT_TARGET,
+            PEER_TARGET,
             &json!({ "op": "withdraw", "agent_id": id }),
         )
         .await

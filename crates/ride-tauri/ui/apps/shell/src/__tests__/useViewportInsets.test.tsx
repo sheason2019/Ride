@@ -294,7 +294,7 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
               isCompact
               themeSnapshot={{ mode: 'light' }}
               context={{
-                daemonConnected: true,
+                centralConnected: true,
                 moduleIdentity: { id: 'local/mod-0', storageKey: 'local_mod-0' },
                 routePath: '/0',
                 routeParams: {},

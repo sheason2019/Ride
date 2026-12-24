@@ -31,7 +31,7 @@ import {
   SandboxPoolManager,
   type L2HostAdapter,
 } from './microfrontends/SandboxPoolManager';
-import { DaemonScreen } from './screens/DaemonScreen';
+import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
 import type { HostBridge } from './state/hostBridge';
 import {
@@ -105,16 +105,16 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     };
   }, [shell.connectionReady, shell.workspaceLoc, shell.uiModules, moduleRouteParams]);
 
-  const viewKind = useMemo<'daemon' | 'workspace' | 'not-found'>(() => {
+  const viewKind = useMemo<'central' | 'workspace' | 'not-found'>(() => {
     const p = location.pathname;
-    if (p === '/' || p === '/daemon' || p === '/daemon/detail' || p === '/daemon/candidates') {
-      return 'daemon';
+    if (p === '/' || p === '/central' || p === '/central/detail' || p === '/central/candidates') {
+      return 'central';
     }
-    if (p.startsWith('/daemon/modules/')) {
-      const rawId = p.slice('/daemon/modules/'.length);
+    if (p.startsWith('/central/modules/')) {
+      const rawId = p.slice('/central/modules/'.length);
       if (!rawId || rawId.includes('/')) return 'not-found';
       const modId = safeDecodeUriComponent(rawId);
-      return shell.modules.some((b) => b.id === modId) ? 'daemon' : 'not-found';
+      return shell.modules.some((b) => b.id === modId) ? 'central' : 'not-found';
     }
     if (shell.workspaceLoc) {
       return activeModuleView ? 'workspace' : 'not-found';
@@ -132,13 +132,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   // button straight to the approval list. The first loaded listing is the
   // baseline — modules pending since before this shell loaded must not
   // announce themselves as news, while a listing that loads empty still
-  // baselines (so the first runtime publish on an empty daemon toasts).
-  // A daemon switch re-baselines on its first loaded listing.
+  // baselines (so the first runtime publish on an empty central toasts).
+  // A central switch re-baselines on its first loaded listing.
   const seenPendingModulesRef = useRef<Map<string, string> | null>(null);
-  const seenPendingDaemonRef = useRef(shell.url);
+  const seenPendingCentralRef = useRef(shell.url);
   useEffect(() => {
-    if (seenPendingDaemonRef.current !== shell.url) {
-      seenPendingDaemonRef.current = shell.url;
+    if (seenPendingCentralRef.current !== shell.url) {
+      seenPendingCentralRef.current = shell.url;
       seenPendingModulesRef.current = null;
     }
     if (!shell.modulesLoaded) return;
@@ -157,7 +157,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         seen.set(module.id, sig);
         showToast(t('modulePendingApprovalNotice', { name: module.id }), 'warning', {
           label: t('moduleReviewAction'),
-          onClick: () => shell.openDaemonPage(true),
+          onClick: () => shell.openCentralPage(true),
         });
       }
     }
@@ -174,7 +174,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         if (shell.settingsRoutes.length > 0) {
           shell.setActiveNav(shell.settingsRoutes[0].key);
         } else {
-          shell.openDaemonPage(true);
+          shell.openCentralPage(true);
         }
         return true;
       }
@@ -201,7 +201,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useEffect(() => installNativeContextMenuGuard(), []);
 
   // Bottom of the back stack: unwind workspace nav to its default route, then
-  // back to the daemon page. At DaemonScreen or NotFoundScreen this yields to
+  // back to the central page. At CentralScreen or NotFoundScreen this yields to
   // their own registered handlers.
   useBackHandler(() => {
     if (viewKind !== 'workspace') {
@@ -224,7 +224,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       }
       return true;
     }
-    shell.openDaemonPage();
+    shell.openCentralPage();
     return true;
   });
 
@@ -239,7 +239,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const moduleContext: RideModuleContext = useMemo(
     () => ({
-      daemonConnected: shell.connectionReady,
+      centralConnected: shell.connectionReady,
       moduleIdentity: { id: '' },
       routePath: '/',
       routeParams: {},
@@ -257,7 +257,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     ],
   );
 
-  const daemonLabel = shell.remoteUrl || t('daemonLocal');
+  const centralLabel = shell.remoteUrl || t('centralLocal');
 
   const navigationState: NavigationStateSnapshot = useMemo(() => {
     const mapRoute = (
@@ -282,8 +282,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       ],
       activeAppPath: `${location.pathname}${location.search}`,
       activeNavKey: shell.activeNav,
-      daemonLabel,
-      daemonReady: shell.ready,
+      centralLabel,
+      centralReady: shell.ready,
       connectionReady: shell.connectionReady,
       pendingModuleCount,
     };
@@ -295,7 +295,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     shell.connectionReady,
     location.pathname,
     location.search,
-    daemonLabel,
+    centralLabel,
     pendingModuleCount,
   ]);
 
@@ -371,18 +371,18 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
   }, [shell.lastModulesUpdate, showToast, t]);
 
-  const prevDaemonUrlRef = useRef(shell.url);
+  const prevCentralUrlRef = useRef(shell.url);
   useEffect(() => {
-    if (prevDaemonUrlRef.current !== shell.url) {
-      prevDaemonUrlRef.current = shell.url;
-      poolManager.resetForDaemonSwitch();
+    if (prevCentralUrlRef.current !== shell.url) {
+      prevCentralUrlRef.current = shell.url;
+      poolManager.resetForCentralSwitch();
       setModuleRouteParams({});
     }
   }, [poolManager, shell.url]);
 
   useEffect(() => {
     if (!shell.connectionReady) {
-      poolManager.resetForDaemonSwitch();
+      poolManager.resetForCentralSwitch();
     }
   }, [poolManager, shell.connectionReady]);
 
@@ -418,8 +418,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         navigate(resolved.appPath);
         return;
       }
-      if (resolved?.kind === 'daemon') {
-        shell.openDaemonPage(Boolean(resolved.openDetail), resolved.moduleId);
+      if (resolved?.kind === 'central') {
+        shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
         return;
       }
       if (resolvedMod) {
@@ -447,8 +447,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           navigate(normalizeRoutePath(targetRoute));
           return;
         }
-        if (resolved.kind === 'daemon') {
-          shell.openDaemonPage(Boolean(resolved.openDetail), resolved.moduleId);
+        if (resolved.kind === 'central') {
+          shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
           return;
         }
         navigate(resolved.appPath);
@@ -472,7 +472,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         if (shell.connectionReady && appPath && !alreadyOnDefault && currentAppPath !== appPath) {
           navigate(appPath);
         } else {
-          shell.openDaemonPage();
+          shell.openCentralPage();
         }
       },
       stateLoad: shell.bridge.stateLoad,
@@ -496,9 +496,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
 
         <AnimatePresence initial={false}>
-          {viewKind === 'daemon' ? (
-            <TierLayer key="tier-1-daemon">
-              <DaemonScreen
+          {viewKind === 'central' ? (
+            <TierLayer key="tier-1-central">
+              <CentralScreen
                 bridge={shell.bridge}
                 booting={shell.booting}
                 ready={shell.ready}
@@ -506,7 +506,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 hasAvailableRoutes={shell.hasAvailableRoutes}
                 url={shell.url}
                 remoteUrl={shell.remoteUrl}
-                daemons={shell.daemons}
+                centrals={shell.centrals}
                 modules={shell.modules}
                 moduleSync={shell.moduleSync}
                 error={shell.error}
@@ -516,8 +516,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 onChangeLocale={(locale) => void shell.setLocale(locale)}
                 onRetryBoot={shell.retryBoot}
                 onRetrySync={shell.retrySync}
-                onSwitchDaemon={shell.switchDaemon}
-                onForgetDaemon={shell.forgetDaemon}
+                onSwitchCentral={shell.switchCentral}
+                onForgetCentral={shell.forgetCentral}
                 onRefreshModules={shell.refreshModules}
                 onEnterWorkspace={shell.enterWorkspace}
               />
@@ -526,7 +526,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             <TierLayer key="tier-not-found">
               <NotFoundScreen
                 currentPath={`${location.pathname}${location.search}`}
-                onGoHome={() => shell.openDaemonPage(false)}
+                onGoHome={() => shell.openCentralPage(false)}
               />
             </TierLayer>
           ) : (
@@ -560,7 +560,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
         <DesktopWindowChromeOverlay
           chrome={desktopChrome}
-          fallbackTestId={viewKind !== 'workspace' ? 'daemon-drag-region' : undefined}
+          fallbackTestId={viewKind !== 'workspace' ? 'central-drag-region' : undefined}
         />
       </div>
     </SandboxPoolContext.Provider>

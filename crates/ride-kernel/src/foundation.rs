@@ -19,13 +19,13 @@ pub const WIT_DEFINITION: &str = include_str!("../wit/kernel.wit");
 /// The WIT interface every isomorphic module implements as its entry point.
 pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.1.2";
 
-/// Default TCP port for the daemon Zenoh router.
+/// Default TCP port for the central Zenoh router.
 pub const DEFAULT_PORT: u16 = 17433;
 
 /// Reserved origin for kernel-owned bus and network channels.
 pub const KERNEL_ORIGIN: &str = "host/kernel";
 
-/// Generic flush channel broadcast to mounted peer and embedded-center modules.
+/// Generic flush channel broadcast to mounted peer and embedded-central modules.
 pub const KERNEL_FLUSH_CHANNEL: &str = "host/kernel#flush";
 
 /// Kernel configuration RPC and invalidation notification channels.
@@ -80,7 +80,7 @@ pub fn is_shell_principal(raw: &str) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum NodeRole {
     #[default]
-    Center,
+    Central,
     Peer,
 }
 

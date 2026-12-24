@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-/// Ride workspace client / daemon CLI
+/// Ride workspace peer / central CLI
 #[derive(Debug, Parser)]
 #[command(
     name = "ride",
@@ -22,26 +22,26 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Connect the TUI to a daemon (the default)
+    /// Connect the TUI to a central (the default)
     Connect(ConnectArgs),
-    /// Run this machine's daemon: one process hosting one workspace
-    Daemon(DaemonArgs),
-    /// Have this machine's daemon read config.json again, its remote_secret
+    /// Run this machine's central: one process hosting one workspace
+    Central(CentralArgs),
+    /// Have this machine's central read config.json again, its remote_secret
     /// included
     Reload,
     /// Install, switch, or remove code modules
     Module(crate::module::ModuleArgs),
-    /// Check that this daemon and its modules are well, as a program reads it
+    /// Check that this central and its modules are well, as a program reads it
     Doctor(crate::doctor::DoctorArgs),
 }
 
-/// The environment variable a remote daemon's secret is read from before it
+/// The environment variable a remote central's secret is read from before it
 /// is asked for.
 const SECRET_ENV: &str = "RIDE_SECRET";
 
 #[derive(Debug, Args)]
 struct ConnectArgs {
-    /// Daemon URL [default: this machine's daemon]. One that refuses this
+    /// Central URL [default: this machine's central]. One that refuses this
     /// machine's key is asked for its secret (or reads RIDE_SECRET)
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     url: Option<String>,
@@ -52,7 +52,7 @@ struct ConnectArgs {
 }
 
 #[derive(Debug, Args)]
-struct DaemonArgs {
+struct CentralArgs {
     /// TCP port to listen on [default: 17433]
     #[arg(long)]
     port: Option<u16>,
@@ -66,7 +66,7 @@ struct DaemonArgs {
     home: Option<PathBuf>,
 }
 
-fn resolve_daemon_bind(args: &DaemonArgs) -> std::net::SocketAddr {
+fn resolve_central_bind(args: &CentralArgs) -> std::net::SocketAddr {
     std::net::SocketAddr::new(
         args.bind
             .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
@@ -78,12 +78,12 @@ impl Cli {
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         match self.command.unwrap_or(Command::Connect(self.connect)) {
             Command::Connect(args) => Self::connect(args).await,
-            Command::Daemon(args) => Self::daemon(args).await,
+            Command::Central(args) => Self::central(args).await,
             Command::Reload => Self::reload().await,
             Command::Module(args) => {
                 if let Some(watch) = args.run().await? {
                     crate::live::dev_push_loop(
-                        &watch.client,
+                        &watch.peer,
                         &watch.source,
                         &watch.approve,
                         watch.interval_ms,
@@ -96,15 +96,15 @@ impl Cli {
         }
     }
 
-    /// The daemon at a typed `url`, and the access token to reach it: the
-    /// one this machine's clients were last issued, when the daemon still
+    /// The central at a typed `url`, and the access token to reach it: the
+    /// one this machine's peers were last issued, when the central still
     /// takes it; else one its secret (read from RIDE_SECRET or asked for)
-    /// proves for. A daemon that takes this machine's key is asked for
+    /// proves for. A central that takes this machine's key is asked for
     /// nothing.
     pub(crate) async fn sign_in(
         typed: &str,
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
-        let url = ride_kernel::daemon_url(typed)?;
+        let url = ride_kernel::central_url(typed)?;
         match ride_kernel::probe(&url, None).await {
             Err(e) if e.is_unauthorized() => {}
             _ => return Ok((Some(url), None)),
@@ -129,9 +129,9 @@ impl Cli {
 
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
         let paths = ride_kernel::host::RidePaths::default();
-        let client = ride_kernel::ZenohRpcClient::for_home(None, &paths)?;
+        let peer = ride_kernel::ZenohRpc::for_home(None, &paths)?;
         let payload = serde_json::to_vec(&serde_json::json!({ "op": "reload" }))?;
-        let raw = client
+        let raw = peer
             .request_targeted(
                 "host/kernel#config",
                 None,
@@ -162,18 +162,18 @@ impl Cli {
         ride_ratatui::run_connect(url, token, &initial_topics).await
     }
 
-    async fn daemon(args: DaemonArgs) -> Result<(), Box<dyn std::error::Error>> {
-        let bind = resolve_daemon_bind(&args);
+    async fn central(args: CentralArgs) -> Result<(), Box<dyn std::error::Error>> {
+        let bind = resolve_central_bind(&args);
         let home = args
             .home
             .unwrap_or_else(|| ride_kernel::RidePaths::default().root().to_path_buf());
-        let config = ride_kernel::KernelConfig::center_from_home(home.clone())?
+        let config = ride_kernel::KernelConfig::central_from_home(home.clone())?
             .with_bind(bind)
             .with_exclusive_lock(true);
-        let daemon = ride_kernel::KernelRuntime::start(config).await?;
+        let central = ride_kernel::KernelRuntime::start(config).await?;
         println!(
             "listening on {}, workspace {}",
-            daemon.url(),
+            central.url(),
             home.display()
         );
         wait_for_shutdown().await?;
@@ -203,24 +203,24 @@ async fn wait_for_shutdown() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
-    fn parse_daemon(args: &[&str]) -> DaemonArgs {
-        let cli = Cli::try_parse_from(args).expect("parse daemon args");
+    fn parse_central(args: &[&str]) -> CentralArgs {
+        let cli = Cli::try_parse_from(args).expect("parse central args");
         match cli.command {
-            Some(Command::Daemon(daemon)) => daemon,
-            other => panic!("expected daemon subcommand, got {other:?}"),
+            Some(Command::Central(central)) => central,
+            other => panic!("expected central subcommand, got {other:?}"),
         }
     }
 
     #[test]
-    fn daemon_bind_defaults_and_overrides() {
+    fn central_bind_defaults_and_overrides() {
         assert_eq!(
-            resolve_daemon_bind(&parse_daemon(&["ride", "daemon"])),
+            resolve_central_bind(&parse_central(&["ride", "central"])),
             "0.0.0.0:17433".parse().unwrap()
         );
         assert_eq!(
-            resolve_daemon_bind(&parse_daemon(&[
+            resolve_central_bind(&parse_central(&[
                 "ride",
-                "daemon",
+                "central",
                 "--bind",
                 "127.0.0.1",
                 "--port",

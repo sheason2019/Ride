@@ -132,7 +132,7 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         WasmRuntime::new().unwrap(),
         paths,
-        NodeRole::Center,
+        NodeRole::Central,
     )));
     let orch = Orchestrator::new();
     let report = loader
@@ -184,8 +184,8 @@ fn prepare_greeter_module(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_or_ambiguous() {
-    let daemon_home = tempfile::tempdir().unwrap();
-    let client_home = tempfile::tempdir().unwrap();
+    let central_home = tempfile::tempdir().unwrap();
+    let peer_home = tempfile::tempdir().unwrap();
     let caller_src = tempfile::tempdir().unwrap();
     let wasm = hello_fixture_wasm();
 
@@ -207,19 +207,19 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     )
     .unwrap();
 
-    let daemon_paths = RidePaths::new(daemon_home.path());
-    let client_paths = RidePaths::new(client_home.path());
-    ride_kernel::module::seed_module_from_dir(&daemon_paths, caller_src.path())
+    let central_paths = RidePaths::new(central_home.path());
+    let peer_paths = RidePaths::new(peer_home.path());
+    ride_kernel::module::seed_module_from_dir(&central_paths, caller_src.path())
         .expect("seed caller");
 
     let server = KernelRuntime::start(
-        KernelConfig::center(daemon_home.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
+        KernelConfig::central(central_home.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
     )
     .await
-    .expect("daemon starts");
-    daemon_paths.copy_local_auth_to(&client_paths).unwrap();
+    .expect("central starts");
+    central_paths.copy_local_auth_to(&peer_paths).unwrap();
 
-    let sandbox1 = daemon_paths.module_sandbox("local/greeter-one");
+    let sandbox1 = central_paths.module_sandbox("local/greeter-one");
     server
         .orchestrator()
         .mount_and_start(prepare_greeter_module(
@@ -233,7 +233,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
 
     let peer = KernelRuntime::start(
         KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
-            .with_paths(client_paths),
+            .with_paths(peer_paths),
     )
     .await
     .expect("peer starts");
@@ -308,7 +308,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     assert_eq!(missing_err.code(), "not_found", "{missing_err:?}");
 
     // 3. Second provider makes interface:<url> ambiguous -> returns 400 Invalid.
-    let sandbox2 = daemon_paths.module_sandbox("local/greeter-two");
+    let sandbox2 = central_paths.module_sandbox("local/greeter-two");
     server
         .orchestrator()
         .mount_and_start(prepare_greeter_module(

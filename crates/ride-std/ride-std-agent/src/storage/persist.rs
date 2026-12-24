@@ -1,4 +1,4 @@
-//! Debounced background SQLite flusher (`conversation.db`) for Center.
+//! Debounced background SQLite flusher (`conversation.db`) for Central.
 
 use super::conversation::ConversationStore;
 use super::db::{DB_FILE, DbConn};

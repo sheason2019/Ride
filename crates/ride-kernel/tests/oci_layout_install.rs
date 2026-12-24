@@ -191,7 +191,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     let loader1 = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime.clone(),
         paths1.clone(),
-        NodeRole::Center,
+        NodeRole::Central,
     )));
     let orch1 = Orchestrator::new();
     let approve = vec![DangerousPermission::HostFs];
@@ -219,7 +219,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
     let loader2 = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime,
         RidePaths::new(&home2),
-        NodeRole::Center,
+        NodeRole::Central,
     )));
     let orch2 = Orchestrator::new();
     let approve2 = vec![DangerousPermission::HostFs];
@@ -243,7 +243,7 @@ async fn rejects_incompatible_protocol_unreferenced_layers_and_corrupt_blobs() {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime,
         RidePaths::new(tmp.path().join("home")),
-        NodeRole::Center,
+        NodeRole::Central,
     )));
 
     let bad_proto = tmp.path().join("bad-proto.oci");
@@ -311,7 +311,7 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
         let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
             WasmRuntime::new().unwrap(),
             RidePaths::new(&home),
-            NodeRole::Center,
+            NodeRole::Central,
         )));
         let orch = Orchestrator::new();
         let approve = vec![DangerousPermission::HostFs];
@@ -334,7 +334,7 @@ async fn rejects_zip_and_garbage_install_payloads() {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         WasmRuntime::new().unwrap(),
         RidePaths::new(tmp.path().join("home")),
-        NodeRole::Center,
+        NodeRole::Central,
     )));
     let orch = Orchestrator::new();
 

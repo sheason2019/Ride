@@ -4,7 +4,7 @@
 //! Remote access derives a deterministic token (`rc1_...`) from `remote_secret`
 //! and derives the Zenoh `auth_usrpwd` password from it. Transport encryption
 //! (TLS) is terminated at the gateway / tunnel layer rather than by self-signed
-//! daemon certificates.
+//! central certificates.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -39,14 +39,14 @@ pub struct RouterAuth {
 }
 
 #[derive(Clone)]
-pub struct ClientAuth {
+pub struct PeerAuth {
     pub user: String,
     pub password: String,
 }
 
-impl std::fmt::Debug for ClientAuth {
+impl std::fmt::Debug for PeerAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClientAuth")
+        f.debug_struct("PeerAuth")
             .field("user", &self.user)
             .field("password", &"<redacted>")
             .finish()
@@ -140,7 +140,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// The daemon's application-authentication authority (Zenoh `auth_usrpwd`
+/// The central's application-authentication authority (Zenoh `auth_usrpwd`
 /// and HTTP Bearer token verification for `/blobs/*`).
 #[derive(Clone)]
 pub struct AuthGate {
@@ -213,26 +213,26 @@ impl AuthGate {
     }
 }
 
-/// The credential a client dialer presents during Zenoh `auth_usrpwd` handshake
+/// The credential a peer dialer presents during Zenoh `auth_usrpwd` handshake
 /// and authenticated HTTP `/blobs/*` downloads.
 #[derive(Clone)]
-pub enum ClientCredential {
+pub enum PeerCredential {
     /// Local home secret (`<ride_home>/secret`).
     Home(RidePaths),
     /// A derived remote token (`rc1_...`) issued by `login(url, remote_secret)`.
     Token(Arc<str>),
 }
 
-impl std::fmt::Debug for ClientCredential {
+impl std::fmt::Debug for PeerCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Home(_) => f.write_str("ClientCredential::Home(<redacted>)"),
-            Self::Token(_) => f.write_str("ClientCredential::Token(<redacted>)"),
+            Self::Home(_) => f.write_str("PeerCredential::Home(<redacted>)"),
+            Self::Token(_) => f.write_str("PeerCredential::Token(<redacted>)"),
         }
     }
 }
 
-impl ClientCredential {
+impl PeerCredential {
     pub fn key(paths: &RidePaths) -> Result<Self, CredentialError> {
         let _ = read_or_create_home_token(&paths.auth_secret())?;
         Ok(Self::Home(paths.clone()))
@@ -250,14 +250,14 @@ impl ClientCredential {
         }
     }
 
-    pub fn client_auth(&self) -> Result<ClientAuth, KernelError> {
+    pub fn peer_auth(&self) -> Result<PeerAuth, KernelError> {
         match self {
             Self::Home(paths) => {
                 let home_token = read_or_create_home_token(&paths.auth_secret())
                     .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
                 let password = usrpwd_password_for_token(&home_token)
                     .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
-                Ok(ClientAuth {
+                Ok(PeerAuth {
                     user: "local".to_string(),
                     password,
                 })
@@ -265,7 +265,7 @@ impl ClientCredential {
             Self::Token(raw) => {
                 let password = usrpwd_password_for_token(raw)
                     .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
-                Ok(ClientAuth {
+                Ok(PeerAuth {
                     user: "remote".to_string(),
                     password,
                 })
@@ -275,8 +275,8 @@ impl ClientCredential {
 }
 
 pub use super::auth_store::{
-    DaemonEntry, DaemonPrefsSnapshot, client_connect_id, forget_daemon, list_daemons,
-    load_daemon_prefs, remember_daemon, remember_token, set_current_daemon, stored_token,
+    CentralEntry, CentralPrefsSnapshot, forget_central, list_centrals, load_central_prefs,
+    peer_connect_id, remember_central, remember_token, set_current_central, stored_token,
 };
 
 #[cfg(test)]
@@ -302,8 +302,8 @@ mod tests {
         assert!(usrpwd_password_for_token("").is_err());
         assert!(usrpwd_password_for_token("bad-token").is_err());
         assert!(
-            ClientCredential::Token("bad-token".into())
-                .client_auth()
+            PeerCredential::Token("bad-token".into())
+                .peer_auth()
                 .unwrap_err()
                 .is_unauthorized()
         );

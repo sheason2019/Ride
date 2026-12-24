@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { clientRpc, subscribeClientStream } from '../shared/api';
+import { peerRpc, subscribePeerStream } from '../shared/api';
 import {
   EMPTY_LIVE_STATE,
   type AgentView,
@@ -40,7 +40,7 @@ export function useChatSession(
   const rowCount = selectedAgentId ? liveState.row_count : 0;
   const rowSlots = rowCache.agentId === selectedAgentId ? rowCache.slots : EMPTY_ROW_SLOTS;
 
-  const rpc = useCallback(<T = unknown,>(request: unknown) => clientRpc<T>(request), []);
+  const rpc = useCallback(<T = unknown,>(request: unknown) => peerRpc<T>(request), []);
 
   const selectAgent = useCallback(
     async (agentId: string | null) => {
@@ -83,7 +83,7 @@ export function useChatSession(
   useEffect(() => {
     let alive = true;
     let reselectingId: string | null = null;
-    const unsubStream = subscribeClientStream((msg, reconnected) => {
+    const unsubStream = subscribePeerStream((msg, reconnected) => {
       if (!alive || !msg) return;
       if (reconnected) {
         const heldId = selectedAgentRef.current;

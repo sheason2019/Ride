@@ -1,4 +1,4 @@
-//! Center storage domain types: conversation records and status helpers.
+//! Central storage domain types: conversation records and status helpers.
 
 pub use crate::ride::std_agent::events::{
     AgentEvent, ContextMessage, Failure, InboxEntry, NoticeAppendedEvent, OwedToolResultsEvent,

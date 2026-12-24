@@ -49,7 +49,7 @@ export interface SandboxRpcResponse {
   error?: string;
 }
 
-export interface SandboxClientSdkHooks {
+export interface SandboxGuestSdkHooks {
   onInit?: (sdk: RideModuleSdk, init: SandboxInitPayload) => void;
   onDispose?: () => void;
 }
@@ -65,7 +65,7 @@ function normalizeChromeTop(raw: unknown): number {
  * Coordinates shell-only concerns (theme, safe-area insets, host navigation, shared UI preferences).
  * Business data/RPC/SSE/media traffic talks directly to the module's own subdomain HTTP origin.
  */
-export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<RideModuleSdk> {
+export function createSandboxGuestSdk(hooks?: SandboxGuestSdkHooks): Promise<RideModuleSdk> {
   return new Promise<RideModuleSdk>((resolve) => {
     const onInit = (event: MessageEvent<SandboxInitPayload>) => {
       const data = event.data;

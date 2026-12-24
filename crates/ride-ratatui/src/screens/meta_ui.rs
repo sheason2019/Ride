@@ -1,4 +1,4 @@
-//! Shared declarative `HostVNode` helpers for Layer 1 Meta screens (`DaemonScreen`,
+//! Shared declarative `HostVNode` helpers for Layer 1 Meta screens (`CentralScreen`,
 //! `EmptyWorkspaceScreen`) rendered via `crate::engine`.
 
 use unicode_width::UnicodeWidthStr;

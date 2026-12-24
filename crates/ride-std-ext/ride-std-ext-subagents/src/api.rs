@@ -1,4 +1,4 @@
-//! Bus client for `ride-std::agent::api`.
+//! Bus peer for `ride-std::agent::api`.
 
 use crate::ride::kernel::bus::{self, RequestOptions};
 use crate::ride::std_agent::api::{

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import * as rideSdk from '@ride/sdk';
 import {
-  createSandboxClientSdk,
+  createSandboxGuestSdk,
   type RideModuleContext,
   type RideThemeSnapshot,
 } from '@ride/sdk';
@@ -15,7 +15,7 @@ import type { SyncedUiModule } from '../state/hostApi';
 
 function makeContext(overrides: Partial<RideModuleContext> = {}): RideModuleContext {
   return {
-    daemonConnected: true,
+    centralConnected: true,
     moduleIdentity: {
       id: 'local/notes',
       storageKey: 'local_notes',
@@ -66,7 +66,7 @@ describe('Cross-Origin Module Frame Host & Thin @ride/sdk Shell Bridge', () => {
     } as unknown as HTMLIFrameElement;
 
     const onRequest = vi.fn().mockResolvedValue(makeContext({ nativeVibrancy: true }));
-    const sdkPromise = createSandboxClientSdk();
+    const sdkPromise = createSandboxGuestSdk();
 
     const channel = attachSandboxChannel({
       iframe: fakeIframe,
@@ -78,25 +78,25 @@ describe('Cross-Origin Module Frame Host & Thin @ride/sdk Shell Bridge', () => {
       onRequest,
     });
 
-    const clientSdk = await sdkPromise;
-    expect(clientSdk.theme.getSnapshot()).toMatchObject(makeTheme('light', true));
+    const guestSdk = await sdkPromise;
+    expect(guestSdk.theme.getSnapshot()).toMatchObject(makeTheme('light', true));
     expect(document.documentElement.getAttribute('data-theme')).toBeNull();
     expect(document.documentElement.dataset.nativeVibrancy).toBeUndefined();
 
-    await expect(clientSdk.context.get()).resolves.toMatchObject({ nativeVibrancy: true });
+    await expect(guestSdk.context.get()).resolves.toMatchObject({ nativeVibrancy: true });
     expect(onRequest).toHaveBeenCalledTimes(1);
 
     // Structured Failure objects reject with `.message` instead of "[object Object]".
     onRequest.mockRejectedValueOnce({ code: 'internal', message: 'host bridge failed' });
-    await expect(clientSdk.context.get()).rejects.toThrow('host bridge failed');
+    await expect(guestSdk.context.get()).rejects.toThrow('host bridge failed');
 
     const themeSpy = vi.fn();
-    clientSdk.theme.onChange(themeSpy);
+    guestSdk.theme.onChange(themeSpy);
     channel.pushTheme(makeTheme('dark', false));
     await waitFor(() => {
       expect(themeSpy).toHaveBeenCalledWith(makeTheme('dark', false));
     });
-    expect(clientSdk.theme.getSnapshot()).toMatchObject(makeTheme('dark', false));
+    expect(guestSdk.theme.getSnapshot()).toMatchObject(makeTheme('dark', false));
     expect(document.documentElement.getAttribute('data-theme')).toBeNull();
 
     channel.dispose();
@@ -201,7 +201,7 @@ describe('Cross-Origin Module Frame Host & Thin @ride/sdk Shell Bridge', () => {
     expect(iframe.getAttribute('sandbox')).toBeNull();
     expect(iframe.getAttribute('src')).toBe('http://esm-notes.localhost:17433/index.html?v=abc');
 
-    const guestSdkPromise = createSandboxClientSdk();
+    const guestSdkPromise = createSandboxGuestSdk();
     Object.defineProperty(iframe, 'contentWindow', {
       configurable: true,
       value: {

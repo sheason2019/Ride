@@ -2,7 +2,7 @@
 /**
  * Watch local ride-std UI / module.json / optional WASM sources, incrementally
  * rebuild and update per-module OCI layout directories (--no-oci-tar), and
- * hot-push affected modules to a running Ride daemon via `ride module install`.
+ * hot-push affected modules to a running Ride central via `ride module install`.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -73,7 +73,7 @@ export function classifyChange(relPath, moduleTarget = "ride-std") {
   return null;
 }
 
-function pushToDaemon({ rideBin, layoutDir, url, home, yes, interactive }) {
+function pushToCentral({ rideBin, layoutDir, url, home, yes, interactive }) {
   const args = ["module"];
   if (url) args.push("--url", url);
   if (home) args.push("--home", home);
@@ -173,7 +173,7 @@ function main() {
       skipUiBuild: initialUi.length === 0,
     });
     for (const modName of targetModules) {
-      pushToDaemon({
+      pushToCentral({
         rideBin,
         layoutDir: path.join(distDir, `${modName}.oci`),
         url: values.url,
@@ -220,7 +220,7 @@ function main() {
         skipUiBuild: uiTargets.length === 0,
       });
       for (const modName of modules) {
-        pushToDaemon({
+        pushToCentral({
           rideBin,
           layoutDir: path.join(distDir, `${modName}.oci`),
           url: values.url,
@@ -283,7 +283,7 @@ function main() {
   }
 
   console.log(
-    `[dev-ride-std] watching ${targetModules.join(", ")} (UI${values["watch-wasm"] ? " + wasm" : ""}) -> ${values.url || "local daemon"} (Ctrl+C to stop)`,
+    `[dev-ride-std] watching ${targetModules.join(", ")} (UI${values["watch-wasm"] ? " + wasm" : ""}) -> ${values.url || "local central"} (Ctrl+C to stop)`,
   );
   process.on("SIGINT", () => {
     for (const w of watchers) w.close();

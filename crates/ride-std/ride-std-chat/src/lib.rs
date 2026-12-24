@@ -50,8 +50,8 @@ pub struct ChatComponent;
 
 impl Guest for ChatComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        if ctx.node_info().role == NodeRole::Center {
-            return config_schema::start_center(ctx).await;
+        if ctx.node_info().role == NodeRole::Central {
+            return config_schema::start_central(ctx).await;
         }
         let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
         let has_tui = ctx.has_extension("ride:ratatui@0.1.2");

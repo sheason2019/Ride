@@ -6,14 +6,14 @@ export interface HostFailure {
   detail?: string | null;
 }
 
-export interface DaemonEntry {
+export interface CentralEntry {
   url: string;
   token: string;
   last_used: string;
 }
 
-export interface DaemonPrefsSnapshot {
-  daemons: DaemonEntry[];
+export interface CentralPrefsSnapshot {
+  centrals: CentralEntry[];
   current: string;
   token: string;
 }

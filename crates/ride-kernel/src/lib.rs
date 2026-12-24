@@ -1,5 +1,5 @@
 //! The pure WASIp3 microkernel (`ride:kernel@0.1.2`): isomorphic
-//! [`KernelRuntime`] (Center or Peer via `KernelConfig::remote_url`),
+//! [`KernelRuntime`] (Central or Peer via `KernelConfig::remote_url`),
 //! flat in-memory pub/sub/request/gather [`Bus`] / [`Orchestrator`], Wasmtime 52
 //! Component Model execution, and native host OS/HTTP/WebSocket capabilities
 //! ([`host`]).
@@ -21,13 +21,13 @@ pub mod zenoh_net;
 pub mod zenoh_proto;
 
 pub use auth::{
-    AuthGate, ClientAuth, ClientCredential, CredentialError, DaemonEntry, DaemonPrefsSnapshot,
-    RouterAuth, client_connect_id, derive_remote_token, forget_daemon, list_daemons,
-    load_daemon_prefs, remember_daemon, remember_token, set_current_daemon, stored_token,
+    AuthGate, CentralEntry, CentralPrefsSnapshot, CredentialError, PeerAuth, PeerCredential,
+    RouterAuth, derive_remote_token, forget_central, list_centrals, load_central_prefs,
+    peer_connect_id, remember_central, remember_token, set_current_central, stored_token,
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
-pub use host::{DEFAULT_PORT, RidePaths, daemon_url, declare_machine, is_loopback, local_url};
+pub use host::{DEFAULT_PORT, RidePaths, central_url, declare_machine, is_loopback, local_url};
 
 pub use module::{
     BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,
@@ -41,7 +41,7 @@ pub use foundation::ModuleAddress;
 pub use identity::capability_matches;
 
 pub use zenoh_net::{
-    ProbeReply, ZenohRpcClient, local_locator, locator_is_loopback, login, normalize_locator, probe,
+    ProbeReply, ZenohRpc, local_locator, locator_is_loopback, login, normalize_locator, probe,
 };
 
 pub use runtime::{

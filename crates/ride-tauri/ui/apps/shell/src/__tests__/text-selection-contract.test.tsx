@@ -9,7 +9,7 @@ function readSource(...segments: string[]): string {
 /*
  * Android WebView long-press on blank shell background used to snap the
  * selection to the nearest selectable text node (e.g. the "ready" status
- * label inside a daemon row button). The contract: the root layer disables
+ * label inside a central row button). The contract: the root layer disables
  * selection globally, and only editing/copying surfaces opt back in.
  */
 describe('shell text-selection contract (RID-75)', () => {
@@ -45,19 +45,19 @@ describe('shell text-selection contract (RID-75)', () => {
   });
 
   it('marks copyable error and endpoint text as select-text while status labels stay unselectable', () => {
-    const daemonScreen = readSource('../screens/DaemonScreen.tsx');
-    expect(daemonScreen).toContain('tabular-nums select-text');
-    expect(daemonScreen).toContain('dark:text-amber-400 select-text');
-    const statusSpan = daemonScreen.match(
+    const centralScreen = readSource('../screens/CentralScreen.tsx');
+    expect(centralScreen).toContain('tabular-nums select-text');
+    expect(centralScreen).toContain('dark:text-amber-400 select-text');
+    const statusSpan = centralScreen.match(
       /className="shrink-0 text-\[12px\] text-muted-foreground">\s*\{activeStatusShort\}/,
     );
     expect(statusSpan).not.toBeNull();
     expect(statusSpan![0]).not.toContain('select-text');
 
-    expect(readSource('../screens/daemon/StatusMosaicPane.tsx')).toContain(
+    expect(readSource('../screens/central/StatusMosaicPane.tsx')).toContain(
       'text-foreground/85 select-text',
     );
-    expect(readSource('../screens/daemon/ModuleDetailView.tsx')).toContain(
+    expect(readSource('../screens/central/ModuleDetailView.tsx')).toContain(
       'text-destructive select-text',
     );
     expect(

@@ -3,7 +3,7 @@ package ride:kernel@0.1.2;
 /// Host identity and working environment (gated by `host_env`).
 interface sys {
     enum node-role {
-        center,
+        central,
         peer,
     }
 
@@ -77,7 +77,7 @@ interface bus {
     variant request-node {
         auto,
         local,
-        center,
+        central,
         peer(string),
     }
 
@@ -93,7 +93,7 @@ interface bus {
     variant publish-target {
         broadcast,
         local,
-        center,
+        central,
         peer(string),
     }
 
@@ -127,7 +127,7 @@ interface bus {
     enum gather-scope {
         all,
         local,
-        center,
+        central,
     }
 
     /// Options governing `gather`.
@@ -207,7 +207,7 @@ interface module-guest {
 }
 
 /// Sandboxed host-backed SQLite connections scoped strictly to the calling
-/// module's `/bundle` data directory. Requires no dangerous permissions.
+/// module's `/module` data directory. Requires no dangerous permissions.
 interface sqlite {
     variant sql-value {
         null,

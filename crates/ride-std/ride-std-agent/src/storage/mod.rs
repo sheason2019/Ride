@@ -1,4 +1,4 @@
-//! Center conversation storage facade inside `ride-std-agent`.
+//! Central conversation storage facade inside `ride-std-agent`.
 
 pub mod conversation;
 pub mod db;

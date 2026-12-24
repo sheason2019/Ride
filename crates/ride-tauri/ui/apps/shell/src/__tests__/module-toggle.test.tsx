@@ -9,8 +9,8 @@ import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
 import type { ModuleView } from '../state/hostTypes';
 import { ModuleDialogs } from '../components/ModuleDialogs';
 import { useModuleManager } from '../state/useModuleManager';
-import { DaemonExtensionsSection } from '../screens/daemon/DaemonExtensionsSection';
-import { ModuleDetailView } from '../screens/daemon/ModuleDetailView';
+import { CentralExtensionsSection } from '../screens/central/CentralExtensionsSection';
+import { ModuleDetailView } from '../screens/central/ModuleDetailView';
 import type { HostBridge } from '../state/hostBridge';
 
 function makeBridge() {
@@ -20,7 +20,7 @@ function makeBridge() {
       .mockResolvedValue({ id: 'local/demo', version: '0.1.0', enabled: true, pending: [] }),
     moduleVersion: vi
       .fn()
-      .mockResolvedValue({ client: { version: '0.1.0' }, daemon: { version: '0.1.0' } }),
+      .mockResolvedValue({ peer: { version: '0.1.0' }, central: { version: '0.1.0' } }),
   } as unknown as HostBridge;
 }
 
@@ -52,7 +52,7 @@ function renderExtensions(modules: ModuleView[], bridge: HostBridge = makeBridge
     const mgr = useModuleManager({ bridge, onRefreshModules });
     return (
       <>
-        <DaemonExtensionsSection
+        <CentralExtensionsSection
           ready
           modules={items}
           moduleSync={{ phase: 'ready', module_count: items.length, ui_module_count: 0 }}
@@ -131,7 +131,7 @@ describe('Single-module OCI package toggles and approvals', () => {
       const mgr = useModuleManager({ bridge, onRefreshModules: vi.fn().mockResolvedValue(undefined) });
       return (
         <ToastProvider>
-          <DaemonExtensionsSection
+          <CentralExtensionsSection
             key={lang}
             ready
             modules={[brokenModule]}
@@ -226,7 +226,7 @@ describe('Single-module OCI package toggles and approvals', () => {
       screen.getByTestId('module-incompatible-btn-ghcr.io/sheason2019/ride-std-chat'),
     );
     expect(await screen.findByTestId('module-incompatible-dialog')).toBeInTheDocument();
-    await user.click(screen.getByTestId('daemon-remove-incompatible-module-btn'));
+    await user.click(screen.getByTestId('central-remove-incompatible-module-btn'));
     expect(await screen.findByTestId('module-remove-confirm-btn')).toBeInTheDocument();
     await user.click(screen.getByTestId('module-remove-confirm-btn'));
 
@@ -278,7 +278,7 @@ describe('Single-module OCI package toggles and approvals', () => {
 
     renderExtensions(modules, bridge);
 
-    const row = screen.getByTestId('daemon-module-row-ghcr.io/sheason2019/ride-std-ext');
+    const row = screen.getByTestId('central-module-row-ghcr.io/sheason2019/ride-std-ext');
     expect(row).toHaveTextContent('approval needed');
     await user.click(screen.getByTestId('module-approve-row-btn-ghcr.io/sheason2019/ride-std-ext'));
 

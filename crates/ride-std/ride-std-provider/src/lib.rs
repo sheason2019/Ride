@@ -32,13 +32,13 @@ pub struct ProviderComponent;
 impl Guest for ProviderComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         match ctx.node_info().role {
-            NodeRole::Center => start_center(ctx).await,
+            NodeRole::Central => start_central(ctx).await,
             NodeRole::Peer => Ok(()),
         }
     }
 }
 
-async fn start_center(ctx: ModuleContext) -> Result<(), String> {
+async fn start_central(ctx: ModuleContext) -> Result<(), String> {
     control::open_provider().await?;
 
     let channels = [

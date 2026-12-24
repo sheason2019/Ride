@@ -21,7 +21,7 @@ fn convert_req_opts(opts: bindings::ride::kernel::bus::RequestOptions) -> Reques
     let node = match opts.node {
         WitNode::Auto => RequestNode::Auto,
         WitNode::Local => RequestNode::Local,
-        WitNode::Center => RequestNode::Center,
+        WitNode::Central => RequestNode::Central,
         WitNode::Peer(uid) => RequestNode::Peer(uid),
     };
     RequestOptions {
@@ -39,7 +39,7 @@ fn convert_pub_opts(opts: bindings::ride::kernel::bus::PublishOptions) -> Publis
     let target = match opts.target {
         WitTarget::Broadcast => PublishTarget::Broadcast,
         WitTarget::Local => PublishTarget::Local,
-        WitTarget::Center => PublishTarget::Center,
+        WitTarget::Central => PublishTarget::Central,
         WitTarget::Peer(uid) => PublishTarget::Peer(uid),
     };
     let congestion = match opts.congestion {
@@ -69,7 +69,7 @@ fn convert_gather_opts(opts: bindings::ride::kernel::bus::GatherOptions) -> Gath
     let scope = match opts.scope {
         WitScope::All => GatherScope::All,
         WitScope::Local => GatherScope::Local,
-        WitScope::Center => GatherScope::Center,
+        WitScope::Central => GatherScope::Central,
     };
     GatherOptions {
         scope,

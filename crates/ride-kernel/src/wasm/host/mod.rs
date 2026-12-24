@@ -295,7 +295,7 @@ impl HostState {
                 .memory_size(48 * 1024 * 1024)
                 .table_elements(20_000)
                 .build(),
-            NodeRole::Center => wasmtime::StoreLimits::default(),
+            NodeRole::Central => wasmtime::StoreLimits::default(),
         };
         let mut builder = build_wasi_ctx(&module_ctx);
         Self {
@@ -531,7 +531,7 @@ impl bindings::ride::kernel::bus::HostModuleContext for HostState {
             .filter(|dir| dir.is_dir())
             .map(|_| "/assets".to_string());
         let role = match self.module_ctx.role {
-            NodeRole::Center => sys::NodeRole::Center,
+            NodeRole::Central => sys::NodeRole::Central,
             NodeRole::Peer => sys::NodeRole::Peer,
         };
         sys::NodeInfo {

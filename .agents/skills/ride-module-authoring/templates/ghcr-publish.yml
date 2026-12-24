@@ -30,7 +30,7 @@ env:
   # workflow_dispatch can override it per run.
   MODULE_DIR: ${{ inputs.module_dir || '.' }}
   # Ride CLI source used for `ride module pack` (pack is a pure local
-  # operation: no daemon, no token, no network beyond the toolchain).
+  # operation: no central, no token, no network beyond the toolchain).
   # Production repositories should pin RIDE_REF to a tag or SHA instead of
   # tracking `main`, so an upstream change cannot silently alter publishing.
   RIDE_REPOSITORY: sheason2019/ride

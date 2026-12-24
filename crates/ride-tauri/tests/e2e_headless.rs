@@ -18,23 +18,23 @@ fn host_state_tracks_window_dedup_and_suspend_flush() {
     assert!(!state.record_window_state(false, false));
     assert!(state.record_window_state(true, false));
 
-    // Flushing without a connected client is a safe no-op.
+    // Flushing without a connected peer is a safe no-op.
     state.flush_on_suspend();
     state.reconnect_if_ready();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn host_state_connects_client_and_reports_http_url() {
+async fn host_state_connects_peer_and_reports_http_url() {
     let tmp = std::env::temp_dir().join(format!("ride-tauri-e2e-{}", uuid::Uuid::new_v4()));
     let _ = std::fs::remove_dir_all(&tmp);
     let paths = RidePaths::new(&tmp);
 
-    let client =
+    let peer =
         KernelRuntime::start(KernelConfig::peer("http://127.0.0.1:1").with_paths(paths.clone()))
             .await
             .unwrap();
     let state = HostState::default();
-    state.replace_client(client, Arc::new(TauriRouteRegistry::new()));
+    state.replace_peer(peer, Arc::new(TauriRouteRegistry::new()));
     let snap = state.boot_status_snapshot();
     assert!(snap.ready);
     assert_eq!(snap.url, "http://127.0.0.1:1");
@@ -95,15 +95,15 @@ fn load_hello_fixture_wasm() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn daemon_without_ride_std_reaches_connection_ready_and_assigns_module_origin() {
+async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_origin() {
     let wasm_bytes = load_hello_fixture_wasm();
 
     let base_tmp = std::env::temp_dir().join(format!("ride-tauri-nostd-{}", uuid::Uuid::new_v4()));
-    let daemon_home = base_tmp.join("daemon");
-    let client_home = base_tmp.join("client");
+    let central_home = base_tmp.join("central");
+    let peer_home = base_tmp.join("peer");
     let seed_src = base_tmp.join("seed");
-    std::fs::create_dir_all(&daemon_home).unwrap();
-    std::fs::create_dir_all(&client_home).unwrap();
+    std::fs::create_dir_all(&central_home).unwrap();
+    std::fs::create_dir_all(&peer_home).unwrap();
     std::fs::create_dir_all(seed_src.join("ui")).unwrap();
 
     let manifest = serde_json::json!({
@@ -120,31 +120,31 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_assigns_module_ori
     std::fs::write(seed_src.join("notes.wasm"), &wasm_bytes).unwrap();
     std::fs::write(seed_src.join("ui/index.html"), b"<html>notes</html>").unwrap();
 
-    let daemon_paths = RidePaths::new(&daemon_home);
-    let client_paths = RidePaths::new(&client_home);
-    ride_kernel::module::seed_module_from_dir(&daemon_paths, &seed_src)
+    let central_paths = RidePaths::new(&central_home);
+    let peer_paths = RidePaths::new(&peer_home);
+    ride_kernel::module::seed_module_from_dir(&central_paths, &seed_src)
         .expect("seed custom module");
 
     let hosted = KernelRuntime::start(
-        KernelConfig::center(&daemon_home)
+        KernelConfig::central(&central_home)
             .with_bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
     )
     .await
-    .expect("daemon starts");
+    .expect("central starts");
     let port = hosted.port().unwrap();
-    daemon_paths
-        .copy_local_auth_to(&client_paths)
+    central_paths
+        .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
-    let client = KernelRuntime::start(
+    let peer = KernelRuntime::start(
         KernelConfig::peer(format!("http://127.0.0.1:{port}"))
-            .with_paths(client_paths)
+            .with_paths(peer_paths)
             .with_extensions(vec![ext]),
     )
     .await
     .expect("peer starts");
-    let mut conn_rx = client.connection_state();
+    let mut conn_rx = peer.connection_state();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !conn_rx.borrow().is_ready() {
             conn_rx
@@ -154,15 +154,15 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_assigns_module_ori
         }
     })
     .await
-    .expect("client reaches connected state without ride-std");
+    .expect("peer reaches connected state without ride-std");
 
     let state = HostState::default();
-    state.replace_client(client.clone(), registry);
+    state.replace_peer(peer.clone(), registry);
     let snap = state.boot_status_snapshot();
     assert!(snap.ready);
     assert!(snap.connection_ready);
 
-    let modules = client.current_modules();
+    let modules = peer.current_modules();
     assert_eq!(modules.len(), 1);
     let sk = ride_kernel::storage_key("local/custom-notes");
     assert_eq!(
@@ -171,7 +171,7 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_assigns_module_ori
     );
 
     drop(state);
-    drop(client);
+    drop(peer);
     drop(hosted);
     let _ = std::fs::remove_dir_all(&base_tmp);
 }

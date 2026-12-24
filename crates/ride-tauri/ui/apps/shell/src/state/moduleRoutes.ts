@@ -222,7 +222,7 @@ export function resolveAppRouteTarget(
   settingsRoutes: ResolvedModuleRoute[],
   defaultNav: NavDestination | null,
 ):
-  | { kind: 'daemon'; openDetail?: boolean; moduleId?: string }
+  | { kind: 'central'; openDetail?: boolean; moduleId?: string }
   | { kind: 'nav'; nav: NavDestination; appPath: string }
   | null {
   const raw = targetRoute.trim();
@@ -232,24 +232,24 @@ export function resolveAppRouteTarget(
       const appPath = makeAppPathFromNav(defaultNav, allRoutes);
       if (appPath) return { kind: 'nav', nav: defaultNav, appPath };
     }
-    return { kind: 'daemon' };
+    return { kind: 'central' };
   }
-  if (raw === '/daemon') {
-    return { kind: 'daemon' };
+  if (raw === '/central') {
+    return { kind: 'central' };
   }
-  if (raw === '/daemon/detail' || raw === '/settings/modules') {
-    return { kind: 'daemon', openDetail: true };
+  if (raw === '/central/detail' || raw === '/settings/modules') {
+    return { kind: 'central', openDetail: true };
   }
-  if (raw.startsWith('/daemon/modules/')) {
-    const rawModId = raw.slice('/daemon/modules/'.length);
+  if (raw.startsWith('/central/modules/')) {
+    const rawModId = raw.slice('/central/modules/'.length);
     if (rawModId) {
       return {
-        kind: 'daemon',
+        kind: 'central',
         openDetail: true,
         moduleId: safeDecodeUriComponent(rawModId),
       };
     }
-    return { kind: 'daemon', openDetail: true };
+    return { kind: 'central', openDetail: true };
   }
   if (raw === '/settings') {
     if (settingsRoutes.length > 0) {
@@ -259,7 +259,7 @@ export function resolveAppRouteTarget(
         appPath: settingsRoutes[0].appPath,
       };
     }
-    return { kind: 'daemon', openDetail: true };
+    return { kind: 'central', openDetail: true };
   }
   if (raw.startsWith('/m/')) {
     const qIdx = raw.indexOf('?');

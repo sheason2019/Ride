@@ -1,4 +1,4 @@
-//! Client-side `/zenoh` WebSocket tunnel (supporting both `ws://` and `wss://`
+//! Peer-side `/zenoh` WebSocket tunnel (supporting both `ws://` and `wss://`
 //! via rustls) and authenticated HTTP `/blobs/{sha256}` download helper.
 
 use std::net::SocketAddr;
@@ -66,7 +66,7 @@ pub async fn fetch_verified_http_blob(
         reqwest::StatusCode::OK => {}
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
             return Err(KernelError::Unauthorized(format!(
-                "daemon rejected blob request for {sha256}"
+                "central rejected blob request for {sha256}"
             )));
         }
         reqwest::StatusCode::NOT_FOUND => {
@@ -238,7 +238,7 @@ async fn handle_local_conn(local_tcp: TcpStream, remote_ws_url: &str) -> Result<
 }
 
 /// Forwards strictly binary frames between local `zenoh-link-ws` and the remote
-/// daemon `/zenoh` WebSocket. `Ping`/`Pong` frames from proxies or peers are
+/// central `/zenoh` WebSocket. `Ping`/`Pong` frames from proxies or peers are
 /// answered locally and never forwarded into `zenoh-link-ws`, which rejects
 /// non-binary frames.
 async fn bridge_ws_streams<R>(local_ws: WebSocketStream<TcpStream>, remote_ws: WebSocketStream<R>)

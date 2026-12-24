@@ -1,7 +1,7 @@
 //! Headless `TestBackend` integration tests for:
 //! 1. Two-tier state machine & two-step Layer 1 boot flow:
-//!    Daemon List -> Enter -> Daemon Detail -> Enter/c -> Layer 2 Workspace / EmptyWorkspaceScreen,
-//!    plus Esc back to List, Ctrl+D round-trip, add/remove remote daemon, and footer isolation.
+//!    Central List -> Enter -> Central Detail -> Enter/c -> Layer 2 Workspace / EmptyWorkspaceScreen,
+//!    plus Esc back to List, Ctrl+D round-trip, add/remove remote central, and footer isolation.
 //! 2. Pure Router flows (Keep-Alive, Modal Stack, Ctrl+K Command Palette, Topic sync, Split layout)
 
 mod common;
@@ -13,107 +13,107 @@ use ratatui::layout::Rect;
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_ratatui::HostInput;
 use ride_ratatui::runtime::create_tui_extension;
-use ride_ratatui::screens::DaemonSubView;
+use ride_ratatui::screens::CentralSubView;
 use ride_ratatui::types::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
-    TestModuleSpec, alt, boot_isolated_daemon, build_module_tars, build_tui_package_tar, char_key,
+    TestModuleSpec, alt, boot_isolated_central, build_module_tars, build_tui_package_tar, char_key,
     click, ctrl, fixture_wasm_path, install_and_sync_routes, key, make_host, modal_route,
     page_route, render_frame_text, render_wide_text, route_id, wait_until,
 };
 
-async fn assert_disconnected_daemon_list(area: Rect) {
+async fn assert_disconnected_central_list(area: Rect) {
     let disconnected_home = TempDir::new().unwrap();
     let (reg, ext) = create_tui_extension();
-    let disconnected_client = KernelRuntime::start(
+    let disconnected_peer = KernelRuntime::start(
         KernelConfig::peer("http://127.0.0.1:1")
             .with_paths(RidePaths::new(disconnected_home.path()))
             .with_extensions(vec![ext]),
     )
     .await
     .unwrap();
-    let mut disconnected_host = make_host(disconnected_client, reg);
+    let mut disconnected_host = make_host(disconnected_peer, reg);
     assert!(disconnected_host.is_layer1_active());
     assert_eq!(
-        disconnected_host.daemon_screen.sub_view(),
-        DaemonSubView::List
+        disconnected_host.central_screen.sub_view(),
+        CentralSubView::List
     );
     let (screen_disconn, _) =
         render_wide_text(&mut disconnected_host, area.width, area.height).await;
     assert!(
-        screen_disconn.contains("Ride") && screen_disconn.contains("本地守护进程"),
-        "expected Layer 1 Daemon List when disconnected:\n{screen_disconn}"
+        screen_disconn.contains("Ride") && screen_disconn.contains("本机 Central"),
+        "expected Layer 1 Central List when disconnected:\n{screen_disconn}"
     );
     assert!(
         screen_disconn.contains("↑↓ 选择") && screen_disconn.contains("↵ 详情"),
-        "expected Daemon List keybar:\n{screen_disconn}"
+        "expected Central List keybar:\n{screen_disconn}"
     );
     assert!(
         !screen_disconn.contains("i 安装") && !screen_disconn.contains("u 升级"),
-        "Detail footer leaked onto Daemon List:\n{screen_disconn}"
+        "Detail footer leaked onto Central List:\n{screen_disconn}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
+async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_central() {
     let wasm_path = fixture_wasm_path();
     let wasm_bytes = std::fs::read(&wasm_path).unwrap();
     let area = Rect::new(0, 0, 100, 26);
 
-    // 1. Disconnected client starts in Layer 1 Page 1 (Daemon Manager List).
-    assert_disconnected_daemon_list(area).await;
+    // 1. Disconnected peer starts in Layer 1 Page 1 (Central Manager List).
+    assert_disconnected_central_list(area).await;
 
-    // 2. Connected daemon with 0 TUI modules STILL boots into Layer 1 Daemon List (no auto-skip).
-    let (_server, client, registry, home) = boot_isolated_daemon().await;
-    wait_until(Duration::from_secs(10), || client.connection_ready()).await;
+    // 2. Connected central with 0 TUI modules STILL boots into Layer 1 Central List (no auto-skip).
+    let (_server, peer, registry, home) = boot_isolated_central().await;
+    wait_until(Duration::from_secs(10), || peer.connection_ready()).await;
 
-    let mut host = make_host(client.clone(), registry);
+    let mut host = make_host(peer.clone(), registry);
     assert!(host.is_layer1_active());
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::List);
     let (list_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         list_view.contains("Ride") && list_view.contains("● 已连接"),
-        "expected connected Local Daemon on Page 1:\n{list_view}"
+        "expected connected Local Central on Page 1:\n{list_view}"
     );
 
-    // Add a remote daemon on Page 1, return to List via Esc, and remove it via 'x'.
+    // Add a remote central on Page 1, return to List via Esc, and remove it via 'x'.
     host.handle_input(HostInput::Key(char_key('a')), area).await;
     for ch in "https://saved.example:17433".chars() {
         host.handle_input(HostInput::Key(char_key(ch)), area).await;
     }
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::Detail);
     assert!(
-        !ride_kernel::list_daemons(home.path()).is_empty(),
-        "expected added daemon persisted in daemons.json"
+        !ride_kernel::list_centrals(home.path()).is_empty(),
+        "expected added central persisted in centrals.json"
     );
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::List);
     let (with_saved, _) = render_frame_text(&mut host, 100, 26).await;
     assert!(with_saved.contains("saved.example:17433"), "{with_saved}");
-    // Select saved daemon (row 1) and remove with 'x', keeping Local Daemon at row 0.
+    // Select saved central (row 1) and remove with 'x', keeping Local Central at row 0.
     host.handle_input(HostInput::Key(key(KeyCode::Down)), area)
         .await;
     host.handle_input(HostInput::Key(char_key('x')), area).await;
-    assert!(ride_kernel::list_daemons(home.path()).is_empty());
+    assert!(ride_kernel::list_centrals(home.path()).is_empty());
     host.handle_input(HostInput::Key(key(KeyCode::Up)), area)
         .await;
 
-    // 3. Enter on Local Daemon opens Page 2 (Daemon Detail); Esc returns to Page 1.
+    // 3. Enter on Local Central opens Page 2 (Central Detail); Esc returns to Page 1.
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::Detail);
     let (detail_view, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         detail_view.contains("进入工作区") && detail_view.contains("模块 (0)"),
-        "expected Daemon Detail page:\n{detail_view}"
+        "expected Central Detail page:\n{detail_view}"
     );
     assert!(
         detail_view.contains("↵ 进入工作区") && detail_view.contains("Esc 返回"),
-        "expected Daemon Detail keybar:\n{detail_view}"
+        "expected Central Detail keybar:\n{detail_view}"
     );
     assert!(
         detail_view.contains("进入工作区（无可用路由）") && !detail_view.contains("连接节点"),
@@ -121,18 +121,18 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
     );
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::List);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::List);
 
     // Re-enter Detail; with 0 TUI views Enter and 'c' stay on Detail without reconnect fallback.
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::Detail);
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
         .await;
     assert!(host.is_layer1_active());
     host.handle_input(HostInput::Key(char_key('c')), area).await;
     assert!(host.is_layer1_active());
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::Detail);
     let (after_c, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         after_c.contains("进入工作区（无可用路由）")
@@ -141,16 +141,16 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         "expected Detail view to stay idle without reconnect modal:\n{after_c}"
     );
 
-    // 4. Install real OCI-tarred TUI packages on daemon and sync -> default Page A mounts.
+    // 4. Install real OCI-tarred TUI packages on central and sync -> default Page A mounts.
     for archive_bytes in build_module_tars(&wasm_bytes) {
-        let report = client.modules_install(archive_bytes, &[]).await.unwrap();
+        let report = peer.modules_install(archive_bytes, &[]).await.unwrap();
         assert!(report.enabled, "module should be enabled: {report:?}");
     }
-    client.sync_modules().await.unwrap();
+    peer.sync_modules().await.unwrap();
 
     wait_until(Duration::from_secs(5), || {
-        host.sync_from_client();
-        client.current_modules().len() >= 2 && host.router.has_modules()
+        host.sync_from_peer();
+        peer.current_modules().len() >= 2 && host.router.has_modules()
     })
     .await;
     host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
@@ -171,14 +171,14 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
         "expected count=1:\n{page_a_inc}"
     );
 
-    // 5. Ctrl+D toggles to Layer 1 Daemon Detail (showing installed module + TUI count) and back.
+    // 5. Ctrl+D toggles to Layer 1 Central Detail (showing installed module + TUI count) and back.
     host.handle_input(HostInput::Key(ctrl('d')), area).await;
     assert!(host.is_layer1_active());
-    assert_eq!(host.daemon_screen.sub_view(), DaemonSubView::Detail);
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::Detail);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut layer1_view = String::new();
     while std::time::Instant::now() < deadline {
-        host.sync_from_client();
+        host.sync_from_peer();
         let (frame, _) = render_wide_text(&mut host, 100, 26).await;
         layer1_view = frame;
         if layer1_view.contains("local/test-alpha") && layer1_view.contains("1 视图") {
@@ -203,14 +203,14 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_daemon() {
 async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
     let wasm_path = fixture_wasm_path();
     let wasm_bytes = std::fs::read(&wasm_path).unwrap();
-    let (_server, client, registry, _home) = boot_isolated_daemon().await;
-    wait_until(Duration::from_secs(10), || client.connection_ready()).await;
+    let (_server, peer, registry, _home) = boot_isolated_central().await;
+    wait_until(Duration::from_secs(10), || peer.connection_ready()).await;
 
-    let mut host = make_host(client.clone(), registry);
+    let mut host = make_host(peer.clone(), registry);
     let area = Rect::new(0, 0, 100, 24);
 
     let archives = build_module_tars(&wasm_bytes);
-    install_and_sync_routes(&client, &mut host, archives).await;
+    install_and_sync_routes(&peer, &mut host, archives).await;
     host.enter_workspace();
 
     // 1. Default route /page-a: increment counter and publish topic update.
@@ -313,13 +313,13 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
 async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     let wasm_path = fixture_wasm_path();
     let wasm_bytes = std::fs::read(&wasm_path).unwrap();
-    let (_server, client, registry, _home) = boot_isolated_daemon().await;
-    wait_until(Duration::from_secs(10), || client.connection_ready()).await;
+    let (_server, peer, registry, _home) = boot_isolated_central().await;
+    wait_until(Duration::from_secs(10), || peer.connection_ready()).await;
 
     let clip = std::sync::Arc::new(ride_ratatui::MemoryClipboard::new(None));
     clip.set_image(Some(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
     let mut host = ride_ratatui::TuiAppHost::new(
-        client.clone(),
+        peer.clone(),
         registry,
         clip,
         ride_ratatui::SandboxLimits::default(),
@@ -344,7 +344,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
             capabilities: vec!["ui.clipboard"],
         },
     );
-    install_and_sync_routes(&client, &mut host, vec![archive]).await;
+    install_and_sync_routes(&peer, &mut host, vec![archive]).await;
     host.enter_workspace();
 
     // 1. hide_chrome: true hides top & bottom bars so row 0 has guest content!
@@ -397,7 +397,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     assert!(split_view.contains("[分屏]"), "{split_view}");
     host.router.close_split();
 
-    // 5. HostAction::OpenManager ('M') opens Layer 1 Daemon Manager; HostAction::Quit ('Q') requests quit.
+    // 5. HostAction::OpenManager ('M') opens Layer 1 Central Manager; HostAction::Quit ('Q') requests quit.
     host.handle_input(HostInput::Key(char_key('M')), area).await;
     assert!(host.is_layer1_active());
     host.enter_workspace();

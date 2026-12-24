@@ -15,11 +15,11 @@ pub const RECOVERY_WINDOW_SECS: i64 = 300;
 pub const RECOVERY_MAX_ATTEMPTS: u32 = 3;
 
 pub const UNANSWERED: &str = "tool call did not return: the loop ended before it finished";
-pub const RECOVERED_TOOL_NOTE: &str = "[daemon restarted while this tool was running; the tool was terminated mid-execution and its side effects may have partially or fully occurred — inspect current state before retrying]";
+pub const RECOVERED_TOOL_NOTE: &str = "[central restarted while this tool was running; the tool was terminated mid-execution and its side effects may have partially or fully occurred — inspect current state before retrying]";
 pub const RECOVERED_UNRUN_TOOL_NOTE: &str =
-    "[daemon restarted before this tool ran; the tool did not execute]";
+    "[central restarted before this tool ran; the tool did not execute]";
 pub const RECOVERED_ANSWER_PROMPT: &str =
-    "[daemon restarted while you were responding; please continue from where you left off]";
+    "[central restarted while you were responding; please continue from where you left off]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryAction {

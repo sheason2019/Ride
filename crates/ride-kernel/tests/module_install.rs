@@ -98,7 +98,7 @@ fn module_tar(version: &str, extra_permissions: &[DangerousPermission]) -> Vec<u
 }
 
 /// One installed module's workspace: a temporary `~/.ride` with a loader on the
-/// bus, exactly as the daemon wires it.
+/// bus, exactly as the central wires it.
 struct Harness {
     home: tempfile::TempDir,
     /// The orchestrator owns the table the bus points at; keeping it alive is
@@ -120,7 +120,7 @@ impl Harness {
         let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
             runtime,
             paths.clone(),
-            NodeRole::Center,
+            NodeRole::Central,
         )));
         let orchestrator = Orchestrator::new();
         ride_kernel::mount_module_loader(&orchestrator, Arc::clone(&loader));
@@ -636,7 +636,7 @@ async fn any_module_may_be_switched_off_and_removed() {
         .expect("an engine installs like any other module");
     assert_eq!(report.id, "local/ride-std");
 
-    // No module is privileged: one named like the daemon's own is still an
+    // No module is privileged: one named like the central's own is still an
     // ordinary module and may be switched off and removed like any other.
     harness
         .loader
@@ -703,7 +703,7 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
     let loader = Arc::new(ModuleLoader::new(ride_kernel::module::LoaderContext::new(
         runtime,
         paths,
-        NodeRole::Center,
+        NodeRole::Central,
     )));
     let orchestrator = Orchestrator::new();
     ride_kernel::mount_module_loader(&orchestrator, Arc::clone(&loader));

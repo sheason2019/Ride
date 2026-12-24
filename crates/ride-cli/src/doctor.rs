@@ -1,4 +1,4 @@
-//! `ride doctor`: is this daemon well, said in a shape an agent can act on.
+//! `ride doctor`: is this central well, said in a shape an agent can act on.
 //!
 //! The caller of this is often a program that just changed something — installed
 //! a module, replaced the engine, edited config.json — and now has to decide
@@ -10,22 +10,22 @@
 //!
 //! What it does *not* do is decide anything. It reports; the caller chooses. The
 //! one thing it knows that a caller cannot easily see is where the running
-//! engine came from: the daemon's version report says which engine the daemon is serving and
+//! engine came from: the central's version report says which engine the central is serving and
 //! whether an engine is installed on disk, and a running source other than
 //! `installed` while a file is present is the failure this whole command exists
 //! to make visible.
 
 use clap::Args;
-use ride_kernel::{ModuleRpcExt, RidePaths, ZenohRpcClient};
+use ride_kernel::{ModuleRpcExt, RidePaths, ZenohRpc};
 use serde_json::{Value, json};
 
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
-    /// Daemon to check [default: this machine's, or 127.0.0.1:17433]
+    /// Central to check [default: this machine's, or 127.0.0.1:17433]
     #[arg(long, global = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     url: Option<String>,
 
-    /// That daemon's workspace home, when it is not `~/.ride`
+    /// That central's workspace home, when it is not `~/.ride`
     #[arg(long, global = true)]
     home: Option<std::path::PathBuf>,
 
@@ -106,8 +106,8 @@ impl Check {
 impl DoctorArgs {
     pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         let paths = self.home.clone().map(RidePaths::new).unwrap_or_default();
-        let client = ride_kernel::ZenohRpcClient::for_home(self.url, &paths)?;
-        let report = diagnose(&client, &paths).await;
+        let peer = ride_kernel::ZenohRpc::for_home(self.url, &paths)?;
+        let report = diagnose(&peer, &paths).await;
         if self.json {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
@@ -125,20 +125,20 @@ impl DoctorArgs {
 
 /// Run every check and assemble the report. A check that cannot run at all
 /// says so as its own finding rather than aborting the ones after it: a caller
-/// learns more from "the daemon did not answer, and here is what the disk says"
+/// learns more from "the central did not answer, and here is what the disk says"
 /// than from one error.
-async fn diagnose(client: &ZenohRpcClient, paths: &RidePaths) -> Value {
+async fn diagnose(peer: &ZenohRpc, paths: &RidePaths) -> Value {
     let mut checks = Vec::new();
-    let version = match client.version().await {
+    let version = match peer.version().await {
         Ok(value) => {
-            checks.push(Check::ok("daemon", "the daemon answered"));
+            checks.push(Check::ok("central", "the central answered"));
             Some(value)
         }
         Err(err) => {
             checks.push(Check::fail(
-                "daemon",
+                "central",
                 format!("no answer: {}", err.reason()),
-                "start it with `ride daemon`, or pass the right --url",
+                "start it with `ride central`, or pass the right --url",
             ));
             None
         }
@@ -155,8 +155,8 @@ async fn diagnose(client: &ZenohRpcClient, paths: &RidePaths) -> Value {
         // The kernel's protocol and mounted modules, at the top level: a
         // caller that only wants the shape of the running kernel reads these.
         "protocol": version.as_ref().map(|version| version["protocol"].clone()),
-        "client": ride_kernel::BUILD_INFO,
-        "daemon": version.as_ref().map(|v| json!({
+        "peer": ride_kernel::BUILD_INFO,
+        "central": version.as_ref().map(|v| json!({
             "version": v["version"],
             "git_sha": v["git_sha"],
             "build_time": v["build_time"],
@@ -195,7 +195,7 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
         }
         None => checks.push(Check::warn(
             "protocol",
-            "the daemon did not say its protocol version",
+            "the central did not say its protocol version",
             "restart it on a build that reports its version",
         )),
     }
@@ -211,7 +211,7 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
         )),
         None => checks.push(Check::warn(
             "mounted",
-            "the daemon did not say what is mounted",
+            "the central did not say what is mounted",
             "restart it on a build that reports its version",
         )),
     }
@@ -226,7 +226,7 @@ fn module_checks(version: &Value) -> Vec<Check> {
     let Some(modules) = version["modules"].as_array() else {
         return vec![Check::warn(
             "modules",
-            "the daemon did not list its modules",
+            "the central did not list its modules",
             "the install surface answered with something other than a list",
         )];
     };
@@ -237,7 +237,7 @@ fn module_checks(version: &Value) -> Vec<Check> {
     for module in modules {
         let name = module["id"].as_str().unwrap_or("?");
         // The engine is listed like any other module, but its "enabled" is not
-        // a user's choice — it is the daemon running at all — so reporting it
+        // a user's choice — it is the central running at all — so reporting it
         // as a switchable module would invite a switch that cannot happen.
         let essential = module["essential"].as_bool().unwrap_or(false);
         if essential {
@@ -247,7 +247,7 @@ fn module_checks(version: &Value) -> Vec<Check> {
                 checks.push(Check::fail(
                     "modules",
                     format!("essential module {name}: {error}"),
-                    "reinstall the platform module or check the daemon log",
+                    "reinstall the platform module or check the central log",
                 ));
             } else {
                 let version = module["version"].as_str().unwrap_or("");
@@ -398,7 +398,7 @@ mod tests {
             "version": "0.1.0",
             "git_sha": "abc12345",
             "build_time": "2026-12-06T00:00:00Z",
-            "mounted": ["ride-std-workspace", "ride-std-client"],
+            "mounted": ["ride-std-workspace", "ride-std-peer"],
             "modules": [],
         });
         let checks = protocol_checks(&version);
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn the_engine_is_not_reported_as_a_switchable_module() {
-        // Its "enabled" is the daemon running at all; there is no switch, and
+        // Its "enabled" is the central running at all; there is no switch, and
         // a caller that read one would try to flip it.
         let version = json!({
             "modules": [{ "id": "ghcr.io/sheason2019/ride-std-agent", "version": "0.1.0", "enabled": true, "essential": true }],

@@ -14,7 +14,7 @@
 
 ---
 
-## §2 标准分组解剖学（基准：`DaemonExtensionsSection`、`ModuleConfigView`）
+## §2 标准分组解剖学（基准：`CentralExtensionsSection`、`ModuleConfigView`）
 
 每个 `GlassSection` 必须遵循统一的四段式结构：
 

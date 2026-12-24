@@ -1,4 +1,4 @@
-//! Center conversation catch-up (`#events/catchup`), paging (`#events/page`),
+//! Central conversation catch-up (`#events/catchup`), paging (`#events/page`),
 //! and per-doc live delta publishing (`#events/live/<agent_id>`) over Zenoh pub/sub.
 
 use std::sync::Arc;

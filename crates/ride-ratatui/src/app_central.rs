@@ -1,0 +1,540 @@
+//! Layer 1 central/module background job execution and live TTY event loop.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use futures::stream::StreamExt;
+use ratatui::layout::Rect;
+use ride_kernel::module::{ModuleReport, ModuleView};
+use ride_kernel::{KernelConfig, KernelRuntime, ModuleRpcExt, login, probe};
+
+use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry, create_tui_extension};
+use crate::screens::{CentralAction, CentralProbeStatus, SurfaceTheme};
+use crate::terminal::{HostInput, PasteBurst, ShutdownSignal, TerminalSession, crossterm_inputs};
+
+use super::TuiAppHost;
+
+pub(crate) enum CentralJobResult {
+    ModulesListed(Result<Vec<ModuleView>, String>),
+    RemoteInspected {
+        spec: String,
+        preview: ride_kernel::module::RemoteModulePreview,
+    },
+    ModuleReport(Result<ModuleReport, String>),
+    BatchUpgradeReport(Result<ride_kernel::module::BatchInstallReport, String>),
+    ModuleRemoved(Result<String, String>),
+    CentralProbed {
+        url: String,
+        status: CentralProbeStatus,
+    },
+    Connected {
+        url: String,
+        is_local: bool,
+        result: Result<Option<(KernelRuntime, Arc<TuiRouteRegistry>)>, String>,
+        need_secret: bool,
+    },
+}
+
+pub(crate) type CentralJob = BoxFuture<'static, CentralJobResult>;
+
+impl TuiAppHost {
+    pub(crate) fn enqueue_refresh_modules(&self) {
+        let peer = self.peer.clone();
+        self.jobs.push(Box::pin(async move {
+            let res = match peer.module_channel() {
+                Ok(ch) => ch.list().await,
+                Err(e) => Err(e),
+            };
+            CentralJobResult::ModulesListed(res.map_err(|e| e.to_string()))
+        }));
+    }
+
+    pub(crate) fn enqueue_probe_centrals(&self) {
+        for url in self.central_screen.probe_targets() {
+            let paths = self.paths.clone();
+            self.jobs.push(Box::pin(probe_central_job(paths, url)));
+        }
+    }
+
+    pub(crate) fn apply_central_action(&mut self, action: CentralAction) -> bool {
+        match action {
+            CentralAction::None => false,
+            CentralAction::EnterWorkspace => {
+                if self.peer.connection_ready() && self.router.has_modules() {
+                    self.enter_workspace();
+                }
+                false
+            }
+            CentralAction::Quit => true,
+            CentralAction::SelectCentral { url, is_local } => {
+                let already_here = (is_local && self.active_is_local)
+                    || (!is_local && !self.active_is_local && self.peer.url() == url);
+                if already_here {
+                    if self.peer.connection_ready() {
+                        self.enqueue_refresh_modules();
+                    }
+                    return false;
+                }
+                let paths = self.paths.clone();
+                let target = if is_local {
+                    KernelRuntime::running_central_url(&paths).unwrap_or(url)
+                } else {
+                    url
+                };
+                self.central_screen
+                    .begin_busy(format!("正在连接 {target}…"));
+                self.jobs.push(Box::pin(connect_central_job(
+                    paths, target, None, is_local, false,
+                )));
+                false
+            }
+            CentralAction::AddCentral { url, secret } => {
+                let _ = ride_kernel::auth::remember_central(self.paths.root(), &url, None);
+                self.central_screen
+                    .set_saved_centrals(ride_kernel::auth::list_centrals(self.paths.root()));
+                let paths = self.paths.clone();
+                self.jobs.push(Box::pin(connect_central_job(
+                    paths, url, secret, false, true,
+                )));
+                false
+            }
+            CentralAction::ForgetCentral(url) => {
+                let _ = ride_kernel::auth::forget_central(self.paths.root(), &url);
+                self.central_screen
+                    .set_saved_centrals(ride_kernel::auth::list_centrals(self.paths.root()));
+                if !self.active_is_local && self.peer.url() == url {
+                    let paths = self.paths.clone();
+                    let local_url = KernelRuntime::running_central_url(&paths)
+                        .unwrap_or_else(|| ride_kernel::local_url(ride_kernel::DEFAULT_PORT));
+                    self.jobs.push(Box::pin(connect_central_job(
+                        paths, local_url, None, true, false,
+                    )));
+                }
+                false
+            }
+            CentralAction::RefreshModules => {
+                self.enqueue_refresh_modules();
+                false
+            }
+            CentralAction::Connect { url, secret } => {
+                let paths = self.paths.clone();
+                let is_local = self.active_is_local && url == self.peer.url();
+                let remember = !is_local;
+                self.jobs.push(Box::pin(connect_central_job(
+                    paths, url, secret, is_local, remember,
+                )));
+                false
+            }
+            CentralAction::ProbeCentrals(urls) => {
+                for url in urls {
+                    let paths = self.paths.clone();
+                    self.jobs.push(Box::pin(probe_central_job(paths, url)));
+                }
+                false
+            }
+            action => self.enqueue_module_action(action),
+        }
+    }
+
+    fn enqueue_module_action(&mut self, action: CentralAction) -> bool {
+        let peer = self.peer.clone();
+        match action {
+            CentralAction::Install(spec) => {
+                self.jobs
+                    .push(Box::pin(install_module_job(peer, spec.trim().to_string())));
+            }
+            CentralAction::InstallApproved { spec, approve } => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer.modules_install_url(&spec, &approve).await;
+                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
+                }));
+            }
+            CentralAction::Enable { module, approve } => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer.modules_set_enabled(&module, true, &approve).await;
+                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
+                }));
+            }
+            CentralAction::Disable(module) => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer.modules_set_enabled(&module, false, &[]).await;
+                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
+                }));
+            }
+            CentralAction::UpgradeFromCatalog => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer.candidate_upgrade(true).await;
+                    CentralJobResult::BatchUpgradeReport(res.map_err(|e| e.to_string()))
+                }));
+            }
+            CentralAction::Rollback(module) => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer.modules_rollback(&module).await;
+                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
+                }));
+            }
+            CentralAction::Remove { module, purge } => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer
+                        .modules_remove(&module, purge)
+                        .await
+                        .map(|_| module)
+                        .map_err(|e| e.to_string());
+                    CentralJobResult::ModuleRemoved(res)
+                }));
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub(crate) fn handle_job_result(&mut self, job: CentralJobResult) {
+        match job {
+            CentralJobResult::ModulesListed(Ok(list)) => {
+                self.central_screen.set_modules(list);
+                self.central_screen.finish_ok("已刷新模块列表");
+            }
+            CentralJobResult::RemoteInspected { spec, preview } => {
+                self.central_screen.apply_remote_preview(spec, preview);
+            }
+            CentralJobResult::ModuleReport(Ok(report)) => {
+                self.central_screen.apply_report(report);
+                self.enqueue_refresh_modules();
+            }
+            CentralJobResult::BatchUpgradeReport(Ok(report)) => {
+                if report.results.is_empty() {
+                    self.central_screen.finish_ok("所有订阅模块均为最新");
+                } else if report.failed > 0 {
+                    self.central_screen.finish_err(format!(
+                        "目录升级完成：{} 个成功，{} 个失败",
+                        report.succeeded, report.failed
+                    ));
+                } else {
+                    self.central_screen
+                        .finish_ok(format!("已从目录升级 {} 个模块", report.succeeded));
+                }
+                if report.succeeded > 0 {
+                    self.enqueue_refresh_modules();
+                }
+            }
+            CentralJobResult::ModuleRemoved(Ok(name)) => {
+                self.central_screen.finish_ok(format!("已卸载 {name}"));
+                self.enqueue_refresh_modules();
+            }
+            CentralJobResult::ModulesListed(Err(e))
+            | CentralJobResult::ModuleRemoved(Err(e))
+            | CentralJobResult::ModuleReport(Err(e))
+            | CentralJobResult::BatchUpgradeReport(Err(e)) => {
+                self.central_screen.finish_err(e);
+            }
+            CentralJobResult::CentralProbed { url, status } => {
+                self.central_screen.set_probe_status(&url, status);
+            }
+            CentralJobResult::Connected {
+                url,
+                is_local,
+                result: Ok(Some((new_peer, new_registry))),
+                ..
+            } => {
+                self.active_is_local = is_local;
+                self.replace_peer(new_peer, new_registry);
+                self.central_screen
+                    .set_saved_centrals(ride_kernel::auth::list_centrals(self.paths.root()));
+                self.central_screen.finish_ok(format!("已连接到 {url}"));
+                self.enqueue_refresh_modules();
+            }
+            CentralJobResult::Connected {
+                url,
+                is_local: _,
+                result: Ok(None),
+                need_secret: true,
+            } => {
+                self.central_screen.prompt_secret(url, None);
+            }
+            CentralJobResult::Connected {
+                is_local: _,
+                result: Ok(None),
+                need_secret: false,
+                ..
+            } => {
+                self.peer.reconnect();
+                self.central_screen.finish_ok("正在重连…");
+            }
+            CentralJobResult::Connected {
+                url,
+                is_local: _,
+                result: Err(err),
+                need_secret,
+            } => {
+                if need_secret {
+                    self.central_screen.prompt_secret(url, Some(err));
+                } else {
+                    self.central_screen.finish_err(err);
+                }
+            }
+        }
+    }
+
+    fn replace_peer(&mut self, new_peer: KernelRuntime, new_registry: Arc<TuiRouteRegistry>) {
+        self.peer.shutdown();
+        self.peer = new_peer.clone();
+        self.conn_rx = new_peer.connection_state();
+        self.sync_rx = new_peer.sync_state();
+        self.modules_rx = new_peer.modules();
+        self.routes_rx = new_registry.watch();
+        self.module_views_rx = new_peer.module_channel().expect("peer").watch();
+        self.modules_updated_rx = new_peer.modules_updated();
+        self.services = Arc::new(HostServices::new(Arc::clone(&self.services.clipboard)));
+        new_registry.set_call_timeout(self.limits.call_timeout);
+        new_registry.attach_services(Arc::clone(&self.services));
+        self.registry = new_registry;
+        self.sync_tui_routes();
+    }
+}
+
+pub(crate) async fn install_module_job(peer: KernelRuntime, spec: String) -> CentralJobResult {
+    let local_path = std::path::Path::new(&spec);
+    if local_path.exists() {
+        let res = match ride_kernel::module::prepare_local_install(
+            local_path,
+            ride_kernel::is_loopback(peer.url()),
+            true,
+        ) {
+            Ok(ride_kernel::module::LocalModulePayload::Path(abs)) => {
+                peer.modules_install_path(&abs.to_string_lossy(), &[]).await
+            }
+            Ok(ride_kernel::module::LocalModulePayload::Archive(bytes)) => {
+                peer.modules_install(bytes, &[]).await
+            }
+            Err(err) => Err(ride_kernel::KernelError::Transport(err)),
+        };
+        return CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()));
+    }
+    if ride_kernel::module::is_oci_spec(&spec) {
+        let inspected = match peer.module_channel() {
+            Ok(ch) => ch.inspect_remote(&spec).await,
+            Err(err) => Err(err),
+        };
+        return match inspected {
+            Ok(preview) if !preview.permissions.is_empty() => {
+                CentralJobResult::RemoteInspected { spec, preview }
+            }
+            Ok(_) => {
+                let res = peer.modules_install_url(&spec, &[]).await;
+                CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
+            }
+            Err(err) => CentralJobResult::ModuleReport(Err(err.to_string())),
+        };
+    }
+    CentralJobResult::ModuleReport(Err(format!("找不到本地 OCI 文件或有效 OCI 引用：{spec}")))
+}
+
+async fn probe_central_job(paths: ride_kernel::RidePaths, url: String) -> CentralJobResult {
+    let status = match probe(&url, None).await {
+        Ok(_) => CentralProbeStatus::Online,
+        Err(err) if err.is_unauthorized() => {
+            if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
+                && probe(&url, Some(&tok)).await.is_ok()
+            {
+                CentralProbeStatus::Online
+            } else {
+                CentralProbeStatus::AuthRequired
+            }
+        }
+        Err(_) => CentralProbeStatus::Offline,
+    };
+    CentralJobResult::CentralProbed { url, status }
+}
+
+async fn connect_runtime(
+    base_config: KernelConfig,
+    url: String,
+    is_local: bool,
+) -> CentralJobResult {
+    let (registry, ext) = create_tui_extension();
+    match KernelRuntime::start(base_config.with_extensions(vec![ext])).await {
+        Ok(peer) => {
+            let _ = peer.sync_modules().await;
+            CentralJobResult::Connected {
+                url,
+                is_local,
+                result: Ok(Some((peer, registry))),
+                need_secret: false,
+            }
+        }
+        Err(err) => CentralJobResult::Connected {
+            url,
+            is_local,
+            result: Err(err.to_string()),
+            need_secret: false,
+        },
+    }
+}
+
+async fn connect_central_job(
+    paths: ride_kernel::RidePaths,
+    url: String,
+    secret: Option<String>,
+    is_local: bool,
+    remember_on_success: bool,
+) -> CentralJobResult {
+    let secret = secret.or_else(|| std::env::var("RIDE_SECRET").ok().filter(|s| !s.is_empty()));
+    if let Some(sec) = secret {
+        return match login(&url, &sec).await {
+            Ok(token) => {
+                let _ = ride_kernel::auth::remember_token(paths.root(), &url, &token);
+                let _ = ride_kernel::auth::set_current_central(paths.root(), &url);
+                let connect_id = ride_kernel::auth::peer_connect_id(paths.root());
+                let cfg = KernelConfig::peer(url.clone())
+                    .with_paths(paths)
+                    .with_connect_id(connect_id)
+                    .with_token(token);
+                connect_runtime(cfg, url, is_local).await
+            }
+            Err(err) => CentralJobResult::Connected {
+                url,
+                is_local,
+                result: Err(err.to_string()),
+                need_secret: true,
+            },
+        };
+    }
+
+    match probe(&url, None).await {
+        Err(err) if err.is_unauthorized() => {
+            if let Some(tok) = ride_kernel::auth::stored_token(paths.root(), &url)
+                && probe(&url, Some(&tok)).await.is_ok()
+            {
+                let _ = ride_kernel::auth::set_current_central(paths.root(), &url);
+                let connect_id = ride_kernel::auth::peer_connect_id(paths.root());
+                let cfg = KernelConfig::peer(url.clone())
+                    .with_paths(paths)
+                    .with_connect_id(connect_id)
+                    .with_token(tok);
+                return connect_runtime(cfg, url, is_local).await;
+            }
+            CentralJobResult::Connected {
+                url,
+                is_local,
+                result: Ok(None),
+                need_secret: true,
+            }
+        }
+        Ok(_) => {
+            if remember_on_success {
+                let _ = ride_kernel::auth::remember_central(paths.root(), &url, None);
+            }
+            if !is_local {
+                let _ = ride_kernel::auth::set_current_central(paths.root(), &url);
+            }
+            let connect_id = ride_kernel::auth::peer_connect_id(paths.root());
+            let cfg = KernelConfig::peer(url.clone())
+                .with_paths(paths)
+                .with_connect_id(connect_id);
+            connect_runtime(cfg, url, is_local).await
+        }
+        Err(err) => CentralJobResult::Connected {
+            url,
+            is_local,
+            result: Err(err.to_string()),
+            need_secret: false,
+        },
+    }
+}
+
+pub async fn run_connect(
+    url: Option<String>,
+    token: Option<String>,
+    initial_topics: &[(String, String)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut shutdown = ShutdownSignal::new()?;
+    let detected_theme = SurfaceTheme::detect();
+    let mut session = TerminalSession::enter()?;
+
+    let (registry, ext) = create_tui_extension();
+    let cfg = match (url, token) {
+        (Some(u), Some(t)) => KernelConfig::peer(u).with_token(t),
+        (None, Some(t)) => {
+            KernelConfig::peer(ride_kernel::local_url(ride_kernel::DEFAULT_PORT)).with_token(t)
+        }
+        (u, None) => KernelConfig::peer_local(ride_kernel::RidePaths::default(), u),
+    }
+    .with_extensions(vec![ext]);
+    let peer = KernelRuntime::start(cfg).await?;
+    let mut host = TuiAppHost::new(
+        peer,
+        registry,
+        Arc::new(crate::platform::SystemClipboard),
+        SandboxLimits::default(),
+    )
+    .map_err(std::io::Error::other)?;
+    host.set_theme(detected_theme);
+
+    for (topic, payload_json) in initial_topics {
+        host.seed_topic(topic, payload_json).await;
+    }
+
+    let mut inputs = Box::pin(crossterm_inputs());
+    let mut burst = PasteBurst::default();
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+
+    loop {
+        let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
+        let area = Rect::new(0, 0, w, h);
+        host.drain_async().await;
+        host.prepare_frame(area).await;
+        if host.quit_requested {
+            break;
+        }
+        session.draw(|frame| host.draw(frame))?;
+
+        let deadline = burst.next_deadline();
+        let quit = tokio::select! {
+            _ = shutdown.wait() => true,
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
+                host.modules_updated_rx.recv() => false,
+            Ok(()) = host.modules_rx.changed() => false,
+            Ok(()) = host.routes_rx.changed() => false,
+            Ok(()) = host.conn_rx.changed() => false,
+            Ok(()) = host.module_views_rx.changed() => false,
+            _ = tick.tick() => false,
+            _ = async {
+                match deadline {
+                    Some(dl) => tokio::time::sleep_until(tokio::time::Instant::from_std(dl)).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => process_batch(&mut host, burst.flush_due(Instant::now()), area).await,
+            maybe_in = inputs.next() => {
+                let Some(ev) = maybe_in else { break };
+                match ev {
+                    HostInput::Key(key) => {
+                        process_batch(&mut host, burst.push_key(key, Instant::now()), area).await
+                    }
+                    other => {
+                        let mut batch = burst.flush_all();
+                        batch.push(other);
+                        process_batch(&mut host, batch, area).await
+                    }
+                }
+            }
+        };
+        if quit {
+            break;
+        }
+    }
+
+    session.leave()?;
+    host.peer.shutdown();
+    drop(host);
+    Ok(())
+}
+
+async fn process_batch(host: &mut TuiAppHost, batch: Vec<HostInput>, area: Rect) -> bool {
+    for ev in batch {
+        if host.handle_input(ev, area).await {
+            return true;
+        }
+    }
+    false
+}

@@ -5,14 +5,14 @@ export function formatFailureSummary(
   failure: HostFailure,
 ): string {
   switch (failure.code) {
-    case 'daemon_running':
-      return t('failureDaemonRunning');
+    case 'central_running':
+      return t('failureCentralRunning');
     case 'config_parse':
       return t('failureConfigParse');
-    case 'daemon_io':
+    case 'central_io':
     case 'pref_io':
       return t('failureConfigIo');
-    case 'daemon_bind':
+    case 'central_bind':
       return t('failureBind');
     case 'transport':
       return t('failureTransport');

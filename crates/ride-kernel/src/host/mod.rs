@@ -1,5 +1,5 @@
 //! The host side of the kernel: native OS paths, process spawning, and
-//! exclusive daemon lock.
+//! exclusive central lock.
 
 use std::path::{Path, PathBuf};
 
@@ -85,7 +85,7 @@ pub fn host_working_dir() -> String {
 }
 
 pub use crate::foundation::DEFAULT_PORT;
-pub use crate::locator::{daemon_url, is_loopback, local_url};
+pub use crate::locator::{central_url, is_loopback, local_url};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RidePaths {
@@ -158,12 +158,12 @@ impl RidePaths {
         &self.root
     }
 
-    pub fn daemon_lock(&self) -> PathBuf {
-        self.root.join("daemon.lock")
+    pub fn central_lock(&self) -> PathBuf {
+        self.root.join("central.lock")
     }
 
-    pub fn daemon_holder(&self) -> PathBuf {
-        self.root.join("daemon.json")
+    pub fn central_holder(&self) -> PathBuf {
+        self.root.join("central.json")
     }
 
     pub fn config(&self) -> PathBuf {
@@ -174,8 +174,8 @@ impl RidePaths {
         self.root.join("state.json")
     }
 
-    pub fn daemons_file(&self) -> PathBuf {
-        self.root.join("daemons.json")
+    pub fn centrals_file(&self) -> PathBuf {
+        self.root.join("centrals.json")
     }
 
     pub fn auth_secret(&self) -> PathBuf {
@@ -194,8 +194,8 @@ impl RidePaths {
         Ok(())
     }
 
-    pub fn client_blob_cache(&self) -> PathBuf {
-        self.root.join("client-cache").join("blobs")
+    pub fn peer_blob_cache(&self) -> PathBuf {
+        self.root.join("peer-cache").join("blobs")
     }
 
     pub fn blob_cache(&self) -> PathBuf {
@@ -229,7 +229,7 @@ impl RidePaths {
             .join(crate::identity::storage_key(module_id))
     }
 
-    /// Per-module client UI key-value storage file (`<home>/storage/<storage_key>.json`).
+    /// Per-module peer UI key-value storage file (`<home>/storage/<storage_key>.json`).
     pub fn module_storage_file(&self, module_id: &str) -> PathBuf {
         self.root
             .join("storage")

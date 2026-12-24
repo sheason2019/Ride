@@ -415,7 +415,7 @@ impl LoaderContext {
 
 pub fn mount_module_loader(orch: &crate::wasm::Orchestrator, loader: std::sync::Arc<ModuleLoader>) {
     orch.set_loader_any(loader);
-    if orch.role() == NodeRole::Center && !orch.is_mounted("host/modules") {
+    if orch.role() == NodeRole::Central && !orch.is_mounted("host/modules") {
         let _ = orch.mount_local(std::sync::Arc::new(channel::ModuleControlModule));
     }
 }

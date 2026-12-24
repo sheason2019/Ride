@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::config_modal_tree::{ConfigFieldLite, ConfigTreeState, FlatRow, RowKind};
 use crate::config_schema::{
-    ChatConfigRpc, ConfigApplyResponse, ModuleConfigEntry, call_center_config, pick_i18n,
+    ChatConfigRpc, ConfigApplyResponse, ModuleConfigEntry, call_central_config, pick_i18n,
 };
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{
@@ -246,7 +246,7 @@ pub async fn run_surface(surface: Surface) {
         let handled = match wake {
             SurfaceWake::Closed => break,
             SurfaceWake::PendingModel
-            | SurfaceWake::ClientStream(_)
+            | SurfaceWake::PeerStream(_)
             | SurfaceWake::StateChanged(_) => continue,
             SurfaceWake::Event(ev) => {
                 handle_event(&surface, &mut state, &mut editing, &mut dom, ev).await
@@ -313,7 +313,7 @@ async fn load_configs(state: &mut ConfigTreeState, preferred: Option<&str>, surf
     let req = ChatConfigRpc::ListConfigs {
         agent_id: state.agent_id.clone(),
     };
-    match call_center_config(&req).await {
+    match call_central_config(&req).await {
         Ok(val) => match parse_configs_response(val) {
             Ok(modules) => state.load_modules(modules, preferred),
             Err(err) => {
@@ -362,7 +362,7 @@ async fn save_dirty(state: &mut ConfigTreeState, surface: &Surface) {
             value,
             agent_id: state.agent_id.clone(),
         };
-        match call_center_config(&req).await {
+        match call_central_config(&req).await {
             Ok(raw) => match serde_json::from_value::<ConfigApplyResponse>(raw) {
                 Ok(resp) if resp.ok => {
                     if let Some(saved) = resp.value {
@@ -715,7 +715,7 @@ async fn handle_key(
                 ),
                 None => (ChatConfigRpc::ReloadConfigs, "已从磁盘重载配置"),
             };
-            match call_center_config(&req).await {
+            match call_central_config(&req).await {
                 Ok(val) => match parse_configs_response(val) {
                     Ok(modules) => {
                         state.load_modules(modules, None);

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::wasm::DangerousPermission;
 
 /// The `format` this module reads and writes. A file with another number is
-/// from a future or legacy daemon: refused rather than guessed at.
+/// from a future or legacy central: refused rather than guessed at.
 pub const STATE_FORMAT: u32 = 2;
 
 /// Where a module package came from, for listings and upgrades.

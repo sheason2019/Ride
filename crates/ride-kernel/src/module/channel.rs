@@ -223,7 +223,7 @@ impl ModuleChannel {
 }
 
 /// Shared typed RPC facade for `host/kernel#modules`, reused by both
-/// `ModuleChannel` (peer bus) and `ZenohRpcClient` (CLI one-shot client).
+/// `ModuleChannel` (peer bus) and `ZenohRpc` (CLI one-shot peer).
 pub trait ModuleRpcExt {
     fn call_module_raw(
         &self,
@@ -754,13 +754,13 @@ impl crate::wasm::BusModule for ModuleControlModule {
     }
 }
 
-impl ModuleRpcExt for crate::zenoh_net::ZenohRpcClient {
+impl ModuleRpcExt for crate::zenoh_net::ZenohRpc {
     async fn call_module_raw(
         &self,
         channel: &str,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>, KernelError> {
-        self.request(channel, payload, crate::zenoh_net::client::RPC_TIMEOUT)
+        self.request(channel, payload, crate::zenoh_net::rpc::RPC_TIMEOUT)
             .await
     }
 }

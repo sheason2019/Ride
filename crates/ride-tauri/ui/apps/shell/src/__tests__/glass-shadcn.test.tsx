@@ -28,7 +28,7 @@ import {
   TooltipProvider,
 } from '@ride/ui';
 import { getThemeTokenSnapshot } from '@ride/tokens';
-import { DaemonAppSettingsButton } from '../components/DaemonAppSettingsButton';
+import { CentralAppSettingsButton } from '../components/CentralAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
 import { ModuleDialogs } from '../components/ModuleDialogs';
 import { useModuleManager } from '../state/useModuleManager';
@@ -330,11 +330,11 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(buttonTsx).not.toContain('border-white/');
     expect(buttonTsx).not.toContain('inset_0_1px_0');
 
-    const daemonScreenTsx = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../screens/DaemonScreen.tsx'),
+    const centralScreenTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../screens/CentralScreen.tsx'),
       'utf8',
     );
-    expect(daemonScreenTsx).not.toContain('inset_0_1px_0');
+    expect(centralScreenTsx).not.toContain('inset_0_1px_0');
   });
 
   it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {
@@ -434,10 +434,10 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     const bridge = {
       stateLoad: vi.fn(),
       statePatch: vi.fn(),
-      daemonsLoad: vi.fn(),
+      centralsLoad: vi.fn(),
       bootStatus: vi.fn(),
-      daemonSwitch: vi.fn(),
-      daemonForget: vi.fn(),
+      centralSwitch: vi.fn(),
+      centralForget: vi.fn(),
       moduleInstallUrl: vi.fn(),
       moduleInstallBytes: vi.fn(),
       moduleSetEnabled: vi.fn(),
@@ -542,7 +542,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(listTsx).toContain('bg-glass-lead-line-subtle');
     expect(listTsx).not.toContain('h-px bg-border');
 
-    for (const rel of ['../screens/DaemonScreen.tsx', '../screens/daemon/DaemonExtensionsSection.tsx']) {
+    for (const rel of ['../screens/CentralScreen.tsx', '../screens/central/CentralExtensionsSection.tsx']) {
       const src = fs.readFileSync(path.resolve(import.meta.dirname, rel), 'utf8');
       expect(src).toContain('divide-glass-lead-line-subtle');
       expect(src).not.toContain('divide-foreground');
@@ -595,12 +595,12 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(guestBootstrapTsx).toContain('className="ride-ambient-canvas"');
   });
 
-  it('renders DaemonAppSettingsButton trigger and popover with borderless glass-pane-card without glass-pane-elevated or outer border', async () => {
+  it('renders CentralAppSettingsButton trigger and popover with borderless glass-pane-card without glass-pane-elevated or outer border', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     render(
       <TooltipProvider>
-        <DaemonAppSettingsButton
+        <CentralAppSettingsButton
           theme="dark"
           locale="zh"
           onChangeTheme={vi.fn()}
@@ -609,14 +609,14 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       </TooltipProvider>,
     );
 
-    const btn = screen.getByTestId('daemon-settings-btn');
+    const btn = screen.getByTestId('central-settings-btn');
     expect(btn.className.split(/\s+/)).toContain('bg-glass-control');
     expect(btn.className.split(/\s+/)).toContain('ride-pressable');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-card');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-elevated');
 
     await user.click(btn);
-    const popover = await screen.findByTestId('daemon-settings-popover');
+    const popover = await screen.findByTestId('central-settings-popover');
     const tokens = popover.className.split(/\s+/);
     expect(tokens).toContain('glass-pane-card');
     expect(tokens).toContain('border-0');

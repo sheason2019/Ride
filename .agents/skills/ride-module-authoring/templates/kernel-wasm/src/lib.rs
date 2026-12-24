@@ -1,4 +1,4 @@
-//! Minimal kernel/client WASM guest: lifecycle hooks plus a relative `#rpc`
+//! Minimal central/peer WASM guest: lifecycle hooks plus a relative `#rpc`
 //! semantic channel echoing the caller's stamped identity back as JSON.
 //!
 //! The guest's private sandbox is `/module` (`identity` is written there by

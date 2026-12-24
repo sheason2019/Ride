@@ -420,7 +420,7 @@ mod tests {
         let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
             runtime,
             paths,
-            NodeRole::Center,
+            NodeRole::Central,
         )));
         (orch, loader)
     }

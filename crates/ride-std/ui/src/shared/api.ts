@@ -1,6 +1,6 @@
-//! Direct same-origin HTTP/SSE client for `ride-std-chat`'s WASIp3 HTTP handler.
+//! Direct same-origin HTTP/SSE transport for `ride-std-chat`'s WASIp3 HTTP handler.
 
-import type { ClientStreamPayload } from './types';
+import type { PeerStreamPayload } from './types';
 
 async function postJson<T>(url: string, request: unknown): Promise<T> {
   const resp = await fetch(url, {
@@ -33,21 +33,21 @@ async function postJson<T>(url: string, request: unknown): Promise<T> {
   return parsed as T;
 }
 
-export function clientRpc<T = unknown>(request: unknown): Promise<T> {
-  return postJson<T>('/api/client/rpc', request);
+export function peerRpc<T = unknown>(request: unknown): Promise<T> {
+  return postJson<T>('/api/peer/rpc', request);
 }
 
 export function configRpc<T = unknown>(request: unknown): Promise<T> {
   return postJson<T>('/api/config/rpc', request);
 }
 
-export function subscribeClientStream(
-  onMessage: (payload: ClientStreamPayload, reconnected: boolean) => void,
+export function subscribePeerStream(
+  onMessage: (payload: PeerStreamPayload, reconnected: boolean) => void,
 ): () => void {
   if (typeof EventSource === 'undefined') {
     return () => {};
   }
-  const source = new EventSource('/api/client/stream');
+  const source = new EventSource('/api/peer/stream');
   let openedOnce = false;
   let pendingReconnect = false;
 
@@ -61,9 +61,9 @@ export function subscribeClientStream(
 
   source.onmessage = (ev: MessageEvent) => {
     if (typeof ev.data !== 'string' || !ev.data) return;
-    let payload: ClientStreamPayload;
+    let payload: PeerStreamPayload;
     try {
-      payload = JSON.parse(ev.data) as ClientStreamPayload;
+      payload = JSON.parse(ev.data) as PeerStreamPayload;
     } catch {
       return;
     }

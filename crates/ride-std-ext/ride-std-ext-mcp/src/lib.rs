@@ -2,7 +2,7 @@
 //! and Streamable HTTP transports, dynamically exposes `mcp_<server>_<tool>`
 //! tools, and unifies external IM sources as the `inbox/*` MCP dialect.
 
-mod agent_client;
+mod agent_rpc;
 mod config;
 mod http;
 mod inbox;
@@ -37,8 +37,8 @@ pub struct McpComponent;
 
 const MCP_TOOL: &str = "mcp";
 const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
 
 impl exports::ride::kernel::module_guest::Guest for McpComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
@@ -437,7 +437,7 @@ async fn apply(caller_agent_id: &str, input: McpInput) -> Result<String, String>
                         }
                         caller_agent_id.to_string()
                     } else {
-                        agent_client::resolve_agent_id(trimmed).await?
+                        agent_rpc::resolve_agent_id(trimmed).await?
                     };
                     if !resolved.contains(&id) {
                         resolved.push(id);

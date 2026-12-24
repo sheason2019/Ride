@@ -1,4 +1,4 @@
-//! Declarative module configuration schema AST and Center coordinator
+//! Declarative module configuration schema AST and Central coordinator
 //! (`ghcr.io/sheason2019/ride-api/chat#config`).
 
 use crate::ride::kernel::bus::{self, ModuleContext, RequestNode, RequestOptions};
@@ -422,7 +422,7 @@ async fn forward_apply(
     serde_json::from_slice(&raw).map_err(|err| format!("invalid config-apply response: {err}"))
 }
 
-pub(crate) async fn handle_center_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) async fn handle_central_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
     let req: ChatConfigRpc =
         serde_json::from_slice(payload).map_err(|err| format!("invalid config rpc: {err}"))?;
     let value = match req {
@@ -470,12 +470,12 @@ pub(crate) fn parse_reload_changed_sections(raw: &[u8]) -> Result<Value, String>
     }
 }
 
-pub async fn start_center(ctx: ModuleContext) -> Result<(), String> {
+pub async fn start_central(ctx: ModuleContext) -> Result<(), String> {
     let mut sub = ctx.subscribe(CHAT_CONFIG_CHANNEL.to_string()).await?;
     spawn_local(async move {
         while let Some(d) = sub.next().await {
             spawn_local(async move {
-                match handle_center_payload(&d.payload()).await {
+                match handle_central_payload(&d.payload()).await {
                     Ok(bytes) => d.reply(&bytes),
                     Err(err) => d.fail(&err),
                 }
@@ -487,13 +487,13 @@ pub async fn start_center(ctx: ModuleContext) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn call_center_config(req: &ChatConfigRpc) -> Result<Value, String> {
+pub async fn call_central_config(req: &ChatConfigRpc) -> Result<Value, String> {
     let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let raw = bus::request(
         CHAT_CONFIG_CHANNEL.to_string(),
         payload,
         RequestOptions {
-            node: RequestNode::Center,
+            node: RequestNode::Central,
             allow_draining: false,
             target: None,
             timeout_ms: Some(15_000),

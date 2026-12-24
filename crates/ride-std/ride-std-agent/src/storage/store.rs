@@ -1,4 +1,4 @@
-//! Held-conversation table and Center lifecycle wrapper (`HeldDoc` & `DocTable`).
+//! Held-conversation table and Central lifecycle wrapper (`HeldDoc` & `DocTable`).
 
 use super::conversation::{Conversation, ConversationStore};
 use super::persist::{PersistPolicy, Persister, conversation_dir, db_path, start_persisting_with};

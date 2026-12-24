@@ -10,9 +10,9 @@ use ride_ratatui::HostInput;
 use ride_ratatui::types::{CommandSpec, Presentation};
 
 use common::{
-    TestModuleSpec, boot_isolated_daemon, build_tui_package_tar, char_key, ctrl, fixture_wasm_path,
-    key, make_host, modal_route, page_route, render_frame_text, render_wide_text, route_id,
-    wait_until,
+    TestModuleSpec, boot_isolated_central, build_tui_package_tar, char_key, ctrl,
+    fixture_wasm_path, key, make_host, modal_route, page_route, render_frame_text,
+    render_wide_text, route_id, wait_until,
 };
 
 fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
@@ -91,14 +91,14 @@ fn build_beta_tar(version: &str, wasm_bytes: &[u8]) -> Vec<u8> {
 }
 
 async fn install_and_wait_label(
-    client: &ride_kernel::KernelRuntime,
+    peer: &ride_kernel::KernelRuntime,
     host: &mut ride_ratatui::TuiAppHost,
     archive: Vec<u8>,
     expected_label: &str,
 ) {
-    client.modules_install(archive, &[]).await.unwrap();
+    peer.modules_install(archive, &[]).await.unwrap();
     wait_until(Duration::from_secs(30), || {
-        host.sync_from_client();
+        host.sync_from_peer();
         host.router.routes.iter().any(|r| r.label == expected_label)
     })
     .await;
@@ -111,20 +111,17 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let wasm_v2 = with_wasm_custom_section(&base_wasm, b"v2");
     let area = Rect::new(0, 0, 100, 26);
 
-    let (_server, client, registry, _home) = boot_isolated_daemon().await;
-    wait_until(Duration::from_secs(30), || client.connection_ready()).await;
+    let (_server, peer, registry, _home) = boot_isolated_central().await;
+    wait_until(Duration::from_secs(30), || peer.connection_ready()).await;
 
-    let mut host = make_host(client.clone(), registry);
+    let mut host = make_host(peer.clone(), registry);
     let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B");
     let beta_v1 = build_beta_tar("0.1.0", &wasm_v1);
-    client
-        .modules_install(archive_v1.clone(), &[])
-        .await
-        .unwrap();
-    client.modules_install(beta_v1, &[]).await.unwrap();
+    peer.modules_install(archive_v1.clone(), &[]).await.unwrap();
+    peer.modules_install(beta_v1, &[]).await.unwrap();
     wait_until(Duration::from_secs(30), || {
-        host.sync_from_client();
-        client.current_modules().len() >= 2 && host.router.has_modules()
+        host.sync_from_peer();
+        peer.current_modules().len() >= 2 && host.router.has_modules()
     })
     .await;
 
@@ -147,7 +144,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
 
     // 1. Metadata/assets update keeps shared topics alive and updates route label & command!
     let archive_meta = build_alpha_tar("0.1.1", &wasm_v1, "Page A Meta", "Alpha: Renamed Page B");
-    install_and_wait_label(&client, &mut host, archive_meta, "Page A Meta").await;
+    install_and_wait_label(&peer, &mut host, archive_meta, "Page A Meta").await;
     let (meta_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         meta_screen.contains("Page A Meta") && meta_screen.contains("topic=\"v1\""),
@@ -168,7 +165,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     host.handle_input(HostInput::Key(char_key('m')), area).await;
     assert_eq!(host.router.modal_stack.len(), 1);
     let archive_v2 = build_alpha_tar("0.2.0", &wasm_v2, "Page A v2", "Alpha: Open Page B");
-    install_and_wait_label(&client, &mut host, archive_v2, "Page A v2").await;
+    install_and_wait_label(&peer, &mut host, archive_v2, "Page A v2").await;
     let (modal_v2, _) = render_wide_text(&mut host, 100, 26).await;
     assert_eq!(host.router.modal_stack.len(), 1);
     assert!(
@@ -185,7 +182,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let _ = render_frame_text(&mut host, 100, 26).await;
     assert!(host.router.active_capturing_text_input());
 
-    install_and_wait_label(&client, &mut host, archive_v1.clone(), "Page A").await;
+    install_and_wait_label(&peer, &mut host, archive_v1.clone(), "Page A").await;
     let _ = render_frame_text(&mut host, 100, 26).await;
     assert!(
         host.router.has_deferred_upgrades() && host.router.active_capturing_text_input(),
@@ -216,12 +213,9 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         split_screen.contains("ROUTE=/page-a") && split_screen.contains("ROUTE=/listener"),
         "{split_screen}"
     );
-    client
-        .modules_remove("local/test-beta", true)
-        .await
-        .unwrap();
+    peer.modules_remove("local/test-beta", true).await.unwrap();
     let archive_no_beta = build_alpha_tar("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B");
-    install_and_wait_label(&client, &mut host, archive_no_beta, "Page A NoBeta").await;
+    install_and_wait_label(&peer, &mut host, archive_no_beta, "Page A NoBeta").await;
     let (after_split_drop, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(host.router.split.is_none());
     assert!(
@@ -231,8 +225,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
 
     // 5. Failed install during active session must not break active view.
     assert!(
-        client
-            .modules_install(b"corrupt-archive".to_vec(), &[])
+        peer.modules_install(b"corrupt-archive".to_vec(), &[])
             .await
             .is_err()
     );
@@ -240,24 +233,22 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     assert!(still_ok.contains("ROUTE=/page-a"));
 
     // 6. Disable module -> EmptyWorkspaceScreen; re-enable -> auto-mounts /page-a!
-    client
-        .modules_set_enabled("local/test-alpha", false, &[])
+    peer.modules_set_enabled("local/test-alpha", false, &[])
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
-        host.sync_from_client();
+        host.sync_from_peer();
         host.router.routes.is_empty()
     })
     .await;
     let (empty_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(host.router.active_page.is_none(), "{empty_screen}");
 
-    client
-        .modules_set_enabled("local/test-alpha", true, &[])
+    peer.modules_set_enabled("local/test-alpha", true, &[])
         .await
         .unwrap();
     wait_until(Duration::from_secs(30), || {
-        host.sync_from_client();
+        host.sync_from_peer();
         !host.router.routes.is_empty()
     })
     .await;

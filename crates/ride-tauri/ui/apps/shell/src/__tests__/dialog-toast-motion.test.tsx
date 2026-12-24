@@ -81,7 +81,7 @@ function ToastHarness() {
       <Button
         onClick={() =>
           showToast(
-            'Unable to reach https://daemon.internal.example.com/v1/sessions/1234567890/stream because TLS handshake timed out.',
+            'Unable to reach https://central.internal.example.com/v1/sessions/1234567890/stream because TLS handshake timed out.',
             'error',
             { label: 'Retry', onClick: actionSpy },
           )

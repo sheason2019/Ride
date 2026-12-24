@@ -1,18 +1,18 @@
 ---
 name: ride-module-hotload
-description: Set up and run live hot-reload loops for Ride modules via ride module dev, Vite/Cargo watch pairings, remote daemon targeting, permission approval inheritance, settings_tab layout conventions, and scripts/dev-ride-std.mjs. Use when iterating on any Ride module UI or WASM module against a running Ride daemon.
+description: Set up and run live hot-reload loops for Ride modules via ride module dev, Vite/Cargo watch pairings, remote central targeting, permission approval inheritance, settings_tab layout conventions, and scripts/dev-ride-std.mjs. Use when iterating on any Ride module UI or WASM module against a running Ride central.
 ---
 
 # Ride Module Hot-Reload Workflow
 
-Iterate on any Ride module (third-party ESM/iframe UI, Rust `wasm32-wasip3` kernel/client WASM, or monorepo `ride-std`) against a running Ride daemon using the production OCI hot-install pipeline — no dev bypasses or restart required.
+Iterate on any Ride module (third-party ESM/iframe UI, Rust `wasm32-wasip3` central/peer WASM, or monorepo `ride-std`) against a running Ride central using the production OCI hot-install pipeline — no dev bypasses or restart required.
 
 ## 1. How Hot-Reload Works Under the Hood
 
-1. **Unified local install (`prepare_local_install`)**: accepts a plain module directory (`module.json` + assets), a `.oci` layout directory, a `.oci.tar` / `.oci.tar.gz` archive, or a standalone `.wasm`, packs it deterministically, and uploads it to the daemon's OCI CAS over the Zenoh bus (`host/kernel#modules`).
+1. **Unified local install (`prepare_local_install`)**: accepts a plain module directory (`module.json` + assets), a `.oci` layout directory, a `.oci.tar` / `.oci.tar.gz` archive, or a standalone `.wasm`, packs it deterministically, and uploads it to the central's OCI CAS over the Zenoh bus (`host/kernel#modules`).
 2. **Incremental kernel module caching (`ModuleLoader`)**: fingerprints every mounted WASM module by `(wasm_sha256, serialized ModuleManifest, approved dangerous permissions)`. Pure-UI edits or edits to one module skip recompiling and swapping untouched server WASM modules.
 3. **Permission inheritance**: after the initial install approves dangerous permissions, later hot-installs inherit those approvals automatically as long as no new dangerous permission is added.
-4. **Live client reload**: the shell receives updated module metadata, remounts affected L2 module iframes once the new content-hash asset loads (no white flash), and preserves rollback history (`last_good_digest`). Note: iframe hot-reload replaces the guest frame (resetting transient in-memory form state); keep durable state in `sdk.storage` or daemon state.
+4. **Live peer reload**: the shell receives updated module metadata, remounts affected L2 module iframes once the new content-hash asset loads (no white flash), and preserves rollback history (`last_good_digest`). Note: iframe hot-reload replaces the guest frame (resetting transient in-memory form state); keep durable state in `sdk.storage` or central state.
 
 ## 2. Pick Your Hot-Reload Workflow
 
@@ -38,11 +38,11 @@ ride module dev ./my-module
 # Terminal 1: rebuild module UI on save
 pnpm vite build --watch
 
-# Terminal 2: watch the staged module output dir and push every settled build to the daemon
+# Terminal 2: watch the staged module output dir and push every settled build to the central
 ride module dev ./dist-module
 ```
 
-### C. Kernel / Client WASM module (Rust `wasm32-wasip3`)
+### C. Central / Peer WASM module (Rust `wasm32-wasip3`)
 
 Compile `.wasm` artifacts into the directory named by `module.json` (`wasm: "*.wasm"`), while `ride module dev` pushes updates:
 
@@ -65,22 +65,22 @@ Tip: keep unedited `.wasm` binaries untouched so the kernel's per-module fingerp
 Use the incremental watcher `scripts/dev-ride-std.mjs`:
 
 ```powershell
-# UI-only hot-reload against the local daemon (uses incremental --only-ui + --no-oci-tar)
+# UI-only hot-reload against the local central (uses incremental --only-ui + --no-oci-tar)
 node scripts/dev-ride-std.mjs --yes
 
 # Also rebuild modified ride-std-* Rust WASM crates
 node scripts/dev-ride-std.mjs --yes --watch-wasm
 
-# Custom daemon URL / workspace home / Cargo target cache
+# Custom central URL / workspace home / Cargo target cache
 $env:CARGO_TARGET_DIR = "d:\Workspace\ride\target"
 node scripts/dev-ride-std.mjs --url tcp/127.0.0.1:17433 --home "$env:USERPROFILE\.ride" --yes
 ```
 
 `dev-ride-std.mjs` classifies changed paths: edits inside `crates/ride-std/ui/src/<entry>/` rebuild only that entry (`chat`, `workspace`, or `models`); shared UI packages or `i18n` edits rebuild all three; `package-ride-std.mjs --no-oci-tar` updates `ride-std.oci` without re-archiving `.oci.tar.gz`.
 
-## 3. Daemon Targeting, CLI Flags & Permissions
+## 3. Central Targeting, CLI Flags & Permissions
 
-`ride module` reads `~/.ride/daemon.json` by default (which `ride-tauri` also writes when running its embedded local daemon, typically `tcp/127.0.0.1:17433`).
+`ride module` reads `~/.ride/central.json` by default (which `ride-tauri` also writes when running its embedded local central, typically `tcp/127.0.0.1:17433`).
 
 Exact CLI syntax:
 
@@ -89,7 +89,7 @@ ride module [--url <URL>] [--home <HOME>] dev <SOURCE> [--approve <PERM>...] [--
 ```
 
 - **Subcommand ordering rule**: `--url` and `--home` belong to `ride module` (for example `ride module --url tcp/127.0.0.1:17433 dev ./my-module`), **not** before `module` (`ride --url ... module ...` fails).
-- **Custom `--home` daemon**: pass matching `--home <HOME>` so the CLI signs requests with that daemon home's client key.
+- **Custom `--home` central**: pass matching `--home <HOME>` so the CLI signs requests with that central home's peer key.
 - **Dangerous permissions**:
   - Permissions are declared in `permissions.dangerous` inside `module.json` (default `[]` — omit or keep empty for zero dangerous permissions, installing live without prompts).
   - Interactive terminal: approves interactively on the first install, or pass explicit `--approve <perm>` (comma-separated allowed, repeatable: `host_fs`, `host_exec`, `host_env`, `host_net`).

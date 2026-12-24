@@ -241,7 +241,7 @@ impl KernelRuntime {
         });
     }
 
-    /// Synchronizes all enabled peer WASM modules from the daemon manifest.
+    /// Synchronizes all enabled peer WASM modules from the central manifest.
     pub async fn sync_modules(&self) -> Result<ModuleSyncState, KernelError> {
         self.sync_modules_with_reason(SyncReason::Manual, Vec::new(), None)
             .await
@@ -377,7 +377,7 @@ impl KernelRuntime {
         }
         let zpeer = self
             .peer_zpeer()
-            .ok_or_else(|| KernelError::Unavailable("peer daemon link not connected".into()))?;
+            .ok_or_else(|| KernelError::Unavailable("peer central link not connected".into()))?;
         let bytes_total: u64 = missing.iter().map(|(_, _, size)| *size).sum();
         let completed = AtomicUsize::new(0);
         let bytes_done = AtomicU64::new(0);
@@ -468,7 +468,7 @@ impl KernelRuntime {
             Err(err) if error_message(&err).contains("cached wasm blob") => {
                 let zpeer = self
                     .peer_zpeer()
-                    .ok_or_else(|| "peer daemon link not connected".to_string())?;
+                    .ok_or_else(|| "peer central link not connected".to_string())?;
                 let fetched = zpeer
                     .fetch_blob(&entry.wasm_sha256)
                     .await
@@ -526,13 +526,13 @@ impl KernelRuntime {
                 res?;
             }
         }
-        let daemon_url = self.url();
+        let central_url = self.url();
         let pending: Vec<(&PeerModuleEntry, Option<String>)> = active_modules
             .iter()
             .copied()
             .filter_map(|entry| {
                 let assets_base_url =
-                    crate::locator::module_origin_url(daemon_url, &entry.storage_key);
+                    crate::locator::module_origin_url(central_url, &entry.storage_key);
                 (!peer.matches_entry(entry, assets_base_url.as_deref()))
                     .then_some((entry, assets_base_url))
             })
@@ -589,7 +589,8 @@ impl KernelRuntime {
             let sandbox_dir = mounted_sandboxes
                 .remove(&entry.id)
                 .unwrap_or_else(|| self.module_sandbox_for(&entry.id));
-            let assets_base_url = crate::locator::module_origin_url(daemon_url, &entry.storage_key);
+            let assets_base_url =
+                crate::locator::module_origin_url(central_url, &entry.storage_key);
             inventory.push(SyncedModule {
                 id: entry.id.clone(),
                 storage_key: storage_key(&entry.id),

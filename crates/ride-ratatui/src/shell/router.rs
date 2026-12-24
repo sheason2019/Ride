@@ -437,10 +437,10 @@ impl Router {
             });
         }
         entries.push(PaletteEntry {
-            label: "宿主：Daemon 与 Module 管理".to_string(),
+            label: "宿主：Central 与 Module 管理".to_string(),
             subtitle: "Layer 1 连接与模块管理".to_string(),
             shortcut_hint: Some("Ctrl+D".to_string()),
-            action: PaletteAction::OpenDaemonScreen,
+            action: PaletteAction::OpenCentralScreen,
         });
         entries
     }

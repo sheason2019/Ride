@@ -128,7 +128,7 @@ async fn same_namespace_modules_have_isolated_sandboxes_and_collision_free_names
     let home = tempfile::tempdir().unwrap();
     let paths = RidePaths::new(home.path());
     let runtime = WasmRuntime::new().expect("wasmtime runtime");
-    let loader = ride_kernel::module::LoaderContext::new(runtime, paths, NodeRole::Center);
+    let loader = ride_kernel::module::LoaderContext::new(runtime, paths, NodeRole::Central);
 
     let ctx_alpha = loader.module_context("local/a.b-alpha", None, &[]);
     let ctx_beta = loader.module_context("local/a.b-beta", None, &[]);

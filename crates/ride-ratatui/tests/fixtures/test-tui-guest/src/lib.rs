@@ -146,7 +146,7 @@ impl Guest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let info = ctx.node_info();
         let config_channel = format!("{}#test-config", ctx.origin());
-        if info.role == NodeRole::Center {
+        if info.role == NodeRole::Central {
             let mut sub = ctx.subscribe(config_channel).await?;
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
@@ -171,7 +171,7 @@ impl Guest for Component {
                 config_channel,
                 Vec::new(),
                 RequestOptions {
-                    node: RequestNode::Center,
+                    node: RequestNode::Central,
                     allow_draining: false,
                     target: None,
                     timeout_ms: Some(5_000),

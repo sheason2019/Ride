@@ -45,7 +45,7 @@ export interface RideModuleIdentity {
 }
 
 export interface RideModuleContext {
-  daemonConnected: boolean;
+  centralConnected: boolean;
   moduleIdentity: RideModuleIdentity;
   routePath: string;
   routeParams: Record<string, unknown>;
@@ -72,8 +72,8 @@ export interface NavigationStateSnapshot {
   routes: NavigationRouteItem[];
   activeAppPath: string;
   activeNavKey: string | null;
-  daemonLabel: string;
-  daemonReady: boolean;
+  centralLabel: string;
+  centralReady: boolean;
   connectionReady: boolean;
   pendingModuleCount: number;
 }

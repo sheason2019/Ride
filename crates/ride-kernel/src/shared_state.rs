@@ -1,4 +1,4 @@
-//! Client-local shared user/UI state (`<client-home>/state.json`), readable and
+//! Peer-local shared user/UI state (`<peer-home>/state.json`), readable and
 //! subscribable by all apps/modules and capability-gated on writes.
 
 use std::collections::BTreeMap;

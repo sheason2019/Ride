@@ -6,7 +6,7 @@ import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import {
-  createSandboxClientSdk,
+  createSandboxGuestSdk,
   type NavigationStateSnapshot,
 } from '@ride/sdk';
 import {
@@ -58,7 +58,7 @@ function makeBridge(
   return {
     stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
     statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'zh', ...entries })),
-    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+    centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
@@ -70,14 +70,14 @@ function makeBridge(
         ui_module_count: initialMods.length,
       },
     }),
-    daemonSwitch: vi.fn().mockResolvedValue({
+    centralSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: initialMods.length,
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'ready', module_count: initialMods.length, ui_module_count: initialMods.length },
     }),
-    daemonForget: vi.fn().mockResolvedValue([]),
+    centralForget: vi.fn().mockResolvedValue([]),
     moduleInstallUrl: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
     moduleInstallBytes: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
     moduleSetEnabled: vi.fn().mockResolvedValue({ id: 'alpha-module/alpha', version: '0.1.0', enabled: true, pending: [] }),
@@ -140,7 +140,7 @@ describe('UI hot-swap & cache busting', () => {
       locale: 'zh',
       platform: 'macos',
       baseContext: {
-        daemonConnected: true,
+        centralConnected: true,
         moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/main',
         routeParams: {},
@@ -202,7 +202,7 @@ describe('UI hot-swap & cache busting', () => {
     expect(slotA2.mountSeq).toBeGreaterThan(slotA1.mountSeq);
     expect(slotA2.src).toContain('?v=sha-a-2');
 
-    manager.resetForDaemonSwitch();
+    manager.resetForCentralSwitch();
   });
 
   it('evicts and disposes warm slots when module origin changes with identical version and ui_sha256', () => {
@@ -211,7 +211,7 @@ describe('UI hot-swap & cache busting', () => {
       locale: 'en',
       platform: 'macos',
       baseContext: {
-        daemonConnected: true,
+        centralConnected: true,
         moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/main',
         routeParams: {},
@@ -257,7 +257,7 @@ describe('UI hot-swap & cache busting', () => {
 
     const nextSlot = manager.activate({ mod: modOriginB, subPath: '/main' });
     expect(nextSlot.src).toBe('http://alpha.localhost:18433/index.html?v=sha-same');
-    manager.resetForDaemonSwitch();
+    manager.resetForCentralSwitch();
   });
 
   it('notifies slot-disposed listeners on reconcile replacement and activate replacement', () => {
@@ -266,7 +266,7 @@ describe('UI hot-swap & cache busting', () => {
       locale: 'en',
       platform: 'android',
       baseContext: {
-        daemonConnected: true,
+        centralConnected: true,
         moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/',
         routeParams: {},
@@ -288,7 +288,7 @@ describe('UI hot-swap & cache busting', () => {
     manager.activate({ mod: v3, subPath: '/' });
     expect(manager.getSlots()[0].mod.version).toBe('0.3.0');
 
-    manager.resetForDaemonSwitch();
+    manager.resetForCentralSwitch();
     expect(manager.getSlots()).toHaveLength(0);
     manager.dispose();
   });
@@ -308,13 +308,13 @@ describe('UI hot-swap & cache busting', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
 
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
@@ -323,7 +323,7 @@ describe('UI hot-swap & cache busting', () => {
     expect(screen.queryByTestId('boot-screen')).not.toBeInTheDocument();
 
     const connectIframe = async (iframe: HTMLIFrameElement) => {
-      const sdkPromise = createSandboxClientSdk();
+      const sdkPromise = createSandboxGuestSdk();
       Object.defineProperty(iframe, 'contentWindow', {
         configurable: true,
         value: {
@@ -403,20 +403,20 @@ describe('UI hot-swap & cache busting', () => {
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('l2-sandbox-iframe-alpha')).toBeInTheDocument();
     });
 
     const handshake = async (module: string) => {
       const iframe = screen.getByTestId('l2-sandbox-iframe-' + module) as HTMLIFrameElement;
-      const guestPromise = createSandboxClientSdk();
+      const guestPromise = createSandboxGuestSdk();
       Object.defineProperty(iframe, 'contentWindow', {
         configurable: true,
         value: {
@@ -496,17 +496,17 @@ describe('UI hot-swap & cache busting', () => {
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
     );
-    const sdkPromise = createSandboxClientSdk();
+    const sdkPromise = createSandboxGuestSdk();
     Object.defineProperty(alphaIframe, 'contentWindow', {
       configurable: true,
       value: {
@@ -543,10 +543,10 @@ describe('UI hot-swap & cache busting', () => {
 
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
-    const riskyCard = screen.getByTestId('daemon-module-row-agent-risky');
+    const riskyCard = screen.getByTestId('central-module-row-agent-risky');
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
     await user.click(screen.getByTestId('module-approve-confirm-btn'));
     await waitFor(() => {
@@ -573,13 +573,13 @@ describe('UI hot-swap & cache busting', () => {
         },
       });
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(navState.current?.pendingModuleCount).toBe(0);
     });
     expect(navState.current?.routes.map((r) => r.title)).toContain('Agent Risky');
 
-    // A second pending module re-toasts, and Review jumps back to Daemon Detail.
+    // A second pending module re-toasts, and Review jumps back to Central Detail.
     pushModules([
       calm,
       approvedView('old-risky'),
@@ -592,12 +592,12 @@ describe('UI hot-swap & cache busting', () => {
       .closest('[data-slot="toast"]') as HTMLElement;
     await user.click(within(secondToast).getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-module-row-second-risky')).toBeInTheDocument();
+    expect(screen.getByTestId('central-module-row-second-risky')).toBeInTheDocument();
   });
 
-  it('toasts the first dangerous publish on an initially empty daemon', async () => {
+  it('toasts the first dangerous publish on an initially empty central', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
@@ -621,17 +621,17 @@ describe('UI hot-swap & cache busting', () => {
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
     );
-    const sdkPromise = createSandboxClientSdk();
+    const sdkPromise = createSandboxGuestSdk();
     Object.defineProperty(alphaIframe, 'contentWindow', {
       configurable: true,
       value: {
@@ -660,7 +660,7 @@ describe('UI hot-swap & cache busting', () => {
     expect(navState.current?.pendingModuleCount).toBe(1);
     await user.click(screen.getByRole('button', { name: '去审批' }));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-module-row-first-risky')).toBeInTheDocument();
+      expect(screen.getByTestId('central-module-row-first-risky')).toBeInTheDocument();
     });
   });
 
@@ -689,17 +689,17 @@ describe('UI hot-swap & cache busting', () => {
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('l2-sandbox-iframe-alpha') as HTMLIFrameElement,
     );
-    const sdkPromise = createSandboxClientSdk();
+    const sdkPromise = createSandboxGuestSdk();
     Object.defineProperty(alphaIframe, 'contentWindow', {
       configurable: true,
       value: {
@@ -767,7 +767,7 @@ describe('UI hot-swap & cache busting', () => {
       locale: 'en',
       platform: 'macos',
       baseContext: {
-        daemonConnected: true,
+        centralConnected: true,
         moduleIdentity: { id: 'shell/host', storageKey: 'shell-host' },
         routePath: '/',
         routeParams: {},

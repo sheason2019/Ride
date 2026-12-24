@@ -205,7 +205,7 @@ export class SandboxPoolManager {
     }
   }
 
-  resetForDaemonSwitch(): void {
+  resetForCentralSwitch(): void {
     const hadSlots = this.pool.size() > 0;
     this.pool.clear();
     if (hadSlots) {

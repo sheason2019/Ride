@@ -5041,24 +5041,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-std-client"
-version = "0.1.2-dev.3"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "futures",
- "image",
- "infer",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tokio",
- "uuid",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
 name = "ride-std-ext-dispatch"
 version = "0.1.2-dev.3"
 dependencies = [
@@ -5106,6 +5088,24 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
+name = "ride-std-peer"
+version = "0.1.2-dev.3"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "futures",
+ "image",
+ "infer",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "uuid",
  "wit-bindgen 0.64.0",
 ]
 

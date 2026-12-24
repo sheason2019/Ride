@@ -296,7 +296,7 @@ interface ext {
 }
 
 /// Request/response DTOs exchanged on `ride-std::agent::api`, `agent-rpc`, and
-/// `agents` between the `ride-std-agent` microservice and clients / extensions.
+/// `agents` between the `ride-std-agent` microservice and peers / extensions.
 interface api {
     use ride:std-provider/types@0.1.0.{content-block, usage};
     use events.{failure, inbox-entry, record-entry, spent, status};

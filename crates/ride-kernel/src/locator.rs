@@ -1,4 +1,4 @@
-//! Canonical HTTP(S) daemon URL normalization, loopback checks, and ephemeral port allocation.
+//! Canonical HTTP(S) central URL normalization, loopback checks, and ephemeral port allocation.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 
@@ -14,7 +14,7 @@ pub fn socket_addr_to_locator(addr: SocketAddr) -> String {
     format!("http://{addr}")
 }
 
-/// Converts a bound `SocketAddr` into a client-dialable HTTP URL, turning
+/// Converts a bound `SocketAddr` into a peer-dialable HTTP URL, turning
 /// wildcard addresses (`0.0.0.0` / `::`) into loopback.
 pub fn connectable_http_url(addr: SocketAddr) -> String {
     let ip = match addr.ip() {
@@ -25,7 +25,7 @@ pub fn connectable_http_url(addr: SocketAddr) -> String {
     format!("http://{}", SocketAddr::new(ip, addr.port()))
 }
 
-/// Normalizes a user-supplied daemon address into a canonical `http://` or
+/// Normalizes a user-supplied central address into a canonical `http://` or
 /// `https://` base URL without a trailing slash.
 ///
 /// Bare hosts/IPs without a scheme default to `http://<host>:17433` when no
@@ -34,7 +34,7 @@ pub fn connectable_http_url(addr: SocketAddr) -> String {
 pub fn normalize_locator(typed: &str) -> Result<String, String> {
     let trimmed = typed.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("The daemon URL is empty.".into());
+        return Err("The central URL is empty.".into());
     }
     let lower = trimmed.to_ascii_lowercase();
     for legacy in ["tcp/", "tls/", "quic/", "ws/", "wss/", "unixsock-stream/"] {
@@ -48,38 +48,40 @@ pub fn normalize_locator(typed: &str) -> Result<String, String> {
         trimmed.to_string()
     } else if trimmed.contains("://") {
         return Err(format!(
-            "unsupported daemon URL scheme in `{trimmed}`; use http:// or https://"
+            "unsupported central URL scheme in `{trimmed}`; use http:// or https://"
         ));
     } else if trimmed.contains('/') {
         return Err(format!(
-            "invalid daemon URL `{trimmed}`; include http:// or https:// when specifying a path"
+            "invalid central URL `{trimmed}`; include http:// or https:// when specifying a path"
         ));
     } else {
         format!("http://{}", ensure_default_port(trimmed))
     };
 
     let parsed =
-        Url::parse(&candidate).map_err(|err| format!("invalid daemon URL `{trimmed}`: {err}"))?;
+        Url::parse(&candidate).map_err(|err| format!("invalid central URL `{trimmed}`: {err}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(format!(
-            "unsupported daemon URL scheme in `{trimmed}`; use http:// or https://"
+            "unsupported central URL scheme in `{trimmed}`; use http:// or https://"
         ));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(format!("daemon URL `{trimmed}` must not embed credentials"));
+        return Err(format!(
+            "central URL `{trimmed}` must not embed credentials"
+        ));
     }
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err(format!(
-            "daemon URL `{trimmed}` must not contain a query string or fragment"
+            "central URL `{trimmed}` must not contain a query string or fragment"
         ));
     }
     if parsed.host_str().filter(|h| !h.is_empty()).is_none() {
-        return Err(format!("daemon URL `{trimmed}` is missing a host"));
+        return Err(format!("central URL `{trimmed}` is missing a host"));
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// Derives the daemon's `/zenoh` WebSocket URL (`ws://.../zenoh` or `wss://.../zenoh`)
+/// Derives the central's `/zenoh` WebSocket URL (`ws://.../zenoh` or `wss://.../zenoh`)
 /// from a normalized HTTP(S) base URL.
 pub fn zenoh_ws_url(base_http_url: &str) -> Result<String, String> {
     let normalized = normalize_locator(base_http_url)?;
@@ -88,7 +90,7 @@ pub fn zenoh_ws_url(base_http_url: &str) -> Result<String, String> {
     } else if let Some(rest) = normalized.strip_prefix("http://") {
         format!("ws://{rest}/zenoh")
     } else {
-        return Err(format!("invalid daemon HTTP URL `{base_http_url}`"));
+        return Err(format!("invalid central HTTP URL `{base_http_url}`"));
     };
     Ok(ws)
 }
@@ -140,7 +142,7 @@ fn has_port(authority: &str) -> bool {
 }
 
 /// Default stateless wildcard-IP DNS suffix used when turning raw remote IP
-/// daemon URLs into per-module subdomain origins (`<storage_key>.<ip>.sslip.io`).
+/// central URLs into per-module subdomain origins (`<storage_key>.<ip>.sslip.io`).
 /// Chosen over `nip.io` for better Mainland China network reachability.
 pub const DEFAULT_IP_DNS_DOMAIN: &str = "sslip.io";
 
@@ -157,17 +159,17 @@ pub fn is_valid_dns_label(label: &str) -> bool {
 }
 
 /// Derives the isolated per-module HTTP(S) origin URL for `storage_key` from
-/// the daemon's base URL:
+/// the central's base URL:
 /// - Loopback (`127.0.0.1` / `localhost` / `[::1]`) -> `http://<storage_key>.localhost[:port]`
 /// - IPv4 (`192.168.1.10`) -> `<scheme>://<storage_key>.192-168-1-10.sslip.io[:port]`
 /// - IPv6 (`2001:db8::1`) -> `<scheme>://<storage_key>.2001-db8-0-0-0-0-0-1.sslip.io[:port]`
 /// - Domain (`ride.example.com`) -> `<scheme>://<storage_key>.ride.example.com[:port]`
-pub fn module_origin_url(daemon_url: &str, storage_key: &str) -> Option<String> {
+pub fn module_origin_url(central_url: &str, storage_key: &str) -> Option<String> {
     if !is_valid_dns_label(storage_key) {
         return None;
     }
     let ip_suffix = DEFAULT_IP_DNS_DOMAIN;
-    let normalized = normalize_locator(daemon_url).ok()?;
+    let normalized = normalize_locator(central_url).ok()?;
     let parsed = Url::parse(&normalized).ok()?;
     let scheme = parsed.scheme();
     let host = parsed.host_str()?.trim_matches(['[', ']']);
@@ -303,7 +305,7 @@ pub fn local_url(port: u16) -> String {
     local_locator(port)
 }
 
-pub fn daemon_url(typed: &str) -> Result<String, String> {
+pub fn central_url(typed: &str) -> Result<String, String> {
     normalize_locator(typed)
 }
 

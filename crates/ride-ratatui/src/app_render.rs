@@ -1,4 +1,4 @@
-//! Synchronous frame compositing for `TuiAppHost`: Layer 1 `DaemonScreen`,
+//! Synchronous frame compositing for `TuiAppHost`: Layer 1 `CentralScreen`,
 //! `EmptyWorkspaceScreen`, Layer 2 Chrome + Page/Split/Borderless Modal + Overlays.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,17 +27,17 @@ impl TuiAppHost {
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         if self.is_layer1_active() {
-            self.daemon_screen.render(frame, area, &self.theme);
+            self.central_screen.render(frame, area, &self.theme);
             self.toast.render(frame, area, &self.theme);
             return;
         }
         if !self.router.has_modules() {
-            let count = match self.client.current_connection_state() {
+            let count = match self.peer.current_connection_state() {
                 ConnectionState::Connected { module_count, .. } => module_count,
                 _ => 0,
             };
             self.empty_screen
-                .render(frame, area, self.client.url(), count, &self.theme);
+                .render(frame, area, self.peer.url(), count, &self.theme);
             self.toast.render(frame, area, &self.theme);
             return;
         }
@@ -93,7 +93,7 @@ impl TuiAppHost {
             render_bottom_bar(
                 frame,
                 rects.bottom_bar,
-                &self.client.current_connection_state(),
+                &self.peer.current_connection_state(),
                 active_uri.as_deref(),
                 self.router.active_capturing_text_input(),
                 self.router.modal_stack.len(),

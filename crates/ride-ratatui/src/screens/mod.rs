@@ -1,17 +1,17 @@
-pub mod daemon;
-mod daemon_actions;
-mod daemon_detail_modules;
-mod daemon_detail_view;
-pub mod daemon_forms;
-mod daemon_list_view;
-mod daemon_modals;
+pub mod central;
+mod central_actions;
+mod central_detail_modules;
+mod central_detail_view;
+pub mod central_forms;
+mod central_list_view;
+mod central_modals;
 #[cfg(test)]
-mod daemon_tests;
+mod central_tests;
 pub mod empty;
 pub mod meta_ui;
 
 pub use crate::engine::{SurfaceTheme, ThemeBrightness};
-pub use daemon::{
-    DaemonAction, DaemonProbeStatus, DaemonScreen, DaemonSubView, DetailZone, SavedDaemon,
+pub use central::{
+    CentralAction, CentralProbeStatus, CentralScreen, CentralSubView, DetailZone, SavedCentral,
 };
 pub use empty::{EmptyAction, EmptyWorkspaceScreen};

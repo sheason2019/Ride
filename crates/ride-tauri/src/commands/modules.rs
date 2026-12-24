@@ -13,13 +13,13 @@ use super::HostState;
 
 #[tauri::command]
 pub async fn sync_modules(state: State<'_, HostState>) -> Result<ModuleSyncState, Failure> {
-    state.client()?.sync_modules().await.map_err(Failure::from)
+    state.peer()?.sync_modules().await.map_err(Failure::from)
 }
 
 #[tauri::command]
 pub async fn modules_list(state: State<'_, HostState>) -> Result<Vec<ModuleView>, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .list()
         .await
@@ -34,7 +34,7 @@ pub async fn module_install_bytes(
 ) -> Result<ModuleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
-        .client()?
+        .peer()?
         .modules_install(bytes, &approve)
         .await
         .map_err(Failure::from)
@@ -47,19 +47,19 @@ pub async fn module_install_path(
     approve: Option<Vec<String>>,
 ) -> Result<ModuleReport, Failure> {
     let approve = approve.unwrap_or_default();
-    let client = state.client()?;
+    let peer = state.peer()?;
     let payload = ride_kernel::module::prepare_local_install(
         std::path::Path::new(&path),
-        ride_kernel::is_loopback(client.url()),
+        ride_kernel::is_loopback(peer.url()),
         false,
     )
     .map_err(Failure::invalid)?;
     match payload {
-        ride_kernel::module::LocalModulePayload::Path(abs) => client
+        ride_kernel::module::LocalModulePayload::Path(abs) => peer
             .modules_install_path(&abs.to_string_lossy(), &approve)
             .await
             .map_err(Failure::from),
-        ride_kernel::module::LocalModulePayload::Archive(bytes) => client
+        ride_kernel::module::LocalModulePayload::Archive(bytes) => peer
             .modules_install(bytes, &approve)
             .await
             .map_err(Failure::from),
@@ -72,7 +72,7 @@ pub async fn module_inspect_remote(
     spec: String,
 ) -> Result<RemoteModulePreview, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .inspect_remote(&spec)
         .await
@@ -87,7 +87,7 @@ pub async fn module_install_url(
 ) -> Result<ModuleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
-        .client()?
+        .peer()?
         .modules_install_url(&spec, &approve)
         .await
         .map_err(Failure::from)
@@ -99,7 +99,7 @@ pub async fn module_install_batch(
     specs: Vec<String>,
 ) -> Result<BatchInstallReport, Failure> {
     state
-        .client()?
+        .peer()?
         .modules_install_batch(&specs)
         .await
         .map_err(Failure::from)
@@ -110,7 +110,7 @@ pub async fn candidate_list(
     state: State<'_, HostState>,
 ) -> Result<CandidateCatalogSnapshot, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .candidate_list()
         .await
@@ -123,7 +123,7 @@ pub async fn candidate_subscribe(
     reference: String,
 ) -> Result<CandidateSourceView, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .candidate_subscribe(&reference)
         .await
@@ -136,7 +136,7 @@ pub async fn candidate_unsubscribe(
     reference: String,
 ) -> Result<Value, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .candidate_unsubscribe(&reference)
         .await
@@ -150,7 +150,7 @@ pub async fn candidate_set_enabled(
     enabled: bool,
 ) -> Result<CandidateSourceView, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .candidate_set_enabled(&reference, enabled)
         .await
@@ -163,7 +163,7 @@ pub async fn candidate_refresh(
     reference: Option<String>,
 ) -> Result<CandidateCatalogSnapshot, Failure> {
     state
-        .client()?
+        .peer()?
         .module_channel()?
         .candidate_refresh(reference.as_deref())
         .await
@@ -176,7 +176,7 @@ pub async fn candidate_upgrade(
     refresh: Option<bool>,
 ) -> Result<BatchInstallReport, Failure> {
     state
-        .client()?
+        .peer()?
         .candidate_upgrade(refresh.unwrap_or(true))
         .await
         .map_err(Failure::from)
@@ -188,7 +188,7 @@ pub async fn module_rollback(
     id: String,
 ) -> Result<ModuleReport, Failure> {
     state
-        .client()?
+        .peer()?
         .modules_rollback(&id)
         .await
         .map_err(Failure::from)
@@ -203,7 +203,7 @@ pub async fn module_set_enabled(
 ) -> Result<ModuleReport, Failure> {
     let approve = approve.unwrap_or_default();
     state
-        .client()?
+        .peer()?
         .modules_set_enabled(&id, enabled, &approve)
         .await
         .map_err(Failure::from)
@@ -216,7 +216,7 @@ pub async fn module_remove(
     purge: bool,
 ) -> Result<Value, Failure> {
     state
-        .client()?
+        .peer()?
         .modules_remove(&id, purge)
         .await
         .map_err(Failure::from)
@@ -224,38 +224,38 @@ pub async fn module_remove(
 
 #[tauri::command]
 pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failure> {
-    let daemon = match state.optional_client() {
-        Some(client) => match client.module_channel() {
+    let central = match state.optional_peer() {
+        Some(peer) => match peer.module_channel() {
             Ok(ch) => ch.version().await.ok(),
             Err(_) => None,
         },
         None => None,
     };
     Ok(json!({
-        "client": ride_kernel::BUILD_INFO,
-        "daemon": daemon,
+        "peer": ride_kernel::BUILD_INFO,
+        "central": central,
     }))
 }
 
 pub(crate) fn collect_ui_modules(
-    client: &ride_kernel::KernelRuntime,
+    peer: &ride_kernel::KernelRuntime,
     registry: Option<&TauriRouteRegistry>,
 ) -> Vec<TauriUiModuleDto> {
     let Some(reg) = registry else {
         return Vec::new();
     };
-    reg.collect_ui_modules(&client.current_modules())
+    reg.collect_ui_modules(&peer.current_modules())
 }
 
 #[tauri::command]
 pub async fn ui_modules_list(
     state: State<'_, HostState>,
 ) -> Result<Vec<TauriUiModuleDto>, Failure> {
-    let Some(client) = state.optional_client() else {
+    let Some(peer) = state.optional_peer() else {
         return Ok(Vec::new());
     };
     let registry = state.tauri_registry();
-    Ok(collect_ui_modules(&client, registry.as_deref()))
+    Ok(collect_ui_modules(&peer, registry.as_deref()))
 }
 
 #[cfg(test)]
@@ -263,15 +263,15 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn module_commands_handle_uninitialized_client_without_panic() {
+    async fn module_commands_handle_uninitialized_peer_without_panic() {
         let state = HostState::default();
-        assert!(state.optional_client().is_none());
+        assert!(state.optional_peer().is_none());
 
-        let daemon = state.optional_client().map(|c| c.url().to_string());
-        assert!(daemon.is_none());
+        let central = state.optional_peer().map(|c| c.url().to_string());
+        assert!(central.is_none());
         assert_eq!(
-            state.client().err().map(|e| e.code),
-            Some("client_uninitialized".to_string())
+            state.peer().err().map(|e| e.code),
+            Some("peer_uninitialized".to_string())
         );
     }
 
@@ -286,13 +286,13 @@ mod tests {
         std::fs::create_dir_all(&disk_ui).unwrap();
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
 
-        let client = ride_kernel::KernelRuntime::start(
+        let peer = ride_kernel::KernelRuntime::start(
             ride_kernel::KernelConfig::peer("http://127.0.0.1:1").with_paths(paths),
         )
         .await
         .unwrap();
         let reg = TauriRouteRegistry::new();
-        assert!(collect_ui_modules(&client, Some(&reg)).is_empty());
+        assert!(collect_ui_modules(&peer, Some(&reg)).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

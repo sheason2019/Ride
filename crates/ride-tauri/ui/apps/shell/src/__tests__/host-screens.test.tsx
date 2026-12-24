@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
-import { DaemonConnectDialog } from '../components/DaemonConnectDialog';
+import { CentralConnectDialog } from '../components/CentralConnectDialog';
 import { looksLikeOciSpec } from '../state/useModuleManager';
 import type { HostBridge } from '../state/hostBridge';
 import type { ModuleView, HostEventFrame, SyncedUiModule } from '../state/hostTypes';
@@ -41,8 +41,8 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
     statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
-    daemonsLoad: vi.fn().mockResolvedValue({
-      daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+    centralsLoad: vi.fn().mockResolvedValue({
+      centrals: [{ url: 'https://central.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
       current: '',
       token: '',
     }),
@@ -53,15 +53,15 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'connecting' },
     }),
-    daemonSwitch: vi.fn().mockResolvedValue({
+    centralSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 2,
-      url: 'https://daemon.example',
+      url: 'https://central.example',
       module_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
-    daemonReconnect: vi.fn().mockResolvedValue(undefined),
-    daemonForget: vi.fn().mockResolvedValue([]),
+    centralReconnect: vi.fn().mockResolvedValue(undefined),
+    centralForget: vi.fn().mockResolvedValue([]),
     moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'ride-std',
       version: '0.1.0',
@@ -92,18 +92,18 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   };
 }
 
-describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Down)', () => {
-  it('opens centered Daemon list by default, adjusts theme/locale via bottom-right settings icon, drills into detail and back, and enters Tier-2 workspace', async () => {
+describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-Down)', () => {
+  it('opens centered Central list by default, adjusts theme/locale via bottom-right settings icon, drills into detail and back, and enters Tier-2 workspace', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    const daemonState = {
-      daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+    const centralState = {
+      centrals: [{ url: 'https://central.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
       current: '',
       token: '',
     };
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'system' }),
-      daemonsLoad: vi.fn().mockImplementation(async () => ({ ...daemonState })),
+      centralsLoad: vi.fn().mockImplementation(async () => ({ ...centralState })),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -112,10 +112,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
       uiModulesList: vi.fn().mockImplementation(async () =>
-        daemonState.current ? sampleRideStdUiModules : [],
+        centralState.current ? sampleRideStdUiModules : [],
       ),
-      daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
-        daemonState.current = targetUrl;
+      centralSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
+        centralState.current = targetUrl;
         return {
           ready: true,
           connection_ready: true,
@@ -128,25 +128,25 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
 
-    // Cold start stays on View 1 centered Daemon list even when local daemon is already connection_ready with 0 modules
+    // Cold start stays on View 1 centered Central list even when local central is already connection_ready with 0 modules
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     await waitFor(() => {
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
 
-    expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-sidebar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-detail-view')).not.toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-        expect(screen.queryByTestId('daemon-connections-card')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('central-connections-card')).not.toBeInTheDocument();
     expect(screen.queryByTestId('settings-modules-tab')).not.toBeInTheDocument();
 
     // Tier-1 mounts as an absolute overlay layer, never as an in-flow flex sibling,
     // so Tier-2's bottom navigation bar cannot squeeze this layer mid-transition
-    const tier1Layer = screen.getByTestId('daemon-screen').parentElement!;
+    const tier1Layer = screen.getByTestId('central-screen').parentElement!;
     expect(tier1Layer.className).toContain('absolute');
     expect(tier1Layer.className).toContain('inset-0');
     expect(tier1Layer.className).not.toContain('flex-1');
@@ -155,16 +155,16 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     // left at its computed auto, the slide's rightward overflow grows a classic
     // horizontal scrollbar mid-transition, shrinking clientHeight by 6px and
     // snapping the centered rows (and the bottom action row) up, then back down
-    const daemonMain = screen.getByTestId('daemon-screen').querySelector('main');
-    expect(daemonMain?.className).toContain('overflow-x-hidden');
-    expect(daemonMain?.className).toContain('overflow-y-auto');
+    const centralMain = screen.getByTestId('central-screen').querySelector('main');
+    expect(centralMain?.className).toContain('overflow-x-hidden');
+    expect(centralMain?.className).toContain('overflow-y-auto');
 
     // Zero duplicate top-right dropdown labels visible up front
     expect(screen.queryAllByText('跟随系统')).toHaveLength(0);
     expect(screen.queryAllByText('System')).toHaveLength(0);
 
-    // Lists local and remote daemons + add server as first row inside glass card + centered title without Ride icon
-    const listView = screen.getByTestId('daemon-list-view');
+    // Lists local and remote centrals + add server as first row inside glass card + centered title without Ride icon
+    const listView = screen.getByTestId('central-list-view');
     // The drill's sideways slide is clipped by a dedicated viewport
     // wrapper inside the scroller: measured on device, the x-translate
     // expanded the scroller's scrollable overflow region by 16px
@@ -187,13 +187,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(listView.className).toContain('sm:pt-14');
     expect(listView.className).not.toContain('py-12');
 
-    const listTitle = screen.getByTestId('daemon-list-title');
+    const listTitle = screen.getByTestId('central-list-title');
     await waitFor(() => {
-      expect(listTitle).toHaveTextContent('Select Server');
+      expect(listTitle).toHaveTextContent('Select Central');
     });
     expect(listTitle.className).toContain('text-center');
 
-    const serverCard = screen.getByTestId('daemon-server-card');
+    const serverCard = screen.getByTestId('central-server-card');
     expect(serverCard.className).toContain('glass-pane-card');
 
     // Symmetric 3-row centering structure: title row (justify-end), card row (auto), bottom counterweight row (justify-start)
@@ -203,17 +203,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(listView.children[1]).toBe(serverCard);
     expect(listView.children[2].className).toContain('justify-start');
 
-    const addBtn = screen.getByTestId('daemon-add-connection-btn');
-    expect(addBtn).toHaveTextContent('Add Server');
+    const addBtn = screen.getByTestId('central-add-connection-btn');
+    expect(addBtn).toHaveTextContent('Add Central');
     expect(serverCard.firstElementChild?.contains(addBtn)).toBe(true);
 
-    expect(screen.getByTestId('daemon-item-__local__')).toBeInTheDocument();
-    const remoteBtn = screen.getByTestId('daemon-item-https://daemon.example');
+    expect(screen.getByTestId('central-item-__local__')).toBeInTheDocument();
+    const remoteBtn = screen.getByTestId('central-item-https://central.example');
     expect(remoteBtn).toBeInTheDocument();
 
     // Deletable row places ChevronRight before collapsible trash wrapper (0-width by default, expands on hover/focus-within)
     const remoteRow = remoteBtn.parentElement!;
-    const trashWrap = screen.getByTestId('daemon-item-trash-wrap-https://daemon.example');
+    const trashWrap = screen.getByTestId('central-item-trash-wrap-https://central.example');
     expect(remoteRow.children[0]).toBe(remoteBtn);
     expect(remoteRow.children[1]).toBe(trashWrap);
     expect(remoteBtn.querySelector('svg')).not.toBeNull();
@@ -228,59 +228,59 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(trashWrap.className).toContain('group-focus-within:w-8');
     expect(trashWrap.className).toContain('group-focus-within:opacity-100');
 
-    const settingsBtn = screen.getByTestId('daemon-settings-btn');
+    const settingsBtn = screen.getByTestId('central-settings-btn');
     expect(settingsBtn).toHaveTextContent('');
 
     // Clicking bottom-right settings icon opens theme & locale controls
     await user.click(settingsBtn);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-settings-popover')).toBeInTheDocument();
+      expect(screen.getByTestId('central-settings-popover')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('settings-theme-dark'));
     expect(bridge.statePatch).toHaveBeenCalledWith({ theme: 'dark' }, undefined);
     await user.click(screen.getByTestId('settings-locale-zh'));
     expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'zh' }, undefined);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-title')).toHaveTextContent('选择服务器');
-      expect(screen.getByTestId('daemon-add-connection-btn')).toHaveTextContent('添加服务器');
+      expect(screen.getByTestId('central-list-title')).toHaveTextContent('选择 Central');
+      expect(screen.getByTestId('central-add-connection-btn')).toHaveTextContent('添加 Central');
     });
     await user.click(screen.getByTestId('settings-locale-en'));
     expect(bridge.statePatch).toHaveBeenCalledWith({ locale: 'en' }, undefined);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-title')).toHaveTextContent('Select Server');
-      expect(screen.getByTestId('daemon-add-connection-btn')).toHaveTextContent('Add Server');
+      expect(screen.getByTestId('central-list-title')).toHaveTextContent('Select Central');
+      expect(screen.getByTestId('central-add-connection-btn')).toHaveTextContent('Add Central');
     });
 
     // Close settings popover
     await user.keyboard('{Escape}');
 
-    // Clicking local daemon (connected, no modules yet) transitions cleanly into View 2 without Daemon-level warning pane
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    // Clicking local central (connected, no modules yet) transitions cleanly into View 2 without Central-level warning pane
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-header')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-extensions-card')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-header')).toBeInTheDocument();
+      expect(screen.getByTestId('central-extensions-card')).toBeInTheDocument();
     });
 
-    // Daemon heading sits directly on the translucent canvas (no identity card wrapper, no top back button)
-    expect(screen.queryByTestId('daemon-identity-card')).not.toBeInTheDocument();
-    const daemonHeader = screen.getByTestId('daemon-header');
-    expect(daemonHeader.className).not.toMatch(/glass-pane|glass-mosaic|shadow-/);
-    expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
-    expect(daemonHeader).not.toHaveTextContent('Setup needed');
+    // Central heading sits directly on the translucent canvas (no identity card wrapper, no top back button)
+    expect(screen.queryByTestId('central-identity-card')).not.toBeInTheDocument();
+    const centralHeader = screen.getByTestId('central-header');
+    expect(centralHeader.className).not.toMatch(/glass-pane|glass-mosaic|shadow-/);
+    expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
+    expect(centralHeader).not.toHaveTextContent('Setup needed');
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-connect-btn')).not.toBeInTheDocument();
 
     // Extensions header + refresh + install action live inside the unified extensions glass card
-    const extensionsCard = screen.getByTestId('daemon-extensions-card');
+    const extensionsCard = screen.getByTestId('central-extensions-card');
     expect(extensionsCard.className).toContain('glass-pane-card');
-    expect(extensionsCard.contains(screen.getByTestId('daemon-extensions-header'))).toBe(true);
-    expect(extensionsCard.contains(screen.getByTestId('daemon-modules-refresh-btn'))).toBe(true);
-    expect(extensionsCard.contains(screen.getByTestId('daemon-install-toggle-btn'))).toBe(true);
+    expect(extensionsCard.contains(screen.getByTestId('central-extensions-header'))).toBe(true);
+    expect(extensionsCard.contains(screen.getByTestId('central-modules-refresh-btn'))).toBe(true);
+    expect(extensionsCard.contains(screen.getByTestId('central-install-toggle-btn'))).toBe(true);
     expect(extensionsCard).toHaveTextContent('No modules are installed yet.');
 
     // Symmetric 3-row vertical centering around the extensions glass card + unified header (Back | Title+truncate endpoint | Enter server)
-    const detailView = screen.getByTestId('daemon-detail-view');
+    const detailView = screen.getByTestId('central-detail-view');
     expect(detailView.className).toContain('grid');
     expect(detailView.className).toContain('grid-rows-[1fr_auto_1fr]');
     expect(detailView.className).toContain('flex-1');
@@ -289,88 +289,88 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(detailView.className).toContain('pb-20');
     expect(detailView.className).toContain('sm:pt-14');
     expect(detailView.children).toHaveLength(3);
-    expect(detailView.children[0].contains(daemonHeader)).toBe(true);
+    expect(detailView.children[0].contains(centralHeader)).toBe(true);
     expect(detailView.children[0].className).toContain('justify-end');
     expect(detailView.children[1]).toBe(extensionsCard);
-    expect(screen.queryByTestId('daemon-detail-actions')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-detail-actions')).not.toBeInTheDocument();
 
-    const backBtn = screen.getByTestId('daemon-back-btn');
-    const enterServerBtn = screen.getByTestId('daemon-enter-workspace-btn');
-    const endpointMeta = screen.getByTestId('daemon-endpoint-meta');
-    expect(daemonHeader.className).toContain('flex');
-    expect(daemonHeader.className).toContain('items-center');
-    expect(daemonHeader.children[0]).toBe(backBtn);
-    expect(daemonHeader.children[1].contains(endpointMeta)).toBe(true);
+    const backBtn = screen.getByTestId('central-back-btn');
+    const enterCentralBtn = screen.getByTestId('central-enter-workspace-btn');
+    const endpointMeta = screen.getByTestId('central-endpoint-meta');
+    expect(centralHeader.className).toContain('flex');
+    expect(centralHeader.className).toContain('items-center');
+    expect(centralHeader.children[0]).toBe(backBtn);
+    expect(centralHeader.children[1].contains(endpointMeta)).toBe(true);
     expect(endpointMeta.className).toContain('truncate');
-    expect(daemonHeader.children[2].contains(enterServerBtn)).toBe(true);
+    expect(centralHeader.children[2].contains(enterCentralBtn)).toBe(true);
     expect(backBtn).toHaveTextContent('');
     expect(backBtn).toHaveAccessibleName('Back');
     expect(backBtn.querySelector('svg')).not.toBeNull();
-    expect(enterServerBtn).toHaveTextContent('Enter server');
-    expect(enterServerBtn.querySelector('svg')).not.toBeNull();
-    expect(enterServerBtn).toBeDisabled();
-    expect(enterServerBtn).toHaveAttribute(
+    expect(enterCentralBtn).toHaveTextContent('Enter Central');
+    expect(enterCentralBtn.querySelector('svg')).not.toBeNull();
+    expect(enterCentralBtn).toBeDisabled();
+    expect(enterCentralBtn).toHaveAttribute(
       'title',
-      'This server has no available routes. Install a module first.',
+      'This Central has no available routes. Install a module first.',
     );
 
     // popLayout drill: the detail view mounts immediately while the list
     // cross-fades out of flow, so absence assertions wait for the fade.
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-list-view')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-list-view')).not.toBeInTheDocument();
     });
-    expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-module-install-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-module-install-input')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
-    // Clicking Back returns to View 1 centered Daemon list before entering workspace
+    // Clicking Back returns to View 1 centered Central list before entering workspace
     await user.click(backBtn);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-detail-view')).not.toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('central-detail-view')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
     });
 
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
-    expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
+    expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-back-btn'));
+    await user.click(screen.getByTestId('central-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    // Clicking a remote daemon connects and transitions into View 2, hiding healthy status strip and showing Enter server CTA without Reconnect
-    await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
-    expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://daemon.example', null);
+    // Clicking a remote central connects and transitions into View 2, hiding healthy status strip and showing Enter server CTA without Reconnect
+    await user.click(screen.getByTestId('central-item-https://central.example'));
+    expect(bridge.centralSwitch).toHaveBeenCalledWith('https://central.example', null);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-header')).toHaveTextContent('daemon.example');
-      expect(screen.getByTestId('daemon-header')).not.toHaveTextContent('Ready');
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent(
-        /进入服务器|Enter server/,
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-header')).toHaveTextContent('central.example');
+      expect(screen.getByTestId('central-header')).not.toHaveTextContent('Ready');
+      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent(
+        /进入 Central|Enter Central/,
       );
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
     });
 
     // Clicking primary CTA enters Tier-2 workspace under LazyMotion strict and mounts L2 iframe.
     // The sync crossfade mounts Tier-2 immediately while Tier-1 exit finishes, so both tiers
     // briefly coexist; wait for the entering side and the exiting side separately.
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
     });
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     });
 
     // Tier-2 mounts as the same absolute overlay layer, never as an in-flow flex sibling
@@ -379,7 +379,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(tier2Layer.className).not.toContain('flex-1');
   });
 
-  it('hides package permissions & provided interfaces by default and reveals them on row click in Daemon Detail', async () => {
+  it('hides package permissions & provided interfaces by default and reveals them on row click in Central Detail', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const providedInterfaces = [
@@ -406,7 +406,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     ];
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -420,20 +420,20 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
-    // Drill into local daemon detail
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    // Drill into local central detail
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-module-row-ride-std')).toBeInTheDocument();
+      expect(screen.getByTestId('central-module-row-ride-std')).toBeInTheDocument();
     });
 
     // Healthy state: status banner hidden; details live inside the Module Detail drill-down
-    expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
-    const moduleRow = screen.getByTestId('daemon-module-row-ride-std');
-    const toggleBtn = screen.getByTestId('daemon-module-toggle-ride-std');
+    expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
+    const moduleRow = screen.getByTestId('central-module-row-ride-std');
+    const toggleBtn = screen.getByTestId('central-module-toggle-ride-std');
     const rowHeader = toggleBtn.parentElement!;
     expect(moduleRow).toHaveTextContent('0.4.2');
     expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
@@ -484,20 +484,20 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       'ghcr.io/sheason2019/ride-api/instructions@0.1.0',
     );
 
-    // Clicking Back returns to Daemon Detail cleanly
+    // Clicking Back returns to Central Detail cleanly
     await user.click(within(moduleView).getByTestId('module-detail-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
     });
   });
 
-  it('shows the clean daemon version without git hash or client version on local detail when versions match', async () => {
+  it('shows the clean central version without git hash or peer version on local detail when versions match', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -506,42 +506,41 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
       moduleVersion: vi.fn().mockResolvedValue({
-        client: { version: '0.1.1', git_sha: 'cafe0101dead' },
-        daemon: { version: '0.1.1-debug', git_sha: 'beef0202beef' },
+        peer: { version: '0.1.1', git_sha: 'cafe0101dead' },
+        central: { version: '0.1.1-debug', git_sha: 'beef0202beef' },
       }),
     });
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-header')).toHaveTextContent('Daemon 版本 0.1.1');
+      expect(screen.getByTestId('central-header')).toHaveTextContent('Central 版本 0.1.1');
     });
 
-    const header = screen.getByTestId('daemon-header');
+    const header = screen.getByTestId('central-header');
     expect(header).toHaveTextContent('本机');
     expect(header).not.toHaveTextContent('cafe0101');
     expect(header).not.toHaveTextContent('beef0202');
     expect(header).not.toHaveTextContent('0.1.1-debug');
-    expect(header).not.toHaveTextContent('client');
-    expect(header).not.toHaveTextContent('客户端');
-    expect(screen.queryByTestId('daemon-version-mismatch')).not.toBeInTheDocument();
+    expect(header).not.toHaveTextContent('Peer');
+    expect(screen.queryByTestId('central-version-mismatch')).not.toBeInTheDocument();
   });
 
-  it('refetches the daemon version on switch and warns only when the remote daemon version mismatches the client', async () => {
+  it('refetches the central version on switch and warns only when the remote central version mismatches the peer', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    let daemonInfo: { version: string; git_sha: string } = {
+    let centralInfo: { version: string; git_sha: string } = {
       version: '0.1.1',
       git_sha: 'cafe0101dead',
     };
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({
-        daemons: [{ url: 'https://daemon.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
+      centralsLoad: vi.fn().mockResolvedValue({
+        centrals: [{ url: 'https://central.example', token: 'tok', last_used: '2026-12-07T00:00:00Z' }],
         current: '',
         token: '',
       }),
@@ -552,8 +551,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         url: 'http://127.0.0.1:17433',
         module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
-      daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
-        daemonInfo = targetUrl
+      centralSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
+        centralInfo = targetUrl
           ? { version: '0.1.0', git_sha: 'beef0202beef' }
           : { version: '0.1.1', git_sha: 'cafe0101dead' };
         return {
@@ -565,42 +564,42 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         };
       }),
       moduleVersion: vi.fn().mockImplementation(async () => ({
-        client: { version: '0.1.1', git_sha: 'cafe0101dead' },
-        daemon: daemonInfo,
+        peer: { version: '0.1.1', git_sha: 'cafe0101dead' },
+        central: centralInfo,
       })),
     });
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-header')).toHaveTextContent('Daemon 版本 0.1.1');
+      expect(screen.getByTestId('central-header')).toHaveTextContent('Central 版本 0.1.1');
     });
-    expect(screen.queryByTestId('daemon-version-mismatch')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-version-mismatch')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('daemon-back-btn'));
+    await user.click(screen.getByTestId('central-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-item-https://daemon.example'));
+    await user.click(screen.getByTestId('central-item-https://central.example'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-header')).toHaveTextContent('Daemon 版本 0.1.0');
-      expect(screen.getByTestId('daemon-version-mismatch')).toBeInTheDocument();
+      expect(screen.getByTestId('central-header')).toHaveTextContent('Central 版本 0.1.0');
+      expect(screen.getByTestId('central-version-mismatch')).toBeInTheDocument();
     });
 
-    const header = screen.getByTestId('daemon-header');
+    const header = screen.getByTestId('central-header');
     expect(header).not.toHaveTextContent('cafe0101');
     expect(header).not.toHaveTextContent('beef0202');
-    expect(screen.getByTestId('daemon-version-mismatch')).toHaveTextContent('版本不匹配');
-    expect(screen.getByTestId('daemon-version-mismatch')).toHaveTextContent('0.1.0');
-    expect(screen.getByTestId('daemon-version-mismatch')).toHaveTextContent('0.1.1');
+    expect(screen.getByTestId('central-version-mismatch')).toHaveTextContent('版本不匹配');
+    expect(screen.getByTestId('central-version-mismatch')).toHaveTextContent('0.1.0');
+    expect(screen.getByTestId('central-version-mismatch')).toHaveTextContent('0.1.1');
   });
 
-  it('stays on standalone Daemon management page when initial daemon boot fails and recovers on Retry in Detail view', async () => {
+  it('stays on standalone Central management page when initial central boot fails and recovers on Retry in Detail view', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bootStatus = vi.fn().mockResolvedValue({
@@ -627,32 +626,32 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     expect(bootStatus).toHaveBeenCalledWith();
     expect(bootRetry).not.toHaveBeenCalled();
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-sidebar')).not.toBeInTheDocument();
 
-    // Drill into local daemon detail to inspect disconnection and disabled Enter server + retry
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    // Drill into local central detail to inspect disconnection and disabled Enter server + retry
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByText('Not connected to a daemon')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter server');
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
-      expect(screen.getByTestId('daemon-status-banner').className).toContain('glass-mosaic-rose');
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByText('Not connected to a Central')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('Enter Central');
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-status-banner').className).toContain('glass-mosaic-rose');
     });
-    expect(screen.queryByTestId('daemon-identity-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-identity-card')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'retry' }));
     await waitFor(() => {
       expect(bootRetry).toHaveBeenCalledTimes(1);
-      expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
       expect(screen.getByText('No modules are installed yet.')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
   });
 
@@ -682,23 +681,23 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    // Drill into local daemon detail
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    // Drill into local central detail
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
     // Install dialog stays closed by default; no inline install form on the detail page
-    expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-module-install-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-module-install-input')).not.toBeInTheDocument();
 
     // Header action opens the install dialog with the full form
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-module-install-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('central-module-install-dialog')).toBeInTheDocument();
     });
 
     const input = await screen.findByLabelText('Module link');
@@ -707,7 +706,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(screen.getByText('Approve ride-std')).toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ride-std', true, [
@@ -727,10 +726,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('Enter server');
+      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('Enter Central');
     });
 
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -766,13 +765,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('module-install-url-btn'));
@@ -820,13 +819,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('module-install-url-btn'));
@@ -877,13 +876,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     render(<App bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     const input = await screen.findByLabelText('Module link');
     await user.type(input, 'ghcr.io/ride/oci-demo');
     await user.click(screen.getByTestId('module-install-url-btn'));
@@ -918,29 +917,29 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={makeBridge()} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
     });
 
-    expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('daemon-module-install-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-module-install-input')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-module-install-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('central-module-install-dialog')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-module-install-input')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-module-install-archive-btn')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-module-install-cancel-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('central-module-install-input')).toBeInTheDocument();
+    expect(screen.getByTestId('central-module-install-archive-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('central-module-install-cancel-btn')).toBeInTheDocument();
     expect(screen.getByTestId('module-install-url-btn')).toBeDisabled();
 
-    await user.click(screen.getByTestId('daemon-module-install-cancel-btn'));
+    await user.click(screen.getByTestId('central-module-install-cancel-btn'));
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
   });
 
@@ -954,28 +953,28 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={makeBridge({ moduleInstallUrl })} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     const input = await screen.findByLabelText('Module link');
     await user.type(input, 'org/demo');
     await user.click(screen.getByTestId('module-install-url-btn'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-module-install-dialog')).toHaveTextContent(
+      expect(screen.getByTestId('central-module-install-dialog')).toHaveTextContent(
         'install boom',
       );
     });
-    expect(screen.getByTestId('daemon-module-install-input')).toHaveValue('org/demo');
+    expect(screen.getByTestId('central-module-install-input')).toHaveValue('org/demo');
     expect(screen.getByTestId('module-install-url-btn')).not.toBeDisabled();
 
     await user.click(screen.getByTestId('module-install-url-btn'));
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
     expect(moduleInstallUrl).toHaveBeenCalledTimes(2);
     expect(moduleInstallUrl).toHaveBeenCalledWith('org/demo', []);
@@ -994,13 +993,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={makeBridge({ moduleInstallUrl })} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-install-toggle-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     const input = await screen.findByLabelText('Module link');
     await user.type(input, 'org/demo');
     await user.click(screen.getByTestId('module-install-url-btn'));
@@ -1008,8 +1007,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await waitFor(() => {
       expect(screen.getByTestId('module-install-url-btn')).toBeDisabled();
     });
-    expect(screen.getByTestId('daemon-module-install-cancel-btn')).toBeDisabled();
-    expect(screen.getByTestId('daemon-module-install-input')).toBeDisabled();
+    expect(screen.getByTestId('central-module-install-cancel-btn')).toBeDisabled();
+    expect(screen.getByTestId('central-module-install-input')).toBeDisabled();
     const installRing = screen
       .getByTestId('module-install-url-btn')
       .querySelector('[role="progressbar"]')!;
@@ -1019,17 +1018,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     resolveInstall({ id: 'demo', version: '0.1.0', enabled: true, pending: [] });
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
     });
   });
 
-  it('stays on Tier-1 Daemon page on Ready/Connected events, enters Tier-2 only on explicit click, stays on Tier-1 when returning, and returns to the Daemon detail page when ui_modules become empty', async () => {
+  it('stays on Tier-1 Central page on Ready/Connected events, enters Tier-2 only on explicit click, stays on Tier-1 when returning, and returns to the Central detail page when ui_modules become empty', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
@@ -1046,8 +1045,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
     act(() => {
@@ -1069,27 +1068,27 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       });
     });
 
-    // Initial Ready/Connected events must NOT auto-leave Tier-1 Daemon selection page
+    // Initial Ready/Connected events must NOT auto-leave Tier-1 Central selection page
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('就绪');
+      expect(screen.getByTestId('central-item-__local__')).toHaveTextContent('就绪');
     });
-    expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    expect(screen.getByTestId('central-screen')).toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
 
     // Explicit drill-down + Enter server enters Tier-2 ResponsiveScaffold
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('进入服务器');
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('进入 Central');
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-drawer-trigger')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     });
 
     const win = window as unknown as { __rideHandleBack?: () => boolean };
@@ -1097,7 +1096,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(win.__rideHandleBack!()).toBe(true);
     });
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
@@ -1117,19 +1116,19 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: { phase: 'ready', module_count: 10, ui_module_count: 1 },
       });
     });
-    expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+    expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toHaveTextContent('进入服务器');
+      expect(screen.getByTestId('central-enter-workspace-btn')).toHaveTextContent('进入 Central');
     });
 
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-screen')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-screen')).not.toBeInTheDocument();
     });
 
     act(() => {
@@ -1143,18 +1142,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await user.click(screen.getByTestId('not-found-home-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
     act(() => {
       eventCb!({ type: 'connection_state', data: { phase: 'disconnected' } });
     });
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+      expect(screen.getByTestId('central-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
     });
 
-    // Reconnecting in background after disconnect stays on Tier-1 Daemon page until user explicitly enters
+    // Reconnecting in background after disconnect stays on Tier-1 Central page until user explicitly enters
     act(() => {
       eventCb!({
         type: 'connection_state',
@@ -1169,18 +1168,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         data: { phase: 'ready', module_count: 10, ui_module_count: 0 },
       });
     });
-    expect(screen.getByTestId('daemon-screen')).toBeInTheDocument();
+    expect(screen.getByTestId('central-screen')).toBeInTheDocument();
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
   });
 
-  it('switches to a connecting remote daemon, waits for Ready/Connected on Tier-1 Detail view, and enters Tier-2 smoothly on click', async () => {
+  it('switches to a connecting remote central, waits for Ready/Connected on Tier-1 Detail view, and enters Tier-2 smoothly on click', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({
-        daemons: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
+      centralsLoad: vi.fn().mockResolvedValue({
+        centrals: [{ url: 'https://remote.example', token: 'tok', last_used: '2026-12-09T00:00:00Z' }],
         current: '',
         token: '',
       }),
@@ -1191,7 +1190,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         url: 'http://127.0.0.1:17433',
         module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
       }),
-      daemonSwitch: vi.fn().mockResolvedValue({
+      centralSwitch: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: false,
         ui_module_count: 0,
@@ -1207,14 +1206,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-item-https://remote.example'));
+    await user.click(screen.getByTestId('central-item-https://remote.example'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-status-banner')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-status-banner')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
     });
 
     act(() => {
@@ -1238,12 +1237,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     // Remains on Detail view with Enter server enabled; does not auto-jump before explicit click
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
-      expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
+      expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
     });
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('l2-sandbox-iframe-ride-std-chat')).toBeInTheDocument();
@@ -1268,10 +1267,10 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     try {
       const syncModules = vi
         .fn()
-        .mockRejectedValueOnce({ code: 'api', message: 'client module ABI mismatch (retry)' });
+        .mockRejectedValueOnce({ code: 'api', message: 'peer module ABI mismatch (retry)' });
       const bridge = makeBridge({
         stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-        daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+        centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
         bootStatus: vi.fn().mockResolvedValue({
           ready: true,
           connection_ready: false,
@@ -1279,7 +1278,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
           url: 'http://127.0.0.1:17433',
           module_sync: {
             phase: 'error',
-            message: 'client module ABI mismatch: host expects 0.1.0',
+            message: 'peer module ABI mismatch: host expects 0.1.0',
           },
         }),
         modulesList: vi.fn().mockResolvedValue([
@@ -1288,7 +1287,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
             storage_key: 'ride-std',
             version: '0.0.9',
             enabled: true,
-            provides: ['ghcr.io/sheason2019/ride-api/client@0.1.0'],
+            provides: ['ghcr.io/sheason2019/ride-api/peer@0.1.0'],
             has_wasm: true,
             essential: true,
             order: 0,
@@ -1303,40 +1302,40 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       const { container } = render(<App bridge={bridge} />);
 
       await waitFor(() => {
-        expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+        expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
       });
 
       // Active row displays status indicator before drilling in
-      expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('需要更新');
+      expect(screen.getByTestId('central-item-__local__')).toHaveTextContent('需要更新');
 
-      // Drill into Detail view: daemon heading sits directly on background, extension card stays compact
-      await user.click(screen.getByTestId('daemon-item-__local__'));
+      // Drill into Detail view: central heading sits directly on background, extension card stays compact
+      await user.click(screen.getByTestId('central-item-__local__'));
       await waitFor(() => {
         expect(screen.getByTestId('module-incompatible-btn-ride-std')).toBeInTheDocument();
       });
 
-      expect(screen.queryByTestId('daemon-identity-card')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-identity-card')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: '重新连接' })).not.toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-connect-btn')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('daemon-status-banner')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-connect-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
       expect(screen.queryByTestId('module-incompatible-banner-ride-std')).not.toBeInTheDocument();
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-      const headerEl = screen.getByTestId('daemon-header');
+      const headerEl = screen.getByTestId('central-header');
       expect(headerEl.className).not.toMatch(/glass-pane|glass-mosaic|shadow-/);
       expect(headerEl).toHaveTextContent('本机');
       expect(headerEl).not.toHaveTextContent('需要更新');
 
-      const extensionsCard = screen.getByTestId('daemon-extensions-card');
+      const extensionsCard = screen.getByTestId('central-extensions-card');
       expect(extensionsCard.className).toContain('glass-pane-card');
-      expect(extensionsCard.contains(screen.getByTestId('daemon-extensions-header'))).toBe(true);
+      expect(extensionsCard.contains(screen.getByTestId('central-extensions-header'))).toBe(true);
       expect(extensionsCard).toHaveTextContent('模块1');
 
-      const rideStdRow = screen.getByTestId('daemon-module-row-ride-std');
+      const rideStdRow = screen.getByTestId('central-module-row-ride-std');
       expect(extensionsCard.contains(rideStdRow)).toBe(true);
       expect(rideStdRow).toHaveTextContent('不兼容');
       expect(rideStdRow).not.toHaveTextContent('运行中');
-      expect(rideStdRow).not.toHaveTextContent('当前 Daemon 上的 ride-std 版本与客户端不兼容');
+      expect(rideStdRow).not.toHaveTextContent('当前 Central 上的 ride-std 版本与 Peer 不兼容');
 
       const incompatibleBtn = screen.getByTestId('module-incompatible-btn-ride-std');
       const incompatibleDisableBtn = within(rideStdRow).getByRole('button', { name: '停用' });
@@ -1348,7 +1347,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       expect(incompatibleDisableBtn.className).toContain('pointer-events-auto');
       expect(actionsWrapper.className).toContain('pointer-events-none');
       expect(actionsWrapper.className).toContain('z-10');
-      expect(screen.getByTestId('daemon-module-toggle-ride-std').contains(incompatibleBtn)).toBe(false);
+      expect(screen.getByTestId('central-module-toggle-ride-std').contains(incompatibleBtn)).toBe(false);
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1361,14 +1360,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
       expect(dialogSurface.className).toContain('glass-pane-elevated');
       expect(dialog).toHaveTextContent('ride-std 版本不兼容');
-      expect(dialog).toHaveTextContent('当前 Daemon 上的 ride-std 版本与客户端不兼容');
+      expect(dialog).toHaveTextContent('当前 Central 上的 ride-std 版本与 Peer 不兼容');
 
       // Technical detail is collapsed until "技术详情" toggle is clicked inside the dialog
-      expect(screen.queryByTestId('daemon-sync-detail')).not.toBeInTheDocument();
-      await user.click(within(dialog).getByTestId('daemon-details-toggle'));
+      expect(screen.queryByTestId('central-sync-detail')).not.toBeInTheDocument();
+      await user.click(within(dialog).getByTestId('central-details-toggle'));
       await waitFor(() => {
-        expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
-          'client module ABI mismatch: host expects 0.1.0',
+        expect(screen.getByTestId('central-sync-detail')).toHaveTextContent(
+          'peer module ABI mismatch: host expects 0.1.0',
         );
       });
 
@@ -1376,12 +1375,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       const canvas = container.querySelector('.ride-ambient-canvas');
       expect(canvas).not.toBeNull();
       expect(canvas).toHaveAttribute('aria-hidden', 'true');
-      expect(canvas?.contains(screen.getByTestId('daemon-screen'))).toBe(false);
+      expect(canvas?.contains(screen.getByTestId('central-screen'))).toBe(false);
 
-      const upgradeBtn = within(dialog).getByTestId('daemon-open-candidates-upgrade-btn');
+      const upgradeBtn = within(dialog).getByTestId('central-open-candidates-upgrade-btn');
       const retrySyncBtn = within(dialog).getByRole('button', { name: '重试同步' });
-      const backBtn = screen.getByTestId('daemon-back-btn');
-      const settingsBtn = screen.getByTestId('daemon-settings-btn');
+      const backBtn = screen.getByTestId('central-back-btn');
+      const settingsBtn = screen.getByTestId('central-settings-btn');
 
       expect(upgradeBtn).toHaveTextContent('前往模块商店升级');
       for (const el of [incompatibleBtn, upgradeBtn, retrySyncBtn, backBtn, settingsBtn]) {
@@ -1398,12 +1397,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       await user.click(retrySyncBtn);
       await waitFor(() => {
         expect(syncModules).toHaveBeenCalledTimes(1);
-        expect(screen.getByTestId('daemon-sync-detail')).toHaveTextContent(
-          'client module ABI mismatch (retry)',
+        expect(screen.getByTestId('central-sync-detail')).toHaveTextContent(
+          'peer module ABI mismatch (retry)',
         );
       });
 
-      // Clicking Store upgrade closes the dialog and drills into /daemon/candidates
+      // Clicking Store upgrade closes the dialog and drills into /central/candidates
       await user.click(upgradeBtn);
       await waitFor(() => {
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -1412,7 +1411,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
       await user.click(screen.getByTestId('candidates-back-btn'));
       await waitFor(() => {
-        expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+        expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       });
 
       await user.click(settingsBtn);
@@ -1424,12 +1423,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       await user.keyboard('{Escape}');
 
       // Drilling into ride-std module detail still works cleanly without opening the incompatibility dialog
-      await user.click(screen.getByTestId('daemon-module-toggle-ride-std'));
+      await user.click(screen.getByTestId('central-module-toggle-ride-std'));
       await waitFor(() => {
         expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
       });
       expect(screen.getByTestId('module-detail-view')).toHaveTextContent(
-        'ghcr.io/sheason2019/ride-api/client@0.1.0',
+        'ghcr.io/sheason2019/ride-api/peer@0.1.0',
       );
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     } finally {
@@ -1437,12 +1436,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     }
   });
 
-  it('contains zero hardcoded ride-std strings across Daemon UI sources and i18n dictionaries', () => {
+  it('contains zero hardcoded ride-std strings across Central UI sources and i18n dictionaries', () => {
     const shellSrc = path.resolve(import.meta.dirname, '..');
     for (const rel of [
-      'screens/DaemonScreen.tsx',
-      'screens/daemon/DaemonExtensionsSection.tsx',
-      'screens/daemon/DaemonStatusStrip.tsx',
+      'screens/CentralScreen.tsx',
+      'screens/central/CentralExtensionsSection.tsx',
+      'screens/central/CentralStatusStrip.tsx',
       'components/ModuleManagement.tsx',
       'components/ModuleDialogs.tsx',
       'i18n/en.json',
@@ -1460,19 +1459,19 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     window.innerWidth = 390;
 
     try {
-      let daemons = [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }];
+      let centrals = [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }];
       const bridge = makeBridge({
         stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'zh' }),
-        daemonsLoad: vi.fn().mockImplementation(async () => ({
-          daemons,
+        centralsLoad: vi.fn().mockImplementation(async () => ({
+          centrals,
           current: '',
           token: '',
         })),
-        daemonForget: vi.fn().mockImplementation(async (targetUrl: string) => {
-          daemons = daemons.filter((d) => d.url !== targetUrl);
-          return daemons;
+        centralForget: vi.fn().mockImplementation(async (targetUrl: string) => {
+          centrals = centrals.filter((d) => d.url !== targetUrl);
+          return centrals;
         }),
-        daemonSwitch: vi.fn().mockImplementation(async (targetUrl: string) => ({
+        centralSwitch: vi.fn().mockImplementation(async (targetUrl: string) => ({
           ready: true,
           connection_ready: true,
           ui_module_count: 1,
@@ -1484,34 +1483,34 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       render(<App bridge={bridge} />);
 
       await waitFor(() => {
-        expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+        expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
       });
-      expect(screen.queryByTestId('daemon-sidebar')).not.toBeInTheDocument();
-      expect(screen.getByTestId('daemon-item-https://studio-m4.local')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-settings-btn')).toBeInTheDocument();
+      expect(screen.queryByTestId('central-sidebar')).not.toBeInTheDocument();
+      expect(screen.getByTestId('central-item-https://studio-m4.local')).toBeInTheDocument();
+      expect(screen.getByTestId('central-settings-btn')).toBeInTheDocument();
 
-      // Clicking trash button forgets server without triggering daemonSwitch
-      await user.click(screen.getByTestId('daemon-forget-item-https://studio-m4.local'));
+      // Clicking trash button forgets server without triggering centralSwitch
+      await user.click(screen.getByTestId('central-forget-item-https://studio-m4.local'));
       await waitFor(() => {
-        expect(bridge.daemonForget).toHaveBeenCalledWith('https://studio-m4.local');
-        expect(screen.queryByTestId('daemon-item-https://studio-m4.local')).not.toBeInTheDocument();
+        expect(bridge.centralForget).toHaveBeenCalledWith('https://studio-m4.local');
+        expect(screen.queryByTestId('central-item-https://studio-m4.local')).not.toBeInTheDocument();
       });
-      expect(bridge.daemonSwitch).not.toHaveBeenCalled();
+      expect(bridge.centralSwitch).not.toHaveBeenCalled();
 
       // Clicking first row "添加服务器" reveals inline add-server form inside the server list card
-      await user.click(screen.getByTestId('daemon-add-connection-btn'));
+      await user.click(screen.getByTestId('central-add-connection-btn'));
       await waitFor(() => {
-        expect(screen.getByTestId('daemon-add-form')).toBeInTheDocument();
+        expect(screen.getByTestId('central-add-form')).toBeInTheDocument();
       });
-      expect(screen.getByTestId('daemon-server-card').contains(screen.getByTestId('daemon-add-form'))).toBe(
+      expect(screen.getByTestId('central-server-card').contains(screen.getByTestId('central-add-form'))).toBe(
         true,
       );
 
-      await user.type(screen.getByTestId('daemon-add-url-input'), 'https://mac-mini.local');
-      await user.click(screen.getByTestId('daemon-add-submit-btn'));
+      await user.type(screen.getByTestId('central-add-url-input'), 'https://mac-mini.local');
+      await user.click(screen.getByTestId('central-add-submit-btn'));
       await waitFor(() => {
-        expect(bridge.daemonSwitch).toHaveBeenCalledWith('https://mac-mini.local', null);
-        expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+        expect(bridge.centralSwitch).toHaveBeenCalledWith('https://mac-mini.local', null);
+        expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       });
     } finally {
       window.innerWidth = prevWidth;
@@ -1521,7 +1520,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     }
   });
 
-  it('includes Tauri window drag permissions and restricts data-tauri-drag-region strictly to the top titlebar strip in Tier-1 Daemon list & detail', async () => {
+  it('includes Tauri window drag permissions and restricts data-tauri-drag-region strictly to the top titlebar strip in Tier-1 Central list & detail', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
@@ -1539,11 +1538,11 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const { container } = render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
     // Tier-1 list view: ONLY the dedicated overlaid h-9 top drag strip has data-tauri-drag-region
-    const topStrip = screen.getByTestId('daemon-drag-region');
+    const topStrip = screen.getByTestId('central-drag-region');
     expect(topStrip).toHaveAttribute('data-tauri-drag-region');
     expect(topStrip.className).toContain('fixed');
     expect(topStrip.className).toContain('inset-x-0');
@@ -1556,33 +1555,33 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     const canvas = container.querySelector('.ride-ambient-canvas');
     expect(canvas).not.toBeNull();
     expect(canvas).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('daemon-screen')).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('daemon-list-view')).not.toHaveAttribute('data-tauri-drag-region');
-    const localRow = screen.getByTestId('daemon-item-__local__');
+    expect(screen.getByTestId('central-screen')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('central-list-view')).not.toHaveAttribute('data-tauri-drag-region');
+    const localRow = screen.getByTestId('central-item-__local__');
     expect(localRow).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('daemon-add-connection-btn')).not.toHaveAttribute(
+    expect(screen.getByTestId('central-add-connection-btn')).not.toHaveAttribute(
       'data-tauri-drag-region',
     );
-    expect(screen.getByTestId('daemon-settings-btn')).not.toHaveAttribute(
+    expect(screen.getByTestId('central-settings-btn')).not.toHaveAttribute(
       'data-tauri-drag-region',
     );
 
     // Drill into detail view: still ONLY the top h-9 strip has data-tauri-drag-region, and detail view clears it safely
     await user.click(localRow);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-drag-region')).toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('central-drag-region')).toHaveAttribute('data-tauri-drag-region');
     expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
-    const detailView = screen.getByTestId('daemon-detail-view');
+    const detailView = screen.getByTestId('central-detail-view');
     expect(detailView).not.toHaveAttribute('data-tauri-drag-region');
     expect(detailView.className).toContain('pt-12');
-    expect(screen.getByTestId('daemon-header')).not.toHaveAttribute('data-tauri-drag-region');
-    expect(screen.getByTestId('daemon-back-btn')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('central-header')).not.toHaveAttribute('data-tauri-drag-region');
+    expect(screen.getByTestId('central-back-btn')).not.toHaveAttribute('data-tauri-drag-region');
 
-    await user.click(screen.getByTestId('daemon-back-btn'));
+    await user.click(screen.getByTestId('central-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
   });
 
@@ -1590,8 +1589,8 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     await i18n.changeLanguage('zh');
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({
-        daemons: [{ url: 'http://203.0.113.10:17433', token: '', last_used: '2026-12-08T00:00:00Z' }],
+      centralsLoad: vi.fn().mockResolvedValue({
+        centrals: [{ url: 'http://203.0.113.10:17433', token: '', last_used: '2026-12-08T00:00:00Z' }],
         current: '',
         token: '',
       }),
@@ -1602,7 +1601,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         url: 'http://127.0.0.1:17433',
         module_sync: {
           phase: 'error',
-          message: 'client module ABI mismatch',
+          message: 'peer module ABI mismatch',
         },
       }),
     });
@@ -1610,13 +1609,13 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    const addBtn = screen.getByTestId('daemon-add-connection-btn');
-    const localBtn = screen.getByTestId('daemon-item-__local__');
+    const addBtn = screen.getByTestId('central-add-connection-btn');
+    const localBtn = screen.getByTestId('central-item-__local__');
     const localRow = localBtn.parentElement!;
-    const remoteBtn = screen.getByTestId('daemon-item-http://203.0.113.10:17433');
+    const remoteBtn = screen.getByTestId('central-item-http://203.0.113.10:17433');
     const remoteRow = remoteBtn.parentElement!;
 
     // Active embedded row still shows its amber status dot and status text
@@ -1643,7 +1642,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('animates inline Add Server disclosure with aria-expanded, rotated trigger icons, smooth height/error transitions, and deferred focus', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    const daemonSwitch = vi
+    const centralSwitch = vi
       .fn()
       .mockRejectedValueOnce({ code: 'transport', message: 'connection refused' })
       .mockResolvedValueOnce({
@@ -1653,17 +1652,17 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         url: 'https://studio.local',
         module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
-    const bridge = makeBridge({ daemonSwitch });
+    const bridge = makeBridge({ centralSwitch });
 
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
-    const addBtn = screen.getByTestId('daemon-add-connection-btn');
+    const addBtn = screen.getByTestId('central-add-connection-btn');
     expect(addBtn).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByTestId('daemon-add-form')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('central-add-form')).not.toBeInTheDocument();
 
     const svgs = addBtn.querySelectorAll('svg');
     expect(svgs).toHaveLength(2);
@@ -1685,65 +1684,65 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     expect(plusIcon.getAttribute('class')).toContain('rotate-45');
     expect(chevronIcon.getAttribute('class')).toContain('rotate-90');
 
-    const form = await screen.findByTestId('daemon-add-form');
+    const form = await screen.findByTestId('central-add-form');
     const disclosureWrapper = form.parentElement!;
     expect(disclosureWrapper.className).toContain('overflow-hidden');
-    expect(screen.getByTestId('daemon-server-card').contains(disclosureWrapper)).toBe(true);
+    expect(screen.getByTestId('central-server-card').contains(disclosureWrapper)).toBe(true);
 
-    const urlInput = screen.getByTestId('daemon-add-url-input');
+    const urlInput = screen.getByTestId('central-add-url-input');
     await waitFor(() => {
       expect(urlInput).toHaveFocus();
     });
 
     // Failed connection displays animated error line inside the form and clears cleanly when editing URL
     await user.type(urlInput, 'https://bad-host.local');
-    await user.click(screen.getByTestId('daemon-add-submit-btn'));
+    await user.click(screen.getByTestId('central-add-submit-btn'));
     await waitFor(() => {
-      const errorEl = screen.getByTestId('daemon-add-error');
+      const errorEl = screen.getByTestId('central-add-error');
       expect(errorEl).toBeInTheDocument();
       expect(errorEl.className).toContain('overflow-hidden');
-      expect(errorEl).toHaveTextContent('The daemon could not be reached.');
+      expect(errorEl).toHaveTextContent('The Central could not be reached.');
     });
     expect(urlInput).toHaveAttribute('aria-invalid', 'true');
 
     await user.clear(urlInput);
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-add-error')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-add-error')).not.toBeInTheDocument();
     });
 
     // Cancel collapses form cleanly and resets aria-expanded + icon rotations
-    await user.click(screen.getByTestId('daemon-add-cancel-btn'));
+    await user.click(screen.getByTestId('central-add-cancel-btn'));
     expect(addBtn).toHaveAttribute('aria-expanded', 'false');
     expect(plusIcon.getAttribute('class')).not.toContain('rotate-45');
     expect(chevronIcon.getAttribute('class')).not.toContain('rotate-90');
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-add-form')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-add-form')).not.toBeInTheDocument();
     });
 
     // Reopen, verify Escape closes, then reopen and submit valid URL into Detail view
     await user.click(addBtn);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-add-url-input')).toHaveFocus();
+      expect(screen.getByTestId('central-add-url-input')).toHaveFocus();
     });
     await user.keyboard('{Escape}');
     expect(addBtn).toHaveAttribute('aria-expanded', 'false');
     await waitFor(() => {
-      expect(screen.queryByTestId('daemon-add-form')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('central-add-form')).not.toBeInTheDocument();
     });
 
     await user.click(addBtn);
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-add-url-input')).toHaveFocus();
+      expect(screen.getByTestId('central-add-url-input')).toHaveFocus();
     });
-    await user.type(screen.getByTestId('daemon-add-url-input'), 'https://studio.local');
-    await user.click(screen.getByTestId('daemon-add-submit-btn'));
+    await user.type(screen.getByTestId('central-add-url-input'), 'https://studio.local');
+    await user.click(screen.getByTestId('central-add-submit-btn'));
     await waitFor(() => {
-      expect(daemonSwitch).toHaveBeenLastCalledWith('https://studio.local', null);
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(centralSwitch).toHaveBeenLastCalledWith('https://studio.local', null);
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
   });
 
-  it('stays on the Daemon detail page with no routes and installs a module from there via InspectRemote + approval until entry is enabled', async () => {
+  it('stays on the Central detail page with no routes and installs a module from there via InspectRemote + approval until entry is enabled', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     let emitFrame: ((frame: HostEventFrame) => void) | null = null;
@@ -1798,7 +1797,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
       bootStatus: vi.fn().mockResolvedValue({
         ready: true,
         connection_ready: true,
@@ -1817,18 +1816,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeDisabled();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeDisabled();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-install-toggle-btn'));
+    await user.click(screen.getByTestId('central-install-toggle-btn'));
     await user.type(
-      screen.getByTestId('daemon-module-install-input'),
+      screen.getByTestId('central-module-install-input'),
       'ghcr.io/example/starter-pack',
     );
     await user.click(screen.getByTestId('module-install-url-btn'));
@@ -1842,12 +1841,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     await waitFor(() => {
       expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host_fs']);
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
 
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
@@ -1869,7 +1868,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
   it('paints the connect dialog primary action as solid primary', async () => {
     await i18n.changeLanguage('en');
     render(
-      <DaemonConnectDialog
+      <CentralConnectDialog
         open
         initialUrl="https://remote.example"
         initialFailure={null}
@@ -1878,18 +1877,18 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       />,
     );
 
-    const connectBtn = await screen.findByTestId('daemon-dialog-connect-btn');
+    const connectBtn = await screen.findByTestId('central-dialog-connect-btn');
     const classes = connectBtn.className.split(/\s+/);
     expect(classes).toContain('bg-primary');
     expect(classes).toContain('text-primary-foreground');
     expect(classes).not.toContain('bg-primary/10');
   });
 
-  it('shows only explicit modules on Daemon detail and drills into recursive dependency trees in Module detail', async () => {
+  it('shows only explicit modules on Central detail and drills into recursive dependency trees in Module detail', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const chatId = 'ghcr.io/sheason2019/ride-std/ride-std-chat';
-    const clientId = 'ghcr.io/sheason2019/ride-std/ride-std-client';
+    const peerId = 'ghcr.io/sheason2019/ride-std/ride-std-peer';
     const agentId = 'ghcr.io/sheason2019/ride-std/ride-std-agent';
     const optionalIface = 'ghcr.io/sheason2019/ride-api/optional';
 
@@ -1903,9 +1902,9 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
         dependencies: [
           {
-            interface: 'ghcr.io/sheason2019/ride-api/client',
+            interface: 'ghcr.io/sheason2019/ride-api/peer',
             version: '0.1.0',
-            default_impl: clientId,
+            default_impl: peerId,
           },
         ],
         declared_permissions: [],
@@ -1918,12 +1917,12 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         last_error: null,
       },
       {
-        id: clientId,
-        storage_key: 'ride-std-client',
+        id: peerId,
+        storage_key: 'ride-std-peer',
         version: '0.1.2',
         enabled: true,
         explicit: false,
-        provides: ['ghcr.io/sheason2019/ride-api/client@0.1.0'],
+        provides: ['ghcr.io/sheason2019/ride-api/peer@0.1.0'],
         dependencies: [
           {
             interface: 'ghcr.io/sheason2019/ride-api/agent',
@@ -1979,21 +1978,21 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
-    // Only explicitly installed modules appear on Daemon detail, plus subtle hidden deps count
-    expect(screen.getByTestId(`daemon-module-row-${chatId}`)).toBeInTheDocument();
-    expect(screen.queryByTestId(`daemon-module-row-${clientId}`)).not.toBeInTheDocument();
-    expect(screen.queryByTestId(`daemon-module-row-${agentId}`)).not.toBeInTheDocument();
-    expect(screen.getByTestId('daemon-extensions-header')).toHaveTextContent('+2 deps');
+    // Only explicitly installed modules appear on Central detail, plus subtle hidden deps count
+    expect(screen.getByTestId(`central-module-row-${chatId}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`central-module-row-${peerId}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId(`central-module-row-${agentId}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId('central-extensions-header')).toHaveTextContent('+2 deps');
 
     // Drill into explicit root module's detail page
-    await user.click(screen.getByTestId(`daemon-module-toggle-${chatId}`));
+    await user.click(screen.getByTestId(`central-module-toggle-${chatId}`));
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
     });
@@ -2013,7 +2012,7 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
 
     // Complete recursive dependency tree renders direct, transitive, and missing optional nodes
     const depsTree = screen.getByTestId('module-deps-tree');
-    expect(within(depsTree).getByTestId(`module-dep-item-${clientId}`)).toBeInTheDocument();
+    expect(within(depsTree).getByTestId(`module-dep-item-${peerId}`)).toBeInTheDocument();
     expect(within(depsTree).getByTestId(`module-dep-item-${agentId}`)).toBeInTheDocument();
     const missingOpt = within(depsTree).getByTestId(`module-dep-missing-${optionalIface}`);
     expect(missingOpt).toHaveTextContent('Optional (not installed)');
@@ -2025,14 +2024,14 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
     });
     expect(screen.getByTestId('module-detail-card')).toHaveTextContent('Dependency');
 
-    // Stepping back pops agent -> chat -> daemon detail cleanly
+    // Stepping back pops agent -> chat -> central detail cleanly
     await user.click(screen.getByTestId('module-detail-back-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-meta')).toHaveTextContent(`${chatId} · 0.1.2`);
     });
     await user.click(screen.getByTestId('module-detail-back-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
     });
   });

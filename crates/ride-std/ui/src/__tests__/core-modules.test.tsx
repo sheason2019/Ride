@@ -26,7 +26,7 @@ import {
 import { installHttpApiMock, type MockStreamHandle } from './fixtures/httpMock';
 import type {
   AgentView,
-  ClientSnapshot,
+  PeerSnapshot,
   ModelView,
   PromptView,
   SlashCommand,
@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 const dummyContext: RideModuleContext = {
-  daemonConnected: true,
+  centralConnected: true,
   moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
   routePath: '/',
   routeParams: {},
@@ -206,7 +206,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       badges: [],
     };
 
-    const snapshot: ClientSnapshot = {
+    const snapshot: PeerSnapshot = {
       agents: sampleAgents,
       models: sampleModels,
       commands: sampleCommands,
@@ -315,7 +315,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.clear(textarea);
     await user.keyboard('{ArrowUp}');
     await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith({ op: 'withdraw', agent_id: 'agent-1' }, '/api/client/rpc');
+      expect(rpcCall).toHaveBeenCalledWith({ op: 'withdraw', agent_id: 'agent-1' }, '/api/peer/rpc');
       expect(textarea.value).toBe('queued follow-up');
     });
     await user.clear(textarea);
@@ -354,7 +354,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           text: 'Look at this screenshot',
           media: ['asset:images/pasted.png'],
         },
-        '/api/client/rpc',
+        '/api/peer/rpc',
       );
     });
 
@@ -380,7 +380,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     const restoredInterruptBtn = await screen.findByTestId('interrupt-btn');
     expect(screen.queryByTestId('send-btn')).toBeNull();
     await user.click(restoredInterruptBtn);
-    expect(rpcCall).toHaveBeenCalledWith({ op: 'interrupt', agent_id: 'agent-1' }, '/api/client/rpc');
+    expect(rpcCall).toHaveBeenCalledWith({ op: 'interrupt', agent_id: 'agent-1' }, '/api/peer/rpc');
 
     // QueuedMessagesCard supports collapsible header, per-item Delete, Send Now, and Edit (with media)
     act(() => {
@@ -409,7 +409,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
         { op: 'withdraw', agent_id: 'agent-1', item_id: 'q1' },
-        '/api/client/rpc',
+        '/api/peer/rpc',
       );
     });
     expect(textarea.value).toBe('');
@@ -418,7 +418,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
         { op: 'send_inbox_now', agent_id: 'agent-1', item_id: 'q2' },
-        '/api/client/rpc',
+        '/api/peer/rpc',
       );
     });
 
@@ -669,7 +669,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     };
 
     try {
-      const snapshot: ClientSnapshot = {
+      const snapshot: PeerSnapshot = {
         agents: sampleAgents,
         models: sampleModels,
         commands: [],
@@ -827,7 +827,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     };
 
     try {
-      const snapshot: ClientSnapshot = {
+      const snapshot: PeerSnapshot = {
         agents: sampleAgents,
         models: sampleModels,
         commands: [],
@@ -925,7 +925,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           commands: [],
           selected: 'agent-1',
           live_state: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
-        } satisfies ClientSnapshot;
+        } satisfies PeerSnapshot;
       }
       if (request.op === 'delete_agent') {
         return 'agent-1';
@@ -963,9 +963,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await waitFor(() => {
         expect(rpcCall).toHaveBeenCalledWith(
           { op: 'delete_agent', id: 'agent-1' },
-          '/api/client/rpc',
+          '/api/peer/rpc',
         );
-        expect(rpcCall).toHaveBeenCalledWith({ op: 'unselect' }, '/api/client/rpc');
+        expect(rpcCall).toHaveBeenCalledWith({ op: 'unselect' }, '/api/peer/rpc');
       });
     } finally {
       disposeGuard();
@@ -1477,7 +1477,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             commands: sampleCommands,
             selected: 'agent-1',
             live_state: { busy: false, state_label: null, started: true, row_count: 1, inbox: [] },
-          } satisfies ClientSnapshot;
+          } satisfies PeerSnapshot;
         }
         if (request.op === 'prompt_at') return assistantRow;
         return null;
@@ -1494,7 +1494,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await waitFor(() => {
         expect(rpcCall).toHaveBeenCalledWith(
           { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
-          '/api/client/rpc',
+          '/api/peer/rpc',
         );
       });
       await waitFor(() => {
@@ -1535,7 +1535,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           commands: sampleCommands,
           selected: 'agent-1',
           live_state: { busy: false, state_label: null, started: true, row_count: 1, inbox: [] },
-        } satisfies ClientSnapshot;
+        } satisfies PeerSnapshot;
       }
       if (request.op === 'select') return null;
       if (request.op === 'live_state') {
@@ -1545,7 +1545,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           started: true,
           row_count: 2,
           inbox: [],
-        } satisfies ClientSnapshot['live_state'];
+        } satisfies PeerSnapshot['live_state'];
       }
       if (request.op === 'row_count') return 2;
       if (request.op === 'prompt_at') {
@@ -1611,7 +1611,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     // Should keep 'Main Agent' selected instead of flashing to draft/newAgent while reselecting
     expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Main Agent');
     await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith({ op: 'select', agent_id: 'agent-1' }, '/api/client/rpc');
+      expect(rpcCall).toHaveBeenCalledWith({ op: 'select', agent_id: 'agent-1' }, '/api/peer/rpc');
     });
 
     // New agent & live streamed row pushed after reconnect render cleanly
@@ -1629,7 +1629,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
         { op: 'prompt_at', agent_id: 'agent-1', index: 1 },
-        '/api/client/rpc',
+        '/api/peer/rpc',
       );
     });
 
@@ -1656,7 +1656,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           commands: sampleCommands,
           selected: 'agent-1',
           live_state: { busy: false, state_label: 'idle', started: true, row_count: 1, inbox: [] },
-        } satisfies ClientSnapshot;
+        } satisfies PeerSnapshot;
       }
       if (request.op === 'prompt_at') {
         return Number(request.index) === 0
@@ -1687,7 +1687,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
         { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
-        '/api/client/rpc',
+        '/api/peer/rpc',
       );
     });
     expect(screen.queryByTestId('agent-activity-footer')).not.toBeInTheDocument();
@@ -1701,7 +1701,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
     expect(rpcCall).toHaveBeenCalledWith(
       { op: 'send_chat', agent_id: 'agent-1', text: 'hi', media: [] },
-      '/api/client/rpc',
+      '/api/peer/rpc',
     );
     const latchedFooter = await screen.findByTestId('agent-activity-footer');
     expect(latchedFooter).toHaveAttribute('data-phase', 'pending');
@@ -1841,7 +1841,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           commands: sampleCommands,
           selected: 'agent-1',
           live_state: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        } satisfies ClientSnapshot;
+        } satisfies PeerSnapshot;
       }
       if (request.op === 'row_count') return 2;
       if (request.op === 'prompt_at') {
@@ -1887,7 +1887,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
         { op: 'prompt_at', agent_id: 'agent-1', index: 1 },
-        '/api/client/rpc',
+        '/api/peer/rpc',
       );
     });
 
@@ -2024,7 +2024,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           models: [],
           commands: [],
           live_state: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
-        } satisfies ClientSnapshot;
+        } satisfies PeerSnapshot;
       }
       if (request.op === 'resolve_slash') {
         return {

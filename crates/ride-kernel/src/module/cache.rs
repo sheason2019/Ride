@@ -1,8 +1,8 @@
-//! Partitioned peer-side content-addressed `.wasm` cache and center-side
+//! Partitioned peer-side content-addressed `.wasm` cache and central-side
 //! unpacked OCI assets cache helpers.
 //!
-//! Peer `.wasm` caches live strictly under `<home>/client-cache/blobs/` and
-//! never read or share Center's `<home>/blobs/sha256` store, preserving strict
+//! Peer `.wasm` caches live strictly under `<home>/peer-cache/blobs/` and
+//! never read or share Central's `<home>/blobs/sha256` store, preserving strict
 //! role isolation even when both nodes share a `RidePaths` root.
 
 use std::path::{Path, PathBuf};
@@ -14,9 +14,9 @@ use crate::host::RidePaths;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const ASSETS_READY_MARKER: &str = ".assets-ready";
 
-/// Returns the isolated peer `.wasm` CAS under `<home>/client-cache/blobs/`.
+/// Returns the isolated peer `.wasm` CAS under `<home>/peer-cache/blobs/`.
 pub(crate) fn peer_blob_cas(paths: &RidePaths) -> BlobCas {
-    BlobCas::new(paths.client_blob_cache())
+    BlobCas::new(paths.peer_blob_cache())
 }
 
 pub(crate) fn assets_cache_dir(assets_cache_root: &Path, sha256: &str) -> Option<PathBuf> {
@@ -87,21 +87,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn peer_blob_cas_is_strictly_isolated_from_center_cas() {
+    fn peer_blob_cas_is_strictly_isolated_from_central_cas() {
         let home = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(home.path());
-        let center_cas = BlobCas::new(paths.blob_cache());
+        let central_cas = BlobCas::new(paths.blob_cache());
         let peer_cas = peer_blob_cas(&paths);
 
         let payload = b"wasm-module-bytes";
         let digest = sha256_hex(payload);
 
-        center_cas.write_verified(&digest, payload).unwrap();
-        assert!(center_cas.read_verified(&digest).unwrap().is_some());
+        central_cas.write_verified(&digest, payload).unwrap();
+        assert!(central_cas.read_verified(&digest).unwrap().is_some());
         assert_eq!(
             peer_cas.read_verified(&digest).unwrap(),
             None,
-            "peer cache must remain isolated from center CAS"
+            "peer cache must remain isolated from central CAS"
         );
 
         peer_cas.write_verified(&digest, payload).unwrap();
@@ -109,13 +109,13 @@ mod tests {
             peer_cas.read_verified(&digest).unwrap().as_deref(),
             Some(&payload[..])
         );
-        assert!(paths.client_blob_cache().join(&digest).is_file());
+        assert!(paths.peer_blob_cache().join(&digest).is_file());
 
-        // Corrupt entry in peer cache is evicted without touching center CAS.
-        std::fs::write(paths.client_blob_cache().join(&digest), b"corrupted").unwrap();
+        // Corrupt entry in peer cache is evicted without touching central CAS.
+        std::fs::write(paths.peer_blob_cache().join(&digest), b"corrupted").unwrap();
         assert_eq!(peer_cas.read_verified(&digest).unwrap(), None);
-        assert!(!paths.client_blob_cache().join(&digest).exists());
-        assert!(center_cas.read_verified(&digest).unwrap().is_some());
+        assert!(!paths.peer_blob_cache().join(&digest).exists());
+        assert!(central_cas.read_verified(&digest).unwrap().is_some());
     }
 
     #[test]

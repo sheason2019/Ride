@@ -93,24 +93,24 @@ export function useModuleManager({
   const [approveError, setApproveError] = useState('');
   const [removeTarget, setRemoveTarget] = useState<ModuleView | null>(null);
   const [purgeData, setPurgeData] = useState(false);
-  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
-  const [clientVersion, setClientVersion] = useState<string | null>(null);
+  const [centralVersion, setCentralVersion] = useState<string | null>(null);
+  const [peerVersion, setPeerVersion] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setDaemonVersion(null);
-    setClientVersion(null);
+    setCentralVersion(null);
+    setPeerVersion(null);
     void bridge
       .moduleVersion?.()
       .then((info) => {
         if (cancelled) return;
-        const client = info?.client as { version?: string } | undefined;
-        const daemon = info?.daemon as { version?: string } | null | undefined;
-        setClientVersion(
-          client?.version ? normalizeVersion(client.version) || null : null,
+        const peer = info?.peer as { version?: string } | undefined;
+        const central = info?.central as { version?: string } | null | undefined;
+        setPeerVersion(
+          peer?.version ? normalizeVersion(peer.version) || null : null,
         );
-        setDaemonVersion(
-          daemon?.version ? normalizeVersion(daemon.version) || null : null,
+        setCentralVersion(
+          central?.version ? normalizeVersion(central.version) || null : null,
         );
       })
       .catch(() => {});
@@ -120,7 +120,7 @@ export function useModuleManager({
   }, [bridge, versionKey]);
 
   const versionMismatch = Boolean(
-    daemonVersion && clientVersion && daemonVersion !== clientVersion,
+    centralVersion && peerVersion && centralVersion !== peerVersion,
   );
 
   const openApprovalRequest = (req: ApprovalRequest | null) => {
@@ -334,8 +334,8 @@ export function useModuleManager({
     setRemoveTarget,
     purgeData,
     setPurgeData,
-    daemonVersion,
-    clientVersion,
+    centralVersion,
+    peerVersion,
     versionMismatch,
     handleInstallSpec,
     handleInstallUrl,

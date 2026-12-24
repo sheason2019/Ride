@@ -238,13 +238,13 @@ impl Router {
 
     async fn resolve_route_after_restart(
         &mut self,
-        client: &ride_kernel::KernelRuntime,
+        peer: &ride_kernel::KernelRuntime,
         registry: &Arc<TuiRouteRegistry>,
         route: RegisteredRoute,
     ) -> RegisteredRoute {
         let old_instance = route.entry.instance_id;
         let mut rx = registry.watch();
-        if let Err(err) = client.restart_module(&route.id.id).await {
+        if let Err(err) = peer.restart_module(&route.id.id).await {
             self.pending_toasts
                 .push((LogLevel::Error, format!("重启模块失败：{err}")));
             return route;
@@ -254,7 +254,7 @@ impl Router {
             if let Some(updated) = registry.snapshot_routes().into_iter().find(|r| {
                 r.id == route.id.id && r.spec.path == route.id.path && r.instance_id != old_instance
             }) {
-                self.sync_routes(registry, &client.current_modules());
+                self.sync_routes(registry, &peer.current_modules());
                 return self
                     .find_route(&route.id)
                     .cloned()
@@ -278,7 +278,7 @@ impl Router {
 
     pub async fn reload_focused(
         &mut self,
-        client: &ride_kernel::KernelRuntime,
+        peer: &ride_kernel::KernelRuntime,
         registry: &Arc<TuiRouteRegistry>,
         services: &Arc<HostServices>,
         rects: ShellRects,
@@ -288,7 +288,7 @@ impl Router {
             let mut route = top.route.clone();
             if need_restart {
                 route = self
-                    .resolve_route_after_restart(client, registry, route)
+                    .resolve_route_after_restart(peer, registry, route)
                     .await;
             }
             let size = Size {
@@ -326,7 +326,7 @@ impl Router {
             || route.entry.tx.is_closed();
         if need_restart {
             route = self
-                .resolve_route_after_restart(client, registry, route)
+                .resolve_route_after_restart(peer, registry, route)
                 .await;
         }
         let (mode, size) = if let Some(split) = &self.split {

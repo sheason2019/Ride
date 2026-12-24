@@ -105,7 +105,7 @@ impl TerminalSession {
     }
 
     /// Leaves raw mode and the alternate screen while keeping `stderr`
-    /// redirected to `<home>/logs/tui.log` so embedded-daemon and runtime
+    /// redirected to `<home>/logs/tui.log` so embedded-central and runtime
     /// shutdown tasks cannot bleed logs onto the TTY after exit.
     pub fn leave(mut self) -> std::io::Result<()> {
         self.restore(false)

@@ -137,9 +137,9 @@ export function ChatNavDrawer({
   }, [navState]);
 
   const pendingModuleCount = navState?.pendingModuleCount ?? 0;
-  const daemonReady = navState?.daemonReady ?? true;
-  const connectionReady = navState?.connectionReady ?? daemonReady;
-  const daemonLabel = navState?.daemonLabel || t('daemonLocal');
+  const centralReady = navState?.centralReady ?? true;
+  const connectionReady = navState?.connectionReady ?? centralReady;
+  const centralLabel = navState?.centralLabel || t('centralLocal');
 
   const isRouteActive = (route: NavigationRouteItem): boolean =>
     navState?.activeNavKey === route.key || navState?.activeAppPath === route.appPath;
@@ -251,17 +251,17 @@ export function ChatNavDrawer({
           type="button"
           onClick={() => {
             close();
-            void sdk.navigation.navigateApp('/daemon');
+            void sdk.navigation.navigateApp('/central');
           }}
-          aria-label={t('daemonPageTitle')}
-          data-testid="daemon-switch-btn"
+          aria-label={t('centralPageTitle')}
+          data-testid="central-switch-btn"
           className="ride-pressable-row flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl px-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
         >
           <Server size={15} className="shrink-0 text-primary" />
-          <span className="flex-1 truncate text-left">{daemonLabel}</span>
+          <span className="flex-1 truncate text-left">{centralLabel}</span>
           {pendingModuleCount > 0 && (
             <span
-              data-testid="nav-badge-daemon"
+              data-testid="nav-badge-central"
               className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold text-white tabular-nums"
             >
               {pendingModuleCount}
@@ -271,7 +271,7 @@ export function ChatNavDrawer({
             aria-hidden="true"
             className={cn(
               'size-2 shrink-0 rounded-full',
-              !daemonReady
+              !centralReady
                 ? 'bg-muted-foreground/50'
                 : connectionReady
                   ? 'bg-emerald-500'

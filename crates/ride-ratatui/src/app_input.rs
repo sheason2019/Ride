@@ -64,16 +64,16 @@ impl TuiAppHost {
             return false;
         }
         if self.is_layer1_active() {
-            self.daemon_screen
+            self.central_screen
                 .set_has_available_routes(self.router.has_modules());
             let act = self
-                .daemon_screen
-                .handle_key(key, self.client.connection_ready());
-            return self.apply_daemon_action(act);
+                .central_screen
+                .handle_key(key, self.peer.connection_ready());
+            return self.apply_central_action(act);
         }
         if !self.router.has_modules() {
             match self.empty_screen.handle_key(key) {
-                EmptyAction::OpenDaemonScreen => self.open_daemon_screen(),
+                EmptyAction::OpenCentralScreen => self.open_central_screen(),
                 EmptyAction::Quit => return true,
                 EmptyAction::None => {}
             }
@@ -90,7 +90,7 @@ impl TuiAppHost {
             match shortcut {
                 L1HostShortcut::ReloadFaulted => {
                     self.router
-                        .reload_focused(&self.client, &self.registry, &self.services, rects)
+                        .reload_focused(&self.peer, &self.registry, &self.services, rects)
                         .await;
                 }
                 L1HostShortcut::ToggleSplitFocus => self.router.toggle_split_focus(),
@@ -122,13 +122,13 @@ impl TuiAppHost {
     ) -> bool {
         match l0 {
             L0Action::Quit => return true,
-            L0Action::ToggleDaemonScreen => {
+            L0Action::ToggleCentralScreen => {
                 if self.is_layer1_active() {
-                    if self.client.connection_ready() {
+                    if self.peer.connection_ready() {
                         self.enter_workspace();
                     }
                 } else {
-                    self.open_daemon_screen();
+                    self.open_central_screen();
                 }
             }
             L0Action::TogglePalette => {
@@ -167,12 +167,12 @@ impl TuiAppHost {
                     return false;
                 }
                 if self.is_layer1_active() {
-                    self.daemon_screen
+                    self.central_screen
                         .set_has_available_routes(self.router.has_modules());
                     let act = self
-                        .daemon_screen
-                        .handle_key(raw_key, self.client.connection_ready());
-                    return self.apply_daemon_action(act);
+                        .central_screen
+                        .handle_key(raw_key, self.peer.connection_ready());
+                    return self.apply_central_action(act);
                 }
                 if !self.router.modal_stack.is_empty() {
                     let depth_before = self.router.modal_stack.len();
@@ -191,7 +191,7 @@ impl TuiAppHost {
                     return false;
                 }
                 if !self.router.has_modules() {
-                    self.open_daemon_screen();
+                    self.open_central_screen();
                     return false;
                 }
                 if self.router.has_modules() {
@@ -237,7 +237,7 @@ impl TuiAppHost {
                     )
                     .await;
             }
-            PaletteAction::OpenDaemonScreen => self.open_daemon_screen(),
+            PaletteAction::OpenCentralScreen => self.open_central_screen(),
             PaletteAction::CloseSplit => self.router.close_split(),
             PaletteAction::GoBack => {
                 self.router

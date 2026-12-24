@@ -1,4 +1,4 @@
-//! Center event projection onto `ConversationStore`.
+//! Central event projection onto `ConversationStore`.
 
 use super::conversation::{ConversationStore, is_visible_row};
 use super::db::SqlVal;

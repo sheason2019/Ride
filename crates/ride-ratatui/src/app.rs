@@ -1,7 +1,7 @@
 //! Two-tier thin router host shell coordinator (`TuiAppHost`).
 
-#[path = "app_daemon.rs"]
-mod daemon;
+#[path = "app_central.rs"]
+mod central;
 #[path = "app_input.rs"]
 mod input;
 #[path = "app_render.rs"]
@@ -21,24 +21,24 @@ use tokio::sync::{broadcast, watch};
 
 use crate::platform::ClipboardProvider;
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry};
-use crate::screens::{DaemonScreen, EmptyWorkspaceScreen, SurfaceTheme};
+use crate::screens::{CentralScreen, EmptyWorkspaceScreen, SurfaceTheme};
 use crate::shell::{CommandPalette, Router, ShellRects, ToastState};
 use crate::terminal::HostInput;
 
-use daemon::DaemonJob;
-pub use daemon::run_connect;
+use central::CentralJob;
+pub use central::run_connect;
 
 pub struct TuiAppHost {
-    pub client: KernelRuntime,
+    pub peer: KernelRuntime,
     pub services: Arc<HostServices>,
     pub registry: Arc<TuiRouteRegistry>,
     pub router: Router,
-    pub daemon_screen: DaemonScreen,
+    pub central_screen: CentralScreen,
     pub empty_screen: EmptyWorkspaceScreen,
     pub palette: CommandPalette,
     pub toast: ToastState,
     pub theme: SurfaceTheme,
-    pub daemon_page_open: bool,
+    pub central_page_open: bool,
     pub(crate) limits: SandboxLimits,
     pub(crate) quit_requested: bool,
     pub(crate) active_is_local: bool,
@@ -49,12 +49,12 @@ pub struct TuiAppHost {
     pub(crate) routes_rx: watch::Receiver<u64>,
     pub(crate) module_views_rx: watch::Receiver<Option<Vec<ModuleView>>>,
     pub(crate) modules_updated_rx: broadcast::Receiver<ModulesUpdated>,
-    pub(crate) jobs: FuturesUnordered<DaemonJob>,
+    pub(crate) jobs: FuturesUnordered<CentralJob>,
 }
 
 impl TuiAppHost {
     pub fn new(
-        client: KernelRuntime,
+        peer: KernelRuntime,
         registry: Arc<TuiRouteRegistry>,
         clipboard: Arc<dyn ClipboardProvider>,
         limits: SandboxLimits,
@@ -62,28 +62,28 @@ impl TuiAppHost {
         let services = Arc::new(HostServices::new(clipboard));
         registry.set_call_timeout(limits.call_timeout);
         registry.attach_services(Arc::clone(&services));
-        let conn_rx = client.connection_state();
-        let sync_rx = client.sync_state();
-        let modules_rx = client.modules();
+        let conn_rx = peer.connection_state();
+        let sync_rx = peer.sync_state();
+        let modules_rx = peer.modules();
         let routes_rx = registry.watch();
-        let module_views_rx = client.module_channel().expect("peer").watch();
-        let modules_updated_rx = client.modules_updated();
+        let module_views_rx = peer.module_channel().expect("peer").watch();
+        let modules_updated_rx = peer.modules_updated();
 
-        let active_is_local = ride_kernel::is_loopback(client.url());
-        let paths = client.paths().clone();
+        let active_is_local = ride_kernel::is_loopback(peer.url());
+        let paths = peer.paths().clone();
         let theme = SurfaceTheme::from_env();
         let router = Router::default();
         let mut host = Self {
-            client,
+            peer,
             services,
             registry,
             router,
-            daemon_screen: DaemonScreen::default(),
+            central_screen: CentralScreen::default(),
             empty_screen: EmptyWorkspaceScreen,
             palette: CommandPalette::default(),
             toast: ToastState::default(),
             theme,
-            daemon_page_open: true,
+            central_page_open: true,
             limits,
             quit_requested: false,
             active_is_local,
@@ -96,14 +96,14 @@ impl TuiAppHost {
             modules_updated_rx,
             jobs: FuturesUnordered::new(),
         };
-        host.daemon_screen.set_paths(
+        host.central_screen.set_paths(
             host.paths.root().display().to_string(),
             host.paths.tui_log().display().to_string(),
         );
-        let saved = ride_kernel::auth::list_daemons(host.paths.root());
-        host.daemon_screen.set_saved_daemons(saved);
+        let saved = ride_kernel::auth::list_centrals(host.paths.root());
+        host.central_screen.set_saved_centrals(saved);
         host.sync_tui_routes();
-        host.enqueue_probe_daemons();
+        host.enqueue_probe_centrals();
         Ok(host)
     }
 
@@ -112,29 +112,29 @@ impl TuiAppHost {
     }
 
     pub fn is_layer1_active(&self) -> bool {
-        !self.client.connection_ready() || self.daemon_page_open
+        !self.peer.connection_ready() || self.central_page_open
     }
 
     pub fn enter_workspace(&mut self) {
         if !self.router.has_modules() {
             return;
         }
-        self.daemon_page_open = false;
+        self.central_page_open = false;
         self.palette.close();
     }
 
     pub fn sync_tui_routes(&mut self) {
-        let synced = self.client.current_modules();
+        let synced = self.peer.current_modules();
         self.router.sync_routes(&self.registry, &synced);
         if self.palette.is_open() {
             self.palette
                 .refresh_entries(self.router.build_palette_entries());
         }
-        self.refresh_daemon_status();
+        self.refresh_central_status();
     }
 
     pub async fn seed_topic(&self, topic: impl Into<String>, payload_json: impl Into<String>) {
-        if let Some(store) = self.client.shared_state()
+        if let Some(store) = self.peer.shared_state()
             && let Ok(val) = serde_json::from_str::<serde_json::Value>(&payload_json.into())
         {
             let mut entries = std::collections::BTreeMap::new();
@@ -143,24 +143,24 @@ impl TuiAppHost {
         }
     }
 
-    pub(crate) fn refresh_daemon_status(&mut self) {
-        let conn = self.client.current_connection_state();
-        let sync = self.client.sync_state().borrow().clone();
-        let synced = self.client.current_modules();
+    pub(crate) fn refresh_central_status(&mut self) {
+        let conn = self.peer.current_connection_state();
+        let sync = self.peer.sync_state().borrow().clone();
+        let synced = self.peer.current_modules();
         let (tui_total, counts) = self.registry.count_tui_modules_by_module(&synced);
-        self.daemon_screen.set_connection(
-            self.client.url(),
+        self.central_screen.set_connection(
+            self.peer.url(),
             self.active_is_local,
             conn,
             sync,
             tui_total,
             counts,
         );
-        self.daemon_screen
+        self.central_screen
             .set_has_available_routes(self.router.has_modules());
     }
 
-    pub fn sync_from_client(&mut self) {
+    pub fn sync_from_peer(&mut self) {
         let mut status_changed = false;
         if self.conn_rx.has_changed().unwrap_or(false) {
             let _ = self.conn_rx.borrow_and_update();
@@ -181,12 +181,12 @@ impl TuiAppHost {
         if modules_changed || routes_changed {
             self.sync_tui_routes();
         } else if status_changed {
-            self.refresh_daemon_status();
+            self.refresh_central_status();
         }
         if self.module_views_rx.has_changed().unwrap_or(false)
             && let Some(list) = self.module_views_rx.borrow_and_update().clone()
         {
-            self.daemon_screen.set_modules(list);
+            self.central_screen.set_modules(list);
         }
         loop {
             match self.modules_updated_rx.try_recv() {
@@ -231,7 +231,7 @@ impl TuiAppHost {
         let actions = std::mem::take(&mut self.router.pending_host_actions);
         for action in actions {
             match action {
-                HostAction::OpenManager => self.open_daemon_screen(),
+                HostAction::OpenManager => self.open_central_screen(),
                 HostAction::Quit => self.quit_requested = true,
             }
         }
@@ -239,7 +239,7 @@ impl TuiAppHost {
     }
 
     pub async fn prepare_frame(&mut self, area: Rect) {
-        self.sync_from_client();
+        self.sync_from_peer();
         self.toast.prune(Instant::now());
         if !self.is_layer1_active() && self.router.has_modules() {
             let rects = self.shell_rects(area);
@@ -287,7 +287,7 @@ impl TuiAppHost {
             }
             HostInput::Paste(text) => {
                 if self.is_layer1_active() {
-                    self.daemon_screen.paste(&text);
+                    self.central_screen.paste(&text);
                 } else if self.palette.is_open() {
                     self.palette.paste(&text);
                 } else if self.router.has_modules() {
@@ -310,14 +310,14 @@ impl TuiAppHost {
         self.drain_host_actions() || quit
     }
 
-    pub(crate) fn open_daemon_screen(&mut self) {
-        self.daemon_page_open = true;
+    pub(crate) fn open_central_screen(&mut self) {
+        self.central_page_open = true;
         self.palette.close();
-        self.refresh_daemon_status();
-        self.daemon_screen.open_from_workspace();
-        if self.client.connection_ready() {
+        self.refresh_central_status();
+        self.central_screen.open_from_workspace();
+        if self.peer.connection_ready() {
             self.enqueue_refresh_modules();
         }
-        self.enqueue_probe_daemons();
+        self.enqueue_probe_centrals();
     }
 }

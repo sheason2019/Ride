@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
 import {
-  createSandboxClientSdk,
+  createSandboxGuestSdk,
   type NavigationStateSnapshot,
   type RideModuleContext,
   type RideThemeSnapshot,
@@ -16,7 +16,7 @@ function makeTheme(): RideThemeSnapshot {
 
 function makeContext(): RideModuleContext {
   return {
-    daemonConnected: true,
+    centralConnected: true,
     moduleIdentity: { id: 'local/notes' },
     routePath: '/',
     routeParams: {},
@@ -41,8 +41,8 @@ function makeNavState(activeNavKey = 'mod:local/notes:/'): NavigationStateSnapsh
     ],
     activeAppPath: '/m/local%2Fnotes',
     activeNavKey,
-    daemonLabel: 'This device',
-    daemonReady: true,
+    centralLabel: 'This device',
+    centralReady: true,
     connectionReady: true,
     pendingModuleCount: 0,
   };
@@ -70,7 +70,7 @@ describe('navigation state & shared state sandbox channel', () => {
   it('syncs init snapshot + pushed updates for nav-state and shared state and routes RPC calls', async () => {
     const requests: SandboxRpcRequest[] = [];
     const iframe = makeFakeIframe();
-    const sdkPromise = createSandboxClientSdk();
+    const sdkPromise = createSandboxGuestSdk();
     const channel = attachSandboxChannel({
       iframe,
       id: 'local/notes',
@@ -90,10 +90,10 @@ describe('navigation state & shared state sandbox channel', () => {
         return {};
       }),
     });
-    const clientSdk = await sdkPromise;
+    const guestSdk = await sdkPromise;
 
     const seenNav: NavigationStateSnapshot[] = [];
-    const unsubNav = clientSdk.navigation.subscribeState?.((s) => seenNav.push(s)) ?? (() => {});
+    const unsubNav = guestSdk.navigation.subscribeState?.((s) => seenNav.push(s)) ?? (() => {});
     expect(seenNav).toEqual([makeNavState()]);
 
     const updatedNav = makeNavState('mod:local/updated:/');
@@ -105,7 +105,7 @@ describe('navigation state & shared state sandbox channel', () => {
 
     const seenState: Array<{ state: SharedStateMap; changed: string[] }> = [];
     const unsubState =
-      clientSdk.state?.subscribe((s, changed) => seenState.push({ state: s, changed })) ??
+      guestSdk.state?.subscribe((s, changed) => seenState.push({ state: s, changed })) ??
       (() => {});
     expect(seenState.at(0)?.state).toEqual({ theme: 'light', locale: 'en' });
 
@@ -118,8 +118,8 @@ describe('navigation state & shared state sandbox channel', () => {
     });
     unsubState();
 
-    await clientSdk.state?.set('theme', 'dark');
-    await clientSdk.state?.patch({ locale: 'zh' });
+    await guestSdk.state?.set('theme', 'dark');
+    await guestSdk.state?.patch({ locale: 'zh' });
     expect(requests.map((r) => r.kind)).toEqual(['state:patch', 'state:patch']);
     channel.dispose();
   });

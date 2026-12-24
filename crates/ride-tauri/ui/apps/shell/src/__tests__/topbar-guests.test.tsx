@@ -5,7 +5,7 @@ import { SandboxPoolManager } from '../microfrontends/SandboxPoolManager';
 
 function guestContext(): RideModuleContext {
   return {
-    daemonConnected: true,
+    centralConnected: true,
     moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
     routePath: '/',
     routeParams: {},

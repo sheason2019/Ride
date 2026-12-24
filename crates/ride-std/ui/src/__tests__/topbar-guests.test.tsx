@@ -20,7 +20,7 @@ import { ChatApp } from '../chat/ChatApp';
 import { ModuleConfigView } from '../config/ModuleConfigView';
 import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
 import { installHttpApiMock, type MockStreamHandle } from './fixtures/httpMock';
-import type { AgentView, ClientStreamPayload, LiveState } from '../shared/types';
+import type { AgentView, LiveState, PeerStreamPayload } from '../shared/types';
 
 if (!i18n.isInitialized) {
   void i18n.use(initReactI18next).init({
@@ -42,7 +42,7 @@ afterEach(() => {
 
 function guestContext(): RideModuleContext {
   return {
-    daemonConnected: true,
+    centralConnected: true,
     moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
     routePath: '/',
     routeParams: {},
@@ -69,8 +69,8 @@ function makeNavState(): NavigationStateSnapshot {
     ],
     activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat/chat',
     activeNavKey: 'mod:ghcr.io/sheason2019/ride-std-chat:/chat',
-    daemonLabel: 'This device',
-    daemonReady: true,
+    centralLabel: 'This device',
+    centralReady: true,
     connectionReady: true,
     pendingModuleCount: 2,
   };
@@ -84,7 +84,7 @@ function makeGuestSdk(opts: {
   navState?: NavigationStateSnapshot;
   setTheme?: ReturnType<typeof vi.fn>;
   setLocale?: ReturnType<typeof vi.fn>;
-  initialStream?: ClientStreamPayload[];
+  initialStream?: PeerStreamPayload[];
 }): RideModuleSdk {
   const ctx = guestContext();
   const navState = opts.navState ?? makeNavState();
@@ -94,7 +94,7 @@ function makeGuestSdk(opts: {
   activeMock = installHttpApiMock({
     onRpc: (request, url) =>
       baseRpc({
-        target: url === '/api/config/rpc' ? 'self' : 'interface:ghcr.io/sheason2019/ride-api/client',
+        target: url === '/api/config/rpc' ? 'self' : 'interface:ghcr.io/sheason2019/ride-api/peer',
         request,
       }),
     initialStream: opts.initialStream,
@@ -256,7 +256,7 @@ describe('autonomous L2 top bars and navigation', () => {
     expect(screen.getByTestId('nav-drawer-scrim')).toHaveAttribute('data-state', 'closed');
 
     expect(screen.getByTestId('top-fab-pending-dot')).toBeInTheDocument();
-    expect(screen.getByTestId('nav-badge-daemon')).toHaveTextContent('2');
+    expect(screen.getByTestId('nav-badge-central')).toHaveTextContent('2');
 
     fireEvent.click(screen.getByTestId('top-fab-drawer-trigger'));
     await waitFor(() => {

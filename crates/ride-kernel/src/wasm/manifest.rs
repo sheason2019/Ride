@@ -31,8 +31,8 @@ pub struct ModuleManifest {
     /// Optional relative directory inside the package unpacked to `/assets` in the sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<String>,
-    /// Node roles where this module runs (`["center"]`, `["peer"]`, or both).
-    /// Empty means isomorphic (runs on both Center and Peer).
+    /// Node roles where this module runs (`["central"]`, `["peer"]`, or both).
+    /// Empty means isomorphic (runs on both Central and Peer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<NodeRole>,
     /// Interface URIs with SemVer satisfied by this implementation (`<interface_url>@<semver>`).
@@ -289,7 +289,7 @@ impl ModuleContext {
     ) -> Self {
         Self {
             module_id: module_id.into(),
-            role: NodeRole::Center,
+            role: NodeRole::Central,
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
             permissions,
@@ -412,16 +412,16 @@ mod tests {
         )
         .expect("isomorphic");
         assert!(iso.roles.is_empty());
-        assert!(iso.supports_role(NodeRole::Center));
+        assert!(iso.supports_role(NodeRole::Central));
         assert!(iso.supports_role(NodeRole::Peer));
 
-        let center = ModuleManifest::parse(
-            r#"{"id":"local/c","version":"0.1.0","protocol":"0.1.2","wasm":"a.wasm","roles":["center","center"]}"#,
+        let central = ModuleManifest::parse(
+            r#"{"id":"local/c","version":"0.1.0","protocol":"0.1.2","wasm":"a.wasm","roles":["central","central"]}"#,
         )
-        .expect("center only");
-        assert_eq!(center.roles, vec![NodeRole::Center]);
-        assert!(center.supports_role(NodeRole::Center));
-        assert!(!center.supports_role(NodeRole::Peer));
+        .expect("central only");
+        assert_eq!(central.roles, vec![NodeRole::Central]);
+        assert!(central.supports_role(NodeRole::Central));
+        assert!(!central.supports_role(NodeRole::Peer));
 
         let bad = r#"{"id":"local/bad","version":"0.1.0","protocol":"0.1.2","wasm":"a.wasm","roles":["worker"]}"#;
         assert!(ModuleManifest::parse(bad).is_err());

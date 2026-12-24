@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    AgentView, CLIENT_TARGET, ChromeSlotItem, ClientSnapshot, ClientStreamEvent, ROUTE_CONFIG,
+    AgentView, ChromeSlotItem, PEER_TARGET, PeerSnapshot, PeerStreamEvent, ROUTE_CONFIG,
     chrome_slot_text, format_badges, now_utc_ms, translate_agent_status,
 };
 use crate::pending_model;
@@ -251,7 +251,7 @@ pub async fn run_surface(surface: Surface) {
         let (handled, focus_list, focus_input, is_ev) = match wake {
             SurfaceWake::Closed => break,
             SurfaceWake::PendingModel => continue,
-            SurfaceWake::ClientStream(json) => (state.apply_stream(&json), false, false, false),
+            SurfaceWake::PeerStream(json) => (state.apply_stream(&json), false, false, false),
             SurfaceWake::StateChanged(bytes) => {
                 if let Some(next) = parse_state_changed_active_agent(&bytes) {
                     state.active_agent_id = next;
@@ -435,7 +435,7 @@ impl AgentsModalState {
 
     async fn refresh(&mut self) {
         if let Ok(snap) =
-            rpc_json::<_, ClientSnapshot>(CLIENT_TARGET, &json!({ "op": "snapshot" })).await
+            rpc_json::<_, PeerSnapshot>(PEER_TARGET, &json!({ "op": "snapshot" })).await
         {
             self.agents = snap.agents;
             self.chrome_slots = snap.chrome_slots;
@@ -449,13 +449,13 @@ impl AgentsModalState {
     }
 
     fn apply_stream(&mut self, payload_json: &str) -> bool {
-        match serde_json::from_str::<ClientStreamEvent>(payload_json) {
-            Ok(ClientStreamEvent::Agents { data }) => {
+        match serde_json::from_str::<PeerStreamEvent>(payload_json) {
+            Ok(PeerStreamEvent::Agents { data }) => {
                 self.agents = data;
                 self.clamp_selection();
                 true
             }
-            Ok(ClientStreamEvent::Chrome { data }) => {
+            Ok(PeerStreamEvent::Chrome { data }) => {
                 self.chrome_slots = data;
                 true
             }
@@ -598,7 +598,7 @@ impl AgentsModalState {
     async fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
         let model = self.pending_model.clone();
         match rpc_json::<_, AgentView>(
-            CLIENT_TARGET,
+            PEER_TARGET,
             &json!({ "op": "create_agent", "name": name, "model": model, "effort": null }),
         )
         .await
@@ -646,7 +646,7 @@ impl AgentsModalState {
             Some(id) => json!({ "op": "select", "agent_id": id }),
             None => json!({ "op": "unselect" }),
         };
-        let _ = rpc_json::<_, Value>(CLIENT_TARGET, &req).await;
+        let _ = rpc_json::<_, Value>(PEER_TARGET, &req).await;
         state_set_active_agent(agent_id.as_deref()).await;
         self.active_agent_id = agent_id;
         surface.toast(LogLevel::Info, message);
@@ -655,7 +655,7 @@ impl AgentsModalState {
 
     async fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
         let removed =
-            match rpc_json::<_, String>(CLIENT_TARGET, &json!({ "op": "delete_agent", "id": id }))
+            match rpc_json::<_, String>(PEER_TARGET, &json!({ "op": "delete_agent", "id": id }))
                 .await
             {
                 Ok(removed) => removed,

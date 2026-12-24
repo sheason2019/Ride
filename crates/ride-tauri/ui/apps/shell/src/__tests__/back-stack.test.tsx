@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../i18n';
-import { createSandboxClientSdk } from '@ride/sdk';
+import { createSandboxGuestSdk } from '@ride/sdk';
 import type { SyncedUiModule } from '../state/hostTypes';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
@@ -28,7 +28,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     stateLoad: resolved({ theme: 'light', locale: 'en' }),
     statePatch: resolved({ theme: 'light', locale: 'en' }),
-    daemonsLoad: resolved({ daemons: [], current: '', token: '' }),
+    centralsLoad: resolved({ centrals: [], current: '', token: '' }),
     bootStatus: resolved({
       ready: true,
       connection_ready: true,
@@ -36,8 +36,8 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
     }),
-    daemonSwitch: resolved(null),
-    daemonForget: resolved([]),
+    centralSwitch: resolved(null),
+    centralForget: resolved([]),
     moduleInstallUrl: resolved({
       name: 'x',
       version: '0.1.0',
@@ -238,40 +238,40 @@ describe('useBackHandler activation order', () => {
 });
 
 describe('Android back through the shell', () => {
-  it('closes the install dialog, returns from daemon detail to the list, then reports false at the root', async () => {
+  it('closes the install dialog, returns from central detail to the list, then reports false at the root', async () => {
     const user = userEvent.setup();
     render(<App bridge={makeBridge()} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     act(() => {
       expect(rideBack()).toBe(false);
     });
 
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-install-empty-btn'));
+    await user.click(screen.getByTestId('central-install-empty-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-module-install-dialog')).toBeInTheDocument();
+      expect(screen.getByTestId('central-module-install-dialog')).toBeInTheDocument();
     });
-
-    act(() => {
-      expect(rideBack()).toBe(true);
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId('daemon-module-install-dialog')).not.toBeInTheDocument();
-    });
-    expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
 
     act(() => {
       expect(rideBack()).toBe(true);
     });
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.queryByTestId('central-module-install-dialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+
+    act(() => {
+      expect(rideBack()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
 
     act(() => {
@@ -287,15 +287,15 @@ describe('Android back through the shell', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByTestId('daemon-install-empty-btn'));
-    const input = await screen.findByTestId('daemon-module-install-input');
+    await user.click(screen.getByTestId('central-install-empty-btn'));
+    const input = await screen.findByTestId('central-module-install-input');
     await user.type(input, 'ghcr.io/sheason2019/ride-std');
     await user.click(screen.getByTestId('module-install-url-btn'));
     await waitFor(() => {
@@ -305,11 +305,11 @@ describe('Android back through the shell', () => {
     act(() => {
       expect(rideBack()).toBe(true);
     });
-    expect(screen.getByTestId('daemon-module-install-dialog')).toBeInTheDocument();
-    expect(screen.getByTestId('daemon-detail-view')).toBeInTheDocument();
+    expect(screen.getByTestId('central-module-install-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
   });
 
-  it('unwinds non-default workspace route to the default route, then to the daemon page, then false at the list root', async () => {
+  it('unwinds non-default workspace route to the default route, then to the central page, then false at the list root', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge({
       uiModulesList: resolved([makeSidebarMod('chat-mod', true), makeSidebarMod('models-mod', false)]),
@@ -317,19 +317,19 @@ describe('Android back through the shell', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
     });
 
     const chatFrameEl = screen.getByTestId('l2-sandbox-iframe-local_chat-mod') as HTMLIFrameElement;
-    const guestSdkPromise = createSandboxClientSdk();
+    const guestSdkPromise = createSandboxGuestSdk();
     Object.defineProperty(chatFrameEl, 'contentWindow', {
       configurable: true,
       value: {
@@ -374,7 +374,7 @@ describe('Android back through the shell', () => {
     });
     await waitFor(() => {
       expect(
-        screen.getByTestId('daemon-screen').closest('[aria-hidden="true"]'),
+        screen.getByTestId('central-screen').closest('[aria-hidden="true"]'),
       ).toBeNull();
     });
 

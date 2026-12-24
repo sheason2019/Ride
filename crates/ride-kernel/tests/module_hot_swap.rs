@@ -91,12 +91,12 @@ impl BusModule for StreamProducer {
 async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     let home = TempDir::new().unwrap();
     let server = KernelRuntime::start(
-        KernelConfig::center(home.path())
+        KernelConfig::central(home.path())
             .with_bind("127.0.0.1:0".parse().unwrap())
             .with_initial_config(json!({})),
     )
     .await
-    .expect("daemon boots");
+    .expect("central boots");
     let url = format!("http://127.0.0.1:{}", server.port().unwrap());
     let paths = RidePaths::new(home.path());
     let peer = KernelRuntime::start(KernelConfig::peer(url).with_paths(paths))
@@ -220,12 +220,12 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 async fn swap_and_unmount_close_active_remote_module_streams() {
     let home = TempDir::new().unwrap();
     let server = KernelRuntime::start(
-        KernelConfig::center(home.path())
+        KernelConfig::central(home.path())
             .with_bind("127.0.0.1:0".parse().unwrap())
             .with_initial_config(json!({})),
     )
     .await
-    .expect("daemon boots");
+    .expect("central boots");
     server
         .orchestrator()
         .mount_and_start(std::sync::Arc::new(StreamProducer {

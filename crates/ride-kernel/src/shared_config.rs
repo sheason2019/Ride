@@ -1,4 +1,4 @@
-//! Centralized shared configuration (`<center-home>/config.json`) served on
+//! Centralized shared configuration (`<central-home>/config.json`) served on
 //! `host/kernel#config` with per-section capability isolation and name-only
 //! invalidation notifications on `host/kernel#config/changed`.
 

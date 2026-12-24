@@ -1,4 +1,4 @@
-//! How machines and progressive `client#ext/*` slots (workspace chrome, pasted
+//! How machines and progressive `peer#ext/*` slots (workspace chrome, pasted
 //! host images, and structured bash outcome decoration) are served by
 //! `ride-std-ext-dispatch`.
 

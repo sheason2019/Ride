@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::foundation::PROTOCOL_VERSION;
 
-/// Build provenance shared by the daemon, CLI, client, and GUI.
+/// Build provenance shared by the central, CLI, peer, and GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct BuildInfo {
     pub version: &'static str,

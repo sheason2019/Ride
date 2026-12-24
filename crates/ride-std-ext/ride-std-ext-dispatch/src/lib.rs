@@ -1,5 +1,5 @@
 //! Dispatch: the six machine tools and the road a call takes to one, compiled
-//! into one isomorphic module across center and peer nodes.
+//! into one isomorphic module across central and peer nodes.
 //!
 //! Shared (`machines`, `wire`, the tools): what a `machine` URL is and the
 //! schema field it is placed as, the machines this instance can name, the
@@ -12,15 +12,15 @@
 //! until their frames come back, the kernel's `machine::join` / `leave` kept
 //! as the listing, and how the listing is shown.
 //!
-//! Client (`client`): where this machine is, for the prompt a client sends.
+//! Peer (`peer`): where this machine is, for the prompt a peer sends.
 
-mod client;
+mod central;
 mod instructions_host;
 mod instructions_rules;
 mod instructions_skills;
 mod listing;
 mod machines;
-mod server;
+mod peer;
 mod tool_types;
 #[path = "tools_mod.rs"]
 mod tools;
@@ -36,10 +36,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use wit_bindgen::rt::async_support::spawn_local;
 
-const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/client#ext/chrome";
-const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/client#ext/paste";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
+const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/peer#ext/chrome";
+const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/peer#ext/paste";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
 
 wit_bindgen::generate!({
     path: "wit",
@@ -55,11 +55,11 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let role = ctx.node_info().role;
         let channels: &[&str] = match role {
-            NodeRole::Center => {
+            NodeRole::Central => {
                 machines::init();
                 let live =
                     bus::subscribe_liveliness(machines::PRESENCE_CHANNEL.to_string(), true).await?;
-                spawn_center_presence(live);
+                spawn_central_presence(live);
                 &[
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
                     "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
@@ -136,7 +136,7 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
     }
 }
 
-fn spawn_center_presence(
+fn spawn_central_presence(
     mut live: wit_bindgen::rt::async_support::StreamReader<bus::LivelinessEvent>,
 ) {
     let peer_gens: Rc<RefCell<HashMap<String, u64>>> = Rc::default();
@@ -237,11 +237,11 @@ where
 
 async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => server::catalog(d).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => server::execute(d).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => server::facts(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => central::catalog(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => central::execute(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => central::facts(d).await,
         "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(),
-        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => client::prompt_ingest(d).await,
+        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => peer::prompt_ingest(d).await,
         CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),

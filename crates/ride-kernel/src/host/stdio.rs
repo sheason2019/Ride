@@ -1,6 +1,6 @@
 //! Process `stderr` redirection guard for raw/alternate-screen TUI sessions.
 //!
-//! While a TUI owns the controlling terminal, in-process embedded daemons,
+//! While a TUI owns the controlling terminal, in-process embedded centrals,
 //! WASI modules, and host warnings must not write to the TTY's `stderr` file
 //! descriptor. Redirecting `STDERR_FILENO` to `<home>/logs/tui.log` keeps
 //! diagnostics intact on disk and restores the original descriptor on exit or

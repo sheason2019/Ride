@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum L0Action {
     Quit,
     TogglePalette,
-    ToggleDaemonScreen,
+    ToggleCentralScreen,
     NextRoute,
     PrevRoute,
     SelectRouteIndex(usize),
@@ -32,7 +32,7 @@ pub fn match_l0(key: &KeyEvent) -> Option<L0Action> {
     match key.code {
         KeyCode::Char('c' | 'C') if ctrl => Some(L0Action::Quit),
         KeyCode::Char('k' | 'K') if ctrl => Some(L0Action::TogglePalette),
-        KeyCode::Char('d' | 'D') if ctrl => Some(L0Action::ToggleDaemonScreen),
+        KeyCode::Char('d' | 'D') if ctrl => Some(L0Action::ToggleCentralScreen),
         KeyCode::Tab if ctrl && shift => Some(L0Action::PrevRoute),
         KeyCode::BackTab if ctrl => Some(L0Action::PrevRoute),
         KeyCode::Tab if ctrl => Some(L0Action::NextRoute),

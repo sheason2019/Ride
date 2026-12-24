@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import '../i18n';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
-import { CandidatesView } from '../screens/daemon/CandidatesView';
+import { CandidatesView } from '../screens/central/CandidatesView';
 import type { HostBridge } from '../state/hostBridge';
 import type { CandidateCatalogSnapshot } from '../state/hostTypes';
 
@@ -13,18 +13,18 @@ function makeBridge(initial: CandidateCatalogSnapshot): HostBridge {
   return {
     stateLoad: vi.fn(async () => ({})),
     statePatch: vi.fn(async () => ({})),
-    daemonsLoad: vi.fn(async () => ({ daemons: [], current: '', token: '' })),
+    centralsLoad: vi.fn(async () => ({ centrals: [], current: '', token: '' })),
     bootStatus: vi.fn(async () => ({
       ready: true,
       url: 'tcp/127.0.0.1:17433',
       module_sync: { phase: 'ready' as const, module_count: 0 },
     })),
-    daemonSwitch: vi.fn(async () => ({
+    centralSwitch: vi.fn(async () => ({
       ready: true,
       url: 'tcp/127.0.0.1:17433',
       module_sync: { phase: 'ready' as const, module_count: 0 },
     })),
-    daemonForget: vi.fn(async () => []),
+    centralForget: vi.fn(async () => []),
     moduleInstallUrl: vi.fn(async (spec) => ({
       id: spec,
       version: '0.1.0',

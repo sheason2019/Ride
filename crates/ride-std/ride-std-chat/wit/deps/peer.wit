@@ -1,0 +1,307 @@
+package ride:std-peer@0.1.0;
+interface view {
+    record api-error {
+        status: u16,
+        message: string,
+    }
+    record external-error {
+        code: string,
+        message: string,
+        status: option<u16>,
+        detail: option<string>,
+    }
+    variant peer-error {
+        unauthorized(string),
+        transport(string),
+        api(api-error),
+        %stream(string),
+        credential(string),
+        invalid-url(string),
+        invalid-request(string),
+        agent-busy(string),
+        unknown-agent(string),
+        unknown-asset(string),
+        agent-name-taken(string),
+        unknown-model(string),
+        no-model(string),
+        unknown-record(string),
+        unknown-command(string),
+        usage(string),
+        closed(string),
+        uninitialized(string),
+        other(external-error),
+    }
+    enum prompt-role {
+        user,
+        assistant,
+        compaction,
+        notice,
+        other,
+    }
+    enum prompt-status {
+        streaming,
+        complete,
+        interrupted,
+    }
+    enum badge-tone {
+        muted,
+        accent,
+        success,
+        warning,
+        error,
+    }
+    record slot-badge {
+        text: option<string>,
+        live-since-ms: option<s64>,
+        tone: badge-tone,
+    }
+    record tool-section {
+        label: string,
+        text: string,
+        tone: badge-tone,
+    }
+    record folded-part {
+        header: string,
+        header-i18n: map<string, string>,
+        summary: option<string>,
+        text: string,
+        badges: list<slot-badge>,
+    }
+    record chrome-slot-item {
+        slot: string,
+        text: string,
+    }
+    record panel-key-binding {
+        key: string,
+        action: string,
+        label: option<string>,
+        blur: bool,
+    }
+    record panel-slot-row {
+        id: string,
+        label: string,
+        active: bool,
+        status-text: string,
+        tone: badge-tone,
+        spinner: bool,
+        badges: list<slot-badge>,
+        bindings: list<panel-key-binding>,
+    }
+    record image-attachment {
+        url: string,
+        width: option<u32>,
+        height: option<u32>,
+    }
+    record image-dimension {
+        path: string,
+        width: u32,
+        height: u32,
+    }
+    record content-part {
+        text: string,
+        image-sizes: list<image-dimension>,
+    }
+    record thinking-part {
+        text: string,
+        ended: bool,
+        badges: list<slot-badge>,
+    }
+    enum tool-status {
+        running,
+        succeeded,
+        failed,
+        timed-out,
+        unfinished,
+    }
+    enum tool-display-style {
+        code,
+        path,
+        prose,
+    }
+    enum command-action {
+        help,
+        reload,
+        exit,
+        config,
+        modules,
+        new-agent,
+        models,
+        agent,
+        extension,
+    }
+    record tool-part {
+        call-id: string,
+        name: string,
+        icon: option<string>,
+        label: option<string>,
+        label-i18n: map<string, string>,
+        running-label: option<string>,
+        running-label-i18n: map<string, string>,
+        summary: option<string>,
+        location: option<string>,
+        display-style: tool-display-style,
+        tail-preview: bool,
+        arguments: option<string>,
+        media: list<string>,
+        preview: option<string>,
+        sections: list<tool-section>,
+        badges: list<slot-badge>,
+        status: tool-status,
+    }
+    record video-part {
+        url: string,
+        alt: string,
+        width: option<u32>,
+        height: option<u32>,
+        size: option<u64>,
+    }
+    record file-part {
+        url: string,
+        name: string,
+        size: option<u64>,
+    }
+    variant notice-part {
+        interrupted,
+        failed(string),
+    }
+    variant chat-part {
+        content(content-part),
+        thinking(thinking-part),
+        tool(tool-part),
+        folded(folded-part),
+        video(video-part),
+        file(file-part),
+        notice(notice-part),
+    }
+    record prompt-view {
+        id: string,
+        role: prompt-role,
+        status: prompt-status,
+        badges: list<slot-badge>,
+        images: list<image-attachment>,
+        parts: list<chat-part>,
+    }
+    record message-draft {
+        id: option<string>,
+        text: string,
+        media: list<string>,
+        display-text: string,
+    }
+    enum command-scope {
+        local,
+        agent,
+    }
+    record slash-command {
+        name: string,
+        usage: string,
+        description: string,
+        scope: command-scope,
+        action: command-action,
+    }
+    record slash-answer {
+        name: string,
+        args: string,
+        line: string,
+        scope: option<command-scope>,
+        action: command-action,
+    }
+    variant agent-state {
+        idle,
+        answering,
+        compacting,
+        interrupted,
+        failed(string),
+    }
+    record token-meter {
+        input-tokens: u64,
+        output-tokens: u64,
+        cache-read-tokens: u64,
+        cache-write-tokens: u64,
+        context-tokens: u64,
+        context-window: option<u32>,
+    }
+    record agent-view {
+        id: string,
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        description: option<string>,
+        avatar: option<string>,
+        state: agent-state,
+        busy: bool,
+        interrupted: bool,
+        failed: option<string>,
+        usage: token-meter,
+        state-label: string,
+        badges: list<slot-badge>,
+        usage-parts: list<string>,
+        context-label: option<string>,
+        status-label: string,
+    }
+    record model-view {
+        name: string,
+        provider: string,
+        id: option<string>,
+        %default: bool,
+        context-length: option<u32>,
+        max-output-tokens: u32,
+        input: list<string>,
+        effort: list<string>,
+        context-label: option<string>,
+    }
+    record live-state {
+        inbox: list<message-draft>,
+        busy: bool,
+        state-label: option<string>,
+        started: bool,
+        row-count: u64,
+    }
+    record peer-snapshot {
+        agents: list<agent-view>,
+        models: list<model-view>,
+        commands: list<slash-command>,
+        chrome-slots: list<chrome-slot-item>,
+        panel-rows: list<panel-slot-row>,
+        selected: option<string>,
+        live-state: live-state,
+    }
+    record conversation-snapshot {
+        agent-id: string,
+        doc-id: u64,
+        row-count: u64,
+        inbox: list<message-draft>,
+        state-label: option<string>,
+        is-busy: bool,
+    }
+    /// What moved in the selected conversation since the event before it.
+    variant conversation-move {
+        /// The conversation as a whole: another was selected, or this
+        /// stream just opened on one. A screen reads everything.
+        whole,
+        /// Its rows: what `rows-move` carries.
+        rows(rows-move),
+        /// The state beside its rows: what the agent is doing, the inbox,
+        /// the questions and the running calls.
+        live,
+    }
+    /// What a move carries about the rows: how long the listing is now,
+    /// when that changed, and every row whose view changed.
+    record rows-move {
+        listing: option<u64>,
+        /// Every row whose view changed in this move, by the index
+        /// `prompt-at` takes. A tool result that landed names the row
+        /// that asked for it.
+        changed: list<u64>,
+    }
+    record start-agent-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+        draft: message-draft,
+    }
+    record create-agent-request {
+        name: string,
+        model: option<string>,
+        effort: option<string>,
+    }
+}

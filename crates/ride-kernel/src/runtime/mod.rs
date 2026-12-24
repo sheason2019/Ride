@@ -1,8 +1,8 @@
 //! Unified isomorphic kernel runtime: one [`KernelRuntime`] boots either as
-//! a Center (daemon, when `KernelConfig::remote_url` is `None`) or as a Peer
-//! (client, when `KernelConfig::remote_url` is `Some(url)`).
+//! a Central (when `KernelConfig::remote_url` is `None`) or as a Peer
+//! (when `KernelConfig::remote_url` is `Some(url)`).
 
-mod center;
+mod central;
 mod peer;
 mod sync;
 
@@ -15,27 +15,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
-use center::{CenterState, global_wasm_runtime, init_boot_modules, start_center};
+use central::{CentralState, global_wasm_runtime, init_boot_modules, start_central};
 use peer::{PeerState, start_peer};
 
 pub use crate::foundation::SyncedModule;
 pub use peer::MountedModule;
 pub use sync::{ModuleSyncState, ModulesUpdated, SyncReason};
 
-use crate::auth::ClientCredential;
+use crate::auth::PeerCredential;
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
 use crate::module::channel::ModuleChannel;
 use crate::module::{LoaderContext, ModuleLoader, ModuleReport, ModuleRpcExt};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 
-/// Generic flush channel broadcast to mounted peer and embedded-center modules.
+/// Generic flush channel broadcast to mounted peer and embedded-central modules.
 pub use crate::foundation::KERNEL_FLUSH_CHANNEL;
 
 /// Configuration for booting a [`KernelRuntime`].
 ///
 /// `remote_url` is the sole determinant of node role:
-/// - `None` => [`NodeRole::Center`] (serves Zenoh router, manages disk modules)
-/// - `Some(url)` => [`NodeRole::Peer`] (connects to center, syncs modules into partitioned caches)
+/// - `None` => [`NodeRole::Central`] (serves Zenoh router, manages disk modules)
+/// - `Some(url)` => [`NodeRole::Peer`] (connects to central, syncs modules into partitioned caches)
 #[derive(Clone)]
 pub struct KernelConfig {
     pub paths: RidePaths,
@@ -44,7 +44,7 @@ pub struct KernelConfig {
     pub initial_config: Option<Value>,
     pub remote_secret: Option<String>,
     pub exclusive_lock: bool,
-    pub credential: Option<ClientCredential>,
+    pub credential: Option<PeerCredential>,
     pub allow_takeover: bool,
     pub connect_id: Option<String>,
     pub extensions: Vec<Arc<dyn HostExtension>>,
@@ -53,13 +53,13 @@ pub struct KernelConfig {
 
 impl Default for KernelConfig {
     fn default() -> Self {
-        Self::center(RidePaths::default().root().to_path_buf())
+        Self::central(RidePaths::default().root().to_path_buf())
     }
 }
 
 impl KernelConfig {
-    /// Configuration for a Center (daemon) node serving `home`.
-    pub fn center(home: impl Into<PathBuf>) -> Self {
+    /// Configuration for a Central node serving `home`.
+    pub fn central(home: impl Into<PathBuf>) -> Self {
         Self {
             paths: RidePaths::new(home),
             remote_url: None,
@@ -76,7 +76,7 @@ impl KernelConfig {
     }
 
     /// Reads only `remote_secret` from `<home>/config.json`, when present.
-    pub fn center_from_home(home: PathBuf) -> Result<Self, KernelBootError> {
+    pub fn central_from_home(home: PathBuf) -> Result<Self, KernelBootError> {
         let paths = RidePaths::new(home.clone());
         let path = paths.config();
         let obj = crate::shared_config::read_disk_object(&path).map_err(|message| {
@@ -90,12 +90,12 @@ impl KernelConfig {
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let mut cfg = Self::center(home);
+        let mut cfg = Self::central(home);
         cfg.remote_secret = remote_secret;
         Ok(cfg)
     }
 
-    /// Configuration for a Peer (client) node connecting to `remote_url`.
+    /// Configuration for a Peer node connecting to `remote_url`.
     pub fn peer(remote_url: impl Into<String>) -> Self {
         Self {
             paths: RidePaths::default(),
@@ -112,10 +112,10 @@ impl KernelConfig {
         }
     }
 
-    /// Peer configuration resolving a running local daemon URL when `url` is omitted.
+    /// Peer configuration resolving a running local central URL when `url` is omitted.
     pub fn peer_local(paths: RidePaths, url: Option<String>) -> Self {
         let resolved = url
-            .or_else(|| KernelRuntime::running_daemon_url(&paths))
+            .or_else(|| KernelRuntime::running_central_url(&paths))
             .unwrap_or_else(|| local_url(DEFAULT_PORT));
         Self::peer(resolved).with_paths(paths)
     }
@@ -125,7 +125,7 @@ impl KernelConfig {
         if self.remote_url.is_some() {
             NodeRole::Peer
         } else {
-            NodeRole::Center
+            NodeRole::Central
         }
     }
 
@@ -160,12 +160,12 @@ impl KernelConfig {
     }
 
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.credential = Some(ClientCredential::Token(Arc::from(token.into())));
+        self.credential = Some(PeerCredential::Token(Arc::from(token.into())));
         self.allow_takeover = false;
         self
     }
 
-    pub fn with_credential(mut self, credential: ClientCredential) -> Self {
+    pub fn with_credential(mut self, credential: PeerCredential) -> Self {
         self.credential = Some(credential);
         self
     }
@@ -201,7 +201,7 @@ pub enum KernelBootError {
     Io(#[from] std::io::Error),
 
     #[error(
-        "ride daemon is already running{}; stop it first",
+        "ride central is already running{}; stop it first",
         .0.map(|pid| format!(" (pid {pid})")).unwrap_or_default()
     )]
     AlreadyRunning(Option<u32>),
@@ -244,7 +244,7 @@ impl Drop for AbortGuard {
 }
 
 pub(crate) enum RuntimeMode {
-    Center(CenterState),
+    Central(CentralState),
     Peer(PeerState),
 }
 
@@ -261,12 +261,12 @@ pub(crate) struct KernelRuntimeInner {
 impl Drop for KernelRuntimeInner {
     fn drop(&mut self) {
         match &self.mode {
-            RuntimeMode::Center(center) => {
+            RuntimeMode::Central(central) => {
                 if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    let center = Arc::clone(&center.center);
+                    let central = Arc::clone(&central.central);
                     let orchestrator = self.orchestrator.clone();
                     runtime.spawn(async move {
-                        center.shutdown().await;
+                        central.shutdown().await;
                         let modules = orchestrator.bus().running_modules();
                         futures::future::join_all(modules.iter().map(|m| m.teardown())).await;
                         drop(orchestrator);
@@ -286,7 +286,7 @@ impl Drop for KernelRuntimeInner {
     }
 }
 
-/// Unified isomorphic kernel runtime handle (Center or Peer).
+/// Unified isomorphic kernel runtime handle (Central or Peer).
 #[derive(Clone)]
 pub struct KernelRuntime {
     pub(crate) inner: Arc<KernelRuntimeInner>,
@@ -302,11 +302,11 @@ pub(crate) struct BootSession {
 pub(crate) async fn boot_orchestrator(
     paths: &RidePaths,
     role: NodeRole,
-    peer_auth: Option<(ClientCredential, bool)>,
+    peer_auth: Option<(PeerCredential, bool)>,
     boot_session: BootSession,
     extensions: Vec<Arc<dyn HostExtension>>,
     shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
-    center_auth: Option<crate::auth::AuthGate>,
+    central_auth: Option<crate::auth::AuthGate>,
 ) -> Result<Orchestrator, String> {
     let wasm = global_wasm_runtime()?
         .clone()
@@ -333,7 +333,7 @@ pub(crate) async fn boot_orchestrator(
         }
         None => {
             let cfg_store = crate::shared_config::SharedConfigStore::new(paths.config());
-            if let Some(auth) = center_auth {
+            if let Some(auth) = central_auth {
                 cfg_store.set_on_reload(move |map| {
                     let secret = map
                         .get("remote_secret")
@@ -363,29 +363,29 @@ pub(crate) async fn boot_orchestrator(
 }
 
 impl KernelRuntime {
-    /// Boots a [`KernelRuntime`], acting as Center when `config.remote_url` is
+    /// Boots a [`KernelRuntime`], acting as Central when `config.remote_url` is
     /// `None` and as Peer when `config.remote_url` is `Some(...)`.
     pub async fn start(mut config: KernelConfig) -> Result<Self, KernelBootError> {
         match config.remote_url.take() {
-            None => start_center(config).await,
+            None => start_central(config).await,
             Some(remote_url) => start_peer(config, remote_url).await,
         }
     }
 
-    pub fn running_daemon_url(paths: &RidePaths) -> Option<String> {
-        center::running_daemon_url(paths)
+    pub fn running_central_url(paths: &RidePaths) -> Option<String> {
+        central::running_central_url(paths)
     }
 
     pub async fn ensure_embedded() -> Result<String, KernelBootError> {
-        center::ensure_embedded_in(&RidePaths::default()).await
+        central::ensure_embedded_in(&RidePaths::default()).await
     }
 
     pub async fn ensure_embedded_in(paths: &RidePaths) -> Result<String, KernelBootError> {
-        center::ensure_embedded_in(paths).await
+        central::ensure_embedded_in(paths).await
     }
 
     pub fn embedded_orchestrator() -> Option<Orchestrator> {
-        center::embedded_orchestrator()
+        central::embedded_orchestrator()
     }
 
     pub fn role(&self) -> NodeRole {
@@ -394,7 +394,7 @@ impl KernelRuntime {
 
     pub fn port(&self) -> Option<u16> {
         match &self.inner.mode {
-            RuntimeMode::Center(center) => center.port,
+            RuntimeMode::Central(central) => central.port,
             RuntimeMode::Peer(_) => None,
         }
     }
@@ -403,11 +403,11 @@ impl KernelRuntime {
         &self.inner.url
     }
 
-    /// Returns the client-dialable HTTP(S) URL for this runtime (mapping wildcard
-    /// center binds like `0.0.0.0` to loopback `127.0.0.1` / `[::1]`).
+    /// Returns the peer-dialable HTTP(S) URL for this runtime (mapping wildcard
+    /// central binds like `0.0.0.0` to loopback `127.0.0.1` / `[::1]`).
     pub fn connectable_url(&self) -> &str {
         match &self.inner.mode {
-            RuntimeMode::Center(center) => &center.connectable_url,
+            RuntimeMode::Central(central) => &central.connectable_url,
             RuntimeMode::Peer(_) => &self.inner.url,
         }
     }
@@ -431,8 +431,8 @@ impl KernelRuntime {
             guard.0.abort();
         }
         let zpeer = self.peer_zpeer();
-        let center = match &self.inner.mode {
-            RuntimeMode::Center(c) => Some(Arc::clone(&c.center)),
+        let central = match &self.inner.mode {
+            RuntimeMode::Central(c) => Some(Arc::clone(&c.central)),
             RuntimeMode::Peer(_) => None,
         };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -446,7 +446,7 @@ impl KernelRuntime {
                 if let Some(p) = zpeer {
                     p.shutdown().await;
                 }
-                if let Some(c) = center {
+                if let Some(c) = central {
                     c.shutdown().await;
                 }
             });
@@ -460,14 +460,14 @@ impl KernelRuntime {
     pub(crate) fn peer_zpeer(&self) -> Option<Arc<crate::zenoh_net::ZenohPeer>> {
         match &self.inner.mode {
             RuntimeMode::Peer(peer) => peer.zpeer.get().cloned(),
-            RuntimeMode::Center(_) => None,
+            RuntimeMode::Central(_) => None,
         }
     }
 
     pub(crate) fn peer_state(&self) -> Result<&PeerState, KernelError> {
         match &self.inner.mode {
             RuntimeMode::Peer(peer) => Ok(peer),
-            RuntimeMode::Center(_) => Err(KernelError::Unavailable(
+            RuntimeMode::Central(_) => Err(KernelError::Unavailable(
                 "operation is only available on peer runtime".into(),
             )),
         }
@@ -522,7 +522,7 @@ impl KernelRuntime {
         };
         let Some(loader) = crate::module::bus_loader(&self.inner.bus) else {
             return Err(KernelError::Transport(
-                "client module loader unavailable".into(),
+                "peer module loader unavailable".into(),
             ));
         };
         peer.load_or_reload(
@@ -543,7 +543,7 @@ impl KernelRuntime {
         }
     }
 
-    /// Broadcasts a generic flush signal to mounted modules and any embedded center.
+    /// Broadcasts a generic flush signal to mounted modules and any embedded central.
     pub async fn flush(&self) {
         flush_bus(&self.inner.bus).await;
         if self.role() == NodeRole::Peer
@@ -691,25 +691,25 @@ mod tests {
         std::fs::read(&artifact).expect("hello-module wasm reads")
     }
 
-    fn prepare_center_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
+    fn prepare_central_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
-        let manifest = ModuleManifest::new("local/notes-daemon");
+        let manifest = ModuleManifest::new("local/notes-central");
         let ctx = ModuleContext::new(
-            "local/notes-daemon",
+            "local/notes-central",
             sandbox.to_path_buf(),
             ModulePermissions::default(),
         );
         Arc::new(
             runtime
                 .prepare_module(manifest, ctx, hello_fixture_wasm())
-                .expect("prepare center notes-daemon"),
+                .expect("prepare central notes-central"),
         )
     }
 
     #[test]
     fn kernel_config_role_depends_solely_on_remote_url() {
-        let center = KernelConfig::center("/tmp/center");
-        assert_eq!(center.role(), NodeRole::Center);
+        let central = KernelConfig::central("/tmp/central");
+        assert_eq!(central.role(), NodeRole::Central);
         let peer = KernelConfig::peer("http://127.0.0.1:17433");
         assert_eq!(peer.role(), NodeRole::Peer);
     }
@@ -727,20 +727,20 @@ mod tests {
         assert!(peer.current_modules().is_empty());
     }
 
-    async fn start_empty_daemon() -> (tempfile::TempDir, KernelRuntime) {
+    async fn start_empty_central() -> (tempfile::TempDir, KernelRuntime) {
         let dir = tempfile::tempdir().unwrap();
         let server = KernelRuntime::start(
-            KernelConfig::center(dir.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
+            KernelConfig::central(dir.path()).with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
         )
         .await
-        .expect("empty daemon starts");
-        assert_eq!(server.role(), NodeRole::Center);
+        .expect("empty central starts");
+        assert_eq!(server.role(), NodeRole::Central);
         (dir, server)
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn thin_peer_syncs_empty_daemon_to_connected_state() {
-        let (dir, server) = start_empty_daemon().await;
+    async fn thin_peer_syncs_empty_central_to_connected_state() {
+        let (dir, server) = start_empty_central().await;
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_paths(RidePaths::new(dir.path())),
@@ -750,7 +750,7 @@ mod tests {
         let state = peer
             .sync_modules()
             .await
-            .expect("sync against empty daemon");
+            .expect("sync against empty central");
         assert_eq!(state, ModuleSyncState::Ready { module_count: 0 });
         assert!(peer.connection_ready());
         assert_eq!(
@@ -760,8 +760,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn thin_peer_reports_sync_error_when_daemon_rejects_auth() {
-        let (_dir, server) = start_empty_daemon().await;
+    async fn thin_peer_reports_sync_error_when_central_rejects_auth() {
+        let (_dir, server) = start_empty_central().await;
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
                 .with_token("invalid-token"),
@@ -796,10 +796,10 @@ mod tests {
     }
 
     struct SeededTestEnv {
-        daemon_home: tempfile::TempDir,
-        _client_home: tempfile::TempDir,
+        central_home: tempfile::TempDir,
+        _peer_home: tempfile::TempDir,
         _seed_src: tempfile::TempDir,
-        client_paths: RidePaths,
+        peer_paths: RidePaths,
         server: KernelRuntime,
     }
 
@@ -808,8 +808,8 @@ mod tests {
         files: &[(&str, &[u8])],
         sandboxes: &[(&str, &str, &[u8])],
     ) -> SeededTestEnv {
-        let daemon_home = tempfile::tempdir().unwrap();
-        let client_home = tempfile::tempdir().unwrap();
+        let central_home = tempfile::tempdir().unwrap();
+        let peer_home = tempfile::tempdir().unwrap();
         let seed_src = tempfile::tempdir().unwrap();
 
         std::fs::write(seed_src.path().join("module.json"), module_json.to_string()).unwrap();
@@ -821,15 +821,15 @@ mod tests {
             std::fs::write(dst, content).unwrap();
         }
 
-        let daemon_paths = RidePaths::new(daemon_home.path());
-        let client_paths = RidePaths::new(client_home.path());
-        crate::module::seed_module_from_dir(&daemon_paths, seed_src.path()).expect("seed module");
+        let central_paths = RidePaths::new(central_home.path());
+        let peer_paths = RidePaths::new(peer_home.path());
+        crate::module::seed_module_from_dir(&central_paths, seed_src.path()).expect("seed module");
 
         for (target, id, content) in sandboxes {
             let root = if *target == "peer" {
-                &client_paths
+                &peer_paths
             } else {
-                &daemon_paths
+                &central_paths
             };
             let sandbox = root.module_sandbox(id);
             std::fs::create_dir_all(&sandbox).unwrap();
@@ -837,25 +837,25 @@ mod tests {
         }
 
         let server = KernelRuntime::start(
-            KernelConfig::center(daemon_home.path())
+            KernelConfig::central(central_home.path())
                 .with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
         )
         .await
-        .expect("daemon starts");
-        daemon_paths
-            .copy_local_auth_to(&client_paths)
+        .expect("central starts");
+        central_paths
+            .copy_local_auth_to(&peer_paths)
             .expect("copy local auth");
         SeededTestEnv {
-            daemon_home,
-            _client_home: client_home,
+            central_home,
+            _peer_home: peer_home,
             _seed_src: seed_src,
-            client_paths,
+            peer_paths,
             server,
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn peer_syncs_wasm_and_assets_from_daemon_into_cache() {
+    async fn peer_syncs_wasm_and_assets_from_central_into_cache() {
         let wasm = crate::module::test_network_listener_wasm();
         let expected_sha = crate::module::sha256_hex(&wasm);
         let env = seed_and_serve_module(
@@ -877,7 +877,7 @@ mod tests {
 
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
-                .with_paths(env.client_paths.clone()),
+                .with_paths(env.peer_paths.clone()),
         )
         .await
         .expect("peer starts");
@@ -889,11 +889,11 @@ mod tests {
         assert_eq!(modules[0].id, "local/assets-mod");
         assert_eq!(modules[0].wasm_sha256, expected_sha);
         assert!(
-            env.client_paths
-                .client_blob_cache()
+            env.peer_paths
+                .peer_blob_cache()
                 .join(&expected_sha)
                 .is_file(),
-            "peer wasm must be stored in partitioned client_blob_cache"
+            "peer wasm must be stored in partitioned peer_blob_cache"
         );
         let assets_base_url = modules[0]
             .assets_base_url
@@ -911,43 +911,43 @@ mod tests {
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_module(
             serde_json::json!({
-                "id": "local/notes-client",
+                "id": "local/notes-peer",
                 "version": "0.4.0",
                 "protocol": "0.1.2",
-                "wasm": "notes_client.wasm",
+                "wasm": "notes_peer.wasm",
                 "assets": "ui",
                 "capabilities": [
-                    "rpc:local/notes-daemon",
-                    "stream:local/notes-daemon"
+                    "rpc:local/notes-central",
+                    "stream:local/notes-central"
                 ],
                 "listens": [
-                    "local/notes-client#rpc",
+                    "local/notes-peer#rpc",
                     KERNEL_FLUSH_CHANNEL
                 ]
             }),
             &[
-                ("notes_client.wasm", &wasm),
+                ("notes_peer.wasm", &wasm),
                 ("ui/index.html", b"<html>notes</html>"),
             ],
             &[
-                ("daemon", "local/notes-daemon", b"daemon-notes-id"),
-                ("peer", "local/notes-client", b"client-notes-id"),
+                ("central", "local/notes-central", b"central-notes-id"),
+                ("peer", "local/notes-peer", b"peer-notes-id"),
             ],
         )
         .await;
-        let daemon_sandbox =
-            RidePaths::new(env.daemon_home.path()).module_sandbox("local/notes-daemon");
+        let central_sandbox =
+            RidePaths::new(env.central_home.path()).module_sandbox("local/notes-central");
         env.server
             .orchestrator()
-            .mount_and_start(prepare_center_notes_wasm(&daemon_sandbox))
+            .mount_and_start(prepare_central_notes_wasm(&central_sandbox))
             .await
-            .expect("center notes wasm mounts");
+            .expect("central notes wasm mounts");
 
-        let client_sandbox = env.client_paths.module_sandbox("local/notes-client");
+        let peer_sandbox = env.peer_paths.module_sandbox("local/notes-peer");
 
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
-                .with_paths(env.client_paths.clone()),
+                .with_paths(env.peer_paths.clone()),
         )
         .await
         .expect("peer starts");
@@ -956,14 +956,11 @@ mod tests {
         assert!(peer.connection_ready());
 
         // Isolated per-module sandbox on peer.
-        assert_eq!(
-            peer.module_sandbox_for("local/notes-client"),
-            client_sandbox
-        );
+        assert_eq!(peer.module_sandbox_for("local/notes-peer"), peer_sandbox);
         let synced = peer.current_modules();
         assert_eq!(synced.len(), 1);
-        assert_eq!(synced[0].id, "local/notes-client");
-        assert_eq!(synced[0].sandbox_dir, client_sandbox);
+        assert_eq!(synced[0].id, "local/notes-peer");
+        assert_eq!(synced[0].sandbox_dir, peer_sandbox);
         let assets_url = synced[0]
             .assets_base_url
             .as_deref()
@@ -977,13 +974,13 @@ mod tests {
         // Generic flush invokes peer WASM inside its sandbox.
         peer.flush().await;
         assert_eq!(
-            std::fs::read_to_string(client_sandbox.join("flushed")).unwrap(),
-            "client-notes-id"
+            std::fs::read_to_string(peer_sandbox.join("flushed")).unwrap(),
+            "peer-notes-id"
         );
 
-        // Targeted bus request -> daemon module directly over the Zenoh bus.
-        let caller = crate::wasm::ModuleKey::new("local/notes-client");
-        let daemon_target = crate::wasm::ModuleKey::new("local/notes-daemon");
+        // Targeted bus request -> central module directly over the Zenoh bus.
+        let caller = crate::wasm::ModuleKey::new("local/notes-peer");
+        let central_target = crate::wasm::ModuleKey::new("local/notes-central");
         let opts = |target: crate::wasm::ModuleKey| crate::wasm::RequestOptions {
             node: crate::wasm::RequestNode::Auto,
             allow_draining: false,
@@ -995,28 +992,28 @@ mod tests {
             .request_typed(
                 caller.clone(),
                 Some("local".to_string()),
-                "local/notes-daemon#rpc",
+                "local/notes-central#rpc",
                 serde_json::to_vec(&serde_json::json!({ "ping": 42 })).unwrap(),
-                opts(daemon_target.clone()),
+                opts(central_target.clone()),
                 false,
             )
             .await
             .expect("bus request succeeds");
         let rpc_reply: Value = serde_json::from_slice(&rpc_raw).unwrap();
-        assert_eq!(rpc_reply["identity"], "daemon-notes-id");
-        assert_eq!(rpc_reply["caller"], "local/notes-client");
+        assert_eq!(rpc_reply["identity"], "central-notes-id");
+        assert_eq!(rpc_reply["caller"], "local/notes-peer");
         assert_eq!(rpc_reply["request"]["ping"], 42);
 
         // Capability denial when module calls undeclared target.
-        let client_target = crate::wasm::ModuleKey::new("local/notes-client");
+        let peer_target = crate::wasm::ModuleKey::new("local/notes-peer");
         let denied = peer
             .bus()
             .request_typed(
                 caller.clone(),
                 Some("local".to_string()),
-                "local/notes-client#rpc",
+                "local/notes-peer#rpc",
                 serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
-                opts(client_target),
+                opts(peer_target),
                 false,
             )
             .await
@@ -1029,14 +1026,14 @@ mod tests {
             .request_stream_typed(
                 caller,
                 Some("local".to_string()),
-                "local/notes-daemon#updates",
+                "local/notes-central#updates",
                 Vec::new(),
-                opts(daemon_target),
+                opts(central_target),
                 false,
             )
             .await
             .expect("bus request_stream succeeds");
-        assert_eq!(responder.as_str(), "local/notes-daemon");
+        assert_eq!(responder.as_str(), "local/notes-central");
         let chunk = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             futures::StreamExt::next(&mut stream),
@@ -1046,36 +1043,36 @@ mod tests {
         .expect("stream stays open")
         .expect("stream chunk ok");
         let payload: Value = serde_json::from_slice(&chunk).unwrap();
-        assert_eq!(payload["identity"], "daemon-notes-id");
+        assert_eq!(payload["identity"], "central-notes-id");
         drop(stream);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn peer_drop_triggers_zenoh_shutdown() {
-        let daemon_home = tempfile::tempdir().unwrap();
-        let client_home = tempfile::tempdir().unwrap();
-        let daemon_paths = RidePaths::new(daemon_home.path());
-        let client_paths = RidePaths::new(client_home.path());
+        let central_home = tempfile::tempdir().unwrap();
+        let peer_home = tempfile::tempdir().unwrap();
+        let central_paths = RidePaths::new(central_home.path());
+        let peer_paths = RidePaths::new(peer_home.path());
         let server = KernelRuntime::start(
-            KernelConfig::center(daemon_home.path())
+            KernelConfig::central(central_home.path())
                 .with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
         )
         .await
-        .expect("daemon starts");
-        daemon_paths
-            .copy_local_auth_to(&client_paths)
+        .expect("central starts");
+        central_paths
+            .copy_local_auth_to(&peer_paths)
             .expect("copy local auth");
 
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
-                .with_paths(client_paths),
+                .with_paths(peer_paths),
         )
         .await
         .expect("peer starts");
 
         let zpeer = match &peer.inner.mode {
             RuntimeMode::Peer(state) => state.zpeer.get().cloned().expect("peer has zpeer"),
-            RuntimeMode::Center(_) => unreachable!("expected peer runtime"),
+            RuntimeMode::Central(_) => unreachable!("expected peer runtime"),
         };
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while !zpeer.is_linked() && tokio::time::Instant::now() < deadline {

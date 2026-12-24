@@ -3,7 +3,7 @@ members = [
     "crates/ride-kernel",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-provider",
-    "crates/ride-std/ride-std-client",
+    "crates/ride-std/ride-std-peer",
     "crates/ride-std/ride-std-chat",
     "crates/ride-std-ext/ride-std-ext-dispatch",
     "crates/ride-std-ext/ride-std-ext-subagents",
@@ -109,7 +109,7 @@ opt-level = "s"
 [profile.release.package.ride-std-provider]
 opt-level = "s"
 
-[profile.release.package.ride-std-client]
+[profile.release.package.ride-std-peer]
 opt-level = "s"
 
 [profile.release.package.ride-std-chat]

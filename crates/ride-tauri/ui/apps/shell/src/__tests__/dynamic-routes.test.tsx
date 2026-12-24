@@ -5,7 +5,7 @@ import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
-import { createSandboxClientSdk, type RideModuleSdk } from '@ride/sdk';
+import { createSandboxGuestSdk, type RideModuleSdk } from '@ride/sdk';
 import type {
   ModuleView,
   HostEventFrame,
@@ -16,7 +16,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
   return {
     stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' }),
     statePatch: vi.fn().mockImplementation(async (entries) => ({ theme: 'light', locale: 'en', ...entries })),
-    daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+    centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
     bootStatus: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
@@ -24,14 +24,14 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
-    daemonSwitch: vi.fn().mockResolvedValue({
+    centralSwitch: vi.fn().mockResolvedValue({
       ready: true,
       connection_ready: true,
       ui_module_count: 0,
       url: 'http://127.0.0.1:17433',
       module_sync: { phase: 'ready', module_count: 0, ui_module_count: 0 },
     }),
-    daemonForget: vi.fn().mockResolvedValue([]),
+    centralForget: vi.fn().mockResolvedValue([]),
     moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'local/custom-notes',
       version: '0.1.0',
@@ -69,7 +69,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
     const connectIframe = async (iframe: HTMLIFrameElement): Promise<RideModuleSdk> => {
-      const sdkPromise = createSandboxClientSdk();
+      const sdkPromise = createSandboxGuestSdk();
       Object.defineProperty(iframe, 'contentWindow', {
         configurable: true,
         value: {
@@ -152,7 +152,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
 
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
       uiModulesList: vi.fn().mockResolvedValue(uiModules),
       subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
         eventCb = cb;
@@ -162,13 +162,13 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
 
     // Default election picks beta's is_default:true route (/index) inside uniform L2 iframe
     const betaIframe = await waitFor(() => {
@@ -324,11 +324,11 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('daemon-item-__local__')).toHaveTextContent('Update needed');
+    expect(screen.getByTestId('central-item-__local__')).toHaveTextContent('Update needed');
 
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
       expect(screen.getByTestId('module-incompatible-btn-local/custom-notes')).toHaveTextContent(
         'Incompatible',
@@ -342,20 +342,20 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
     expect(dialogSurface.className).toContain('glass-pane-elevated');
     expect(dialog).toHaveTextContent('local/custom-notes is incompatible');
-    expect(dialog).toHaveTextContent('local/custom-notes on this daemon is incompatible with this client');
-    expect(within(dialog).getByTestId('daemon-open-candidates-upgrade-btn')).toHaveTextContent(
+    expect(dialog).toHaveTextContent('local/custom-notes on this Central is incompatible with this Peer');
+    expect(within(dialog).getByTestId('central-open-candidates-upgrade-btn')).toHaveTextContent(
       'Upgrade in Store',
     );
     expect(within(dialog).getByRole('button', { name: 'Retry sync' })).toBeInTheDocument();
 
-    await user.click(within(dialog).getByTestId('daemon-details-toggle'));
+    await user.click(within(dialog).getByTestId('central-details-toggle'));
     await waitFor(() => {
-      expect(within(dialog).getByTestId('daemon-sync-detail')).toHaveTextContent(
+      expect(within(dialog).getByTestId('central-sync-detail')).toHaveTextContent(
         'ABI mismatch: notes-ui targets 0.2.0',
       );
     });
 
-    await user.click(within(dialog).getByTestId('daemon-open-candidates-upgrade-btn'));
+    await user.click(within(dialog).getByTestId('central-open-candidates-upgrade-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
     });
@@ -365,7 +365,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     const connectIframe = async (iframe: HTMLIFrameElement): Promise<RideModuleSdk> => {
-      const sdkPromise = createSandboxClientSdk();
+      const sdkPromise = createSandboxGuestSdk();
       Object.defineProperty(iframe, 'contentWindow', {
         configurable: true,
         value: {
@@ -417,20 +417,20 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
 
     const bridge = makeBridge({
       stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      daemonsLoad: vi.fn().mockResolvedValue({ daemons: [], current: '', token: '' }),
+      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
       uiModulesList: vi.fn().mockResolvedValue([multiRouteMod]),
     });
 
     render(<App bridge={bridge} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
-    await user.click(screen.getByTestId('daemon-item-__local__'));
+    await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('daemon-enter-workspace-btn')).toBeEnabled();
+      expect(screen.getByTestId('central-enter-workspace-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('daemon-enter-workspace-btn'));
+    await user.click(screen.getByTestId('central-enter-workspace-btn'));
 
     const iframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-ride-std-workspace') as HTMLIFrameElement;

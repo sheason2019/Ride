@@ -6,7 +6,7 @@ import type {
   ModuleSyncState,
   ModuleView,
   ConnectionState,
-  DaemonEntry,
+  CentralEntry,
   HostEventFrame,
   HostFailure,
   SyncedUiModule,
@@ -35,10 +35,10 @@ export interface HostShellState {
   connectionReady: boolean;
   hasAvailableRoutes: boolean;
   canEnterWorkspace: boolean;
-  daemonPageOpen: boolean;
+  centralPageOpen: boolean;
   url: string;
   remoteUrl: string;
-  daemons: DaemonEntry[];
+  centrals: CentralEntry[];
   modules: ModuleView[];
   modulesLoaded: boolean;
   uiModules: SyncedUiModule[];
@@ -99,7 +99,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [connectionReady, setConnectionReady] = useState(false);
   const [url, setUrl] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
-  const [daemons, setDaemons] = useState<DaemonEntry[]>([]);
+  const [centrals, setCentrals] = useState<CentralEntry[]>([]);
   const [rawModules, setRawModules] = useState<ModuleView[] | null>(null);
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [moduleSync, setModuleSync] = useState<ModuleSyncState>({ phase: 'connecting' });
@@ -137,11 +137,11 @@ export function useHostShell(customBridge?: HostBridge) {
     () => parseWorkspaceLocation(location.pathname, location.search),
     [location.pathname, location.search],
   );
-  const daemonPageOpen =
+  const centralPageOpen =
     location.pathname === '/' ||
-    location.pathname === '/daemon' ||
-    location.pathname === '/daemon/detail' ||
-    location.pathname.startsWith('/daemon/modules/');
+    location.pathname === '/central' ||
+    location.pathname === '/central/detail' ||
+    location.pathname.startsWith('/central/modules/');
 
   const sidebarRoutes = useMemo(
     () => collectSortedModuleRoutes(uiModules, 'sidebar'),
@@ -185,10 +185,10 @@ export function useHostShell(customBridge?: HostBridge) {
     [allNavRoutes],
   );
 
-  // Canonicalize bare root '/' to '/daemon'; unknown routes stay untouched so 404 renders cleanly.
+  // Canonicalize bare root '/' to '/central'; unknown routes stay untouched so 404 renders cleanly.
   useEffect(() => {
     if (location.pathname === '/') {
-      navigateRef.current('/daemon', { replace: true });
+      navigateRef.current('/central', { replace: true });
     }
   }, [location.pathname]);
 
@@ -213,12 +213,12 @@ export function useHostShell(customBridge?: HostBridge) {
     }
   }, [workspaceLoc, connectionReady, uiModules, allNavRoutes, rememberedNav]);
 
-  const openDaemonPage = useCallback((detail = false, moduleId?: string) => {
+  const openCentralPage = useCallback((detail = false, moduleId?: string) => {
     if (moduleId) {
-      navigateRef.current(`/daemon/modules/${encodeURIComponent(moduleId)}`);
+      navigateRef.current(`/central/modules/${encodeURIComponent(moduleId)}`);
       return;
     }
-    navigateRef.current(detail ? '/daemon/detail' : '/daemon');
+    navigateRef.current(detail ? '/central/detail' : '/central');
   }, []);
 
   const enterWorkspace = useCallback(() => {
@@ -372,14 +372,14 @@ export function useHostShell(customBridge?: HostBridge) {
   const boot = useCallback(
     () =>
       runBootAttempt(async () => {
-        const [initialState, daemonPrefs, status] = await Promise.all([
+        const [initialState, centralPrefs, status] = await Promise.all([
           bridge.stateLoad(),
-          bridge.daemonsLoad(),
+          bridge.centralsLoad(),
           bridge.bootStatus(),
         ]);
         setRawSharedState(initialState);
-        setDaemons(daemonPrefs.daemons);
-        setRemoteUrl(daemonPrefs.current);
+        setCentrals(centralPrefs.centrals);
+        setRemoteUrl(centralPrefs.current);
         return status;
       }),
     [bridge, runBootAttempt],
@@ -449,32 +449,32 @@ export function useHostShell(customBridge?: HostBridge) {
     }
   }, [ready, retryBoot, bridge, refreshModules]);
 
-  const reconnectDaemon = useCallback(async () => {
+  const reconnectCentral = useCallback(async () => {
     if (!ready) {
       await retryBoot();
       return;
     }
     try {
-      await bridge.daemonReconnect?.();
+      await bridge.centralReconnect?.();
     } catch {
       // retrySync below surfaces connection state
     }
     await retrySync();
   }, [ready, retryBoot, bridge, retrySync]);
 
-  const switchDaemon = useCallback(
+  const switchCentral = useCallback(
     async (targetUrl: string, secret?: string | null): Promise<HostFailure | null> => {
       try {
-        const status = await bridge.daemonSwitch(targetUrl, secret ?? null);
-        const daemonPrefs = await bridge.daemonsLoad();
+        const status = await bridge.centralSwitch(targetUrl, secret ?? null);
+        const centralPrefs = await bridge.centralsLoad();
         const connReady = deriveConnectionReady(status);
         connectionPhaseRef.current = !status.ready
           ? 'disconnected'
           : connReady
             ? 'connected'
             : 'syncing';
-        setDaemons(daemonPrefs.daemons);
-        setRemoteUrl(daemonPrefs.current);
+        setCentrals(centralPrefs.centrals);
+        setRemoteUrl(centralPrefs.current);
         setReady(status.ready);
         setConnectionReady(connReady);
         setUrl(status.url);
@@ -485,7 +485,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setUiModules([]);
         setRememberedNav(null);
         if (locationRef.current.pathname.startsWith('/m/')) {
-          navigateRef.current('/daemon', { replace: true });
+          navigateRef.current('/central', { replace: true });
         }
         await subscribeHostEventsOnce(true);
         await syncUiAndModules();
@@ -497,10 +497,10 @@ export function useHostShell(customBridge?: HostBridge) {
     [bridge, subscribeHostEventsOnce, syncUiAndModules],
   );
 
-  const forgetDaemon = useCallback(
+  const forgetCentral = useCallback(
     async (targetUrl: string) => {
-      const next = await bridge.daemonForget(targetUrl);
-      setDaemons(next);
+      const next = await bridge.centralForget(targetUrl);
+      setCentrals(next);
     },
     [bridge],
   );
@@ -512,10 +512,10 @@ export function useHostShell(customBridge?: HostBridge) {
     connectionReady,
     hasAvailableRoutes,
     canEnterWorkspace,
-    daemonPageOpen,
+    centralPageOpen,
     url,
     remoteUrl,
-    daemons,
+    centrals,
     modules,
     modulesLoaded,
     uiModules,
@@ -531,17 +531,17 @@ export function useHostShell(customBridge?: HostBridge) {
     defaultNav,
     workspaceLoc,
     setActiveNav,
-    openDaemonPage,
+    openCentralPage,
     enterWorkspace,
     boot,
     retryBoot,
     retrySync,
-    reconnectDaemon,
+    reconnectCentral,
     setTheme,
     setLocale,
     patchSharedState,
-    switchDaemon,
-    forgetDaemon,
+    switchCentral,
+    forgetCentral,
     refreshModules,
     setModuleSync,
   };

@@ -1,7 +1,7 @@
 // Zero-build guest for the L2 sandbox port protocol. The host sends one
 // `ride:init` message carrying a MessagePort; requests are
 // { id, kind, payload } and replies are { id, ok, result | error }.
-// This is the same wire @ride/sdk's createSandboxClientSdk() speaks
+// This is the same wire @ride/sdk's createSandboxGuestSdk() speaks
 // (kinds: storage:get, storage:set, ui:toast, module:rpc, ext:http, …);
 // when you adopt a Vite/React build, delete this shim and use the SDK.
 //

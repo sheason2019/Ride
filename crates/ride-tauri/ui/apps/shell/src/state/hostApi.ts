@@ -13,7 +13,7 @@ import type {
   ModuleView,
   CandidateCatalogSnapshot,
   CandidateSourceView,
-  DaemonPrefsSnapshot,
+  CentralPrefsSnapshot,
   HostEventFrame,
   RemoteModulePreview,
   SyncedUiModule,
@@ -108,7 +108,7 @@ export const hostApi = {
   stateLoad: () => invoke<SharedStateMap>('state_load'),
   statePatch: (patch: Record<string, unknown>, caller?: string | null) =>
     invoke<SharedStateMap>('state_patch', { patch, caller: caller ?? null }),
-  daemonsLoad: () => invoke<DaemonPrefsSnapshot>('daemons_load'),
+  centralsLoad: () => invoke<CentralPrefsSnapshot>('centrals_load'),
   windowAction: (
     action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen',
   ) => invoke<boolean>('window_action', { action }),
@@ -125,10 +125,10 @@ export const hostApi = {
     }),
   getSystemInsets: () => invoke<SystemInsets>('get_system_insets'),
 
-  daemonSwitch: (url: string, secret?: string | null) =>
-    invoke<BootStatus>('daemon_switch', { url, secret: secret ?? null }),
-  daemonReconnect: () => invoke<void>('daemon_reconnect'),
-  daemonForget: (url: string) => invoke<DaemonPrefsSnapshot['daemons']>('daemon_forget', { url }),
+  centralSwitch: (url: string, secret?: string | null) =>
+    invoke<BootStatus>('central_switch', { url, secret: secret ?? null }),
+  centralReconnect: () => invoke<void>('central_reconnect'),
+  centralForget: (url: string) => invoke<CentralPrefsSnapshot['centrals']>('central_forget', { url }),
 
   syncModules: () => invoke<ModuleSyncState>('sync_modules'),
   modulesList: () => invoke<ModuleView[]>('modules_list'),
@@ -160,7 +160,7 @@ export const hostApi = {
     invoke<ModuleReport>('module_set_enabled', { id, enabled, approve }),
   moduleRemove: (id: string, purge = false) =>
     invoke<unknown>('module_remove', { id, purge }),
-  moduleVersion: () => invoke<{ client: unknown; daemon: unknown }>('module_version'),
+  moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
 
   subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
     const channel = new Channel<ArrayBuffer>();

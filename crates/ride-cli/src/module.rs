@@ -7,9 +7,9 @@
 //! a conversation; the CLI is what covers the case where no conversation is
 //! open.
 //!
-//! Every call goes through the daemon (`ZenohRpcClient`), never to a port
-//! directly: the daemon's routing, authentication, and reconnection are what a
-//! client here already has.
+//! Every call goes through the central (`ZenohRpc`), never to a port
+//! directly: the central's routing, authentication, and reconnection are what a
+//! peer here already has.
 
 use std::io::{IsTerminal, Write};
 
@@ -20,19 +20,19 @@ use ride_kernel::module::{
     parse_permission, permission_name, prepare_local_install,
 };
 use ride_kernel::{
-    DangerousPermission, ModuleManifest, ModuleRpcExt, PackageDependency, RidePaths,
-    ZenohRpcClient, storage_key,
+    DangerousPermission, ModuleManifest, ModuleRpcExt, PackageDependency, RidePaths, ZenohRpc,
+    storage_key,
 };
 use serde_json::Value;
 
 #[derive(Debug, Args)]
 pub struct ModuleArgs {
-    /// Daemon to talk to [default: this machine's, or 127.0.0.1:17433]
+    /// Central to talk to [default: this machine's, or 127.0.0.1:17433]
     #[arg(long, global = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
     url: Option<String>,
 
-    /// That daemon's workspace home, when it is not `~/.ride`. A session is
-    /// signed with this home's key, so a daemon started with `--home` needs its
+    /// That central's workspace home, when it is not `~/.ride`. A session is
+    /// signed with this home's key, so a central started with `--home` needs its
     /// own home here to be talked to at all
     #[arg(long, global = true)]
     home: Option<std::path::PathBuf>,
@@ -185,7 +185,7 @@ fn flatten_approvals(specs: Vec<Vec<String>>) -> Vec<String> {
 /// Watch parameters returned by `ride module dev` after initial install so
 /// `cli.rs` can launch `live::dev_push_loop` without a `module <-> live` cycle.
 pub struct DevWatch {
-    pub client: ZenohRpcClient,
+    pub peer: ZenohRpc,
     pub source: String,
     pub approve: Vec<String>,
     pub interval_ms: u64,
@@ -193,8 +193,8 @@ pub struct DevWatch {
 
 impl ModuleArgs {
     pub async fn run(self) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
-        // A session is signed with the key of the home the client was built
-        // for, and the daemon verifies it with its own: pointing at a daemon
+        // A session is signed with the key of the home the peer was built
+        // for, and the central verifies it with its own: pointing at a central
         // under another `--home` therefore means naming that home too.
         let paths = self.home.clone().map(RidePaths::new).unwrap_or_default();
         match &self.command {
@@ -223,8 +223,8 @@ impl ModuleArgs {
                 run_mirror(&paths, action)?;
                 return Ok(None);
             }
-            // Packing is a pure local filesystem operation: no daemon, no
-            // session, so it runs before the client is built.
+            // Packing is a pure local filesystem operation: no central, no
+            // session, so it runs before the peer is built.
             ModuleCommand::Pack { dir, output } => {
                 run_pack(dir, output.as_deref())?;
                 return Ok(None);
@@ -236,22 +236,22 @@ impl ModuleArgs {
             }
             _ => {}
         }
-        let client = ride_kernel::ZenohRpcClient::for_home(self.url, &paths)?;
-        run_daemon_command(self.command, client).await
+        let peer = ride_kernel::ZenohRpc::for_home(self.url, &paths)?;
+        run_central_command(self.command, peer).await
     }
 }
 
-async fn run_daemon_command(
+async fn run_central_command(
     command: ModuleCommand,
-    client: ZenohRpcClient,
+    peer: ZenohRpc,
 ) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
     match command {
         ModuleCommand::List => {
-            print_modules(&client.list().await?);
+            print_modules(&peer.list().await?);
             Ok(None)
         }
         ModuleCommand::Info { spec } => {
-            let preview = client.inspect_remote(spec.trim()).await?;
+            let preview = peer.inspect_remote(spec.trim()).await?;
             print_preview(&preview);
             Ok(None)
         }
@@ -261,7 +261,7 @@ async fn run_daemon_command(
             yes,
             no_mount,
         } => {
-            install(&client, &source, flatten_approvals(approve), yes, no_mount).await?;
+            install(&peer, &source, flatten_approvals(approve), yes, no_mount).await?;
             Ok(None)
         }
         ModuleCommand::Dev {
@@ -275,24 +275,24 @@ async fn run_daemon_command(
             if !source_path.exists() {
                 return Err(format!("`{source}` does not exist on disk").into());
             }
-            install(&client, &source, flat.clone(), yes, false).await?;
+            install(&peer, &source, flat.clone(), yes, false).await?;
             Ok(Some(DevWatch {
-                client,
+                peer,
                 source,
                 approve: flat,
                 interval_ms,
             }))
         }
         ModuleCommand::Upgrade { no_refresh } => {
-            upgrade(&client, !no_refresh).await?;
+            upgrade(&peer, !no_refresh).await?;
             Ok(None)
         }
         ModuleCommand::Rollback { id } => {
-            print_report(&client.rollback(&id).await?);
+            print_report(&peer.rollback(&id).await?);
             Ok(None)
         }
         ModuleCommand::Gc => {
-            let gc = client.gc().await?;
+            let gc = peer.gc().await?;
             println!(
                 "gc complete: removed {} blobs ({} bytes freed), kept {} blobs",
                 gc.removed_blobs, gc.freed_bytes, gc.kept_blobs
@@ -301,15 +301,15 @@ async fn run_daemon_command(
         }
         ModuleCommand::Enable { id, approve } => {
             let flat = flatten_approvals(approve);
-            print_report(&client.set_enabled(&id, true, &flat).await?);
+            print_report(&peer.set_enabled(&id, true, &flat).await?);
             Ok(None)
         }
         ModuleCommand::Disable { id } => {
-            print_report(&client.set_enabled(&id, false, &[]).await?);
+            print_report(&peer.set_enabled(&id, false, &[]).await?);
             Ok(None)
         }
         ModuleCommand::Remove { id, purge } => {
-            let value = client.remove(&id, purge).await?;
+            let value = peer.remove(&id, purge).await?;
             println!(
                 "removed {}{}",
                 value.get("removed").and_then(Value::as_str).unwrap_or(&id),
@@ -322,7 +322,7 @@ async fn run_daemon_command(
             Ok(None)
         }
         ModuleCommand::Candidate { action } => {
-            crate::candidate::run_daemon_candidate(action, &client).await?;
+            crate::candidate::run_central_candidate(action, &peer).await?;
             Ok(None)
         }
         ModuleCommand::Login { .. }
@@ -410,25 +410,22 @@ fn run_pack(
 }
 
 pub(crate) async fn push_local_module(
-    client: &ZenohRpcClient,
+    peer: &ZenohRpc,
     path: &std::path::Path,
     approve: &[String],
 ) -> Result<ModuleReport, Box<dyn std::error::Error>> {
-    let report = match prepare_local_install(
-        path,
-        ride_kernel::host::is_loopback(client.locator()),
-        true,
-    )? {
-        LocalModulePayload::Path(abs) => {
-            client.install_path(&abs.to_string_lossy(), approve).await?
-        }
-        LocalModulePayload::Archive(archive) => client.install(archive, approve).await?,
-    };
+    let report =
+        match prepare_local_install(path, ride_kernel::host::is_loopback(peer.locator()), true)? {
+            LocalModulePayload::Path(abs) => {
+                peer.install_path(&abs.to_string_lossy(), approve).await?
+            }
+            LocalModulePayload::Archive(archive) => peer.install(archive, approve).await?,
+        };
     Ok(report)
 }
 
 async fn install(
-    client: &ZenohRpcClient,
+    peer: &ZenohRpc,
     source: &str,
     mut approve: Vec<String>,
     yes: bool,
@@ -443,9 +440,9 @@ async fn install(
     let initial: &[String] = if ask_or_auto { &[] } else { &approve };
     let trimmed = source.trim();
     let report = if std::path::Path::new(source).exists() {
-        push_local_module(client, std::path::Path::new(source), initial).await?
+        push_local_module(peer, std::path::Path::new(source), initial).await?
     } else if is_oci_spec(trimmed) && interactive && ask_or_auto {
-        let preview = client.inspect_remote(trimmed).await?;
+        let preview = peer.inspect_remote(trimmed).await?;
         print_preview(&preview);
         let pending_tokens = approval_tokens_from_pending(&preview.permissions);
         if !pending_tokens.is_empty() {
@@ -457,23 +454,23 @@ async fn install(
                 println!("cancelled");
                 return Ok(());
             };
-            let report = client.install_url(trimmed, &preapproved).await?;
+            let report = peer.install_url(trimmed, &preapproved).await?;
             print_report(&report);
             return Ok(());
         }
-        client.install_url(trimmed, initial).await?
+        peer.install_url(trimmed, initial).await?
     } else if is_oci_spec(trimmed) {
-        client.install_url(trimmed, initial).await?
+        peer.install_url(trimmed, initial).await?
     } else {
         return Err(
             format!("`{source}` is not an existing file and not a valid OCI package spec").into(),
         );
     };
-    finish_approval(client, report, interactive, ask_or_auto, yes).await
+    finish_approval(peer, report, interactive, ask_or_auto, yes).await
 }
 
-async fn upgrade(client: &ZenohRpcClient, refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let report = client.candidate_upgrade(refresh).await?;
+async fn upgrade(peer: &ZenohRpc, refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let report = peer.candidate_upgrade(refresh).await?;
     if report.results.is_empty() {
         println!("all subscribed modules are up to date");
         return Ok(());
@@ -581,7 +578,7 @@ fn collect_pending_dependencies(root_id: &str, all: &[ModuleView]) -> Vec<Module
 }
 
 async fn approve_or_print_pending(
-    client: &ZenohRpcClient,
+    peer: &ZenohRpc,
     id: &str,
     version: &str,
     pending: &[DangerousPermission],
@@ -599,13 +596,13 @@ async fn approve_or_print_pending(
         if let Some(selected) =
             prompt_approvals("Grant these? Unapproved modules stay off. [y/N] ", &all)?
         {
-            return Ok(Some(client.set_enabled(id, true, &selected).await?));
+            return Ok(Some(peer.set_enabled(id, true, &selected).await?));
         }
         return Ok(None);
     }
     if ask_or_auto && yes {
         eprintln!("approving without asking: {}", all.join(" "));
-        return Ok(Some(client.set_enabled(id, true, &all).await?));
+        return Ok(Some(peer.set_enabled(id, true, &all).await?));
     }
     println!("{id} {version} has pending dependency approvals:");
     print_pending(pending);
@@ -616,7 +613,7 @@ async fn approve_or_print_pending(
 }
 
 async fn finish_approval(
-    client: &ZenohRpcClient,
+    peer: &ZenohRpc,
     report: ModuleReport,
     interactive: bool,
     ask_or_auto: bool,
@@ -624,7 +621,7 @@ async fn finish_approval(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let report = if !report.pending.is_empty() && ask_or_auto {
         approve_or_print_pending(
-            client,
+            peer,
             &report.id,
             &report.version,
             &report.pending,
@@ -638,10 +635,10 @@ async fn finish_approval(
         report
     };
     print_report(&report);
-    if let Ok(all) = client.list().await {
+    if let Ok(all) = peer.list().await {
         for dep in collect_pending_dependencies(&report.id, &all) {
             if let Some(dep_report) = approve_or_print_pending(
-                client,
+                peer,
                 &dep.id,
                 &dep.version,
                 &dep.pending_permissions,

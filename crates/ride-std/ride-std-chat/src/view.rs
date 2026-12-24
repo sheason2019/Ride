@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::composer::ComposerAction;
 use crate::dom::ChatDom;
-use crate::model::{CHAT_EXT_PASTE, CLIENT_TARGET, ClientStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
+use crate::model::{CHAT_EXT_PASTE, PEER_TARGET, PeerStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
 use crate::panel_slot::PanelAction;
 use crate::pending_model;
 use crate::ride::kernel::bus;
@@ -30,7 +30,7 @@ pub async fn run_surface(surface: Surface) {
                 surface.commit();
                 surface.ack(handled);
             }
-            ui::SurfaceWake::ClientStream(json) => {
+            ui::SurfaceWake::PeerStream(json) => {
                 if view.apply_stream_payload(&surface, &mut dom, &json).await {
                     surface.commit();
                 }
@@ -252,7 +252,7 @@ impl ChatView {
             Some(id) => json!({ "op": "select", "agent_id": id }),
             None => json!({ "op": "unselect" }),
         };
-        let _ = ui::rpc_json::<_, Value>(CLIENT_TARGET, &req).await;
+        let _ = ui::rpc_json::<_, Value>(PEER_TARGET, &req).await;
         self.reset_history_with_list(surface, dom).await;
     }
 
@@ -262,32 +262,32 @@ impl ChatView {
         dom: &mut ChatDom,
         payload_json: &str,
     ) -> bool {
-        let Ok(ev) = serde_json::from_str::<ClientStreamEvent>(payload_json) else {
+        let Ok(ev) = serde_json::from_str::<PeerStreamEvent>(payload_json) else {
             return false;
         };
         match ev {
-            ClientStreamEvent::Agents { data } => {
+            PeerStreamEvent::Agents { data } => {
                 self.agents = data;
                 dom.sync_chrome(surface, self);
                 true
             }
-            ClientStreamEvent::Models => false,
-            ClientStreamEvent::Commands { data } => {
+            PeerStreamEvent::Models => false,
+            PeerStreamEvent::Commands { data } => {
                 self.commands = data;
                 dom.sync_chrome(surface, self);
                 true
             }
-            ClientStreamEvent::Chrome { data } => {
+            PeerStreamEvent::Chrome { data } => {
                 self.chrome_slots = data;
                 dom.sync_chrome(surface, self);
                 true
             }
-            ClientStreamEvent::Panels { data } => {
+            PeerStreamEvent::Panels { data } => {
                 self.bottom_panel.sync(data);
                 dom.sync_chrome(surface, self);
                 true
             }
-            ClientStreamEvent::ConversationStep {
+            PeerStreamEvent::ConversationStep {
                 selected,
                 step,
                 live,
@@ -332,7 +332,7 @@ impl ChatView {
                 }
                 true
             }
-            ClientStreamEvent::Error { error } => {
+            PeerStreamEvent::Error { error } => {
                 if let Some(msg) = error.message {
                     self.last_error = Some(msg.clone());
                     surface.toast(LogLevel::Error, &msg);
@@ -587,7 +587,7 @@ impl ChatView {
                     surface.focus(&dom.composer.input);
                 }
                 let _ = ui::rpc_json::<_, Value>(
-                    CLIENT_TARGET,
+                    PEER_TARGET,
                     &json!({ "op": "panel_action", "row_id": row_id, "action": action }),
                 )
                 .await;
@@ -620,7 +620,7 @@ impl ChatView {
 
     async fn interrupt_agent(&mut self, surface: &Surface, id: &str) {
         if let Err(err) =
-            ui::rpc_json::<_, Value>(CLIENT_TARGET, &json!({ "op": "interrupt", "agent_id": id }))
+            ui::rpc_json::<_, Value>(PEER_TARGET, &json!({ "op": "interrupt", "agent_id": id }))
                 .await
         {
             self.last_error = Some(err.clone());

@@ -423,7 +423,7 @@ mod tests {
         Arc::new(ModuleLoader::new(LoaderContext::new(
             runtime,
             paths,
-            NodeRole::Center,
+            NodeRole::Central,
         )))
     }
 
@@ -495,7 +495,7 @@ mod tests {
         let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
             runtime,
             paths.clone(),
-            NodeRole::Center,
+            NodeRole::Central,
         )));
         let ids = |m: crate::module::PeerModuleManifest| -> Vec<String> {
             let mut out: Vec<String> = m.modules.into_iter().map(|e| e.id).collect();
@@ -520,11 +520,11 @@ mod tests {
     }
 
     #[test]
-    fn peer_manifest_skips_center_only_modules_and_center_skips_peer_only_mount() {
+    fn peer_manifest_skips_central_only_modules_and_central_skips_peer_only_mount() {
         let home = tempfile::tempdir().expect("temp home");
         let paths = RidePaths::new(home.path());
         for (id, roles) in [
-            ("local/center-only", Some(vec!["center"])),
+            ("local/central-only", Some(vec!["central"])),
             ("local/peer-only", Some(vec!["peer"])),
             ("local/iso", None),
         ] {
@@ -547,7 +547,7 @@ mod tests {
         let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
             runtime,
             paths.clone(),
-            NodeRole::Center,
+            NodeRole::Central,
         )));
         let mut peer_ids: Vec<String> = loader
             .peer_manifest()
@@ -559,14 +559,14 @@ mod tests {
         peer_ids.sort();
         assert_eq!(peer_ids, vec!["local/iso", "local/peer-only"]);
 
-        let orch = crate::wasm::Orchestrator::for_role(NodeRole::Center);
+        let orch = crate::wasm::Orchestrator::for_role(NodeRole::Central);
         let err = loader
             .mount_installed(&orch)
-            .expect_err("invalid center/iso wasm fails");
+            .expect_err("invalid central/iso wasm fails");
         assert!(!err.contains("local/peer-only"), "peer-only skipped: {err}");
         assert!(
-            err.contains("local/center-only"),
-            "center-only tried: {err}"
+            err.contains("local/central-only"),
+            "central-only tried: {err}"
         );
         assert!(err.contains("local/iso"), "isomorphic tried: {err}");
     }

@@ -1,4 +1,4 @@
-//! Layer 2 fallback screen when connected to a daemon with 0 TUI modules,
+//! Layer 2 fallback screen when connected to a central with 0 TUI modules,
 //! rendered declaratively via `crate::engine`.
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -12,7 +12,7 @@ use super::meta_ui::{blank_row, card_dims, line_row, rail_span, two_tone_page_vn
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyAction {
     None,
-    OpenDaemonScreen,
+    OpenCentralScreen,
     Quit,
 }
 
@@ -23,7 +23,7 @@ impl EmptyWorkspaceScreen {
     pub fn handle_key(&self, key: KeyEvent) -> EmptyAction {
         match key.code {
             KeyCode::Enter | KeyCode::Esc | KeyCode::Char('b' | 'B' | 'd' | 'D') => {
-                EmptyAction::OpenDaemonScreen
+                EmptyAction::OpenCentralScreen
             }
             KeyCode::Char('q' | 'Q') => EmptyAction::Quit,
             _ => EmptyAction::None,
@@ -120,20 +120,20 @@ impl EmptyWorkspaceScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::DaemonScreen;
+    use crate::screens::CentralScreen;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
     #[test]
-    fn renders_empty_footer_and_clears_daemon_footer() {
+    fn renders_empty_footer_and_clears_central_footer() {
         let backend = TestBackend::new(100, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         let theme = SurfaceTheme::dark(None);
 
-        let mut daemon = DaemonScreen::default();
-        daemon.open_from_workspace();
+        let mut central = CentralScreen::default();
+        central.open_from_workspace();
         terminal
-            .draw(|frame| daemon.render(frame, frame.area(), &theme))
+            .draw(|frame| central.render(frame, frame.area(), &theme))
             .unwrap();
 
         let empty = EmptyWorkspaceScreen;
@@ -157,7 +157,7 @@ mod tests {
                 && !text.contains("i 安装")
                 && !text.contains("a 添加")
                 && !text.contains("t 鉴权"),
-            "DaemonScreen footer leaked into EmptyWorkspaceScreen:\n{text}"
+            "CentralScreen footer leaked into EmptyWorkspaceScreen:\n{text}"
         );
     }
 }

@@ -9,7 +9,7 @@ use ride_kernel::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateInstallStatus, CandidateSourceView,
     pack_candidate_catalog_to_oci_tar_with_digest, permission_name,
 };
-use ride_kernel::{ModuleRpcExt, ZenohRpcClient};
+use ride_kernel::{ModuleRpcExt, ZenohRpc};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CandidateCommand {
@@ -75,20 +75,20 @@ pub(crate) fn run_local_if_offline(
     Ok(false)
 }
 
-pub(crate) async fn run_daemon_candidate(
+pub(crate) async fn run_central_candidate(
     action: CandidateCommand,
-    client: &ZenohRpcClient,
+    peer: &ZenohRpc,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         CandidateCommand::Subscribe { reference } => {
-            let source = client.candidate_subscribe(reference.trim()).await?;
+            let source = peer.candidate_subscribe(reference.trim()).await?;
             println!(
                 "subscribed {} ({}, {} modules)",
                 source.reference, source.name, source.module_count
             );
         }
         CandidateCommand::Unsubscribe { reference } => {
-            let val = client.candidate_unsubscribe(reference.trim()).await?;
+            let val = peer.candidate_unsubscribe(reference.trim()).await?;
             let removed = val
                 .get("removed")
                 .and_then(|v| v.as_str())
@@ -96,31 +96,29 @@ pub(crate) async fn run_daemon_candidate(
             println!("unsubscribed {removed}");
         }
         CandidateCommand::Sources => {
-            let snap = client.candidate_list().await?;
+            let snap = peer.candidate_list().await?;
             print_sources(&snap.sources);
         }
         CandidateCommand::Enable { reference } => {
-            let source = client.candidate_set_enabled(reference.trim(), true).await?;
+            let source = peer.candidate_set_enabled(reference.trim(), true).await?;
             println!("enabled candidate source {}", source.reference);
         }
         CandidateCommand::Disable { reference } => {
-            let source = client
-                .candidate_set_enabled(reference.trim(), false)
-                .await?;
+            let source = peer.candidate_set_enabled(reference.trim(), false).await?;
             println!("disabled candidate source {}", source.reference);
         }
         CandidateCommand::Refresh { reference } => {
-            let snap = client.candidate_refresh(reference.as_deref()).await?;
+            let snap = peer.candidate_refresh(reference.as_deref()).await?;
             print_sources(&snap.sources);
         }
         CandidateCommand::List { category, query } => {
-            let snap = client.candidate_list().await?;
+            let snap = peer.candidate_list().await?;
             print_candidates(&snap, category.as_deref(), query.as_deref());
         }
         CandidateCommand::Install { targets } => {
-            let snap = client.candidate_list().await?;
+            let snap = peer.candidate_list().await?;
             let specs = resolve_candidate_specs(&targets, &snap);
-            let report = client.install_batch(&specs).await?;
+            let report = peer.install_batch(&specs).await?;
             print_batch_report(&report);
             if report.failed > 0 {
                 return Err(format!(

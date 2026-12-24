@@ -3,19 +3,19 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ride_kernel::ZenohRpcClient;
+use ride_kernel::ZenohRpc;
 use ride_kernel::module::snapshot_watch_tree;
 
 use crate::module::{print_report, push_local_module};
 
 pub async fn dev_push_loop(
-    client: &ZenohRpcClient,
+    peer: &ZenohRpc,
     source: &str,
     approve: &[String],
     interval_ms: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source_path = Path::new(source);
-    println!("watching {source} -> {} (Ctrl+C to stop)", client.locator());
+    println!("watching {source} -> {} (Ctrl+C to stop)", peer.locator());
     let mut baseline = snapshot_watch_tree(source_path);
     let period = Duration::from_millis(interval_ms.max(100));
     loop {
@@ -41,7 +41,7 @@ pub async fn dev_push_loop(
         }
         baseline = settled;
         let started = std::time::Instant::now();
-        match push_local_module(client, source_path, approve).await {
+        match push_local_module(peer, source_path, approve).await {
             Ok(report) => {
                 let ms = started.elapsed().as_millis();
                 print!("[{ms}ms] reloaded ");

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { waitFor } from '@testing-library/react';
 import {
   applyRemainingInsets,
-  createSandboxClientSdk,
+  createSandboxGuestSdk,
   normalizeSystemInsets,
   type RideModuleContext,
   type RideThemeSnapshot,
@@ -17,7 +17,7 @@ function makeTheme(): RideThemeSnapshot {
 
 function makeContext(): RideModuleContext {
   return {
-    daemonConnected: true,
+    centralConnected: true,
     moduleIdentity: { id: 'local/notes' },
     routePath: '/',
     routeParams: {},
@@ -62,7 +62,7 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
     root.className = '';
 
     const initial: SystemInsets = { top: 0, right: 6, bottom: 18, left: 0, ime: 0 };
-    const sdkPromise = createSandboxClientSdk();
+    const sdkPromise = createSandboxGuestSdk();
     const channel = attachSandboxChannel({
       iframe: makeFakeIframe(),
       id: 'local/notes',
@@ -74,7 +74,7 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
       windowChromeTop: 36,
       onRequest: vi.fn().mockResolvedValue(null),
     });
-    const clientSdk = await sdkPromise;
+    const guestSdk = await sdkPromise;
 
     // Pure read-only: ZERO DOM mutations on init
     expect(root.getAttribute('style')).toBeNull();
@@ -83,22 +83,22 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
     expect(root.getAttribute('data-glass-tier')).toBeNull();
     expect(root.className).toBe('');
 
-    expect(clientSdk.layout.getSafeAreaInsets()).toEqual({
+    expect(guestSdk.layout.getSafeAreaInsets()).toEqual({
       top: 0,
       right: 6,
       bottom: 18,
       left: 0,
     });
-    expect(clientSdk.layout.getKeyboardHeight()).toBe(0);
-    expect(clientSdk.layout.getWindowChromeTop()).toBe(36);
-    expect(clientSdk.layout.isKeyboardAnimating()).toBe(false);
+    expect(guestSdk.layout.getKeyboardHeight()).toBe(0);
+    expect(guestSdk.layout.getWindowChromeTop()).toBe(36);
+    expect(guestSdk.layout.isKeyboardAnimating()).toBe(false);
 
     const settled: Array<{ insets: SystemInsets; meta: SandboxLayoutMeta }> = [];
     const frames: Array<{ insets: SystemInsets; meta: SandboxLayoutMeta }> = [];
-    const unsubSettled = clientSdk.layout.subscribeInsets((insets, meta) =>
+    const unsubSettled = guestSdk.layout.subscribeInsets((insets, meta) =>
       settled.push({ insets, meta }),
     );
-    const unsubFrames = clientSdk.layout.subscribeInsets(
+    const unsubFrames = guestSdk.layout.subscribeInsets(
       (insets, meta) => frames.push({ insets, meta }),
       { includeAnimationFrames: true },
     );
@@ -113,7 +113,7 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
     // Theme push stays read-only and leaves documentElement untouched
     channel.pushTheme({ mode: 'dark', nativeVibrancy: true, glassTier: 'native-vibrancy' });
     await waitFor(() => {
-      expect(clientSdk.theme.getSnapshot().mode).toBe('dark');
+      expect(guestSdk.theme.getSnapshot().mode).toBe('dark');
     });
     expect(root.getAttribute('data-theme')).toBeNull();
     expect(root.getAttribute('style')).toBeNull();
@@ -121,9 +121,9 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
     // Per-frame animating pushes go only to includeAnimationFrames subscribers
     channel.pushInsets({ ...initial, ime: 140 }, true, 36);
     await waitFor(() => {
-      expect(clientSdk.layout.getKeyboardHeight()).toBe(140);
+      expect(guestSdk.layout.getKeyboardHeight()).toBe(140);
     });
-    expect(clientSdk.layout.isKeyboardAnimating()).toBe(true);
+    expect(guestSdk.layout.isKeyboardAnimating()).toBe(true);
     expect(root.hasAttribute('data-keyboard-animating')).toBe(false);
     expect(settled).toHaveLength(1);
     expect(frames).toHaveLength(2);
@@ -137,7 +137,7 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
       insets: { ...initial, ime: 300 },
       meta: { windowChromeTop: 0, keyboardAnimating: false },
     });
-    expect(clientSdk.layout.getWindowChromeTop()).toBe(0);
+    expect(guestSdk.layout.getWindowChromeTop()).toBe(0);
 
     // Explicit opt-in DOM helper still works when a module calls it directly
     const el = document.createElement('div');

@@ -5,7 +5,7 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import {
   applyRemainingInsets,
-  createSandboxClientSdk,
+  createSandboxGuestSdk,
   installNativeContextMenuGuard,
   type RideModuleContext,
   type RideModuleSdk,
@@ -43,7 +43,7 @@ export async function mountRideModule(
   render: (sdk: RideModuleSdk, context: RideModuleContext) => ReactNode,
 ): Promise<void> {
   installNativeContextMenuGuard();
-  const sdk = await createSandboxClientSdk();
+  const sdk = await createSandboxGuestSdk();
   const initialCtx = await sdk.context.get();
 
   applyRideStdTheme(sdk.theme.getSnapshot());

@@ -21,13 +21,13 @@ use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
 const STATE_PATH: &str = "/module/subagents.json";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
-const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/client#ext/panels";
-const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/client#ext/panel-action";
-const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/client#ext/chrome";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
-const CLIENT_RPC: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
-const CLIENT_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/client";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
+const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/panels";
+const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/peer#ext/panel-action";
+const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/peer#ext/chrome";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
+const PEER_RPC: &str = "ghcr.io/sheason2019/ride-api/peer#rpc";
+const PEER_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/peer";
 
 wit_bindgen::generate!({
     path: "wit",
@@ -347,12 +347,12 @@ async fn handle_panel_action(d: &Delivery) -> Result<Vec<u8>, String> {
     };
     let payload = serde_json::to_vec(&op).map_err(|err| err.to_string())?;
     let _ = bus::request(
-        CLIENT_RPC.to_string(),
+        PEER_RPC.to_string(),
         payload,
         RequestOptions {
             node: bus::RequestNode::Local,
             allow_draining: false,
-            target: Some(CLIENT_TARGET.to_string()),
+            target: Some(PEER_TARGET.to_string()),
             timeout_ms: None,
         },
     )

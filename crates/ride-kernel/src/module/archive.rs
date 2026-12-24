@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 /// The most bytes one module's files may add up to. `ride-std`, the largest
-/// artifact this daemon knows of, is 12 MB, so this leaves ten times the room
+/// artifact this central knows of, is 12 MB, so this leaves ten times the room
 /// and still refuses a compression bomb.
 pub const MAX_MODULE_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
 

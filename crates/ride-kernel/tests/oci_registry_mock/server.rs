@@ -485,7 +485,7 @@ pub fn new_harness(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) 
     let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
         runtime,
         paths,
-        NodeRole::Center,
+        NodeRole::Central,
     )));
     (Orchestrator::new(), loader)
 }

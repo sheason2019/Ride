@@ -1,5 +1,5 @@
 //! End-to-end: a plain module directory packed with the kernel's production
-//! packer installs into a running daemon and reaches a connected peer with
+//! packer installs into a running central and reaches a connected peer with
 //! no restart.
 
 use std::path::Path;
@@ -49,45 +49,45 @@ fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], dangerous: &[&
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_approval() {
-    let daemon_home = tempfile::tempdir().unwrap();
-    let client_home = tempfile::tempdir().unwrap();
+    let central_home = tempfile::tempdir().unwrap();
+    let peer_home = tempfile::tempdir().unwrap();
     let work_dir = tempfile::tempdir().unwrap();
     let plain_dir = work_dir.path().join("plain");
-    let daemon_paths = RidePaths::new(daemon_home.path());
-    let client_paths = RidePaths::new(client_home.path());
+    let central_paths = RidePaths::new(central_home.path());
+    let peer_paths = RidePaths::new(peer_home.path());
 
     let hosted = KernelRuntime::start(
-        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
+        KernelConfig::central(central_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
-    .expect("daemon starts");
-    daemon_paths
-        .copy_local_auth_to(&client_paths)
+    .expect("central starts");
+    central_paths
+        .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
 
-    let client = KernelRuntime::start(
+    let peer = KernelRuntime::start(
         KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
-            .with_paths(client_paths.clone()),
+            .with_paths(peer_paths.clone()),
     )
     .await
     .expect("peer starts");
 
-    // A brand-new UI package appears on the client with no restart.
+    // A brand-new UI package appears on the peer with no restart.
     write_plain_module(
         &plain_dir,
         "local/hello",
         b"export function mount() { return 'v1'; }",
         &[],
     );
-    let report = client
+    let report = peer
         .modules_install(pack_module_dir_to_oci_tar(&plain_dir).expect("pack"), &[])
         .await
         .expect("install pure ui module");
     assert!(report.enabled, "no dangerous permissions: {report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
 
-    client.sync_modules().await.expect("sync after install");
-    let mods = client.current_modules();
+    peer.sync_modules().await.expect("sync after install");
+    let mods = peer.current_modules();
     let hello = mods
         .iter()
         .find(|m| m.id == "local/hello")
@@ -114,13 +114,13 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         b"export function mount() { return 'v2'; }",
     )
     .unwrap();
-    let report = client
+    let report = peer
         .modules_install(pack_module_dir_to_oci_tar(&plain_dir).expect("repack"), &[])
         .await
         .expect("reinstall");
     assert!(report.enabled, "{report:?}");
-    client.sync_modules().await.expect("sync after reinstall");
-    let mods = client.current_modules();
+    peer.sync_modules().await.expect("sync after reinstall");
+    let mods = peer.current_modules();
     let hello = mods
         .iter()
         .find(|m| m.id == "local/hello")
@@ -143,7 +143,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
     );
 
     // A package declaring dangerous permissions installs disabled and never
-    // reaches the client without explicit approval.
+    // reaches the peer without explicit approval.
     let risky_dir = work_dir.path().join("risky");
     write_plain_module(
         &risky_dir,
@@ -151,7 +151,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         b"export function mount() {}",
         &["host_fs"],
     );
-    let report = client
+    let report = peer
         .modules_install(
             pack_module_dir_to_oci_tar(&risky_dir).expect("pack risky"),
             &[],
@@ -163,50 +163,43 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         "unapproved module must not run: {report:?}"
     );
     assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
-    client
-        .sync_modules()
-        .await
-        .expect("sync after risky install");
+    peer.sync_modules().await.expect("sync after risky install");
     assert!(
-        !client
-            .current_modules()
-            .iter()
-            .any(|m| m.id == "local/risky"),
+        !peer.current_modules().iter().any(|m| m.id == "local/risky"),
         "pending module must not sync to the peer"
     );
 }
 
-/// The production loop: an independent client installs into the daemon and
+/// The production loop: an independent peer installs into the central and
 /// an already-online `KernelRuntime` learns about it purely from the sync loop's
 /// `Changed` handling — no manual `sync_modules()` call.
 #[tokio::test(flavor = "multi_thread")]
-async fn external_install_reaches_online_client_via_hot_reload_event() {
-    let daemon_home = tempfile::tempdir().unwrap();
-    let client_home = tempfile::tempdir().unwrap();
+async fn external_install_reaches_online_peer_via_hot_reload_event() {
+    let central_home = tempfile::tempdir().unwrap();
+    let peer_home = tempfile::tempdir().unwrap();
     let work_dir = tempfile::tempdir().unwrap();
     let plain_dir = work_dir.path().join("plain");
-    let daemon_paths = RidePaths::new(daemon_home.path());
-    let client_paths = RidePaths::new(client_home.path());
+    let central_paths = RidePaths::new(central_home.path());
+    let peer_paths = RidePaths::new(peer_home.path());
 
     let hosted = KernelRuntime::start(
-        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
+        KernelConfig::central(central_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
-    .expect("daemon starts");
-    daemon_paths
-        .copy_local_auth_to(&client_paths)
+    .expect("central starts");
+    central_paths
+        .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
     let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
 
-    let client =
-        KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths.clone()))
-            .await
-            .expect("peer starts");
-    client.sync_modules().await.expect("initial sync");
-    let mut updates = client.modules_updated();
+    let peer = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(peer_paths.clone()))
+        .await
+        .expect("peer starts");
+    peer.sync_modules().await.expect("initial sync");
+    let mut updates = peer.modules_updated();
 
     let installer =
-        ride_kernel::ZenohRpcClient::for_home(Some(url), &client_paths).expect("installer builds");
+        ride_kernel::ZenohRpc::for_home(Some(url), &peer_paths).expect("installer builds");
     write_plain_module(
         &plain_dir,
         "local/pushed",
@@ -230,7 +223,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         }
     })
     .await
-    .expect("online client receives passive HotReload without manual sync");
+    .expect("online peer receives passive HotReload without manual sync");
     let pushed = event
         .modules
         .iter()
@@ -249,8 +242,7 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         .unwrap();
     assert_eq!(pushed_body, "export function mount() { return 'pushed'; }");
     assert!(
-        client
-            .current_modules()
+        peer.current_modules()
             .iter()
             .any(|m| m.id == "local/pushed"),
         "peer inventory updated passively"
@@ -281,35 +273,35 @@ async fn external_install_reaches_online_client_via_hot_reload_event() {
         }
     })
     .await
-    .expect("online client receives passive HotReload on upgrade");
+    .expect("online peer receives passive HotReload on upgrade");
     assert_ne!(upgraded.assets_sha256.as_deref(), Some(sha_v1.as_str()));
-    assert!(client.connection_ready());
+    assert!(peer.connection_ready());
 }
 
-async fn start_daemon_and_client() -> (
+async fn start_central_and_peer() -> (
     tempfile::TempDir,
     tempfile::TempDir,
     KernelRuntime,
     KernelRuntime,
     String,
 ) {
-    let daemon_home = tempfile::tempdir().unwrap();
-    let client_home = tempfile::tempdir().unwrap();
-    let daemon_paths = RidePaths::new(daemon_home.path());
-    let client_paths = RidePaths::new(client_home.path());
+    let central_home = tempfile::tempdir().unwrap();
+    let peer_home = tempfile::tempdir().unwrap();
+    let central_paths = RidePaths::new(central_home.path());
+    let peer_paths = RidePaths::new(peer_home.path());
     let hosted = KernelRuntime::start(
-        KernelConfig::center(daemon_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
+        KernelConfig::central(central_home.path()).with_bind("127.0.0.1:0".parse().unwrap()),
     )
     .await
-    .expect("daemon starts");
-    daemon_paths
-        .copy_local_auth_to(&client_paths)
+    .expect("central starts");
+    central_paths
+        .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
     let url = format!("http://127.0.0.1:{}", hosted.port().unwrap());
-    let client = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(client_paths))
+    let peer = KernelRuntime::start(KernelConfig::peer(url.clone()).with_paths(peer_paths))
         .await
         .expect("peer starts");
-    (daemon_home, client_home, hosted, client, url)
+    (central_home, peer_home, hosted, peer, url)
 }
 
 async fn wait_for_module_presence(
@@ -327,7 +319,7 @@ async fn wait_for_module_presence(
         }
     })
     .await
-    .expect("online client receives a passive HotReload")
+    .expect("online peer receives a passive HotReload")
 }
 
 /// Disabling one package hot-syncs away without affecting sibling packages, and
@@ -337,13 +329,13 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     let work_dir = tempfile::tempdir().unwrap();
     let dir_a = work_dir.path().join("mod-a");
     let dir_b = work_dir.path().join("mod-b");
-    let (_daemon_home, client_home, _hosted, client, url) = start_daemon_and_client().await;
-    let client_paths = RidePaths::new(client_home.path());
-    client.sync_modules().await.expect("initial sync");
-    let mut updates = client.modules_updated();
-    let mut modules_watch = client.module_channel().expect("peer").watch();
+    let (_central_home, peer_home, _hosted, peer, url) = start_central_and_peer().await;
+    let peer_paths = RidePaths::new(peer_home.path());
+    peer.sync_modules().await.expect("initial sync");
+    let mut updates = peer.modules_updated();
+    let mut modules_watch = peer.module_channel().expect("peer").watch();
     let installer =
-        ride_kernel::ZenohRpcClient::for_home(Some(url), &client_paths).expect("installer builds");
+        ride_kernel::ZenohRpc::for_home(Some(url), &peer_paths).expect("installer builds");
 
     write_plain_module(
         &dir_a,
@@ -392,10 +384,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         "the sibling package survives the hot sync"
     );
     assert!(
-        client
-            .current_modules()
-            .iter()
-            .all(|m| m.id != "local/mod-a"),
+        peer.current_modules().iter().all(|m| m.id != "local/mod-a"),
         "mod-a is gone from the peer inventory"
     );
     let disabled_resp = reqwest::get(format!("{url_before}/entry.js"))
@@ -453,12 +442,12 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
     let work_dir = tempfile::tempdir().unwrap();
     let safe_dir = work_dir.path().join("safe");
     let risky_dir = work_dir.path().join("risky");
-    let (_daemon_home, client_home, _hosted, client, url) = start_daemon_and_client().await;
-    let client_paths = RidePaths::new(client_home.path());
-    client.sync_modules().await.expect("initial sync");
-    let mut updates = client.modules_updated();
+    let (_central_home, peer_home, _hosted, peer, url) = start_central_and_peer().await;
+    let peer_paths = RidePaths::new(peer_home.path());
+    peer.sync_modules().await.expect("initial sync");
+    let mut updates = peer.modules_updated();
     let installer =
-        ride_kernel::ZenohRpcClient::for_home(Some(url), &client_paths).expect("installer builds");
+        ride_kernel::ZenohRpc::for_home(Some(url), &peer_paths).expect("installer builds");
 
     write_plain_module(
         &safe_dir,
@@ -492,8 +481,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
 
     wait_for_module_presence(&mut updates, "local/safe-mod", true).await;
     assert!(
-        client
-            .current_modules()
+        peer.current_modules()
             .iter()
             .all(|m| m.id != "local/risky-mod"),
         "risky-mod stays pending and unsynced"

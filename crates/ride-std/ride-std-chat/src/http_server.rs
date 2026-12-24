@@ -1,11 +1,11 @@
 //! WASIp3 `wasi:http/handler@0.3.0` server for `ride-std-chat`'s isolated subdomain origin.
 //!
 //! Serves the Chat/Config SPA static assets from the read-only `/assets` preopen alongside
-//! same-origin HTTP/SSE endpoints backed directly by the local Center bus:
-//! - `POST /api/client/rpc`   -> `ghcr.io/sheason2019/ride-api/client#rpc`
-//! - `GET  /api/client/stream` -> SSE stream from `ghcr.io/sheason2019/ride-api/client#stream`
-//! - `POST /api/config/rpc`   -> `config_schema::handle_center_payload`
-//! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-api/client#media`
+//! same-origin HTTP/SSE endpoints backed directly by the local Central bus:
+//! - `POST /api/peer/rpc`   -> `ghcr.io/sheason2019/ride-api/peer#rpc`
+//! - `GET  /api/peer/stream` -> SSE stream from `ghcr.io/sheason2019/ride-api/peer#stream`
+//! - `POST /api/config/rpc`   -> `config_schema::handle_central_payload`
+//! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-api/peer#media`
 //! - `GET|HEAD /*`            -> static files under `/assets` (`/` -> `/index.html`)
 
 use std::future::{Future, poll_fn};
@@ -23,9 +23,9 @@ use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 use crate::{ChatComponent, config_schema, wit_future, wit_stream};
 
-const CLIENT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
-const CLIENT_STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#stream";
-const CLIENT_MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#media";
+const PEER_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#rpc";
+const PEER_STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#stream";
+const PEER_MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#media";
 const ASSETS_ROOT: &str = "/assets";
 const RPC_TIMEOUT_MS: u64 = 60_000;
 const SSE_KEEPALIVE_NS: u64 = 15_000_000_000;
@@ -39,8 +39,8 @@ impl HttpHandler for ChatComponent {
         let path = raw_target.split('?').next().unwrap_or("/");
 
         match (&method, path) {
-            (Method::Post, "/api/client/rpc") => handle_client_rpc(request).await,
-            (Method::Get, "/api/client/stream") => handle_client_stream().await,
+            (Method::Post, "/api/peer/rpc") => handle_peer_rpc(request).await,
+            (Method::Get, "/api/peer/stream") => handle_peer_stream().await,
             (Method::Post, "/api/config/rpc") => handle_config_rpc(request).await,
             (Method::Get | Method::Head, p) if p.starts_with("/api/media/") => {
                 handle_media(p, matches!(method, Method::Head)).await
@@ -69,10 +69,10 @@ async fn read_request_body(req: Request) -> Result<Vec<u8>, ErrorCode> {
     Ok(out)
 }
 
-async fn handle_client_rpc(request: Request) -> Result<Response, ErrorCode> {
+async fn handle_peer_rpc(request: Request) -> Result<Response, ErrorCode> {
     let body = read_request_body(request).await?;
     match bus::request(
-        CLIENT_RPC_CHANNEL.to_string(),
+        PEER_RPC_CHANNEL.to_string(),
         body,
         RequestOptions {
             node: RequestNode::Local,
@@ -90,7 +90,7 @@ async fn handle_client_rpc(request: Request) -> Result<Response, ErrorCode> {
 
 async fn handle_config_rpc(request: Request) -> Result<Response, ErrorCode> {
     let body = read_request_body(request).await?;
-    match config_schema::handle_center_payload(&body).await {
+    match config_schema::handle_central_payload(&body).await {
         Ok(bytes) => bytes_response(200, "application/json; charset=utf-8", None, bytes),
         Err(err) => json_error_response(500, &err),
     }
@@ -102,9 +102,9 @@ enum SseTick {
     Bus(Option<Result<Vec<u8>, String>>),
 }
 
-async fn handle_client_stream() -> Result<Response, ErrorCode> {
+async fn handle_peer_stream() -> Result<Response, ErrorCode> {
     let stream = match bus::request_stream(
-        CLIENT_STREAM_CHANNEL.to_string(),
+        PEER_STREAM_CHANNEL.to_string(),
         Vec::new(),
         RequestOptions {
             node: RequestNode::Local,
@@ -186,7 +186,7 @@ async fn handle_media(path: &str, head_only: bool) -> Result<Response, ErrorCode
     let req_bytes = serde_json::to_vec(&json!({ "scope": scope, "path": rel }))
         .map_err(|err| ErrorCode::InternalError(Some(err.to_string())))?;
     match bus::request(
-        CLIENT_MEDIA_CHANNEL.to_string(),
+        PEER_MEDIA_CHANNEL.to_string(),
         req_bytes,
         RequestOptions {
             node: RequestNode::Local,

@@ -10,9 +10,9 @@
   ],
   "dependencies": [
     {
-      "interface": "ghcr.io/sheason2019/ride-api/client",
+      "interface": "ghcr.io/sheason2019/ride-api/peer",
       "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-client"
+      "default_impl": "ghcr.io/sheason2019/ride-std-peer"
     },
     {
       "interface": "ghcr.io/sheason2019/ride-api/provider",

@@ -1,4 +1,4 @@
-//! Peer-side Zenoh client managing `/zenoh` WebSocket tunnel, `auth_usrpwd`
+//! Peer-side Zenoh session managing `/zenoh` WebSocket tunnel, `auth_usrpwd`
 //! link monitoring, automatic reconnect, and Bearer-authenticated HTTP blob fetches.
 
 use std::sync::{Arc, Mutex};
@@ -10,12 +10,12 @@ use zenoh::sample::SampleKind;
 
 use futures::future::BoxFuture;
 
-use crate::auth::ClientCredential;
+use crate::auth::PeerCredential;
 use crate::foundation::{KernelError, LINK_UP_CHANNEL, ModuleKey};
 use crate::locator::{locator_is_loopback, normalize_locator};
 use crate::wasm::{Bus, PublishOptions};
 use crate::zenoh_proto::{
-    NetworkLink, PublishTarget, ZenohGuard, build_client_config, classify_zenoh_connect_error,
+    NetworkLink, PublishTarget, ZenohGuard, build_peer_config, classify_zenoh_connect_error,
 };
 
 use super::ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
@@ -32,7 +32,7 @@ pub struct OpenedPeerSession {
     pub session: Option<zenoh::Session>,
     pub initial_err: Option<KernelError>,
     pub locator: String,
-    pub credential: ClientCredential,
+    pub credential: PeerCredential,
     tunnel: Option<WsZenohTunnel>,
 }
 
@@ -52,7 +52,7 @@ pub struct ZenohPeer {
     session: Option<ZenohGuard<zenoh::Session>>,
     _tunnel: Option<WsZenohTunnel>,
     locator: String,
-    credential: ClientCredential,
+    credential: PeerCredential,
     peer_uid: String,
     takeover: Option<TakeoverHook>,
     linked_tx: watch::Sender<bool>,
@@ -62,14 +62,14 @@ pub struct ZenohPeer {
 }
 
 impl ZenohPeer {
-    /// Opens the single client `zenoh::Session` for a Peer node over a local
+    /// Opens the single peer `zenoh::Session` for a Peer node over a local
     /// `/zenoh` WebSocket tunnel before `Bus` is constructed.
     pub async fn open_session(
         locator: &str,
-        credential: &ClientCredential,
+        credential: &PeerCredential,
     ) -> Result<OpenedPeerSession, String> {
         let normalized = normalize_locator(locator)?;
-        let auth = match credential.client_auth() {
+        let auth = match credential.peer_auth() {
             Ok(auth) => auth,
             Err(err) => {
                 return Ok(OpenedPeerSession {
@@ -87,7 +87,7 @@ impl ZenohPeer {
         } else {
             RETRY_MAX_MS
         };
-        let cfg_probe = build_client_config(
+        let cfg_probe = build_peer_config(
             tunnel.local_locator(),
             &auth,
             0,
@@ -114,7 +114,7 @@ impl ZenohPeer {
                         tunnel: None,
                     });
                 }
-                let cfg_bg = build_client_config(
+                let cfg_bg = build_peer_config(
                     tunnel.local_locator(),
                     &auth,
                     0,
@@ -220,12 +220,12 @@ impl ZenohPeer {
                 tokio::select! {
                     res = linked.changed() => {
                         if res.is_err() {
-                            return Err(KernelError::Unavailable("the daemon link closed".into()));
+                            return Err(KernelError::Unavailable("the central link closed".into()));
                         }
                     }
                     res = errors.changed() => {
                         if res.is_err() {
-                            return Err(KernelError::Unavailable("the daemon link closed".into()));
+                            return Err(KernelError::Unavailable("the central link closed".into()));
                         }
                     }
                 }
@@ -235,7 +235,7 @@ impl ZenohPeer {
             .await
             .unwrap_or_else(|_| {
                 Err(self.last_error().unwrap_or_else(|| {
-                    KernelError::Unavailable("the daemon link is not open yet".into())
+                    KernelError::Unavailable("the central link is not open yet".into())
                 }))
             })
     }
@@ -359,7 +359,7 @@ fn spawn_supervisor(
 }
 
 impl NetworkLink for ZenohPeer {
-    fn is_center(&self) -> bool {
+    fn is_central(&self) -> bool {
         false
     }
 

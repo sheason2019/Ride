@@ -1,6 +1,6 @@
 //! Zero-permission `ride-std-ext-time` extension module.
 //!
-//! - On `NodeRole::Center`: tracks turn/thinking/tool stopwatches from
+//! - On `NodeRole::Central`: tracks turn/thinking/tool stopwatches from
 //!   `agent#event`, provides a static `agent#ext/instruction` legend, attaches
 //!   compact write-time `[time: ...]` `ContentBlock::Info` annotations for LLM
 //!   prompts (including previous turn duration) and tool results (omitting
@@ -40,9 +40,9 @@ const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
 const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
 const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-row";
-const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/client#ext/decorate-agents";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/client#ext/changed";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
+const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-agents";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
 
 const THINKING_ELAPSED_KEY: &str = "thinking_elapsed_ms";
 const TIME_INSTRUCTION: &str = "消息与工具结果开头可能带有 `[time: ...]` 运行时元数据：用户消息为 UTC 发送时间（附 `prev=<耗时>` 表示上一轮总耗时，非紧接发送时带 `@<结束时间>`）；工具结果为结束时间与执行耗时（同日省略日期）。据此可还原完整工作时间线，勿在回复中模仿输出。";
@@ -698,7 +698,7 @@ fn handle_decorate_agents(d: &Delivery) -> Result<Vec<u8>, String> {
 impl exports::ride::kernel::module_guest::Guest for TimeComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         match ctx.node_info().role {
-            NodeRole::Center => {
+            NodeRole::Central => {
                 for ch in [
                     INSTRUCTION,
                     PROMPT_INGEST,

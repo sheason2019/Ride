@@ -1150,7 +1150,7 @@ mod tests {
         let loader = ModuleLoader::new(crate::module::LoaderContext::new(
             crate::WasmRuntime::new().unwrap(),
             paths.clone(),
-            crate::NodeRole::Center,
+            crate::NodeRole::Central,
         ));
         assert!(loader.gc_blobs().await.is_err());
         assert!(

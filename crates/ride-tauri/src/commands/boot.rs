@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ride_kernel::auth::{client_connect_id, load_daemon_prefs};
+use ride_kernel::auth::{load_central_prefs, peer_connect_id};
 use ride_kernel::{
     CanonicalId, KernelConfig, KernelRuntime, SharedStateMap, authorize_state_patch,
 };
@@ -45,19 +45,19 @@ async fn resolve_target(
     Ok((base, clean_token))
 }
 
-async fn connect_client_locked(
+async fn connect_peer_locked(
     state: &HostState,
     url: Option<String>,
     token: Option<String>,
 ) -> Result<BootStatus, Failure> {
     let (base, clean_token) = resolve_target(url, token).await?;
-    state.shutdown_client();
+    state.shutdown_peer();
     let connect_id = if ride_kernel::is_loopback(&base)
         && let Some(cid) = KernelRuntime::embedded_orchestrator().map(|o| o.connect_id())
     {
         cid
     } else {
-        client_connect_id(state.paths().root())
+        peer_connect_id(state.paths().root())
     };
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
@@ -69,23 +69,23 @@ async fn connect_client_locked(
     if let Some(ref token) = clean_token {
         cfg = cfg.with_token(token);
     }
-    let client = KernelRuntime::start(cfg).await?;
+    let peer = KernelRuntime::start(cfg).await?;
 
-    state.replace_client(client, registry);
+    state.replace_peer(peer, registry);
     Ok(state.boot_status_snapshot())
 }
 
-pub async fn connect_client(
+pub async fn connect_peer(
     state: &HostState,
     url: Option<String>,
     token: Option<String>,
 ) -> Result<BootStatus, Failure> {
     let _guard = state.lock_boot().await;
-    connect_client_locked(state, url, token).await
+    connect_peer_locked(state, url, token).await
 }
 
-fn daemon_target(state: &HostState) -> Result<(Option<String>, Option<String>), Failure> {
-    let prefs = load_daemon_prefs(state.paths().root()).map_err(|err| Failure {
+fn central_target(state: &HostState) -> Result<(Option<String>, Option<String>), Failure> {
+    let prefs = load_central_prefs(state.paths().root()).map_err(|err| Failure {
         code: "pref_io".into(),
         message: err.to_string(),
         detail: None,
@@ -103,8 +103,8 @@ pub async fn ensure_booted(state: &HostState) -> BootStatus {
     if state.is_boot_attempted() {
         return state.boot_status_snapshot();
     }
-    let outcome = match daemon_target(state) {
-        Ok((url, token)) => connect_client_locked(state, url, token).await,
+    let outcome = match central_target(state) {
+        Ok((url, token)) => connect_peer_locked(state, url, token).await,
         Err(err) => Err(err),
     };
     match outcome {
@@ -119,11 +119,11 @@ pub async fn ensure_booted(state: &HostState) -> BootStatus {
 #[tauri::command]
 pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failure> {
     let _guard = state.lock_boot().await;
-    if state.optional_client().is_some() {
+    if state.optional_peer().is_some() {
         return Ok(state.boot_status_snapshot());
     }
-    let (url, token) = daemon_target(&state)?;
-    match connect_client_locked(&state, url, token).await {
+    let (url, token) = central_target(&state)?;
+    match connect_peer_locked(&state, url, token).await {
         Ok(status) => Ok(status),
         Err(err) => {
             state.record_boot_failure(err.clone());
@@ -137,13 +137,13 @@ pub async fn subscribe_host_events(
     state: State<'_, HostState>,
     on_event: Channel<Response>,
 ) -> Result<(), Failure> {
-    let client = state.client()?;
+    let peer = state.peer()?;
     let registry = state
         .tauri_registry()
         .unwrap_or_else(|| Arc::new(TauriRouteRegistry::new()));
     let (stop_tx, stop_rx) = watch::channel(false);
     let handles = spawn_host_event_stream(
-        client,
+        peer,
         registry,
         Arc::clone(state.shared_state()),
         on_event,
@@ -184,8 +184,8 @@ pub async fn state_patch(
         }
         Some(raw_caller) => {
             CanonicalId::parse(raw_caller).map_err(Failure::invalid)?;
-            let client = state.client()?;
-            let modules = client.current_modules();
+            let peer = state.peer()?;
+            let modules = peer.current_modules();
             let caps = modules
                 .iter()
                 .find(|m| m.id == raw_caller)

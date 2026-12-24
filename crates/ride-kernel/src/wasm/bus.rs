@@ -21,7 +21,7 @@ use crate::identity::{
     is_wildcard_channel, resolve_channel, same_publisher,
 };
 use crate::zenoh_proto::{
-    CENTER_NODE_SEG, KEY_BUS_PUB_PREFIX, NetworkLink, WirePubMeta, build_local_session_config,
+    CENTRAL_NODE_SEG, KEY_BUS_PUB_PREFIX, NetworkLink, WirePubMeta, build_local_session_config,
     bus_pub_key, format_peer_uid, fresh_connect_id, gather_decl_key, guest_liveliness_key,
     node_pub_key, node_pub_prefix, node_query_prefix, node_query_sub, peer_node_seg,
     read_attachment, sanitize_remote_caller, subscribe_guest_liveliness_stream,
@@ -102,7 +102,7 @@ pub struct Orchestrator {
 
 impl Default for Orchestrator {
     fn default() -> Self {
-        Self::for_role(NodeRole::Center)
+        Self::for_role(NodeRole::Central)
     }
 }
 
@@ -155,7 +155,7 @@ impl Orchestrator {
     pub fn for_role(role: NodeRole) -> Self {
         let connect_id = fresh_connect_id();
         let node_seg = match role {
-            NodeRole::Center => CENTER_NODE_SEG.to_string(),
+            NodeRole::Central => CENTRAL_NODE_SEG.to_string(),
             NodeRole::Peer => peer_node_seg(&format_peer_uid(&connect_id)),
         };
         Self::with_session(role, open_local_session(), node_seg, connect_id, false)
@@ -439,7 +439,7 @@ impl Bus {
     ) -> Result<LivelinessToken, String> {
         let channel = Self::validate_liveliness_channel(manifest, caller, raw_channel)?;
         let node_id = match self.role() {
-            NodeRole::Center => CENTER_NODE_SEG.to_string(),
+            NodeRole::Central => CENTRAL_NODE_SEG.to_string(),
             NodeRole::Peer => self.peer_uid(),
         };
         let key_expr = guest_liveliness_key(&node_id, caller.as_str(), &channel)?;
@@ -548,12 +548,12 @@ impl Bus {
         }
     }
 
-    pub(crate) fn center_link(&self) -> Option<Arc<dyn NetworkLink>> {
-        self.network_link().filter(|l| l.is_center())
+    pub(crate) fn central_link(&self) -> Option<Arc<dyn NetworkLink>> {
+        self.network_link().filter(|l| l.is_central())
     }
 
     pub(crate) fn peer_link(&self) -> Option<Arc<dyn NetworkLink>> {
-        self.network_link().filter(|l| !l.is_center())
+        self.network_link().filter(|l| !l.is_central())
     }
 
     pub fn connect_id(&self) -> String {
@@ -678,7 +678,7 @@ impl Bus {
         let channel = decode_channel_tail(prefix, sample.key_expr().as_str()).ok()?;
         let att = sample.attachment()?;
         let mut meta = serde_json::from_slice::<WirePubMeta>(&att.to_bytes()).ok()?;
-        if self.role() == NodeRole::Center && !meta.local {
+        if self.role() == NodeRole::Central && !meta.local {
             meta.caller = sanitize_remote_caller(Some(meta.caller)).0;
         }
         Some((channel, meta, sample.payload().to_bytes().into_owned()))
@@ -686,11 +686,11 @@ impl Bus {
 
     fn decode_gather_query(&self, query: &zenoh::query::Query) -> Option<DecodedGather> {
         let att = read_attachment(query);
-        if !att.local && self.role() != NodeRole::Center {
+        if !att.local && self.role() != NodeRole::Central {
             return None;
         }
         let channel = decode_gather_channel(query.key_expr().as_str()).ok()?;
-        let caller = if self.role() == NodeRole::Center && !att.local {
+        let caller = if self.role() == NodeRole::Central && !att.local {
             sanitize_remote_caller(att.caller)
         } else {
             ModuleKey::new(att.caller.unwrap_or_else(|| "host/host".into()))
@@ -819,7 +819,7 @@ async fn declare_one_pattern(
         let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) else {
             return None;
         };
-        let gather_origin = if role == NodeRole::Center && !local_only {
+        let gather_origin = if role == NodeRole::Central && !local_only {
             Locality::Any
         } else {
             Locality::SessionLocal
@@ -996,7 +996,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn apply_subscription_diff_reconciles_against_live_subscriptions_across_races() {
-        let orch = Orchestrator::for_role(NodeRole::Center);
+        let orch = Orchestrator::for_role(NodeRole::Central);
         let bus = orch.bus();
         let module = Arc::new(DynamicSubModule {
             id: "local/dyn",

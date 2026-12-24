@@ -1,5 +1,5 @@
 pub mod boot;
-pub mod daemon;
+pub mod central;
 pub mod modules;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +29,7 @@ pub struct BootStatus {
 pub struct HostState {
     paths: RidePaths,
     shared_state: Arc<SharedStateStore>,
-    client: RwLock<Option<KernelRuntime>>,
+    peer: RwLock<Option<KernelRuntime>>,
     tauri_registry: RwLock<Option<Arc<TauriRouteRegistry>>>,
     boot_lock: tokio::sync::Mutex<()>,
     boot_attempted: AtomicBool,
@@ -58,7 +58,7 @@ impl HostState {
         Self {
             paths,
             shared_state,
-            client: RwLock::new(None),
+            peer: RwLock::new(None),
             tauri_registry: RwLock::new(None),
             boot_lock: tokio::sync::Mutex::new(()),
             boot_attempted: AtomicBool::new(false),
@@ -76,45 +76,37 @@ impl HostState {
     pub fn shared_state(&self) -> &Arc<SharedStateStore> {
         &self.shared_state
     }
-    pub fn client(&self) -> Result<KernelRuntime, Failure> {
-        self.client
+    pub fn peer(&self) -> Result<KernelRuntime, Failure> {
+        self.peer
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| Failure {
-                code: "client_uninitialized".into(),
-                message: "daemon client is not connected".into(),
+                code: "peer_uninitialized".into(),
+                message: "central peer is not connected".into(),
                 detail: None,
             })
     }
 
-    pub fn optional_client(&self) -> Option<KernelRuntime> {
-        self.client
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub fn optional_peer(&self) -> Option<KernelRuntime> {
+        self.peer.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn shutdown_client(&self) {
+    pub fn shutdown_peer(&self) {
         self.stop_event_stream();
-        if let Some(prev) = self
-            .client
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(prev) = self.peer.write().unwrap_or_else(|e| e.into_inner()).take() {
             prev.shutdown();
         }
     }
 
-    pub fn replace_client(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
-        self.shutdown_client();
+    pub fn replace_peer(&self, next: KernelRuntime, registry: Arc<TauriRouteRegistry>) {
+        self.shutdown_peer();
         *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = None;
         *self
             .tauri_registry
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(registry);
-        *self.client.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
+        *self.peer.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
         self.boot_attempted.store(true, Ordering::Release);
     }
 
@@ -127,7 +119,7 @@ impl HostState {
     }
 
     pub fn record_boot_failure(&self, err: Failure) {
-        if self.optional_client().is_none() {
+        if self.optional_peer().is_none() {
             *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = Some(err);
         }
         self.boot_attempted.store(true, Ordering::Release);
@@ -141,7 +133,7 @@ impl HostState {
     }
 
     pub fn boot_status_snapshot(&self) -> BootStatus {
-        let Some(client) = self.optional_client() else {
+        let Some(peer) = self.optional_peer() else {
             let error = self
                 .boot_error
                 .read()
@@ -164,21 +156,21 @@ impl HostState {
                 error,
             };
         };
-        let module_sync = client.sync_state().borrow().clone();
+        let module_sync = peer.sync_state().borrow().clone();
         let ui_modules = self
             .tauri_registry()
-            .map(|r| r.collect_ui_modules(&client.current_modules()))
+            .map(|r| r.collect_ui_modules(&peer.current_modules()))
             .unwrap_or_default();
         let ui_module_count = ui_modules.len();
-        let modules = client
+        let modules = peer
             .module_channel()
             .ok()
             .and_then(|ch| ch.watch().borrow().clone());
         BootStatus {
             ready: true,
-            connection_ready: client.connection_ready(),
+            connection_ready: peer.connection_ready(),
             ui_module_count,
-            url: client.url().to_string(),
+            url: peer.url().to_string(),
             module_sync,
             ui_modules,
             modules,
@@ -220,16 +212,16 @@ impl HostState {
     }
 
     pub fn reconnect_if_ready(&self) {
-        if let Some(client) = self.optional_client() {
-            client.reconnect();
+        if let Some(peer) = self.optional_peer() {
+            peer.reconnect();
         }
     }
 
     pub fn flush_on_suspend(&self) {
-        if let Some(client) = self.optional_client() {
+        if let Some(peer) = self.optional_peer() {
             tauri::async_runtime::block_on(async {
-                let _ = tokio::time::timeout(std::time::Duration::from_millis(800), client.flush())
-                    .await;
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_millis(800), peer.flush()).await;
             });
         }
     }
@@ -254,12 +246,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_state_without_client_reports_unready_boot_status_cleanly() {
+    fn host_state_without_peer_reports_unready_boot_status_cleanly() {
         let state = HostState::default();
-        assert!(state.optional_client().is_none());
+        assert!(state.optional_peer().is_none());
         assert_eq!(
-            state.client().err().map(|err| err.code),
-            Some("client_uninitialized".to_string())
+            state.peer().err().map(|err| err.code),
+            Some("peer_uninitialized".to_string())
         );
 
         let status = state.boot_status_snapshot();
@@ -273,24 +265,24 @@ mod tests {
         assert!(status.error.is_none());
         assert!(!state.is_boot_attempted());
 
-        state.record_boot_failure(Failure::internal("daemon offline"));
+        state.record_boot_failure(Failure::internal("central offline"));
         assert!(state.is_boot_attempted());
         let failed = state.boot_status_snapshot();
         assert!(!failed.ready);
         assert_eq!(
             failed.module_sync,
             ModuleSyncState::Error {
-                message: "daemon offline".into()
+                message: "central offline".into()
             }
         );
         assert_eq!(
             failed.error.map(|err| err.message),
-            Some("daemon offline".to_string())
+            Some("central offline".to_string())
         );
     }
 
     #[test]
-    fn host_state_window_state_deduplicates_without_client() {
+    fn host_state_window_state_deduplicates_without_peer() {
         let state = HostState::default();
         assert!(state.record_window_state(false, true));
         assert!(!state.record_window_state(false, true));

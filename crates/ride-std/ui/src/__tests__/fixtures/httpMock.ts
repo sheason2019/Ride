@@ -1,8 +1,8 @@
 import { vi } from 'vitest';
-import type { ClientSnapshot, ClientStreamPayload } from '../../shared/types';
+import type { PeerSnapshot, PeerStreamPayload } from '../../shared/types';
 
 export interface MockStreamHandle {
-  emit: (payload: ClientStreamPayload) => void;
+  emit: (payload: PeerStreamPayload) => void;
   reconnect: () => void;
   restore: () => void;
 }
@@ -26,7 +26,7 @@ class FakeEventSource {
     });
   }
 
-  emit(payload: ClientStreamPayload) {
+  emit(payload: PeerStreamPayload) {
     if (this.closed) return;
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(payload) }));
   }
@@ -47,15 +47,15 @@ let origEventSource: typeof globalThis.EventSource | undefined;
 
 export function installHttpApiMock(opts: {
   onRpc: (request: Record<string, unknown>, url: string) => Promise<unknown>;
-  initialStream?: ClientStreamPayload[];
-  onStreamConnect?: (emit: (payload: ClientStreamPayload) => void, reconnect: () => void) => void;
+  initialStream?: PeerStreamPayload[];
+  onStreamConnect?: (emit: (payload: PeerStreamPayload) => void, reconnect: () => void) => void;
   autoHydrateSnapshot?: boolean;
 }): MockStreamHandle {
   if (origFetch === undefined) origFetch = globalThis.fetch;
   if (origEventSource === undefined) origEventSource = globalThis.EventSource;
   FakeEventSource.instances = [];
 
-  const broadcast = (payload: ClientStreamPayload) => {
+  const broadcast = (payload: PeerStreamPayload) => {
     for (const src of FakeEventSource.instances) {
       src.emit(payload);
     }
@@ -75,9 +75,9 @@ export function installHttpApiMock(opts: {
       () => src.triggerReconnect(),
     );
     if (opts.autoHydrateSnapshot) {
-      void Promise.resolve(opts.onRpc({ op: 'snapshot' }, '/api/client/rpc'))
+      void Promise.resolve(opts.onRpc({ op: 'snapshot' }, '/api/peer/rpc'))
         .then((snap) => {
-          const s = snap as ClientSnapshot | null;
+          const s = snap as PeerSnapshot | null;
           if (!s || typeof s !== 'object' || !('agents' in s)) return;
           src.emit({ type: 'agents', data: s.agents ?? [] });
           src.emit({ type: 'models', data: s.models ?? [] });
@@ -106,20 +106,20 @@ export function installHttpApiMock(opts: {
     const req = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     try {
       const result = await opts.onRpc(req, url);
-      if (url === '/api/client/rpc' && req.op === 'select' && typeof req.agent_id === 'string') {
+      if (url === '/api/peer/rpc' && req.op === 'select' && typeof req.agent_id === 'string') {
         const live = await opts
-          .onRpc({ op: 'live_state' }, '/api/client/rpc')
+          .onRpc({ op: 'live_state' }, '/api/peer/rpc')
           .catch(() => null);
         if (live && typeof live === 'object' && 'row_count' in (live as Record<string, unknown>)) {
           broadcast({
             type: 'conversation_step',
             selected: req.agent_id,
             step: 'Whole',
-            live: live as ClientSnapshot['live_state'],
+            live: live as PeerSnapshot['live_state'],
           });
         }
       }
-      if (url === '/api/client/rpc' && req.op === 'unselect') {
+      if (url === '/api/peer/rpc' && req.op === 'unselect') {
         broadcast({
           type: 'conversation_step',
           selected: null,
