@@ -13,6 +13,7 @@ import {
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
+import { configRpc } from '../shared/api';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ConfigSchemaForm } from './ConfigSchemaForm';
 import {
@@ -135,12 +136,9 @@ export function ModuleConfigView({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await sdk.rpc.call<{
+      const res = await configRpc<{
         modules?: ModuleConfigEntry[];
-      }>({
-        target: 'self',
-        request: agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'list_configs' },
-      });
+      }>(agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'list_configs' });
       if (!Array.isArray(res?.modules)) {
         throw new Error('config response missing `modules` array');
       }
@@ -152,7 +150,7 @@ export function ModuleConfigView({
     } finally {
       setLoading(false);
     }
-  }, [agentId, hydrate, initialSection, sdk]);
+  }, [agentId, hydrate, initialSection]);
 
   useEffect(() => {
     void loadAll();
@@ -274,9 +272,8 @@ export function ModuleConfigView({
         const key = entryKey(mod);
         const value = currentValues[key];
         try {
-          const res = await sdk.rpc.call<ConfigApplyResponse>({
-            target: 'self',
-            request: agentId
+          const res = await configRpc<ConfigApplyResponse>(
+            agentId
               ? {
                   op: 'save_config',
                   module_id: mod.module_id,
@@ -288,7 +285,7 @@ export function ModuleConfigView({
                   module_id: mod.module_id,
                   value,
                 },
-          });
+          );
           if (!res?.ok) {
             nextSectionIssues[key] =
               Array.isArray(res?.issues) && res.issues.length > 0
@@ -338,7 +335,6 @@ export function ModuleConfigView({
     jumpToSection,
     onSaved,
     saving,
-    sdk,
     showToast,
     t,
   ]);
@@ -346,12 +342,9 @@ export function ModuleConfigView({
   const handleReload = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await sdk.rpc.call<{
+      const res = await configRpc<{
         modules?: ModuleConfigEntry[];
-      }>({
-        target: 'self',
-        request: agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'reload_configs' },
-      });
+      }>(agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'reload_configs' });
       if (!Array.isArray(res?.modules)) {
         throw new Error('config reload response missing `modules` array');
       }
@@ -365,7 +358,7 @@ export function ModuleConfigView({
     } finally {
       setLoading(false);
     }
-  }, [activeKey, agentId, hydrate, modules, sdk, showToast, t]);
+  }, [activeKey, agentId, hydrate, modules, showToast, t]);
 
   const handleBack = useCallback(() => {
     if (onBack) {

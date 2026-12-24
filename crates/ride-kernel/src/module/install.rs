@@ -97,6 +97,7 @@ impl ModuleLoader {
         module: &ModuleManifest,
         module_approved: &[DangerousPermission],
         wasm_sha: &str,
+        assets_sha: Option<&str>,
     ) -> Result<String, String> {
         let mod_json = serde_json::to_vec(module).map_err(|err| err.to_string())?;
         let perms = module.effective_permissions(module_approved);
@@ -109,6 +110,7 @@ impl ModuleLoader {
         perm_names.dedup();
         let combined = serde_json::json!({
             "wasm": wasm_sha,
+            "assets": assets_sha,
             "module": String::from_utf8_lossy(&mod_json),
             "perms": perm_names,
         });
@@ -116,6 +118,7 @@ impl ModuleLoader {
     }
 
     pub(super) fn module_fingerprint_full(
+        &self,
         code: &Path,
         module: &ModuleManifest,
         module_approved: &[DangerousPermission],
@@ -134,7 +137,10 @@ impl ModuleLoader {
             let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
             sha256_hex(&bytes)
         };
-        Self::module_fingerprint_with_sha(module, module_approved, &wasm_sha)
+        let assets_sha = self
+            .resolve_module_assets_root(code, module, oci_index.as_ref())?
+            .map(|(_, sha)| sha);
+        Self::module_fingerprint_with_sha(module, module_approved, &wasm_sha, assets_sha.as_deref())
     }
 
     pub(super) fn has_matching_fingerprint(&self, id: &str, fp: &str) -> bool {
@@ -574,7 +580,7 @@ impl ModuleLoader {
         let run_on_this_role = manifest.supports_role(self.context.role);
         if active && manifest.wasm.is_some() && run_on_this_role {
             let approved = module_approved_permissions(manifest, &provisional);
-            let fp = match Self::module_fingerprint_full(staging, manifest, &approved) {
+            let fp = match self.module_fingerprint_full(staging, manifest, &approved) {
                 Ok(fp) => fp,
                 Err(err) => {
                     let _ = std::fs::remove_dir_all(staging);

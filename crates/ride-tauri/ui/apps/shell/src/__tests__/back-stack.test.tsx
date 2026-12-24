@@ -77,7 +77,6 @@ function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
     ui: {
       assets: 'ui',
       entry: 'ui/index.html',
-      capabilities: ['agent.read', 'navigation'],
       routes: [
         {
           path: `/${module}`,
@@ -90,7 +89,7 @@ function makeSidebarMod(module: string, isDefault = false): SyncedUiModule {
       ],
     },
     ui_sha256: `sha-${module}`,
-    assets_base_url: `http://127.0.0.1:17433/mods/ticket-test/local_${module}`,
+    assets_base_url: `http://local-${module}.localhost:17433`,
   };
 }
 

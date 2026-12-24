@@ -23,8 +23,7 @@ export function normalizeGuestSubPath(raw: string): string {
 
 /**
  * Passively listen for child-iframe `hashchange` navigations and report them back to
- * the Host without ever writing to `window.location` (custom schemes
- * inside `sandbox="allow-scripts"` opaque-origin frames reject or reload on `location.replace`).
+ * the Host shell without mutating `window.location`.
  */
 export function bindChildFrameHashSync(opts: {
   getSubPath: () => string;
@@ -38,13 +37,9 @@ export function bindChildFrameHashSync(opts: {
   }
 
   const onHashChange = () => {
-    try {
-      const next = normalizeGuestSubPath(window.location.hash || '/');
-      if (next !== opts.getSubPath()) {
-        opts.onFrameHashChange(next);
-      }
-    } catch {
-      // opaque-origin sandboxed frames may restrict location access
+    const next = normalizeGuestSubPath(window.location.hash || '/');
+    if (next !== opts.getSubPath()) {
+      opts.onFrameHashChange(next);
     }
   };
 

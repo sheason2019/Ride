@@ -248,11 +248,10 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
       id: `local/mod-${idx}`,
       storage_key: `mod-${idx}`,
       version: '0.1.0',
-      assets_base_url: `http://127.0.0.1:17433/mods/ticket-test/mod-${idx}`,
+      assets_base_url: `http://mod-${idx}.localhost:17433`,
       ui: {
         assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: [],
         routes: [
           {
             path: `/${idx}`,

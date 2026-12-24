@@ -1,9 +1,3 @@
-export const CLIENT_RPC_TARGET = {
-  target: 'interface:ghcr.io/sheason2019/ride-api/client',
-} as const;
-
-export const CLIENT_STREAM_CHANNEL = 'ghcr.io/sheason2019/ride-api/client#stream';
-
 export interface TokenMeter {
   input_tokens: number;
   output_tokens: number;

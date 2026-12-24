@@ -9,7 +9,6 @@ use std::sync::Arc;
 use ride_kernel::module::{
     ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
 };
-use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{
     ModuleContext, ModuleManifest, ModulePermissions, PROTOCOL_VERSION, WasmModule, WasmRuntime,
 };
@@ -240,41 +239,69 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     .expect("peer starts");
     peer.sync_modules().await.expect("sync");
 
-    let caller = ModuleAddress::new("local/caller");
-    let iface_target = ModuleAddress::new("interface:ghcr.io/ride/ifaces/greeter");
+    let caller = ride_kernel::ModuleKey::new("local/caller");
+    let iface_target = ride_kernel::ModuleKey::new("interface:ghcr.io/ride/ifaces/greeter");
+    let opts = |target: ride_kernel::ModuleKey| ride_kernel::RequestOptions {
+        node: ride_kernel::wasm::RequestNode::Auto,
+        allow_draining: false,
+        target: Some(target),
+        timeout_ms: Some(10_000),
+    };
 
-    // 1. Unique interface provider resolves for module_rpc and subscribe_module_stream.
-    let rpc_reply = peer
-        .module_rpc(
-            &caller,
-            &iface_target,
+    // 1. Unique interface provider resolves for bus request_typed and request_stream_typed.
+    let rpc_bytes = peer
+        .bus()
+        .request_typed(
+            caller.clone(),
+            Some("local".to_string()),
             "ghcr.io/ride/ifaces/greeter#rpc",
-            json!({ "n": 7 }),
+            serde_json::to_vec(&json!({ "n": 7 })).unwrap(),
+            opts(iface_target.clone()),
+            false,
         )
         .await
-        .expect("module_rpc over interface:<url>");
+        .expect("bus request over interface:<url>");
+    let rpc_reply: serde_json::Value = serde_json::from_slice(&rpc_bytes).unwrap();
     assert_eq!(rpc_reply["identity"], "greeter-1");
     assert_eq!(rpc_reply["request"]["n"], 7);
 
-    let mut sub = peer
-        .subscribe_module_stream(&caller, &iface_target, "local/greeter-one#updates", None)
+    let (responder, mut stream) = peer
+        .bus()
+        .request_stream_typed(
+            caller.clone(),
+            Some("local".to_string()),
+            "local/greeter-one#updates",
+            Vec::new(),
+            opts(iface_target.clone()),
+            false,
+        )
         .await
         .expect("stream over interface:<url>");
-    let ev = tokio::time::timeout(std::time::Duration::from_secs(3), sub.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(ev.id, "local/greeter-one");
-    assert_eq!(ev.payload["identity"], "greeter-1");
-    drop(sub);
+    assert_eq!(responder.as_str(), "local/greeter-one");
+    let chunk = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        futures::StreamExt::next(&mut stream),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let ev: serde_json::Value = serde_json::from_slice(&chunk).unwrap();
+    assert_eq!(ev["identity"], "greeter-1");
+    drop(stream);
 
     // 2. Unprovided interface returns 404.
     let missing_err = peer
-        .module_rpc(
-            &caller,
-            &ModuleAddress::new("interface:ghcr.io/ride/ifaces/missing"),
+        .bus()
+        .request_typed(
+            caller.clone(),
+            Some("local".to_string()),
             "ghcr.io/ride/ifaces/missing#rpc",
-            json!({}),
+            serde_json::to_vec(&json!({})).unwrap(),
+            opts(ride_kernel::ModuleKey::new(
+                "interface:ghcr.io/ride/ifaces/missing",
+            )),
+            false,
         )
         .await
         .unwrap_err();
@@ -293,11 +320,14 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         .await
         .expect("mount greeter-two");
     let ambig_err = peer
-        .module_rpc(
-            &caller,
-            &iface_target,
+        .bus()
+        .request_typed(
+            caller,
+            Some("local".to_string()),
             "ghcr.io/ride/ifaces/greeter#rpc",
-            json!({}),
+            serde_json::to_vec(&json!({})).unwrap(),
+            opts(iface_target),
+            false,
         )
         .await
         .unwrap_err();

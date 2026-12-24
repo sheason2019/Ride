@@ -47,8 +47,6 @@ pub struct TauriUiManifestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_url: Option<String>,
     pub routes: Vec<TauriUiRouteDto>,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,7 +259,6 @@ impl TauriRouteRegistry {
                     entry: rec.entry,
                     remote_url: rec.remote_url,
                     routes: rec.routes,
-                    capabilities: meta.capabilities.clone(),
                 },
                 ui_sha256: meta.assets_sha256.clone(),
                 assets_base_url: meta.assets_base_url.clone(),

@@ -1,8 +1,7 @@
-//! Declarative module configuration schema AST, Center coordinator
-//! (`ghcr.io/sheason2019/ride-api/chat#config`), and Peer RPC proxy
-//! (`ghcr.io/sheason2019/ride-std-chat#rpc`).
+//! Declarative module configuration schema AST and Center coordinator
+//! (`ghcr.io/sheason2019/ride-api/chat#config`).
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
+use crate::ride::kernel::bus::{self, ModuleContext, RequestNode, RequestOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -13,7 +12,6 @@ pub const CONFIG_APPLY_PREFIX: &str = "host/kernel#config/apply";
 pub const AGENT_CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-schema";
 pub const AGENT_CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-apply";
 pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#config";
-pub const CHAT_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-chat#rpc";
 const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
 const GATHER_TIMEOUT_MS: u64 = 5_000;
 
@@ -424,9 +422,9 @@ async fn forward_apply(
     serde_json::from_slice(&raw).map_err(|err| format!("invalid config-apply response: {err}"))
 }
 
-async fn handle_center_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
+pub(crate) async fn handle_center_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
     let req: ChatConfigRpc =
-        serde_json::from_slice(&d.payload()).map_err(|err| format!("invalid config rpc: {err}"))?;
+        serde_json::from_slice(payload).map_err(|err| format!("invalid config rpc: {err}"))?;
     let value = match req {
         ChatConfigRpc::ListConfigs { agent_id } => {
             json!({ "modules": gather_modules(agent_id.as_deref()).await? })
@@ -477,7 +475,7 @@ pub async fn start_center(ctx: ModuleContext) -> Result<(), String> {
     spawn_local(async move {
         while let Some(d) = sub.next().await {
             spawn_local(async move {
-                match handle_center_rpc(&d).await {
+                match handle_center_payload(&d.payload()).await {
                     Ok(bytes) => d.reply(&bytes),
                     Err(err) => d.fail(&err),
                 }
@@ -487,20 +485,6 @@ pub async fn start_center(ctx: ModuleContext) -> Result<(), String> {
     ctx.ready();
     ctx.wait_teardown().await;
     Ok(())
-}
-
-pub async fn proxy_peer_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
-    bus::request(
-        CHAT_CONFIG_CHANNEL.to_string(),
-        d.payload(),
-        RequestOptions {
-            node: RequestNode::Center,
-            allow_draining: false,
-            target: None,
-            timeout_ms: Some(15_000),
-        },
-    )
-    .await
 }
 
 pub async fn call_center_config(req: &ChatConfigRpc) -> Result<Value, String> {

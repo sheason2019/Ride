@@ -1,5 +1,5 @@
 //! Peer-synced module manifest generation, content-addressed `.wasm` blob lookup,
-//! live module assets root resolution for HTTP `/mods/{ticket}/{storage_key}/*`,
+//! live module assets root resolution for per-module origins (`<storage_key>.*`),
 //! and guest preparation for peer nodes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -141,7 +141,6 @@ impl ModuleLoader {
             generation,
             manifest: PeerModuleManifest {
                 generation,
-                asset_ticket: self.context().asset_ticket.clone(),
                 modules,
             },
             cas_digests: state.cas_digests,
@@ -183,7 +182,7 @@ impl ModuleLoader {
     }
 
     /// Returns the on-disk static assets root for an enabled peer module,
-    /// served directly by HTTP `GET /mods/{ticket}/{storage_key}/*`.
+    /// served directly on the module's subdomain origin (`<storage_key>.*`).
     pub fn peer_assets_root(&self, module_storage_key: &str) -> Result<Option<PathBuf>, String> {
         let cached = self.build_peer_manifest_cache()?;
         Ok(cached.assets_roots.get(module_storage_key).cloned())
@@ -421,9 +420,11 @@ mod tests {
         let state = ModuleState::new(id, "0.2.0");
         state.save(&dirs.state()).expect("state");
         let runtime = WasmRuntime::new().expect("runtime");
-        Arc::new(ModuleLoader::new(
-            LoaderContext::new(runtime, paths, NodeRole::Center).with_asset_ticket("test-ticket"),
-        ))
+        Arc::new(ModuleLoader::new(LoaderContext::new(
+            runtime,
+            paths,
+            NodeRole::Center,
+        )))
     }
 
     #[test]
@@ -449,7 +450,6 @@ mod tests {
         let loader = loader_for_test_module(paths, &dirs, "local/demo-mod", manifest);
 
         let peer_manifest = loader.peer_manifest().expect("peer manifest");
-        assert_eq!(peer_manifest.asset_ticket, "test-ticket");
         assert_eq!(peer_manifest.modules.len(), 1);
         let entry = &peer_manifest.modules[0];
         assert_eq!(entry.id, "local/demo-mod");

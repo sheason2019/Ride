@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { RideModuleSdk } from '@ride/sdk';
+import { clientRpc, subscribeClientStream } from '../shared/api';
 import {
-  CLIENT_RPC_TARGET,
-  CLIENT_STREAM_CHANNEL,
   EMPTY_LIVE_STATE,
   type AgentView,
   type ChromeSlotItem,
-  type ClientStreamPayload,
   type ConversationMove,
   type LiveState,
   type ModelView,
@@ -17,7 +14,6 @@ import {
 const EMPTY_ROW_SLOTS: Record<number, PromptView | null> = {};
 
 export function useChatSession(
-  sdk: RideModuleSdk,
   showToast: (message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void,
 ) {
   const [agents, setAgents] = useState<AgentView[]>([]);
@@ -44,11 +40,7 @@ export function useChatSession(
   const rowCount = selectedAgentId ? liveState.row_count : 0;
   const rowSlots = rowCache.agentId === selectedAgentId ? rowCache.slots : EMPTY_ROW_SLOTS;
 
-  const rpc = useCallback(
-    <T = unknown,>(request: unknown) =>
-      sdk.rpc.call<T>({ ...CLIENT_RPC_TARGET, request }),
-    [sdk],
-  );
+  const rpc = useCallback(<T = unknown,>(request: unknown) => clientRpc<T>(request), []);
 
   const selectAgent = useCallback(
     async (agentId: string | null) => {
@@ -90,84 +82,72 @@ export function useChatSession(
 
   useEffect(() => {
     let alive = true;
-    let activeStreamSubId: string | null = null;
     let reselectingId: string | null = null;
-    const unsubStream = sdk.stream?.subscribe<ClientStreamPayload>(
-      { ...CLIENT_RPC_TARGET, channel: CLIENT_STREAM_CHANNEL },
-      (ev) => {
-        if (!alive || !ev.payload) return;
-        if (ev.subscription_id) {
-          if (activeStreamSubId !== null && ev.subscription_id !== activeStreamSubId) {
-            activeStreamSubId = ev.subscription_id;
-            const heldId = selectedAgentRef.current;
-            if (heldId) {
-              reselectingId = heldId;
-              void selectAgent(heldId)
-                .catch(async () => {
-                  await new Promise((r) => setTimeout(r, 150));
-                  if (alive && selectedAgentRef.current === heldId) {
-                    await selectAgent(heldId);
-                  }
-                })
-                .catch(() => {
-                  if (alive && selectedAgentRef.current === heldId) {
-                    setSelectedAgentId(null);
-                    setLiveState(EMPTY_LIVE_STATE);
-                    setRowCache({ agentId: null, slots: EMPTY_ROW_SLOTS });
-                  }
-                })
-                .finally(() => {
-                  if (reselectingId === heldId) {
-                    reselectingId = null;
-                  }
-                });
-            }
-          } else if (activeStreamSubId === null) {
-            activeStreamSubId = ev.subscription_id;
-          }
+    const unsubStream = subscribeClientStream((msg, reconnected) => {
+      if (!alive || !msg) return;
+      if (reconnected) {
+        const heldId = selectedAgentRef.current;
+        if (heldId) {
+          reselectingId = heldId;
+          void selectAgent(heldId)
+            .catch(async () => {
+              await new Promise((r) => setTimeout(r, 150));
+              if (alive && selectedAgentRef.current === heldId) {
+                await selectAgent(heldId);
+              }
+            })
+            .catch(() => {
+              if (alive && selectedAgentRef.current === heldId) {
+                setSelectedAgentId(null);
+                setLiveState(EMPTY_LIVE_STATE);
+                setRowCache({ agentId: null, slots: EMPTY_ROW_SLOTS });
+              }
+            })
+            .finally(() => {
+              if (reselectingId === heldId) {
+                reselectingId = null;
+              }
+            });
         }
-        const msg = ev.payload;
-        if (msg.type === 'agents') {
-          const nextAgents = msg.data ?? [];
-          setAgents(nextAgents);
-          const cur = selectedAgentRef.current;
-          if (cur && !nextAgents.some((a) => a.id === cur)) {
-            void selectAgent(null);
-          }
-        } else if (msg.type === 'models') {
-          setModels(msg.data ?? []);
-        } else if (msg.type === 'commands') {
-          setCommands(msg.data ?? []);
-        } else if (msg.type === 'chrome') {
-          setChromeSlots(msg.data ?? []);
-        } else if (msg.type === 'conversation_step') {
-          if (!msg.selected && reselectingId !== null) {
-            return;
-          }
-          const step = msg.step ?? 'Whole';
-          const nextLive = msg.live ?? EMPTY_LIVE_STATE;
-          const nextRowCount =
-            typeof step === 'object' && 'Rows' in step && typeof step.Rows.listing === 'number'
-              ? step.Rows.listing
-              : nextLive.row_count;
-          setSelectedAgentId(msg.selected ?? null);
-          setLiveState(
-            nextRowCount === nextLive.row_count
-              ? nextLive
-              : { ...nextLive, row_count: nextRowCount },
-          );
-          setTick((prev) => ({ seq: prev.seq + 1, step }));
-        } else if (msg.type === 'error' && msg.error?.message) {
-          showToast(msg.error.message, 'error');
+      }
+      if (msg.type === 'agents') {
+        const nextAgents = msg.data ?? [];
+        setAgents(nextAgents);
+        const cur = selectedAgentRef.current;
+        if (cur && !nextAgents.some((a) => a.id === cur)) {
+          void selectAgent(null);
         }
-      },
-    );
+      } else if (msg.type === 'models') {
+        setModels(msg.data ?? []);
+      } else if (msg.type === 'commands') {
+        setCommands(msg.data ?? []);
+      } else if (msg.type === 'chrome') {
+        setChromeSlots(msg.data ?? []);
+      } else if (msg.type === 'conversation_step') {
+        if (!msg.selected && reselectingId !== null) {
+          return;
+        }
+        const step = msg.step ?? 'Whole';
+        const nextLive = msg.live ?? EMPTY_LIVE_STATE;
+        const nextRowCount =
+          typeof step === 'object' && 'Rows' in step && typeof step.Rows.listing === 'number'
+            ? step.Rows.listing
+            : nextLive.row_count;
+        setSelectedAgentId(msg.selected ?? null);
+        setLiveState(
+          nextRowCount === nextLive.row_count ? nextLive : { ...nextLive, row_count: nextRowCount },
+        );
+        setTick((prev) => ({ seq: prev.seq + 1, step }));
+      } else if (msg.type === 'error' && msg.error?.message) {
+        showToast(msg.error.message, 'error');
+      }
+    });
 
     return () => {
       alive = false;
-      unsubStream?.();
+      unsubStream();
     };
-  }, [sdk, selectAgent, showToast]);
+  }, [selectAgent, showToast]);
 
   const fetchRow: (targetAgent: string, idx: number) => void = useCallback(
     (targetAgent, idx) => {

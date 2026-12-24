@@ -3,24 +3,33 @@
 //! graceful drain/teardown.
 
 use super::{
-    ActorChannels, DeliveryResponder, HostModuleContext, HostState, PendingDelivery, SubMap,
-    WasmRuntime,
+    ActiveDeliveryGuard, ActorChannels, DeliveryResponder, HostModuleContext, HostState,
+    PendingDelivery, SubMap, WasmRuntime,
 };
 use crate::wasm::{
-    Bus, BusModule, Delivery, KernelError, ModuleContext, ModuleManifest, ModulePermissions,
-    wit_interface_matches,
+    Bus, BusModule, Delivery, HttpDispatchError, HttpRequest, HttpResponse, KernelError,
+    ModuleContext, ModuleManifest, ModulePermissions, wit_interface_matches,
 };
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
+use http::header::HOST;
+use http::uri::{Authority, Scheme};
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::{self, UnboundedSender};
 use wasmtime::component::{Accessor, Component, ComponentExportIndex, Instance, ResourceAny, Val};
+use wasmtime_wasi_http::p3::bindings::Service;
 
 enum WasmCommand {
     Shutdown,
+    HttpRequest {
+        req: Box<HttpRequest>,
+        resp_tx: tokio::sync::oneshot::Sender<Result<HttpResponse, HttpDispatchError>>,
+        active: ActiveDeliveryGuard,
+    },
 }
 
 pub(super) struct ActorHandle {
@@ -35,14 +44,16 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.1.2`.
+/// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.1.2`
+/// and/or `wasi:http/handler@0.3.0`.
 pub struct WasmModule {
     pub(super) runtime: WasmRuntime,
     pub(super) cache_key: String,
     pub(super) component: Component,
     pub(super) manifest: ModuleManifest,
     pub(super) module_ctx: ModuleContext,
-    pub(super) start_index: ComponentExportIndex,
+    pub(super) start_index: Option<ComponentExportIndex>,
+    pub(super) handles_http: bool,
     pub(super) exported_ifaces: Vec<String>,
     pub(super) active_subs: Arc<RwLock<SubMap>>,
     pub(super) draining: Arc<AtomicBool>,
@@ -100,7 +111,7 @@ impl WasmModule {
         {
             return Ok((handle.tx.clone(), None));
         }
-        let (tx, mut rx) = mpsc::unbounded_channel::<WasmCommand>();
+        let (tx, rx) = mpsc::unbounded_channel::<WasmCommand>();
         let (startup_tx, startup_rx) = tokio::sync::oneshot::channel();
         let channels = Arc::new(ActorChannels {
             staged_subs: std::sync::Mutex::new(HashMap::new()),
@@ -121,6 +132,7 @@ impl WasmModule {
         let module_id = module_manifest.id.clone();
         let module_ctx = self.module_ctx.clone();
         let start_index = self.start_index;
+        let handles_http = self.handles_http;
         let finished = Arc::clone(&self.finished);
         let finished_notify = Arc::clone(&self.finished_notify);
         let start_result = Arc::clone(&self.start_result);
@@ -148,49 +160,33 @@ impl WasmModule {
                         return;
                     }
                 };
-                let instance = Arc::new(instance);
-                let ctx_res = match store.data_mut().table.push(HostModuleContext {
-                    channels: Arc::clone(&channels),
-                }) {
-                    Ok(res) => ResourceAny::try_from_resource(res, &mut store)
-                        .map_err(|err| err.to_string()),
-                    Err(err) => Err(err.to_string()),
-                };
-                let ctx_val = match ctx_res {
-                    Ok(val) => val,
+                let (http_service_inst, start_ctx) = match prepare_actor_handles(
+                    &mut store,
+                    &instance,
+                    &channels,
+                    start_index,
+                    handles_http,
+                ) {
+                    Ok(handles) => handles,
                     Err(err) => {
-                        fail_startup(&channels, err.to_string());
+                        fail_startup(&channels, err);
                         finish_actor(&active_subs, &finished, &finished_notify);
                         return;
                     }
                 };
+                let instance = Arc::new(instance);
                 let _ = store
                     .run_concurrent(async move |accessor| {
-                        let start_inst = Arc::clone(&instance);
-                        let start_name = module_id.clone();
-                        let start_channels = Arc::clone(&channels);
-                        let start_res_slot = Arc::clone(&start_result);
-                        let shutdown_tx = loop_tx.clone();
-                        let _ = accessor.spawn(async move |acc| {
-                            let res =
-                                invoke_start(acc, &start_inst, start_index, &start_name, ctx_val)
-                                    .await;
-                            *start_res_slot.lock().unwrap_or_else(|e| e.into_inner()) =
-                                Some(res.clone());
-                            // If `start()` exited before calling `ready()`, resolve the probe
-                            // with its clean return (dormant) or error.
-                            if let Some(tx) = start_channels
-                                .startup_tx
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .take()
-                            {
-                                let _ = tx.send(res);
-                            }
-                            let _ = shutdown_tx.send(WasmCommand::Shutdown);
-                            Ok(())
-                        });
-                        let _ = rx.recv().await;
+                        spawn_guest_entry(
+                            accessor,
+                            instance,
+                            start_ctx,
+                            module_id.clone(),
+                            channels,
+                            start_result,
+                            loop_tx,
+                        );
+                        run_actor_command_loop(accessor, rx, http_service_inst, &module_id).await;
                     })
                     .await;
                 drop(_abort);
@@ -200,6 +196,111 @@ impl WasmModule {
         let _ = abort_tx.send(abort);
         *guard = Some(ActorHandle { tx: tx.clone() });
         Ok((tx, Some(startup_rx)))
+    }
+}
+
+type ActorHandles = (
+    Option<Arc<Service>>,
+    Option<(ComponentExportIndex, ResourceAny)>,
+);
+
+fn prepare_actor_handles(
+    store: &mut wasmtime::Store<HostState>,
+    instance: &Instance,
+    channels: &Arc<ActorChannels>,
+    start_index: Option<ComponentExportIndex>,
+    handles_http: bool,
+) -> Result<ActorHandles, String> {
+    let http_service = if handles_http {
+        Some(Arc::new(
+            Service::new(&mut *store, instance).map_err(|err| err.to_string())?,
+        ))
+    } else {
+        None
+    };
+    let start_ctx = if let Some(idx) = start_index {
+        let res = store
+            .data_mut()
+            .table
+            .push(HostModuleContext {
+                channels: Arc::clone(channels),
+            })
+            .map_err(|err| err.to_string())?;
+        let val = ResourceAny::try_from_resource(res, store).map_err(|err| err.to_string())?;
+        Some((idx, val))
+    } else {
+        None
+    };
+    Ok((http_service, start_ctx))
+}
+
+fn spawn_guest_entry(
+    accessor: &Accessor<HostState>,
+    instance: Arc<Instance>,
+    start_ctx: Option<(ComponentExportIndex, ResourceAny)>,
+    module_id: String,
+    channels: Arc<ActorChannels>,
+    start_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
+    shutdown_tx: UnboundedSender<WasmCommand>,
+) {
+    let Some((start_idx, ctx_val)) = start_ctx else {
+        channels.ready_done.store(true, Ordering::Release);
+        if let Some(tx) = channels
+            .startup_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(Ok(()));
+        }
+        return;
+    };
+    let _ = accessor.spawn(async move |acc| {
+        let res = invoke_start(acc, &instance, start_idx, &module_id, ctx_val).await;
+        *start_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(res.clone());
+        // If `start()` exited before calling `ready()`, resolve the probe
+        // with its clean return (dormant) or error.
+        if let Some(tx) = channels
+            .startup_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(res);
+        }
+        let _ = shutdown_tx.send(WasmCommand::Shutdown);
+        Ok(())
+    });
+}
+
+async fn run_actor_command_loop(
+    accessor: &Accessor<HostState>,
+    mut rx: mpsc::UnboundedReceiver<WasmCommand>,
+    http_service: Option<Arc<Service>>,
+    module_id: &str,
+) {
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            WasmCommand::Shutdown => break,
+            WasmCommand::HttpRequest {
+                req,
+                resp_tx,
+                active,
+            } => {
+                let Some(service) = http_service.as_ref().map(Arc::clone) else {
+                    let _ = resp_tx.send(Err(HttpDispatchError::BadGateway(format!(
+                        "module `{module_id}` does not export `wasi:http/handler@0.3.0`"
+                    ))));
+                    continue;
+                };
+                let mod_name = module_id.to_string();
+                let _ = accessor.spawn(async move |acc| {
+                    let res = invoke_http_handler(acc, &service, &mod_name, *req, active).await;
+                    let _ = resp_tx.send(res);
+                    Ok(())
+                });
+            }
+        }
     }
 }
 
@@ -256,6 +357,90 @@ async fn invoke_start(
     }
 }
 
+async fn invoke_http_handler(
+    accessor: &Accessor<HostState>,
+    service: &Service,
+    module_name: &str,
+    req: HttpRequest,
+    active: ActiveDeliveryGuard,
+) -> Result<HttpResponse, HttpDispatchError> {
+    use http_body_util::BodyExt;
+
+    let inferred_scheme = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.split(',').next())
+        .map(str::trim)
+        .and_then(|s| Scheme::from_str(s).ok())
+        .unwrap_or(Scheme::HTTP);
+    let inferred_authority = req
+        .headers()
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| Authority::from_str(raw.trim()).ok());
+
+    let req = req.map(|body| {
+        body.map_err(|err| wasmtime_wasi_http::Error::InternalError(Some(err.to_string())))
+    });
+    let (mut wasi_req, request_io_result) = accessor.with(|mut store| {
+        let view = wasmtime_wasi_http::WasiHttpView::http(store.data_mut());
+        wasmtime_wasi_http::p3::Request::from_http(view.hooks, req)
+    });
+    if wasi_req.scheme.is_none() {
+        wasi_req.scheme = Some(inferred_scheme);
+    }
+    if wasi_req.authority.is_none() {
+        wasi_req.authority = inferred_authority;
+    }
+
+    let wasi_resp = service
+        .handle(accessor, wasi_req)
+        .await
+        .map_err(|err| {
+            HttpDispatchError::BadGateway(
+                KernelError::trapped(module_name, err.to_string()).reason(),
+            )
+        })?
+        .map_err(|code| {
+            HttpDispatchError::BadGateway(format!(
+                "module `{module_name}` http handler failed: {code:?}"
+            ))
+        })?;
+    let (resp_done_tx, resp_done_rx) = tokio::sync::oneshot::channel::<()>();
+    let io_done = async move {
+        let _ = resp_done_rx.await;
+        request_io_result.await
+    };
+    let http_resp = accessor
+        .with(|mut store| wasi_resp.into_http(&mut store, io_done))
+        .map_err(|err| {
+            HttpDispatchError::BadGateway(format!(
+                "module `{module_name}` returned invalid http response: {err}"
+            ))
+        })?;
+    // Hold `ActiveDeliveryGuard` across body streaming only for bounded responses
+    // (`Content-Length` present). Unbounded streams (such as SSE) drop the guard as
+    // soon as `service.handle()` returns so `drain()` proceeds to graceful teardown
+    // immediately instead of stalling until `DRAIN_TIMEOUT`.
+    let body_active = if http_resp
+        .headers()
+        .contains_key(http::header::CONTENT_LENGTH)
+    {
+        Some(active)
+    } else {
+        drop(active);
+        None
+    };
+    Ok(http_resp.map(move |body| {
+        let guard = (resp_done_tx, body_active);
+        axum::body::Body::new(body.map_err(move |err| {
+            let _keep = &guard;
+            err
+        }))
+    }))
+}
+
 impl BusModule for WasmModule {
     fn manifest(&self) -> ModuleManifest {
         self.manifest.clone()
@@ -277,6 +462,58 @@ impl BusModule for WasmModule {
         self.exported_ifaces
             .iter()
             .any(|exported| wit_interface_matches(exported, iface))
+    }
+
+    fn handles_http(&self) -> bool {
+        self.handles_http
+    }
+
+    fn handle_http(
+        &self,
+        req: HttpRequest,
+    ) -> BoxFuture<'_, Result<HttpResponse, HttpDispatchError>> {
+        let module_name = self.manifest.id.clone();
+        Box::pin(async move {
+            if !self.handles_http {
+                return Err(HttpDispatchError::BadGateway(format!(
+                    "module `{module_name}` does not export `wasi:http/handler@0.3.0`"
+                )));
+            }
+            // Enter the active-delivery guard BEFORE reading `draining` (Dekker SeqCst pair
+            // with `drain()`) so `drain()` can never observe `active_deliveries == 0` while
+            // an accepted HTTP request is about to be enqueued.
+            let active =
+                ActiveDeliveryGuard::enter(&self.active_deliveries, &self.retired, &self.draining);
+            if self.draining.load(Ordering::SeqCst) {
+                return Err(HttpDispatchError::Unavailable(format!(
+                    "module `{module_name}` is draining"
+                )));
+            }
+            let tx = self
+                .actor
+                .lock()
+                .expect("wasm actor lock")
+                .as_ref()
+                .filter(|handle| !handle.tx.is_closed())
+                .map(|handle| handle.tx.clone())
+                .ok_or_else(|| {
+                    HttpDispatchError::Unavailable(format!("module `{module_name}` is not running"))
+                })?;
+            let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+            tx.send(WasmCommand::HttpRequest {
+                req: Box::new(req),
+                resp_tx,
+                active,
+            })
+            .map_err(|_| {
+                HttpDispatchError::Unavailable(format!("module `{module_name}` actor stopped"))
+            })?;
+            resp_rx.await.map_err(|_| {
+                HttpDispatchError::BadGateway(format!(
+                    "module `{module_name}` dropped http request"
+                ))
+            })?
+        })
     }
 
     fn subscriptions(&self) -> Vec<String> {
@@ -395,13 +632,13 @@ impl BusModule for WasmModule {
 
     fn drain(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.draining.store(true, Ordering::Release);
+            self.draining.store(true, Ordering::SeqCst);
             if self.actor.lock().expect("wasm actor lock").is_none() {
                 return;
             }
             loop {
                 let wait = self.retired.notified();
-                if self.active_deliveries.load(Ordering::Acquire) == 0 {
+                if self.active_deliveries.load(Ordering::SeqCst) == 0 {
                     break;
                 }
                 wait.await;
@@ -412,6 +649,11 @@ impl BusModule for WasmModule {
                 .clear();
             self.teardown_flag.store(true, Ordering::Release);
             self.teardown_notify.notify_waiters();
+            if self.start_index.is_none()
+                && let Some(handle) = self.actor.lock().expect("wasm actor lock").as_ref()
+            {
+                let _ = handle.tx.send(WasmCommand::Shutdown);
+            }
             loop {
                 let wait = self.finished_notify.notified();
                 if self.finished.load(Ordering::Acquire) {

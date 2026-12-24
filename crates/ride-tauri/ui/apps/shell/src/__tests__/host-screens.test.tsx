@@ -20,7 +20,6 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
     ui: {
       assets: 'ui/chat',
       entry: 'ui/chat/index.html',
-      capabilities: ['context.read', 'rpc:self', 'stream:self'],
       routes: [
         {
           path: '/chat',
@@ -34,7 +33,7 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
       ],
     },
     ui_sha256: 'sha-chat',
-    assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/ride-std-chat',
+    assets_base_url: 'http://ride-std-chat.localhost:17433',
   },
 ];
 
@@ -1766,7 +1765,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
               is_default: true,
             },
           ],
-          capabilities: [],
         },
       },
     ];

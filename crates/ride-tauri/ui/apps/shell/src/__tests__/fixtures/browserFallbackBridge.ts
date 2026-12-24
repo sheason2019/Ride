@@ -119,17 +119,5 @@ export function createBrowserFallbackBridge(): HostBridge {
     async pickModuleArchive() {
       return null;
     },
-    async moduleRpc() {
-      return null as never;
-    },
-    async moduleStreamSubscribe() {
-      return 'noop-stream';
-    },
-    async moduleStreamUnsubscribe() {
-      return false;
-    },
-    async mediaResolveUrl(scope, path) {
-      return `asset://${encodeURIComponent(scope)}/${path.replace(/^asset:/, '').replace(/^\/+/, '')}`;
-    },
   };
 }

@@ -12,7 +12,6 @@ use oci_tar::{assets_layer, oci_tar_bytes, wasm_layer};
 use futures::future::BoxFuture;
 use ride_kernel::ModuleRpcExt;
 use ride_kernel::module::channel::ModuleChangeNotice;
-use ride_kernel::module_channel::ModuleAddress;
 use ride_kernel::wasm::{Bus, BusModule, Delivery, KernelError, ModuleManifest};
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use serde_json::json;
@@ -244,12 +243,26 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
     while !conn.borrow().is_ready() {
         conn.changed().await.unwrap();
     }
-    let caller = ModuleAddress::host();
-    let target = ModuleAddress::new("local/hot-stream-producer");
+    let caller = ride_kernel::ModuleKey::host("kernel");
+    let target = ride_kernel::ModuleKey::new("local/hot-stream-producer");
+    let opts = || ride_kernel::RequestOptions {
+        node: ride_kernel::wasm::RequestNode::Auto,
+        allow_draining: false,
+        target: Some(target.clone()),
+        timeout_ms: Some(10_000),
+    };
 
     // 1. Subscribe and verify swap closes the remote stream cleanly.
-    let mut sub = peer
-        .subscribe_module_stream(&caller, &target, "local/hot-stream-producer#stream", None)
+    let (_, mut stream) = peer
+        .bus()
+        .request_stream_typed(
+            caller.clone(),
+            Some("local".to_string()),
+            "local/hot-stream-producer#stream",
+            Vec::new(),
+            opts(),
+            false,
+        )
         .await
         .expect("subscribe succeeds");
     server
@@ -262,14 +275,25 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         )
         .await
         .expect("swap succeeds");
-    let closed = tokio::time::timeout(Duration::from_secs(2), sub.recv())
-        .await
-        .expect("stream closes promptly after swap");
+    let closed = tokio::time::timeout(
+        Duration::from_secs(2),
+        futures::StreamExt::next(&mut stream),
+    )
+    .await
+    .expect("stream closes promptly after swap");
     assert!(closed.is_none(), "expected StreamClosed EOF after swap");
 
     // 2. Resubscribe on the swapped instance, then unmount -> stream closes cleanly too.
-    let mut sub2 = peer
-        .subscribe_module_stream(&caller, &target, "local/hot-stream-producer#stream", None)
+    let (_, mut stream2) = peer
+        .bus()
+        .request_stream_typed(
+            caller.clone(),
+            Some("local".to_string()),
+            "local/hot-stream-producer#stream",
+            Vec::new(),
+            opts(),
+            false,
+        )
         .await
         .expect("resubscribe succeeds");
     server
@@ -277,16 +301,22 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .unmount_module("local/hot-stream-producer")
         .await
         .expect("unmount succeeds");
-    let closed2 = tokio::time::timeout(Duration::from_secs(2), sub2.recv())
-        .await
-        .expect("stream closes promptly after unmount");
+    let closed2 = tokio::time::timeout(
+        Duration::from_secs(2),
+        futures::StreamExt::next(&mut stream2),
+    )
+    .await
+    .expect("stream closes promptly after unmount");
     assert!(closed2.is_none(), "expected StreamClosed EOF after unmount");
     let err = peer
-        .module_rpc(
-            &caller,
-            &target,
+        .bus()
+        .request_typed(
+            caller,
+            Some("local".to_string()),
             "local/hot-stream-producer#stream",
-            json!({}),
+            serde_json::to_vec(&json!({})).unwrap(),
+            opts(),
+            false,
         )
         .await
         .expect_err("unmounted module refuses calls");

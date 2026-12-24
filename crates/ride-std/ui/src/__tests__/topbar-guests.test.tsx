@@ -3,12 +3,11 @@ import path from 'node:path';
 import { useState } from 'react';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type {
-  ModuleStreamEvent,
   NavigationStateSnapshot,
   RideModuleContext,
   RideModuleSdk,
@@ -20,6 +19,7 @@ import { AgentDrawer } from '../chat/AgentDrawer';
 import { ChatApp } from '../chat/ChatApp';
 import { ModuleConfigView } from '../config/ModuleConfigView';
 import { SAMPLE_MCP_ENTRY, SAMPLE_PROVIDERS_ENTRY } from './fixtures/configSchemas';
+import { installHttpApiMock, type MockStreamHandle } from './fixtures/httpMock';
 import type { AgentView, ClientStreamPayload, LiveState } from '../shared/types';
 
 if (!i18n.isInitialized) {
@@ -33,6 +33,12 @@ if (!i18n.isInitialized) {
     interpolation: { escapeValue: false },
   });
 }
+
+let activeMock: MockStreamHandle | null = null;
+afterEach(() => {
+  activeMock?.restore();
+  activeMock = null;
+});
 
 function guestContext(): RideModuleContext {
   return {
@@ -71,7 +77,7 @@ function makeNavState(): NavigationStateSnapshot {
 }
 
 function makeGuestSdk(opts: {
-  rpcCall?: RideModuleSdk['rpc']['call'];
+  rpcCall?: (arg: { target?: string; request: unknown }) => Promise<unknown>;
   navigateApp?: ReturnType<typeof vi.fn>;
   navigateModule?: ReturnType<typeof vi.fn>;
   goBack?: ReturnType<typeof vi.fn>;
@@ -83,50 +89,17 @@ function makeGuestSdk(opts: {
   const ctx = guestContext();
   const navState = opts.navState ?? makeNavState();
   const state: SharedStateMap = { theme: 'light', locale: 'en' };
-  const listeners = new Set<(ev: ModuleStreamEvent<ClientStreamPayload>) => void>();
-  const emit = (payload: ClientStreamPayload) => {
-    const ev: ModuleStreamEvent<ClientStreamPayload> = {
-      subscription_id: 'sub-1',
-      id: 'ev',
-      channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-      payload,
-    };
-    for (const cb of listeners) cb(ev);
-  };
   const baseRpc = opts.rpcCall ?? vi.fn().mockResolvedValue({});
+  activeMock?.restore();
+  activeMock = installHttpApiMock({
+    onRpc: (request, url) =>
+      baseRpc({
+        target: url === '/api/config/rpc' ? 'self' : 'interface:ghcr.io/sheason2019/ride-api/client',
+        request,
+      }),
+    initialStream: opts.initialStream,
+  });
   return {
-    rpc: {
-      call: async <Res = unknown>(arg: { target?: string; channel?: string | null; request: unknown }) => {
-        const res = await baseRpc<Res>(arg);
-        const req = arg.request as { op?: string; agent_id?: string };
-        if (req?.op === 'unselect') {
-          emit({
-            type: 'conversation_step',
-            selected: null,
-            step: 'Whole',
-            live: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
-          });
-        }
-        return res;
-      },
-    },
-    stream: {
-      subscribe: (_opts, cb) => {
-        const typedCb = cb as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-        listeners.add(typedCb);
-        for (const payload of opts.initialStream ?? []) {
-          typedCb({
-            subscription_id: 'sub-1',
-            id: 'init',
-            channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-            payload,
-          });
-        }
-        return () => {
-          listeners.delete(typedCb);
-        };
-      },
-    },
     context: {
       get: vi.fn().mockResolvedValue(ctx),
       subscribe: (cb: (c: RideModuleContext) => void) => {
@@ -165,9 +138,6 @@ function makeGuestSdk(opts: {
         cb(state, Object.keys(state));
         return () => {};
       },
-    },
-    media: {
-      resolveUrl: vi.fn(async (scope: string, p: string) => `asset://${encodeURIComponent(scope)}/${p}`),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),

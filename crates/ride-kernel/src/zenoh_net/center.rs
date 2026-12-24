@@ -1,8 +1,9 @@
 //! Center (daemon) single-port HTTP server + embedded private loopback Zenoh
 //! router hosting `auth_usrpwd` and `ride/v1/info`. External clients connect
-//! over a single HTTP(S) port (`/zenoh` WebSocket, `/blobs/{sha256}`, `/mods/...`).
+//! over a single HTTP(S) port (`/zenoh` WebSocket, `/blobs/{sha256}` on apex,
+//! and per-module isolated subdomain origins `<storage_key>.*`).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,7 @@ use crate::zenoh_proto::{
     spawn_queryable,
 };
 
-use super::http_server::{AssetsRootResolver, BlobReader, DaemonHttpServer};
+use super::http_server::{AssetsRootResolver, BlobReader, DaemonHttpServer, HttpHandlerResolver};
 
 struct CenterTasks {
     handles: Vec<AbortHandle>,
@@ -38,7 +39,7 @@ pub struct OpenedRouter {
     pub port: u16,
     pub url: String,
     pub connectable_url: String,
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     auth: AuthGate,
     internal_ws_url: String,
 }
@@ -59,13 +60,25 @@ impl ZenohCenter {
         let bound_addr = listener
             .local_addr()
             .map_err(|err| format!("failed to inspect bound addr {bind}: {err}"))?;
+        let mut listeners = vec![listener];
+        if matches!(
+            bound_addr.ip(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        ) && let Ok(v6) = TcpListener::bind(SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            bound_addr.port(),
+        ))
+        .await
+        {
+            listeners.push(v6);
+        }
         let (session, internal_ws_addr) = open_internal_ws_router(&router_auth).await?;
         Ok(OpenedRouter {
             session,
             port: bound_addr.port(),
             url: socket_addr_to_locator(bound_addr),
             connectable_url: connectable_http_url(bound_addr),
-            listener,
+            listeners,
             auth: auth.clone(),
             internal_ws_url: format!("ws://{internal_ws_addr}"),
         })
@@ -82,12 +95,16 @@ impl ZenohCenter {
         FA: Fn(&str) -> Result<Option<PathBuf>, String> + Send + Sync + 'static,
     {
         let handles = vec![spawn_info(&opened.session).await?];
+        let http_bus = orchestrator.bus();
+        let resolve_http_handler: HttpHandlerResolver =
+            Arc::new(move |storage_key| http_bus.http_handler_by_storage_key(storage_key));
         let http_server = DaemonHttpServer::spawn(
-            opened.listener,
+            opened.listeners,
             opened.auth,
             opened.internal_ws_url,
             Arc::new(read_blob) as BlobReader,
             Arc::new(resolve_assets_root) as AssetsRootResolver,
+            resolve_http_handler,
         );
         let center = Arc::new(Self {
             session: ZenohGuard::new(opened.session),

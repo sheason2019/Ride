@@ -1,12 +1,11 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ToastProvider, formatCjkSpacing } from '@ride/ui';
 import {
   installNativeContextMenuGuard,
-  type ModuleStreamEvent,
   type RideModuleContext,
   type RideModuleSdk,
 } from '@ride/sdk';
@@ -24,10 +23,10 @@ import {
   SAMPLE_MCP_ENTRY,
   SAMPLE_PROVIDERS_ENTRY,
 } from './fixtures/configSchemas';
+import { installHttpApiMock, type MockStreamHandle } from './fixtures/httpMock';
 import type {
   AgentView,
   ClientSnapshot,
-  ClientStreamPayload,
   ModelView,
   PromptView,
   SlashCommand,
@@ -45,6 +44,13 @@ if (!i18n.isInitialized) {
   });
 }
 
+let activeMock: MockStreamHandle | null = null;
+afterEach(() => {
+  activeMock?.restore();
+  activeMock = null;
+  cleanup();
+});
+
 const dummyContext: RideModuleContext = {
   daemonConnected: true,
   moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
@@ -56,91 +62,7 @@ const dummyContext: RideModuleContext = {
 };
 
 function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
-  const listeners = new Set<(ev: ModuleStreamEvent<ClientStreamPayload>) => void>();
-  const baseRpc = overrides.rpc?.call ?? vi.fn().mockResolvedValue({});
-  const customSubscribe = overrides.stream?.subscribe;
-  const emit = (payload: ClientStreamPayload) => {
-    const ev: ModuleStreamEvent<ClientStreamPayload> = {
-      subscription_id: '',
-      id: 'init',
-      channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-      payload,
-    };
-    for (const cb of listeners) cb(ev);
-  };
-  const pushSnapshot = async (cb: (ev: ModuleStreamEvent<ClientStreamPayload>) => void) => {
-    try {
-      const snap = await baseRpc<ClientSnapshot | null>({
-        target: 'interface:ghcr.io/sheason2019/ride-api/client',
-        request: { op: 'snapshot' },
-      });
-      if (!snap || typeof snap !== 'object' || !('agents' in snap)) return;
-      const send = (payload: ClientStreamPayload) =>
-        cb({
-          subscription_id: '',
-          id: 'init',
-          channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-          payload,
-        });
-      send({ type: 'agents', data: snap.agents ?? [] });
-      send({ type: 'models', data: snap.models ?? [] });
-      send({ type: 'commands', data: snap.commands ?? [] });
-      if (snap.chrome_slots) send({ type: 'chrome', data: snap.chrome_slots });
-      send({
-        type: 'conversation_step',
-        selected: snap.selected ?? null,
-        step: 'Whole',
-        live: snap.live_state ?? {
-          busy: false,
-          state_label: null,
-          started: false,
-          row_count: 0,
-          inbox: [],
-        },
-      });
-    } catch {
-      // ignore mocks without snapshot
-    }
-  };
-
   return {
-    rpc: {
-      call: async <Res = unknown>(opts: {
-        target?: string;
-        channel?: string | null;
-        request: unknown;
-      }) => {
-        const res = await baseRpc<Res>(opts);
-        const req = opts.request as { op?: string; agent_id?: string };
-        if (req?.op === 'select' && req.agent_id) {
-          const live = await baseRpc<ClientSnapshot['live_state'] | null>({
-            target: opts.target,
-            request: { op: 'live_state' },
-          }).catch(() => null);
-          if (live) {
-            emit({
-              type: 'conversation_step',
-              selected: req.agent_id,
-              step: 'Whole',
-              live,
-            });
-          }
-        }
-        return res;
-      },
-    },
-    stream: {
-      subscribe: (opts, cb) => {
-        const typedCb = cb as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-        listeners.add(typedCb);
-        const innerUnsub = customSubscribe ? customSubscribe(opts, cb) : undefined;
-        void pushSnapshot(typedCb);
-        return () => {
-          listeners.delete(typedCb);
-          innerUnsub?.();
-        };
-      },
-    },
     context: {
       get: vi.fn().mockResolvedValue(dummyContext),
       subscribe: () => () => {},
@@ -152,9 +74,6 @@ function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
       navigateApp: vi.fn().mockResolvedValue(undefined),
       navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
-    },
-    media: {
-      resolveUrl: vi.fn(async (scope: string, p: string) => `asset://${encodeURIComponent(scope)}/${p}`),
     },
     layout: {
       getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
@@ -168,10 +87,17 @@ function makeSdk(overrides: Partial<RideModuleSdk> = {}): RideModuleSdk {
       getPlatform: () => 'macos',
       getLocale: () => 'en',
     },
-    ...Object.fromEntries(
-      Object.entries(overrides).filter(([k]) => k !== 'rpc' && k !== 'stream'),
-    ),
+    ...overrides,
   };
+}
+
+function mockHttp(
+  onRpc: (request: Record<string, unknown>, url: string) => Promise<unknown>,
+  autoHydrateSnapshot = true,
+): MockStreamHandle {
+  activeMock?.restore();
+  activeMock = installHttpApiMock({ onRpc, autoHydrateSnapshot });
+  return activeMock;
 }
 
 const sampleAgents: AgentView[] = [
@@ -294,9 +220,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       },
     };
 
-    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
     const promptAtIndices: number[] = [];
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') return snapshot;
       if (request.op === 'prompt_at') {
         const idx = Number(request.index);
@@ -325,15 +250,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const sdk = makeSdk({
-      rpc: { call: rpcCall },
-      stream: {
-        subscribe: (_target, onEvent) => {
-          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-          return () => {};
-        },
-      },
-    });
+    const stream = mockHttp(rpcCall);
+    const sdk = makeSdk();
 
     render(
       <ToastProvider>
@@ -397,11 +315,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.clear(textarea);
     await user.keyboard('{ArrowUp}');
     await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'withdraw', agent_id: 'agent-1' },
-        }),
-      );
+      expect(rpcCall).toHaveBeenCalledWith({ op: 'withdraw', agent_id: 'agent-1' }, '/api/client/rpc');
       expect(textarea.value).toBe('queued follow-up');
     });
     await user.clear(textarea);
@@ -425,7 +339,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await waitFor(() => {
       expect(screen.getByAltText('paste.png')).toHaveAttribute(
         'src',
-        'asset://agent-1/images/pasted.png',
+        '/api/media/agent-1/images/pasted.png',
       );
     });
 
@@ -434,29 +348,23 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.click(screen.getByTestId('send-btn'));
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: {
-            op: 'send_chat',
-            agent_id: 'agent-1',
-            text: 'Look at this screenshot',
-            media: ['asset:images/pasted.png'],
-          },
-        }),
+        {
+          op: 'send_chat',
+          agent_id: 'agent-1',
+          text: 'Look at this screenshot',
+          media: ['asset:images/pasted.png'],
+        },
+        '/api/client/rpc',
       );
     });
 
     // Busy stream state exposes interrupt button
     act(() => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'client-events',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          live: { ...snapshot.live_state, busy: true },
-          step: 'Live',
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        live: { ...snapshot.live_state, busy: true },
+        step: 'Live',
       });
     });
     // Busy stream state with empty input replaces Send with Stop in the same action slot;
@@ -472,32 +380,23 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     const restoredInterruptBtn = await screen.findByTestId('interrupt-btn');
     expect(screen.queryByTestId('send-btn')).toBeNull();
     await user.click(restoredInterruptBtn);
-    expect(rpcCall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: { op: 'interrupt', agent_id: 'agent-1' },
-      }),
-    );
+    expect(rpcCall).toHaveBeenCalledWith({ op: 'interrupt', agent_id: 'agent-1' }, '/api/client/rpc');
 
     // QueuedMessagesCard supports collapsible header, per-item Delete, Send Now, and Edit (with media)
     act(() => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'client-events',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          live: {
-            ...snapshot.live_state,
-            busy: true,
-            inbox: [
-              { id: 'q1', text: 'first queued', media: [] },
-              { id: 'q2', text: 'second queued', media: [] },
-              { id: 'q3', text: 'third with media', media: ['asset:images/q.png'] },
-            ],
-          },
-          step: 'Live',
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        live: {
+          ...snapshot.live_state,
+          busy: true,
+          inbox: [
+            { id: 'q1', text: 'first queued', media: [] },
+            { id: 'q2', text: 'second queued', media: [] },
+            { id: 'q3', text: 'third with media', media: ['asset:images/q.png'] },
+          ],
         },
+        step: 'Live',
       });
     });
     expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('3');
@@ -509,9 +408,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.click(screen.getByTestId('inbox-delete-0'));
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'withdraw', agent_id: 'agent-1', item_id: 'q1' },
-        }),
+        { op: 'withdraw', agent_id: 'agent-1', item_id: 'q1' },
+        '/api/client/rpc',
       );
     });
     expect(textarea.value).toBe('');
@@ -519,16 +417,15 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.click(screen.getByTestId('inbox-send-now-1'));
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'send_inbox_now', agent_id: 'agent-1', item_id: 'q2' },
-        }),
+        { op: 'send_inbox_now', agent_id: 'agent-1', item_id: 'q2' },
+        '/api/client/rpc',
       );
     });
 
     await user.click(screen.getByTestId('inbox-edit-2'));
     await waitFor(() => {
       expect(textarea.value).toBe('third with media');
-      expect(screen.getByAltText('q.png')).toHaveAttribute('src', 'asset://agent-1/images/q.png');
+      expect(screen.getByAltText('q.png')).toHaveAttribute('src', '/api/media/agent-1/images/q.png');
     });
 
     // Scrolling away from bottom renders scroll-bottom-btn as an out-of-flow floating FAB above composer dock
@@ -551,7 +448,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
   it('pins chat viewport to the bottom when opening an agent with existing history even as rows load and expand asynchronously', async () => {
     await i18n.changeLanguage('en');
 
-    const rpc = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpc = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           agents: [
@@ -591,9 +488,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const moduleSdk = makeSdk({
-      rpc: { call: rpc },
-    });
+    mockHttp(rpc);
+    const moduleSdk = makeSdk();
 
     render(
       <ToastProvider>
@@ -641,9 +537,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
   it('unpins immediately on tiny upward micro-scroll during streaming and re-attaches when scrolling back to bottom', async () => {
     await i18n.changeLanguage('en');
 
-    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
     let streamText = 'Initial token';
-    const rpc = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpc = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           agents: [
@@ -682,15 +577,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const sdk = makeSdk({
-      rpc: { call: rpc },
-      stream: {
-        subscribe: (_target, onEvent) => {
-          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-          return () => {};
-        },
-      },
-    });
+    const stream = mockHttp(rpc);
+    const sdk = makeSdk();
 
     render(
       <ToastProvider>
@@ -730,16 +618,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       streamText = nextText;
       currentScrollHeight = nextHeight;
       await act(async () => {
-        streamHandler?.({
-          subscription_id: 's1',
-          id: 'ghcr.io/sheason2019/ride-std-client',
-          channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-          payload: {
-            type: 'conversation_step',
-            selected: 'agent-1',
-            step: { Rows: { listing: 25, changed: [24] } },
-            live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
-          },
+        stream.emit({
+          type: 'conversation_step',
+          selected: 'agent-1',
+          step: { Rows: { listing: 25, changed: [24] } },
+          live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
         });
         await Promise.resolve();
       });
@@ -757,16 +640,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     currentScrollHeight = 3140;
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 25, changed: [24] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 25, changed: [24] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 25, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -817,9 +695,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       let row1FetchCount = 0;
       let resolveInFlight: ((row: PromptView) => void) | null = null;
       let resolveCoalesced: ((row: PromptView) => void) | null = null;
-      let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
 
-      const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
         if (request.op === 'snapshot') return snapshot;
         if (request.op === 'row_count') return 2;
         if (request.op === 'prompt_at') {
@@ -850,15 +727,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         return null;
       });
 
-      const sdk = makeSdk({
-        rpc: { call: rpcCall },
-        stream: {
-          subscribe: (_target, onEvent) => {
-            streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-            return () => {};
-          },
-        },
-      });
+      const stream = mockHttp(rpcCall);
+      const sdk = makeSdk();
 
       render(
         <ToastProvider>
@@ -871,16 +741,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
       // Emit moved delta for row 1 while its refresh prompt_at RPC is pending
       act(() => {
-        streamHandler?.({
-          subscription_id: 's1',
-          id: 'ghcr.io/sheason2019/ride-std-client',
-          channel: 'client-events',
-          payload: {
-            type: 'conversation_step',
-            selected: 'agent-1',
-            live: { ...snapshot.live_state },
-            step: { Rows: { listing: 2, changed: [1] } },
-          },
+        stream.emit({
+          type: 'conversation_step',
+          selected: 'agent-1',
+          live: { ...snapshot.live_state },
+          step: { Rows: { listing: 2, changed: [1] } },
         });
       });
 
@@ -890,16 +755,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
       // Emit a second live delta before row1FetchCount===2 resolves; it must coalesce (not fire #3 yet)
       act(() => {
-        streamHandler?.({
-          subscription_id: 's1',
-          id: 'ghcr.io/sheason2019/ride-std-client',
-          channel: 'client-events',
-          payload: {
-            type: 'conversation_step',
-            selected: 'agent-1',
-            live: { ...snapshot.live_state },
-            step: 'Live',
-          },
+        stream.emit({
+          type: 'conversation_step',
+          selected: 'agent-1',
+          live: { ...snapshot.live_state },
+          step: 'Live',
         });
       });
 
@@ -977,9 +837,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
       let absorbedFetchCount = 0;
       let resolveAbsorbed: ((row: PromptView | null) => void) | null = null;
-      let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
 
-      const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
         if (request.op === 'snapshot') return snapshot;
         if (request.op === 'row_count') return 3;
         if (request.op === 'prompt_at') {
@@ -1005,15 +864,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         return null;
       });
 
-      const sdk = makeSdk({
-        rpc: { call: rpcCall },
-        stream: {
-          subscribe: (_target, onEvent) => {
-            streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-            return () => {};
-          },
-        },
-      });
+      const stream = mockHttp(rpcCall);
+      const sdk = makeSdk();
 
       render(
         <ToastProvider>
@@ -1040,16 +892,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
       // Emit an unrelated step on row 2; row 1 must stay cached as null and NOT re-fetch
       act(() => {
-        streamHandler?.({
-          subscription_id: 's1',
-          id: 'ghcr.io/sheason2019/ride-std-client',
-          channel: 'client-events',
-          payload: {
-            type: 'conversation_step',
-            selected: 'agent-1',
-            live: { ...snapshot.live_state },
-            step: 'Live',
-          },
+        stream.emit({
+          type: 'conversation_step',
+          selected: 'agent-1',
+          live: { ...snapshot.live_state },
+          step: 'Live',
         });
       });
 
@@ -1070,7 +917,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
 
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           agents: sampleAgents,
@@ -1085,7 +932,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       }
       return null;
     });
-    const chatSdk = makeSdk({ rpc: { call: rpcCall } });
+    mockHttp(rpcCall);
+    const chatSdk = makeSdk();
 
     const disposeGuard = installNativeContextMenuGuard();
     try {
@@ -1114,22 +962,17 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
       await waitFor(() => {
         expect(rpcCall).toHaveBeenCalledWith(
-          expect.objectContaining({
-            request: { op: 'delete_agent', id: 'agent-1' },
-          }),
+          { op: 'delete_agent', id: 'agent-1' },
+          '/api/client/rpc',
         );
-        expect(rpcCall).toHaveBeenCalledWith(
-          expect.objectContaining({
-            request: { op: 'unselect' },
-          }),
-        );
+        expect(rpcCall).toHaveBeenCalledWith({ op: 'unselect' }, '/api/client/rpc');
       });
     } finally {
       disposeGuard();
     }
   });
 
-  it('renders ModuleConfigView sections vertically with jumpable TOC, hides inactive conditional fields, surfaces per-section issues, and saves multiple dirty modules over sdk.rpc.call', async () => {
+  it('renders ModuleConfigView sections vertically with jumpable TOC, hides inactive conditional fields, surfaces per-section issues, and saves multiple dirty modules over /api/config/rpc', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const scrollIntoViewMock = vi.fn();
@@ -1140,7 +983,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       const configRpc = vi
         .fn()
         .mockImplementation(
-          async ({ request }: { request: { op?: string; module_id?: string; value?: unknown } }) => {
+          async (request: { op?: string; module_id?: string; value?: unknown }) => {
             if (request?.op === 'list_configs') {
               return { modules: [SAMPLE_PROVIDERS_ENTRY, SAMPLE_MCP_ENTRY] };
             }
@@ -1158,8 +1001,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
           },
         );
 
+      mockHttp(configRpc, false);
       const configSdk = makeSdk({
-        rpc: { call: configRpc },
         context: {
           get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
           subscribe: () => () => {},
@@ -1236,9 +1079,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       });
       await user.click(screen.getByTestId('top-fab-action'));
       await waitFor(() => {
-        expect(configRpc).toHaveBeenCalledWith({
-          target: 'self',
-          request: {
+        expect(configRpc).toHaveBeenCalledWith(
+          {
             op: 'save_config',
             module_id: SAMPLE_MCP_ENTRY.module_id,
             value: {
@@ -1249,7 +1091,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
               },
             },
           },
-        });
+          '/api/config/rpc',
+        );
       });
 
       // Expand providers and verify backend validation issues render inside config-section-providers.
@@ -1282,19 +1125,17 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await waitFor(() => {
         expect(configRpc).toHaveBeenCalledWith(
           expect.objectContaining({
-            request: expect.objectContaining({
-              op: 'save_config',
-              module_id: SAMPLE_PROVIDERS_ENTRY.module_id,
-            }),
+            op: 'save_config',
+            module_id: SAMPLE_PROVIDERS_ENTRY.module_id,
           }),
+          '/api/config/rpc',
         );
         expect(configRpc).toHaveBeenCalledWith(
           expect.objectContaining({
-            request: expect.objectContaining({
-              op: 'save_config',
-              module_id: SAMPLE_MCP_ENTRY.module_id,
-            }),
+            op: 'save_config',
+            module_id: SAMPLE_MCP_ENTRY.module_id,
           }),
+          '/api/config/rpc',
         );
       });
     } finally {
@@ -1308,11 +1149,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     const rpcCall = vi
       .fn()
       .mockImplementation(
-        async ({
-          request,
-        }: {
-          request: { op?: string; module_id?: string; value?: unknown };
-        }) => {
+        async (request: { op?: string; module_id?: string; value?: unknown }) => {
           if (request?.op === 'list_configs') {
             return { modules: [SAMPLE_PROVIDERS_ENTRY] };
           }
@@ -1344,8 +1181,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         },
       );
 
+    mockHttp(rpcCall, false);
     const sdk = makeSdk({
-      rpc: { call: rpcCall },
       context: {
         get: vi.fn().mockResolvedValue({ ...dummyContext, scope: 'settings' }),
         subscribe: () => () => {},
@@ -1418,9 +1255,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
     await user.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith({
-        target: 'self',
-        request: {
+      expect(rpcCall).toHaveBeenCalledWith(
+        {
           op: 'save_config',
           module_id: SAMPLE_PROVIDERS_ENTRY.module_id,
           value: expect.objectContaining({
@@ -1440,7 +1276,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
             },
           }),
         },
-      });
+        '/api/config/rpc',
+      );
     });
   });
 
@@ -1632,7 +1469,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     };
 
     try {
-      const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+      const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
         if (request.op === 'snapshot') {
           return {
             agents: sampleAgents,
@@ -1645,7 +1482,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
         if (request.op === 'prompt_at') return assistantRow;
         return null;
       });
-      const sdk = makeSdk({ rpc: { call: rpcCall } });
+      mockHttp(rpcCall);
+      const sdk = makeSdk();
 
       const { rerender } = render(
         <ToastProvider>
@@ -1655,9 +1493,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
       await waitFor(() => {
         expect(rpcCall).toHaveBeenCalledWith(
-          expect.objectContaining({
-            request: { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
-          }),
+          { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
+          '/api/client/rpc',
         );
       });
       await waitFor(() => {
@@ -1689,9 +1526,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     }
   });
 
-  it('re-selects active agent when stream subscription_id rotates and applies live agents and rows', async () => {
-    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+  it('re-selects active agent when SSE stream reconnects and applies live agents and rows', async () => {
+    const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           agents: sampleAgents,
@@ -1733,15 +1569,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const sdk = makeSdk({
-      rpc: { call: rpcCall },
-      stream: {
-        subscribe: (_target, onEvent) => {
-          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-          return () => {};
-        },
-      },
-    });
+    const stream = mockHttp(rpcCall);
+    const sdk = makeSdk();
 
     render(
       <ToastProvider>
@@ -1755,18 +1584,13 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Main Agent');
     });
 
-    // Initial stream delivery under sub-v1
+    // Initial stream delivery
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 'sub-v1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: { type: 'agents', data: sampleAgents },
-      });
+      stream.emit({ type: 'agents', data: sampleAgents });
       await Promise.resolve();
     });
 
-    // Stream transparently re-subscribes under sub-v2 after target hot-swap and temporarily reports selected: null
+    // Stream transparently reconnects after target hot-swap and temporarily reports selected: null
     const newAgent: AgentView = {
       ...sampleAgents[0],
       id: 'agent-new',
@@ -1774,16 +1598,12 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     };
 
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 'sub-v2',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: null,
-          step: 'Whole',
-          live: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
-        },
+      stream.reconnect();
+      stream.emit({
+        type: 'conversation_step',
+        selected: null,
+        step: 'Whole',
+        live: { busy: false, state_label: null, started: false, row_count: 0, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -1791,40 +1611,25 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     // Should keep 'Main Agent' selected instead of flashing to draft/newAgent while reselecting
     expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Main Agent');
     await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'select', agent_id: 'agent-1' },
-        }),
-      );
+      expect(rpcCall).toHaveBeenCalledWith({ op: 'select', agent_id: 'agent-1' }, '/api/client/rpc');
     });
 
-    // New agent & live streamed row pushed on sub-v2 render cleanly
+    // New agent & live streamed row pushed after reconnect render cleanly
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 'sub-v2',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: { type: 'agents', data: [...sampleAgents, newAgent] },
-      });
-      streamHandler?.({
-        subscription_id: 'sub-v2',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 2, changed: [1] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({ type: 'agents', data: [...sampleAgents, newAgent] });
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 2, changed: [1] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
 
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({
-          request: { op: 'prompt_at', agent_id: 'agent-1', index: 1 },
-        }),
+        { op: 'prompt_at', agent_id: 'agent-1', index: 1 },
+        '/api/client/rpc',
       );
     });
 
@@ -1834,7 +1639,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
   it('shows Pending, Thinking, Working, and Compacting activity footer at the bottom of chat viewport while busy', async () => {
     await i18n.changeLanguage('en');
-    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
     let currentTrailingRow: PromptView = {
       id: 'row-0',
       role: 'User',
@@ -1844,7 +1648,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       badges: [],
     };
 
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           agents: sampleAgents,
@@ -1869,15 +1673,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const sdk = makeSdk({
-      rpc: { call: rpcCall },
-      stream: {
-        subscribe: (_target, onEvent) => {
-          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-          return () => {};
-        },
-      },
-    });
+    const stream = mockHttp(rpcCall);
+    const sdk = makeSdk();
 
     render(
       <ToastProvider>
@@ -1889,12 +1686,13 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({ request: { op: 'prompt_at', agent_id: 'agent-1', index: 0 } }),
+        { op: 'prompt_at', agent_id: 'agent-1', index: 0 },
+        '/api/client/rpc',
       );
     });
     expect(screen.queryByTestId('agent-activity-footer')).not.toBeInTheDocument();
 
-    // Immediately after sending (after send_chat RPC resolves, before WS stream pushes busy),
+    // Immediately after sending (after send_chat RPC resolves, before SSE stream pushes busy),
     // sending stays latched so Pending… renders with no gap.
     fireEvent.change(screen.getByTestId('composer-input'), { target: { value: 'hi' } });
     await act(async () => {
@@ -1902,9 +1700,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       await Promise.resolve();
     });
     expect(rpcCall).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: { op: 'send_chat', agent_id: 'agent-1', text: 'hi', media: [] },
-      }),
+      { op: 'send_chat', agent_id: 'agent-1', text: 'hi', media: [] },
+      '/api/client/rpc',
     );
     const latchedFooter = await screen.findByTestId('agent-activity-footer');
     expect(latchedFooter).toHaveAttribute('data-phase', 'pending');
@@ -1920,16 +1717,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       badges: [],
     };
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 2, changed: [1] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 2, changed: [1] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -1956,16 +1748,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       badges: [],
     };
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 2, changed: [1] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 2, changed: [1] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -1993,16 +1780,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       badges: [],
     };
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 2, changed: [1] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 2, changed: [1] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -2015,16 +1797,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     // Compacting -> Compacting context…
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: 'Live',
-          live: { busy: true, state_label: 'compacting', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: 'Live',
+        live: { busy: true, state_label: 'compacting', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -2033,16 +1810,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     // Settled -> footer disappears
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: 'Live',
-          live: { busy: false, state_label: 'idle', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: 'Live',
+        live: { busy: false, state_label: 'idle', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -2052,7 +1824,6 @@ describe('Chat, Workspace, Models & Settings modules', () => {
   it('stays pinned to bottom across Pending -> Thinking shrink -> formal Content streaming transition', async () => {
     await i18n.changeLanguage('en');
 
-    let streamHandler: ((ev: ModuleStreamEvent<ClientStreamPayload>) => void) | null = null;
     let currentTrailingRow: PromptView = {
       id: 'row-1',
       role: 'Assistant',
@@ -2062,7 +1833,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       badges: [],
     };
 
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           agents: sampleAgents,
@@ -2088,15 +1859,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       return null;
     });
 
-    const sdk = makeSdk({
-      rpc: { call: rpcCall },
-      stream: {
-        subscribe: (_target, onEvent) => {
-          streamHandler = onEvent as (ev: ModuleStreamEvent<ClientStreamPayload>) => void;
-          return () => {};
-        },
-      },
-    });
+    const stream = mockHttp(rpcCall);
+    const sdk = makeSdk();
 
     render(
       <ToastProvider>
@@ -2122,7 +1886,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith(
-        expect.objectContaining({ request: { op: 'prompt_at', agent_id: 'agent-1', index: 1 } }),
+        { op: 'prompt_at', agent_id: 'agent-1', index: 1 },
+        '/api/client/rpc',
       );
     });
 
@@ -2145,16 +1910,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     fireEvent.scroll(viewport);
 
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 2, changed: [1] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 2, changed: [1] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -2176,16 +1936,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     };
     scrollHeight = 2450;
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: { Rows: { listing: 2, changed: [1] } },
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: { Rows: { listing: 2, changed: [1] } },
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -2194,16 +1949,11 @@ describe('Chat, Workspace, Models & Settings modules', () => {
 
     scrollHeight = 2800;
     await act(async () => {
-      streamHandler?.({
-        subscription_id: 's1',
-        id: 'ghcr.io/sheason2019/ride-std-client',
-        channel: 'ghcr.io/sheason2019/ride-api/client#stream',
-        payload: {
-          type: 'conversation_step',
-          selected: 'agent-1',
-          step: 'Live',
-          live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
-        },
+      stream.emit({
+        type: 'conversation_step',
+        selected: 'agent-1',
+        step: 'Live',
+        live: { busy: true, state_label: 'answering', started: true, row_count: 2, inbox: [] },
       });
       await Promise.resolve();
     });
@@ -2266,7 +2016,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
   it('opens ModuleConfigView when typing /config with no active agent', async () => {
     cleanup();
     const user = userEvent.setup();
-    const rpcCall = vi.fn().mockImplementation(async ({ request }: { request: Record<string, unknown> }) => {
+    const rpcCall = vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
       if (request.op === 'snapshot') {
         return {
           selected: null,
@@ -2290,7 +2040,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       }
       return { ok: true };
     });
-    const sdk = makeSdk({ rpc: { call: rpcCall } });
+    mockHttp(rpcCall);
+    const sdk = makeSdk();
     render(
       <ToastProvider>
         <div style={{ height: '600px', display: 'flex' }}>
@@ -2302,10 +2053,12 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     await user.type(input, '/config providers{Enter}');
     await screen.findByTestId('module-config-screen');
     expect(rpcCall).not.toHaveBeenCalledWith(
-      expect.objectContaining({ request: expect.objectContaining({ op: 'run_slash' }) }),
+      expect.objectContaining({ op: 'run_slash' }),
+      expect.anything(),
     );
     expect(rpcCall).not.toHaveBeenCalledWith(
-      expect.objectContaining({ request: expect.objectContaining({ op: 'start_agent' }) }),
+      expect.objectContaining({ op: 'start_agent' }),
+      expect.anything(),
     );
   });
 });

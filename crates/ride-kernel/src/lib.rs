@@ -12,7 +12,6 @@ pub mod host;
 pub mod identity;
 pub mod locator;
 pub mod module;
-pub mod module_channel;
 pub mod runtime;
 pub mod shared_config;
 pub mod shared_state;
@@ -38,10 +37,8 @@ pub use module::{
     mount_module_loader, parse_interface_target, storage_key, valid_host_module_id,
 };
 
-pub use module_channel::{
-    ModuleAddress, ModuleStreamSubscription, ScopedStreamEvent, authorize_module_call,
-    capability_matches,
-};
+pub use foundation::ModuleAddress;
+pub use identity::capability_matches;
 
 pub use zenoh_net::{
     ProbeReply, ZenohRpcClient, local_locator, locator_is_loopback, login, normalize_locator, probe,

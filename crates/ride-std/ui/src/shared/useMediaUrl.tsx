@@ -1,38 +1,11 @@
-import { useEffect, useState, type AnchorHTMLAttributes, type ImgHTMLAttributes, type VideoHTMLAttributes } from 'react';
-import { isDirectMediaUrl, peekMediaAssetUrl, resolveMediaAssetUrl } from '@ride/sdk';
+import type { AnchorHTMLAttributes, ImgHTMLAttributes, VideoHTMLAttributes } from 'react';
+import { resolveMediaUrl } from './api';
 
 export function useMediaUrl(
   scope: string | null | undefined,
   handleOrUrl: string | null | undefined,
 ): string {
-  const syncUrl = !handleOrUrl
-    ? ''
-    : !scope || isDirectMediaUrl(handleOrUrl)
-      ? handleOrUrl
-      : peekMediaAssetUrl(scope, handleOrUrl);
-
-  const cacheKey = scope && handleOrUrl ? `${scope}\0${handleOrUrl}` : '';
-  const [resolved, setResolved] = useState<{ key: string; url: string } | null>(null);
-
-  useEffect(() => {
-    if (syncUrl || !scope || !handleOrUrl) {
-      return;
-    }
-    let cancelled = false;
-    void resolveMediaAssetUrl(scope, handleOrUrl)
-      .then((nextUrl) => {
-        if (!cancelled) setResolved({ key: cacheKey, url: nextUrl });
-      })
-      .catch(() => {
-        if (!cancelled) setResolved({ key: cacheKey, url: '' });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [syncUrl, scope, handleOrUrl, cacheKey]);
-
-  if (syncUrl) return syncUrl;
-  return resolved && resolved.key === cacheKey ? resolved.url : '';
+  return resolveMediaUrl(scope, handleOrUrl);
 }
 
 export function ResolvedMediaImg({

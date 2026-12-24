@@ -91,7 +91,7 @@ impl ModuleLoader {
         let mut prepared_fp = None;
         if manifest.wasm.is_some() && manifest.supports_role(self.context.role) {
             let approved = module_approved_permissions(&manifest, &state);
-            let fp = Self::module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
+            let fp = self.module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
             if !(self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id))
                 && let Some((prepared, _)) =
                     self.prepare_one_module(&dirs.code(), &manifest, &approved)?
@@ -295,13 +295,7 @@ impl ModuleLoader {
             return Ok(None);
         }
         let approved = module_approved_permissions(&manifest, state);
-        let Some((prepared, wasm_sha)) =
-            self.prepare_one_module(&dirs.code(), &manifest, &approved)?
-        else {
-            return Ok(None);
-        };
-        let fp = Self::module_fingerprint_with_sha(&manifest, &approved, &wasm_sha)?;
-        Ok(Some((prepared, fp)))
+        self.prepare_one_module(&dirs.code(), &manifest, &approved)
     }
 
     pub(super) fn prepare_one_module(
@@ -314,9 +308,9 @@ impl ModuleLoader {
             return Ok(None);
         };
         let oci_index = OciAssetIndex::load(code);
-        let assets_dir = self
-            .resolve_module_assets_root(code, module, oci_index.as_ref())?
-            .map(|(dir, _)| dir);
+        let resolved_assets = self.resolve_module_assets_root(code, module, oci_index.as_ref())?;
+        let assets_dir = resolved_assets.as_ref().map(|(dir, _)| dir.clone());
+        let assets_sha = resolved_assets.as_ref().map(|(_, sha)| sha.as_str());
         let perms = module.effective_permissions(module_approved);
         let context = self
             .context
@@ -343,9 +337,10 @@ impl ModuleLoader {
             )?;
             (prepared, wasm_sha)
         };
+        let fp = Self::module_fingerprint_with_sha(module, module_approved, &wasm_sha, assets_sha)?;
         Ok(Some((
             Arc::new(prepared) as Arc<dyn crate::wasm::BusModule>,
-            wasm_sha,
+            fp,
         )))
     }
 

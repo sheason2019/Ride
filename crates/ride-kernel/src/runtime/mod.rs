@@ -26,7 +26,6 @@ use crate::auth::ClientCredential;
 use crate::host::{DEFAULT_PORT, RidePaths, local_url};
 use crate::module::channel::ModuleChannel;
 use crate::module::{LoaderContext, ModuleLoader, ModuleReport, ModuleRpcExt};
-use crate::module_channel::{ModuleAddress, ModuleStreamSubscription, authorize_module_call};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 
 /// Generic flush channel broadcast to mounted peer and embedded-center modules.
@@ -313,10 +312,7 @@ pub(crate) async fn boot_orchestrator(
         .clone()
         .with_cache_dir_override(paths.cwasm_cache())
         .with_extensions(extensions);
-    let mut loader_ctx = LoaderContext::new(wasm, paths.clone(), role);
-    if let Some(auth) = &center_auth {
-        loader_ctx = loader_ctx.with_asset_ticket(auth.asset_ticket());
-    }
+    let loader_ctx = LoaderContext::new(wasm, paths.clone(), role);
     let loader = Arc::new(ModuleLoader::new(loader_ctx));
     let orchestrator = Orchestrator::with_session(
         role,
@@ -562,77 +558,6 @@ impl KernelRuntime {
         Ok(ModuleChannel::new(
             self.inner.bus.clone(),
             Arc::clone(&peer.module_state),
-        ))
-    }
-
-    /// Dispatches a capability-checked scoped RPC call from `caller` to `target`.
-    pub async fn module_rpc(
-        &self,
-        caller: &ModuleAddress,
-        target: &ModuleAddress,
-        channel: &str,
-        request: Value,
-    ) -> Result<Value, KernelError> {
-        authorize_module_call(caller, target, "rpc", &self.current_modules())?;
-        let payload =
-            serde_json::to_vec(&request).map_err(|err| KernelError::internal(err.to_string()))?;
-        let raw = self
-            .inner
-            .bus
-            .request_typed(
-                crate::wasm::ModuleKey::new(caller.as_str()),
-                Some("local".to_string()),
-                channel,
-                payload,
-                crate::wasm::RequestOptions {
-                    node: crate::wasm::RequestNode::Auto,
-                    allow_draining: false,
-                    target: Some(crate::wasm::ModuleKey::new(target.as_str())),
-                    timeout_ms: Some(60_000),
-                },
-                false,
-            )
-            .await?;
-        if raw.is_empty() {
-            return Ok(Value::Null);
-        }
-        Ok(serde_json::from_slice(&raw)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned())))
-    }
-
-    /// Opens a capability-checked scoped event stream subscription from `caller`
-    /// to `target`.
-    pub async fn subscribe_module_stream(
-        &self,
-        caller: &ModuleAddress,
-        target: &ModuleAddress,
-        channel: &str,
-        filter: Option<Value>,
-    ) -> Result<ModuleStreamSubscription, KernelError> {
-        authorize_module_call(caller, target, "stream", &self.current_modules())?;
-        let payload = serde_json::to_vec(&filter.unwrap_or(Value::Null))
-            .map_err(|err| KernelError::internal(err.to_string()))?;
-        let (responder, stream) = self
-            .inner
-            .bus
-            .request_stream_typed(
-                crate::wasm::ModuleKey::new(caller.as_str()),
-                Some("local".to_string()),
-                channel,
-                payload,
-                crate::wasm::RequestOptions {
-                    node: crate::wasm::RequestNode::Auto,
-                    allow_draining: false,
-                    target: Some(crate::wasm::ModuleKey::new(target.as_str())),
-                    timeout_ms: Some(60_000),
-                },
-                false,
-            )
-            .await?;
-        Ok(ModuleStreamSubscription::new(
-            responder.0,
-            channel.to_string(),
-            stream,
         ))
     }
 
@@ -1056,48 +981,73 @@ mod tests {
             "client-notes-id"
         );
 
-        // Scoped module_rpc -> daemon module directly over the Zenoh bus.
-        let caller = ModuleAddress::new("local/notes-client");
-        let daemon_target = ModuleAddress::new("local/notes-daemon");
-        let rpc_reply = peer
-            .module_rpc(
-                &caller,
-                &daemon_target,
+        // Targeted bus request -> daemon module directly over the Zenoh bus.
+        let caller = crate::wasm::ModuleKey::new("local/notes-client");
+        let daemon_target = crate::wasm::ModuleKey::new("local/notes-daemon");
+        let opts = |target: crate::wasm::ModuleKey| crate::wasm::RequestOptions {
+            node: crate::wasm::RequestNode::Auto,
+            allow_draining: false,
+            target: Some(target),
+            timeout_ms: Some(10_000),
+        };
+        let rpc_raw = peer
+            .bus()
+            .request_typed(
+                caller.clone(),
+                Some("local".to_string()),
                 "local/notes-daemon#rpc",
-                serde_json::json!({ "ping": 42 }),
+                serde_json::to_vec(&serde_json::json!({ "ping": 42 })).unwrap(),
+                opts(daemon_target.clone()),
+                false,
             )
             .await
-            .expect("scoped module_rpc succeeds");
+            .expect("bus request succeeds");
+        let rpc_reply: Value = serde_json::from_slice(&rpc_raw).unwrap();
         assert_eq!(rpc_reply["identity"], "daemon-notes-id");
         assert_eq!(rpc_reply["caller"], "local/notes-client");
         assert_eq!(rpc_reply["request"]["ping"], 42);
 
         // Capability denial when module calls undeclared target.
-        let client_target = ModuleAddress::new("local/notes-client");
+        let client_target = crate::wasm::ModuleKey::new("local/notes-client");
         let denied = peer
-            .module_rpc(
-                &caller,
-                &client_target,
+            .bus()
+            .request_typed(
+                caller.clone(),
+                Some("local".to_string()),
                 "local/notes-client#rpc",
-                serde_json::json!({ "secret": true }),
+                serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
+                opts(client_target),
+                false,
             )
             .await
             .unwrap_err();
         assert_eq!(denied.code(), "forbidden");
 
-        // Scoped subscribe_module_stream receives chunk directly via bus request_stream.
-        let mut sub = peer
-            .subscribe_module_stream(&caller, &daemon_target, "local/notes-daemon#updates", None)
+        // Targeted bus request_stream receives chunk directly over Zenoh.
+        let (responder, mut stream) = peer
+            .bus()
+            .request_stream_typed(
+                caller,
+                Some("local".to_string()),
+                "local/notes-daemon#updates",
+                Vec::new(),
+                opts(daemon_target),
+                false,
+            )
             .await
-            .expect("subscribe_module_stream succeeds");
-        let event = tokio::time::timeout(std::time::Duration::from_secs(3), sub.recv())
-            .await
-            .expect("stream event arrives")
-            .expect("stream stays open");
-        assert_eq!(event.id, "local/notes-daemon");
-        assert_eq!(event.channel, "local/notes-daemon#updates");
-        assert_eq!(event.payload["identity"], "daemon-notes-id");
-        drop(sub);
+            .expect("bus request_stream succeeds");
+        assert_eq!(responder.as_str(), "local/notes-daemon");
+        let chunk = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            futures::StreamExt::next(&mut stream),
+        )
+        .await
+        .expect("stream event arrives")
+        .expect("stream stays open")
+        .expect("stream chunk ok");
+        let payload: Value = serde_json::from_slice(&chunk).unwrap();
+        assert_eq!(payload["identity"], "daemon-notes-id");
+        drop(stream);
     }
 
     #[tokio::test(flavor = "multi_thread")]

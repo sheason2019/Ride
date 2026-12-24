@@ -10,7 +10,8 @@ import zh from '../i18n/zh.json';
 import { ChatApp } from '../chat/ChatApp';
 import { ModuleConfigView } from '../config/ModuleConfigView';
 import { SAMPLE_AGENT_PROFILE_ENTRY } from './fixtures/configSchemas';
-import type { AgentView, ClientSnapshot } from '../shared/types';
+import { installHttpApiMock, type MockStreamHandle } from './fixtures/httpMock';
+import type { AgentView, ClientSnapshot, ClientStreamPayload } from '../shared/types';
 
 if (!i18n.isInitialized) {
   void i18n.use(initReactI18next).init({
@@ -24,8 +25,12 @@ if (!i18n.isInitialized) {
   });
 }
 
+let activeMock: MockStreamHandle | null = null;
+
 afterEach(() => {
   cleanup();
+  activeMock?.restore();
+  activeMock = null;
 });
 
 function makeAgent(id: string, name: string): AgentView {
@@ -50,36 +55,43 @@ function makeAgent(id: string, name: string): AgentView {
 
 function makeChatSdk(
   rpcCall: ReturnType<typeof vi.fn>,
-  streamPayloads: unknown[] = [],
+  streamPayloads: ClientStreamPayload[] = [],
 ): RideModuleSdk {
+  activeMock?.restore();
+  activeMock = installHttpApiMock({
+    onRpc: (request, url) => rpcCall({ url, request }),
+    initialStream: streamPayloads,
+  });
   return {
     context: {
-      daemonConnected: true,
-      moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
-      routePath: '/chat',
-      routeParams: {},
-      theme: 'light',
-      locale: 'en',
-      nativeVibrancy: false,
-    },
-    rpc: { call: rpcCall },
-    stream: {
-      subscribe: vi.fn((_opts: unknown, onEvent: (ev: { payload?: unknown }) => void) => {
-        queueMicrotask(() => {
-          for (const payload of streamPayloads) {
-            onEvent({ payload });
-          }
-        });
-        return () => {};
+      get: vi.fn().mockResolvedValue({
+        daemonConnected: true,
+        moduleIdentity: { id: 'ghcr.io/sheason2019/ride-std-chat' },
+        routePath: '/chat',
+        routeParams: {},
+        theme: 'light',
+        locale: 'en',
+        nativeVibrancy: false,
       }),
+      subscribe: vi.fn().mockReturnValue(() => {}),
+    },
+    theme: {
+      getSnapshot: () => ({ mode: 'light', nativeVibrancy: false }),
+      onChange: () => () => {},
     },
     state: {
-      get: vi.fn().mockResolvedValue({}),
-      set: vi.fn().mockResolvedValue(undefined),
+      getSnapshot: () => ({}),
+      get: () => undefined,
+      load: vi.fn().mockResolvedValue({}),
+      patch: vi.fn().mockResolvedValue({}),
+      set: vi.fn().mockResolvedValue({}),
       subscribe: vi.fn().mockReturnValue(() => {}),
     },
     navigation: {
+      getSubPath: () => '/chat',
+      pushSubPath: vi.fn(),
       navigateApp: vi.fn().mockResolvedValue(undefined),
+      navigateModule: vi.fn().mockResolvedValue(undefined),
       goBack: vi.fn().mockResolvedValue(undefined),
       getState: vi.fn().mockResolvedValue({
         routes: [],
@@ -92,16 +104,16 @@ function makeChatSdk(
       }),
       subscribeState: vi.fn().mockReturnValue(() => {}),
     },
-    ui: {
-      toast: vi.fn(),
-      copyText: vi.fn(),
-      openExternal: vi.fn(),
+    layout: {
+      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getKeyboardHeight: () => 0,
+      getWindowChromeTop: () => 0,
+      isKeyboardAnimating: () => false,
+      subscribeInsets: () => () => {},
+      getPlatform: () => 'macos',
+      getLocale: () => 'en',
     },
-    media: {
-      read: vi.fn(),
-      write: vi.fn(),
-    },
-  } as unknown as RideModuleSdk;
+  };
 }
 
 describe('Agent-scoped dynamic config schema UI', () => {
@@ -132,7 +144,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
     expect(screenEl).toHaveAttribute('data-config-scope', 'agent');
     expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Agent settings · alpha');
     expect(rpcCall).toHaveBeenCalledWith({
-      target: 'self',
+      url: '/api/config/rpc',
       request: { op: 'list_configs', agent_id: 'agent-1' },
     });
 
@@ -145,7 +157,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
 
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith({
-        target: 'self',
+        url: '/api/config/rpc',
         request: {
           op: 'save_config',
           module_id: 'ghcr.io/sheason2019/ride-std-agent',
@@ -167,7 +179,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
     fireEvent.click(screen.getByTestId('top-fab-action'));
     await waitFor(() => {
       expect(rpcCall).toHaveBeenCalledWith({
-        target: 'self',
+        url: '/api/config/rpc',
         request: { op: 'list_configs', agent_id: 'agent-1' },
       });
     });
@@ -242,7 +254,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
     expect(configScreen.parentElement?.className).toContain('absolute');
     expect(configScreen.parentElement?.className).toContain('inset-0');
     expect(rpcCall).toHaveBeenCalledWith({
-      target: 'self',
+      url: '/api/config/rpc',
       request: { op: 'list_configs', agent_id: 'agent-1' },
     });
 
@@ -260,7 +272,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
 
     const betaConfigScreen = await screen.findByTestId('module-config-screen');
     expect(rpcCall).toHaveBeenCalledWith({
-      target: 'self',
+      url: '/api/config/rpc',
       request: { op: 'list_configs', agent_id: 'agent-2' },
     });
     expect(within(betaConfigScreen).getByTestId('top-fab-title')).toHaveTextContent(

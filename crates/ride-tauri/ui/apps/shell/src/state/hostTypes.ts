@@ -216,7 +216,6 @@ export interface ModuleUiManifest {
   entry: string;
   remote_url?: string | null;
   routes: ModuleUiRoute[];
-  capabilities: string[];
 }
 
 export interface SyncedUiModule {

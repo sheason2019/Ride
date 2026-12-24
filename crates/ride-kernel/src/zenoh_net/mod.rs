@@ -1,7 +1,7 @@
 //! Single-port HTTP(S) + Zenoh-over-WebSocket networking fabric for Ride:
 //! embedded loopback Zenoh router, `/zenoh` WS bridge, `/blobs/{sha256}` Bearer
-//! CAS downloads, `/mods/{ticket}/{storage_key}/*` static assets, and native
-//! `auth_usrpwd` authentication.
+//! CAS downloads, per-module isolated subdomain origins (`<storage_key>.*`),
+//! and native `auth_usrpwd` authentication.
 
 pub mod center;
 pub mod client;
@@ -12,8 +12,9 @@ pub mod protocol;
 pub mod ws_tunnel;
 
 pub use crate::locator::{
-    allocate_bind_addr, connectable_http_url, local_locator, locator_is_loopback,
-    normalize_locator, socket_addr_to_locator, zenoh_ws_url,
+    DEFAULT_IP_DNS_DOMAIN, allocate_bind_addr, connectable_http_url, extract_module_subdomain,
+    local_locator, locator_is_loopback, module_origin_url, normalize_locator,
+    socket_addr_to_locator, zenoh_ws_url,
 };
 pub use crate::zenoh_proto::{ProbeReply, format_peer_uid, fresh_connect_id};
 pub use center::ZenohCenter;

@@ -84,10 +84,6 @@ pub fn run() {
         commands::modules::module_remove,
         commands::modules::module_version,
         commands::modules::ui_modules_list,
-        commands::ext::module_rpc,
-        commands::ext::module_stream_subscribe,
-        commands::ext::module_stream_unsubscribe,
-        commands::media::media_resolve_path,
     ]);
 
     let app = builder

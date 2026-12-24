@@ -1,8 +1,7 @@
-import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
-  type ModuleStreamEvent,
   type SharedStateMap,
   type SystemInsets,
 } from '@ride/sdk';
@@ -178,44 +177,5 @@ export const hostApi = {
     });
     if (!selected || Array.isArray(selected)) return null;
     return { path: selected };
-  },
-
-  moduleRpc: <Res = unknown>(
-    caller: string,
-    target: string,
-    request: unknown,
-    channel?: string | null,
-  ) =>
-    invoke<Res>('module_rpc', {
-      caller,
-      target,
-      channel: channel ?? null,
-      request,
-    }),
-  moduleStreamSubscribe: async <T = unknown>(
-    caller: string,
-    target: string,
-    channelName: string,
-    onEvent: (event: ModuleStreamEvent<T>) => void,
-    filter?: unknown,
-  ): Promise<string> => {
-    const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (raw) => {
-      onEvent(decodeHostEventPayload<ModuleStreamEvent<T>>(raw));
-    };
-    return invoke<string>('module_stream_subscribe', {
-      caller,
-      target,
-      channel: channelName,
-      filter: filter ?? null,
-      onEvent: channel,
-    });
-  },
-  moduleStreamUnsubscribe: (streamId: string) =>
-    invoke<boolean>('module_stream_unsubscribe', { streamId }),
-
-  mediaResolveUrl: async (scope: string, path: string): Promise<string> => {
-    const filePath = await invoke<string>('media_resolve_path', { scope, path });
-    return convertFileSrc(filePath);
   },
 };

@@ -1,5 +1,4 @@
 import type {
-  ModuleStreamEvent,
   NavigationStateSnapshot,
   PlatformName,
   RideModuleContext,
@@ -12,7 +11,6 @@ import type {
 } from './types';
 
 import { normalizeSystemInsets, sameSystemInsets } from './insets';
-import { clearMediaUrlCache, setMediaUrlResolver } from './media';
 import { createSubPathController } from './navigation';
 
 export {
@@ -26,7 +24,6 @@ export interface SandboxInitPayload {
   type: 'ride:init';
   id: string;
   storageKey: string;
-  capabilities: string[];
   themeSnapshot: RideThemeSnapshot;
   context: RideModuleContext;
   platform: PlatformName;
@@ -52,156 +49,6 @@ export interface SandboxRpcResponse {
   error?: string;
 }
 
-export interface CapabilityCaller {
-  id?: string;
-}
-
-export function parseModuleTarget(
-  payload: unknown,
-  caller?: CapabilityCaller,
-): {
-  target: string;
-  rawTarget: string;
-} {
-  const rawTarget =
-    typeof payload === 'object' &&
-    payload !== null &&
-    'target' in payload &&
-    typeof (payload as { target?: unknown }).target === 'string'
-      ? (payload as { target: string }).target.trim()
-      : '';
-  if (!rawTarget || rawTarget === 'self') {
-    return {
-      target: caller?.id ?? 'self',
-      rawTarget: 'self',
-    };
-  }
-  return {
-    target: rawTarget,
-    rawTarget,
-  };
-}
-
-function isTargetCallAllowed(
-  declared: ReadonlySet<string>,
-  prefixes: readonly string[],
-  payload: unknown,
-  caller?: CapabilityCaller,
-): boolean {
-  if (prefixes.some((p) => declared.has(`${p}:*`))) return true;
-  const target = parseModuleTarget(payload, caller);
-  const sameSelf =
-    target.rawTarget === 'self' || (caller?.id !== undefined && target.target === caller.id);
-  if (sameSelf && prefixes.some((p) => declared.has(`${p}:self`))) {
-    return true;
-  }
-  if (target.target.startsWith('interface:')) {
-    const iface = target.target.slice('interface:'.length);
-    return prefixes.some(
-      (p) => declared.has(`${p}:interface:${iface}`) || declared.has(`${p}:${target.target}`),
-    );
-  }
-  return (
-    Boolean(target.target) &&
-    target.target !== 'self' &&
-    prefixes.some((p) => declared.has(`${p}:${target.target}`))
-  );
-}
-
-function missingStatePatchCapability(
-  declared: ReadonlySet<string>,
-  payload: unknown,
-): string | null {
-  if (declared.has('*') || declared.has('state:*') || declared.has('state:write')) {
-    return null;
-  }
-  const entries =
-    typeof payload === 'object' &&
-    payload !== null &&
-    'entries' in payload &&
-    typeof (payload as { entries?: unknown }).entries === 'object' &&
-    (payload as { entries?: unknown }).entries !== null
-      ? (payload as { entries: Record<string, unknown> }).entries
-      : null;
-  if (!entries) {
-    return 'state:write';
-  }
-  const keys = Object.keys(entries);
-  if (keys.length === 0) {
-    return 'state:write';
-  }
-  for (const key of keys) {
-    if (!declared.has(`state:${key}`)) {
-      return `state:${key}`;
-    }
-  }
-  return null;
-}
-
-export function requiredCapability(
-  kind: string,
-  payload: unknown,
-  caller?: CapabilityCaller,
-): string | null {
-  switch (kind) {
-    case 'module:rpc': {
-      const target = parseModuleTarget(payload, caller);
-      return `rpc:${target.target}`;
-    }
-    case 'module:streamSubscribe': {
-      const target = parseModuleTarget(payload, caller);
-      return `stream:${target.target}`;
-    }
-    case 'module:streamUnsubscribe':
-    case 'context:get':
-    case 'navigation:pushSubPath':
-    case 'media:resolveUrl':
-    case 'state:load':
-      return null;
-    case 'navigation:navigateApp':
-    case 'navigation:navigateModule':
-    case 'navigation:goBack':
-    case 'navigation:getState':
-      return 'navigation';
-    case 'state:patch':
-      return missingStatePatchCapability(new Set(), payload);
-    default:
-      return `unknown:${kind}`;
-  }
-}
-
-export function isCapabilityAllowed(
-  declared: ReadonlySet<string>,
-  kind: string,
-  payload: unknown,
-  caller?: CapabilityCaller,
-): boolean {
-  if (declared.has('*')) {
-    return true;
-  }
-  if (kind === 'module:rpc') {
-    return isTargetCallAllowed(declared, ['rpc'], payload, caller);
-  }
-  if (kind === 'module:streamSubscribe') {
-    return isTargetCallAllowed(declared, ['stream'], payload, caller);
-  }
-  if (kind === 'state:patch') {
-    return missingStatePatchCapability(declared, payload) === null;
-  }
-  if (
-    kind === 'module:streamUnsubscribe' ||
-    kind === 'media:resolveUrl' ||
-    kind === 'context:get' ||
-    kind === 'navigation:pushSubPath' ||
-    kind === 'state:load'
-  ) {
-    return true;
-  }
-  const req = requiredCapability(kind, payload, caller);
-  if (!req) return true;
-  return declared.has(req);
-}
-
 export interface SandboxClientSdkHooks {
   onInit?: (sdk: RideModuleSdk, init: SandboxInitPayload) => void;
   onDispose?: () => void;
@@ -213,10 +60,10 @@ function normalizeChromeTop(raw: unknown): number {
 }
 
 /**
- * Sandbox-side L2 client SDK initialized from the one-time `ride:init` MessageChannel port.
+ * Thin cross-origin shell UI bridge initialized from the one-time `ride:init` MessageChannel port.
  *
- * Strictly zero-side-effect: never mutates documentElement styles/classes/attributes
- * and never attaches global keydown or contextmenu listeners.
+ * Coordinates shell-only concerns (theme, safe-area insets, host navigation, shared UI preferences).
+ * Business data/RPC/SSE/media traffic talks directly to the module's own subdomain HTTP origin.
  */
 export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<RideModuleSdk> {
   return new Promise<RideModuleSdk>((resolve) => {
@@ -228,7 +75,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
       window.removeEventListener('message', onInit);
       const port = event.ports[0];
       let nextId = 1;
-      let nextStreamSeq = 1;
       let currentTheme: RideThemeSnapshot = {
         mode: data.themeSnapshot.mode,
         nativeVibrancy: data.themeSnapshot.nativeVibrancy,
@@ -246,15 +92,12 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
       let currentKeyboardAnimating = data.keyboardAnimating === true;
       let lastSettledInsets = currentInsets;
       let lastSettledWindowChromeTop = currentWindowChromeTop;
-      const declared = new Set(data.capabilities);
-      const caller: CapabilityCaller = { id: data.id };
       const pending = new Map<
         number,
         { resolve: (v: unknown) => void; reject: (err: Error) => void }
       >();
       const themeListeners = new Set<(snap: RideThemeSnapshot) => void>();
       const contextListeners = new Set<(ctx: RideModuleContext) => void>();
-      const streamListeners = new Map<string, (ev: ModuleStreamEvent) => void>();
       const insetListeners = new Set<(insets: SystemInsets, meta: SandboxLayoutMeta) => void>();
       const frameInsetListeners = new Set<
         (insets: SystemInsets, meta: SandboxLayoutMeta) => void
@@ -275,7 +118,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           | { type: 'ride:theme'; snapshot: RideThemeSnapshot }
           | { type: 'ride:context'; context: RideModuleContext }
           | { type: 'ride:subpath'; subPath: string }
-          | { type: 'ride:stream'; streamId: string; event: ModuleStreamEvent }
           | {
               type: 'ride:insets';
               insets: SystemInsets;
@@ -289,13 +131,10 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
         if (!payload) return;
         if ('type' in payload && payload.type === 'ride:dispose') {
           subPaths.dispose();
-          streamListeners.clear();
           navStateListeners.clear();
           stateListeners.clear();
           insetListeners.clear();
           frameInsetListeners.clear();
-          setMediaUrlResolver(null);
-          clearMediaUrlCache();
           hooks?.onDispose?.();
           return;
         }
@@ -306,7 +145,7 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           if (payload.ok) {
             entry.resolve(payload.result);
           } else {
-            entry.reject(new Error(payload.error ?? 'sandbox rpc failed'));
+            entry.reject(new Error(payload.error ?? 'host bridge call failed'));
           }
           return;
         }
@@ -365,9 +204,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
             for (const cb of contextListeners) cb(currentContext);
           } else if (payload.type === 'ride:subpath') {
             subPaths.applyHostSubPath(payload.subPath || '/');
-          } else if (payload.type === 'ride:stream') {
-            const cb = streamListeners.get(payload.streamId);
-            if (cb) cb(payload.event);
           }
         }
       };
@@ -394,30 +230,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
       });
 
       const sdk: RideModuleSdk = {
-        rpc: {
-          call: (opts) => call('module:rpc', opts),
-        },
-        stream: {
-          subscribe: <T = unknown>(
-            opts: { target?: string; channel: string; filter?: unknown },
-            cb: (event: ModuleStreamEvent<T>) => void,
-          ) => {
-            if (!isCapabilityAllowed(declared, 'module:streamSubscribe', opts, caller)) {
-              const missing = requiredCapability('module:streamSubscribe', opts, caller);
-              throw new Error(`capability denied (${missing}) for module ${data.id}`);
-            }
-            const localId = `stream-${nextStreamSeq++}`;
-            streamListeners.set(localId, cb as (ev: ModuleStreamEvent) => void);
-            void call('module:streamSubscribe', { ...opts, localId }).catch(() => {});
-            return () => {
-              streamListeners.delete(localId);
-              void call('module:streamUnsubscribe', { localId }).catch(() => {});
-            };
-          },
-        },
-        media: {
-          resolveUrl: (scope, path) => call<string>('media:resolveUrl', { scope, path }),
-        },
         context: {
           get: () => call<RideModuleContext>('context:get'),
           subscribe: (cb) => {
@@ -443,9 +255,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           goBack: () => call('navigation:goBack'),
           getState: () => call<NavigationStateSnapshot>('navigation:getState'),
           subscribeState: (cb) => {
-            if (!isCapabilityAllowed(declared, 'navigation:getState', undefined, caller)) {
-              throw new Error(`capability denied (navigation) for module ${data.id}`);
-            }
             navStateListeners.add(cb);
             if (currentNavState) cb(currentNavState);
             else {
@@ -527,9 +336,6 @@ export function createSandboxClientSdk(hooks?: SandboxClientSdkHooks): Promise<R
           getLocale: () => currentLocale,
         },
       };
-      setMediaUrlResolver((scope, relPath) =>
-        call<string>('media:resolveUrl', { scope, path: relPath }),
-      );
       hooks?.onInit?.(sdk, data);
       resolve(sdk);
     };

@@ -1,6 +1,5 @@
-//! Scoped `kernel::module_rpc` and `kernel::module_stream`
-//! handlers for `ride-std-client`, keeping all chat/agent/session/media state
-//! isolated inside `ride-std-client` without any `ride-std`-specific host logic.
+//! Bus RPC, stream, and media handlers for `ride-std-client`, keeping all
+//! chat/agent/session/media state isolated inside `ride-std-client`.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -27,6 +26,7 @@ use crate::view::slash::catalog;
 use crate::view::{PublicModel, models_summary};
 
 pub const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#stream";
+pub const MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#media";
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
 
 pub fn ensure_client() -> DaemonClient {
@@ -163,10 +163,6 @@ enum ClientRpc {
         scope: String,
         path: String,
     },
-    MediaPath {
-        scope: String,
-        path: String,
-    },
     MediaOk {
         path: String,
     },
@@ -221,7 +217,6 @@ async fn run_rpc(req: ClientRpc) -> Result<Value, String> {
         ClientRpc::ReloadConfig => run_config_rpc().await,
         ClientRpc::UploadMediaBytes { .. }
         | ClientRpc::MediaSize { .. }
-        | ClientRpc::MediaPath { .. }
         | ClientRpc::MediaOk { .. } => run_media_rpc(&client, req).await,
     }
 }
@@ -412,18 +407,27 @@ async fn run_media_rpc(client: &DaemonClient, req: ClientRpc) -> Result<Value, S
             Ok(json!({ "handle": handle }))
         }
         ClientRpc::MediaSize { scope, path } => Ok(json!(client.media_cache.size(&scope, &path))),
-        ClientRpc::MediaPath { scope, path } => {
-            let kept = client.media.path(&scope, &path).await.map_err(err_str)?;
-            let text = kept.to_string_lossy();
-            let sandbox_rel = text
-                .strip_prefix("/module/")
-                .unwrap_or(text.as_ref())
-                .to_string();
-            Ok(json!({ "sandbox_rel": sandbox_rel }))
-        }
         ClientRpc::MediaOk { path } => Ok(json!(crate::protocol::wire::is_safe_relative(&path))),
         _ => unreachable!(),
     }
+}
+
+#[derive(Deserialize)]
+struct MediaReadQuery {
+    scope: String,
+    path: String,
+}
+
+pub(crate) async fn handle_media(d: &Delivery) -> Result<Vec<u8>, String> {
+    let query: MediaReadQuery =
+        serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
+    let client = ensure_client();
+    let kept = client
+        .media
+        .path(&query.scope, &query.path)
+        .await
+        .map_err(err_str)?;
+    std::fs::read(&kept).map_err(|err| format!("failed to read media `{}`: {err}", query.path))
 }
 
 pub(crate) async fn handle_rpc(d: &Delivery) -> Result<Vec<u8>, String> {

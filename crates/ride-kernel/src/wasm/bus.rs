@@ -471,6 +471,23 @@ impl Bus {
             .and_then(|entry| entry.module.sandbox_dir())
     }
 
+    pub fn http_handler_by_storage_key(
+        &self,
+        target_storage_key: &str,
+    ) -> Option<Arc<dyn BusModule>> {
+        self.0
+            .table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|entry| {
+                entry.module.handles_http()
+                    && crate::identity::storage_key(entry.key.as_str()) == target_storage_key
+            })
+            .map(|entry| Arc::clone(&entry.module))
+    }
+
     pub fn module_capabilities(&self, key: &ModuleKey) -> Option<Vec<String>> {
         if let Some((inst_key, inst_caps)) = &self.1
             && inst_key == key

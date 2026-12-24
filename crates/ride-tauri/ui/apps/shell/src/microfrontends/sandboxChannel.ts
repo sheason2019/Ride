@@ -1,10 +1,5 @@
 import {
-  isCapabilityAllowed,
   normalizeSystemInsets,
-  parseModuleTarget,
-  requiredCapability,
-  type CapabilityCaller,
-  type ModuleStreamEvent,
   type NavigationStateSnapshot,
   type PlatformName,
   type RideModuleContext,
@@ -44,29 +39,14 @@ export function formatSandboxError(err: unknown): string {
   return String(err);
 }
 
-function sanitizeTargetPayload(
-  payload: unknown,
-  caller: CapabilityCaller,
-): Record<string, unknown> {
-  const base =
-    typeof payload === 'object' && payload !== null
-      ? { ...(payload as Record<string, unknown>) }
-      : {};
-  delete base.caller;
-  const target = parseModuleTarget(base, caller);
-  base.target = target.target;
-  return base;
-}
-
 /**
- * Host-side L2 sandbox iframe MessageChannel handshake helper.
- * Transfers `port2` once on iframe load and enforces capability allowlists.
+ * Host-side cross-origin iframe MessageChannel helper for shell UI coordination
+ * (theme, safe-area insets, navigation, shared UI preferences).
  */
 export function attachSandboxChannel(opts: {
   iframe: HTMLIFrameElement;
   id: string;
   storageKey: string;
-  capabilities: string[];
   themeSnapshot: RideThemeSnapshot;
   context: RideModuleContext;
   platform: PlatformName;
@@ -76,99 +56,19 @@ export function attachSandboxChannel(opts: {
   insets?: SystemInsets;
   windowChromeTop?: number;
   keyboardAnimating?: boolean;
-  onStreamSubscribe?: (
-    req: {
-      target?: string;
-      channel: string;
-      filter?: unknown;
-    },
-    onEvent: (event: ModuleStreamEvent) => void,
-  ) => Promise<() => void>;
   onRequest: (req: SandboxRpcRequest) => Promise<unknown>;
 }): SandboxChannelHandle {
   const channel = new MessageChannel();
-  const capabilities = [...new Set(opts.capabilities)];
-  const allowed = new Set(capabilities);
-  const caller: CapabilityCaller = { id: opts.id };
-  const streamUnsubs = new Map<string, () => void>();
 
   channel.port1.onmessage = async (event: MessageEvent) => {
     const data = event.data as SandboxRpcRequest | undefined;
     if (!data || !('id' in data) || typeof data.id !== 'number') return;
-    const req = data;
-
-    if (!isCapabilityAllowed(allowed, req.kind, req.payload, caller)) {
-      const missing = requiredCapability(req.kind, req.payload, caller) ?? req.kind;
-      channel.port1.postMessage({
-        id: req.id,
-        ok: false,
-        error: `capability denied (${missing}) for module ${opts.id}`,
-      } satisfies SandboxRpcResponse);
-      return;
-    }
-
-    if (req.kind === 'module:streamSubscribe' && opts.onStreamSubscribe) {
-      const sanitized = sanitizeTargetPayload(req.payload, caller) as {
-        target?: string;
-        channel?: string;
-        filter?: unknown;
-        localId?: string;
-      };
-      const localId = sanitized.localId || `stream-${req.id}`;
-      try {
-        const unsub = await opts.onStreamSubscribe(
-          {
-            target: sanitized.target,
-            channel: String(sanitized.channel ?? ''),
-            filter: sanitized.filter,
-          },
-          (ev) => {
-            channel.port1.postMessage({ type: 'ride:stream', streamId: localId, event: ev });
-          },
-        );
-        streamUnsubs.set(localId, unsub);
-        channel.port1.postMessage({
-          id: req.id,
-          ok: true,
-          result: localId,
-        } satisfies SandboxRpcResponse);
-      } catch (err) {
-        channel.port1.postMessage({
-          id: req.id,
-          ok: false,
-          error: formatSandboxError(err),
-        } satisfies SandboxRpcResponse);
-      }
-      return;
-    }
-
-    if (req.kind === 'module:streamUnsubscribe' && opts.onStreamSubscribe) {
-      const p = (req.payload ?? {}) as { localId?: string; streamId?: string };
-      const id = p.localId || p.streamId || '';
-      const unsub = streamUnsubs.get(id);
-      if (unsub) {
-        streamUnsubs.delete(id);
-        unsub();
-      }
-      channel.port1.postMessage({
-        id: req.id,
-        ok: true,
-        result: null,
-      } satisfies SandboxRpcResponse);
-      return;
-    }
-
-    const sanitizedReq =
-      req.kind === 'module:rpc'
-        ? { ...req, payload: sanitizeTargetPayload(req.payload, caller) }
-        : req;
-
     try {
-      const result = await opts.onRequest(sanitizedReq);
-      channel.port1.postMessage({ id: req.id, ok: true, result } satisfies SandboxRpcResponse);
+      const result = await opts.onRequest(data);
+      channel.port1.postMessage({ id: data.id, ok: true, result } satisfies SandboxRpcResponse);
     } catch (err) {
       channel.port1.postMessage({
-        id: req.id,
+        id: data.id,
         ok: false,
         error: formatSandboxError(err),
       } satisfies SandboxRpcResponse);
@@ -179,7 +79,6 @@ export function attachSandboxChannel(opts: {
     type: 'ride:init',
     id: opts.id,
     storageKey: opts.storageKey,
-    capabilities,
     themeSnapshot: {
       mode: opts.themeSnapshot.mode,
       nativeVibrancy: opts.themeSnapshot.nativeVibrancy,
@@ -229,10 +128,6 @@ export function attachSandboxChannel(opts: {
       channel.port1.postMessage({ type: 'ride:state', state, changedKeys });
     },
     dispose() {
-      for (const unsub of streamUnsubs.values()) {
-        unsub();
-      }
-      streamUnsubs.clear();
       try {
         channel.port1.postMessage({ type: 'ride:dispose' });
       } catch {

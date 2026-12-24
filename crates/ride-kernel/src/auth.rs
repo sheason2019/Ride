@@ -140,21 +140,13 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn fresh_asset_ticket() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
-}
-
-/// The daemon's application-authentication authority (Zenoh `auth_usrpwd`,
-/// HTTP Bearer token verification for `/blobs/*`, and per-boot opaque ticket
-/// for `/mods/<ticket>/<storage_key>/*`).
+/// The daemon's application-authentication authority (Zenoh `auth_usrpwd`
+/// and HTTP Bearer token verification for `/blobs/*`).
 #[derive(Clone)]
 pub struct AuthGate {
     paths: RidePaths,
     home_token: Arc<str>,
     remote_token: Arc<RwLock<Option<Arc<str>>>>,
-    asset_ticket: Arc<str>,
 }
 
 impl AuthGate {
@@ -164,20 +156,11 @@ impl AuthGate {
             paths: paths.clone(),
             home_token: Arc::from(home_token),
             remote_token: Arc::default(),
-            asset_ticket: Arc::from(fresh_asset_ticket()),
         })
     }
 
     pub fn home_token(&self) -> &str {
         &self.home_token
-    }
-
-    pub fn asset_ticket(&self) -> &str {
-        &self.asset_ticket
-    }
-
-    pub fn verify_asset_ticket(&self, candidate: &str) -> bool {
-        ct_eq(candidate.as_bytes(), self.asset_ticket.as_bytes())
     }
 
     pub fn verify_bearer(&self, token: &str) -> bool {

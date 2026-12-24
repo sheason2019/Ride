@@ -446,7 +446,7 @@ impl Bus {
         Ok(())
     }
 
-    pub(crate) async fn request_typed(
+    pub async fn request_typed(
         &self,
         caller: ModuleKey,
         peer: Option<String>,
@@ -506,7 +506,7 @@ impl Bus {
         }
     }
 
-    pub(crate) async fn request_stream_typed(
+    pub async fn request_stream_typed(
         &self,
         caller: ModuleKey,
         peer: Option<String>,

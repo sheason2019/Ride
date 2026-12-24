@@ -1,4 +1,4 @@
-import type { ModuleStreamEvent, SharedStateMap } from '@ride/sdk';
+import type { SharedStateMap } from '@ride/sdk';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
   BatchInstallReport,
@@ -44,23 +44,6 @@ export interface HostBridge {
   syncModules(): Promise<ModuleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
   pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
-
-  moduleRpc?<Res = unknown>(
-    caller: string,
-    target: string,
-    request: unknown,
-    channel?: string | null,
-  ): Promise<Res>;
-  moduleStreamSubscribe?<T = unknown>(
-    caller: string,
-    target: string,
-    channel: string,
-    onEvent: (event: ModuleStreamEvent<T>) => void,
-    filter?: unknown,
-  ): Promise<string>;
-  moduleStreamUnsubscribe?(streamId: string): Promise<boolean>;
-
-  mediaResolveUrl?(scope: string, path: string): Promise<string>;
 }
 
 const DEFAULT_DAEMONS: DaemonPrefsSnapshot = {

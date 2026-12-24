@@ -1,6 +1,5 @@
 import { createContext, useContext } from 'react';
 import type {
-  ModuleStreamEvent,
   NavigationStateSnapshot,
   PlatformName,
   RideModuleContext,
@@ -9,7 +8,6 @@ import type {
   SystemInsets,
 } from '@ride/sdk';
 import {
-  isAllowedRemoteUiUrl,
   resolveL2ModuleEntry,
   type SyncedUiModule,
 } from '../state/hostApi';
@@ -21,7 +19,6 @@ export interface SandboxSlot {
   mountSeq: number;
   mod: SyncedUiModule;
   src: string;
-  remoteUiUrl?: string;
   subPath: string;
   routeParams: Record<string, unknown>;
   channel: SandboxChannelHandle | null;
@@ -41,21 +38,6 @@ export interface SandboxEnvironmentState {
 }
 
 export interface L2HostAdapter {
-  moduleRpc?: <Res = unknown>(
-    caller: string,
-    target: string,
-    request: unknown,
-    channel?: string | null,
-  ) => Promise<Res>;
-  moduleStreamSubscribe?: <T = unknown>(
-    caller: string,
-    target: string,
-    channel: string,
-    onEvent: (event: ModuleStreamEvent<T>) => void,
-    filter?: unknown,
-  ) => Promise<string>;
-  moduleStreamUnsubscribe?: (streamId: string) => Promise<boolean>;
-  mediaResolveUrl?: (scope: string, path: string) => Promise<string>;
   onPushSubPath?: (moduleId: string, subPath: string, opts?: { replace?: boolean }) => void;
   navigateApp?: (route: string) => Promise<void>;
   navigateModule?: (
@@ -152,14 +134,10 @@ export class SandboxPoolManager {
     const key = opts.mod.id;
     const routeParams = opts.routeParams ?? {};
     const resolved = resolveL2ModuleEntry(opts.mod);
-    const remoteUiUrl = isAllowedRemoteUiUrl(opts.mod.ui.remote_url)
-      ? opts.mod.ui.remote_url!.trim()
-      : undefined;
     const existing = this.pool.get(key);
     if (
       existing &&
       existing.value.src === resolved.iframeSrc &&
-      existing.value.remoteUiUrl === remoteUiUrl &&
       existing.value.mod.version === opts.mod.version &&
       existing.value.mod.ui_sha256 === opts.mod.ui_sha256 &&
       (existing.value.mod.ui.remote_url ?? null) === (opts.mod.ui.remote_url ?? null)
@@ -182,7 +160,6 @@ export class SandboxPoolManager {
       mountSeq: ++this.mountCounter,
       mod: opts.mod,
       src: resolved.iframeSrc,
-      remoteUiUrl,
       subPath: opts.subPath,
       routeParams,
       channel: null,
@@ -213,8 +190,7 @@ export class SandboxPoolManager {
       }
       const metaChanged =
         slot.mod.ui !== found.ui &&
-        JSON.stringify([slot.mod.ui.routes, slot.mod.ui.capabilities]) !==
-          JSON.stringify([found.ui.routes, found.ui.capabilities]);
+        JSON.stringify(slot.mod.ui.routes) !== JSON.stringify(found.ui.routes);
       slot.mod = found;
       if (metaChanged) {
         updatedSlots.push(slot);

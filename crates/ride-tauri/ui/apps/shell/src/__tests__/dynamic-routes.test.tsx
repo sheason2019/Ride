@@ -58,7 +58,6 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
     syncModules: vi.fn().mockResolvedValue({ phase: 'ready', module_count: 0, ui_module_count: 0 }),
     subscribeHostEvents: vi.fn().mockResolvedValue(undefined),
     pickModuleArchive: vi.fn().mockResolvedValue(null),
-    moduleRpc: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   };
 }
@@ -96,7 +95,6 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         ui: {
             assets: 'ui',
           entry: 'ui/index.html',
-          capabilities: ['navigation'],
           routes: [
             {
               path: '/index',
@@ -117,7 +115,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
           ],
         },
         ui_sha256: 'sha-alpha',
-        assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name',
+        assets_base_url: 'http://alpha-shared-name.localhost:17433',
       },
       {
         id: 'beta/shared-name',
@@ -126,7 +124,6 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         ui: {
             assets: 'ui',
           entry: 'ui/index.html',
-          capabilities: ['navigation'],
           routes: [
             {
               path: '/index',
@@ -149,7 +146,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
           ],
         },
         ui_sha256: 'sha-beta',
-        assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/beta-shared-name',
+        assets_base_url: 'http://beta-shared-name.localhost:17433',
       },
     ];
 
@@ -177,11 +174,9 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     const betaIframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-beta-shared-name') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/beta-shared-name/index.html?v=sha-beta',
+        'http://beta-shared-name.localhost:17433/index.html?v=sha-beta',
       );
-      expect(el.getAttribute('sandbox')).toBe(
-        'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
-      );
+      expect(el.getAttribute('sandbox')).toBeNull();
       return el;
     });
     const latestSdk = await connectIframe(betaIframe);
@@ -208,7 +203,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
     });
 
@@ -224,7 +219,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
     });
 
@@ -239,7 +234,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
     });
 
@@ -254,7 +249,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
     });
 
@@ -279,7 +274,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
         el.closest('[data-testid^="l2-sandbox-slot-"]')?.getAttribute('data-view-active'),
       ).toBe('true');
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/alpha-shared-name/index.html?v=sha-alpha',
+        'http://alpha-shared-name.localhost:17433/index.html?v=sha-alpha',
       );
     });
 
@@ -394,11 +389,10 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
       version: '0.2.0',
       provides: ['ghcr.io/sheason2019/ride-api/workspace@0.1.0'],
       ui_sha256: 'sha-ws',
-      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/ride-std-workspace',
+      assets_base_url: 'http://ride-std-workspace.localhost:17433',
       ui: {
         assets: 'ui/workspace',
         entry: 'ui/workspace/index.html',
-        capabilities: ['navigation'],
         routes: [
           {
             path: '/workspace',
@@ -441,7 +435,7 @@ describe('Dynamic micro-frontend routes & collision isolation', () => {
     const iframe = await waitFor(() => {
       const el = screen.getByTestId('l2-sandbox-iframe-ride-std-workspace') as HTMLIFrameElement;
       expect(el.getAttribute('src')).toBe(
-        'http://127.0.0.1:17433/mods/ticket-test/ride-std-workspace/index.html?v=sha-ws',
+        'http://ride-std-workspace.localhost:17433/index.html?v=sha-ws',
       );
       return el;
     });

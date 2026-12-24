@@ -388,7 +388,6 @@ mod tests {
             .peer_manifest()
             .await
             .expect("peer manifest over daemon link");
-        assert!(!peer_manifest.asset_ticket.is_empty());
         assert_eq!(peer_manifest.modules.len(), 1);
         let entry = &peer_manifest.modules[0];
         assert_eq!(entry.id, "local/demo-ui");
@@ -439,7 +438,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn daemon_serves_ticket_gated_module_assets_over_http_with_csp() {
+    async fn daemon_serves_module_assets_over_isolated_subdomain_origin() {
         let wasm_bytes = crate::module::test_network_listener_wasm();
         let expected_sha = crate::module::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
@@ -473,44 +472,30 @@ mod tests {
         assert_eq!(entry.wasm_sha256, expected_sha);
         assert!(entry.assets_sha256.is_some());
 
-        let ticket = &peer_manifest.asset_ticket;
         let sk = &entry.storage_key;
+        let mod_origin =
+            crate::locator::module_origin_url(&h.base_url, sk).expect("module origin url");
+        assert!(
+            mod_origin.starts_with(&format!("http://{sk}.localhost:")),
+            "unexpected module origin: {mod_origin}"
+        );
         let http = reqwest::Client::new();
 
-        // Valid ticket serves HTML with strict per-module CSP and wildcard CORS.
+        // Root path serves index.html on the module's own subdomain origin.
         let html_resp = http
-            .get(format!("{}/mods/{ticket}/{sk}/index.html", h.base_url))
+            .get(format!("{mod_origin}/"))
             .send()
             .await
-            .expect("GET index.html");
+            .expect("GET /");
         assert_eq!(html_resp.status(), reqwest::StatusCode::OK);
-        let csp = html_resp
-            .headers()
-            .get("content-security-policy")
-            .expect("CSP header")
-            .to_str()
-            .unwrap()
-            .to_string();
-        assert!(csp.contains("default-src 'none'"), "csp={csp}");
-        assert!(csp.contains("connect-src 'none'"), "csp={csp}");
-        assert!(csp.contains(&format!("/mods/{ticket}/{sk}/")), "csp={csp}");
-        assert_eq!(
-            html_resp
-                .headers()
-                .get("access-control-allow-origin")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "*"
-        );
         assert_eq!(html_resp.text().await.unwrap(), "<html>hello-mod</html>");
 
-        // JS subresource served with JS MIME type.
+        // JS subresource served with JS MIME type at root-relative path.
         let js_resp = http
-            .get(format!("{}/mods/{ticket}/{sk}/app.js", h.base_url))
+            .get(format!("{mod_origin}/app.js"))
             .send()
             .await
-            .expect("GET app.js");
+            .expect("GET /app.js");
         assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
         assert_eq!(
             js_resp
@@ -522,32 +507,21 @@ mod tests {
             "text/javascript; charset=utf-8"
         );
 
-        // Wrong ticket rejected with 403.
-        let bad_ticket = http
-            .get(format!("{}/mods/wrong-ticket/{sk}/index.html", h.base_url))
-            .send()
-            .await
-            .expect("wrong ticket");
-        assert_eq!(bad_ticket.status(), reqwest::StatusCode::FORBIDDEN);
-
-        // Path traversal rejected by server confinement (percent-encoded slash prevents client-side URL normalization).
+        // Path traversal rejected by server confinement.
         let traversal = http
-            .get(format!(
-                "{}/mods/{ticket}/{sk}/%2e%2e%2fmodule.json",
-                h.base_url
-            ))
+            .get(format!("{mod_origin}/%2e%2e%2fmodule.json"))
             .send()
             .await
             .expect("traversal");
         assert_eq!(traversal.status(), reqwest::StatusCode::FORBIDDEN);
 
-        // Peer SyncedModule carries the exact ticket-gated assets_base_url.
+        // Peer SyncedModule carries the exact per-module subdomain origin URL.
         h.peer.sync_modules().await.expect("peer sync");
         let synced = h.peer.current_modules();
         assert_eq!(synced.len(), 1);
         assert_eq!(
             synced[0].assets_base_url.as_deref(),
-            Some(format!("{}/mods/{ticket}/{sk}", h.base_url).as_str())
+            Some(mod_origin.as_str())
         );
     }
 

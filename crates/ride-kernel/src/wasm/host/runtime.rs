@@ -189,13 +189,17 @@ impl WasmRuntime {
         };
         let start_index = component
             .get_export_index(None, MODULE_GUEST_IFACE)
-            .and_then(|iface| component.get_export_index(Some(&iface), "start"))
-            .ok_or_else(|| {
-                format!(
-                    "module `{}` does not export `{MODULE_GUEST_IFACE}#start`",
-                    manifest.id
-                )
-            })?;
+            .and_then(|iface| component.get_export_index(Some(&iface), "start"));
+        let handles_http = component
+            .get_export_index(None, "wasi:http/handler@0.3.0")
+            .and_then(|iface| component.get_export_index(Some(&iface), "handle"))
+            .is_some();
+        if start_index.is_none() && !handles_http {
+            return Err(format!(
+                "module `{}` does not export `{MODULE_GUEST_IFACE}#start` or `wasi:http/handler@0.3.0`",
+                manifest.id
+            ));
+        }
         let exported_ifaces = component
             .component_type()
             .exports(&self.engine)
@@ -208,6 +212,7 @@ impl WasmRuntime {
             manifest,
             module_ctx,
             start_index,
+            handles_http,
             exported_ifaces,
             active_subs: Arc::new(RwLock::new(HashMap::new())),
             draining: Arc::new(AtomicBool::new(false)),

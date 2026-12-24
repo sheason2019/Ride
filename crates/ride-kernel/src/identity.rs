@@ -188,7 +188,7 @@ fn validate_repo_segment(seg: &str, max_len: usize, raw: &str, label: &str) -> R
     Ok(())
 }
 
-/// Deterministic, filesystem-safe & URL-host-safe single-segment key for a
+/// Deterministic, filesystem-safe & RFC 1123 single-DNS-label key for a
 /// canonical module ID (`<tail>--<sha256[..12]>`).
 pub fn storage_key(canonical_id: &str) -> String {
     let raw_tail = canonical_id.rsplit('/').next().unwrap_or("mod");
@@ -196,7 +196,7 @@ pub fn storage_key(canonical_id: &str) -> String {
         .chars()
         .map(|c| {
             let lc = c.to_ascii_lowercase();
-            if lc.is_ascii_lowercase() || lc.is_ascii_digit() || matches!(lc, '.' | '_' | '-') {
+            if lc.is_ascii_lowercase() || lc.is_ascii_digit() || lc == '-' {
                 lc
             } else {
                 '-'
@@ -204,7 +204,7 @@ pub fn storage_key(canonical_id: &str) -> String {
         })
         .take(32)
         .collect();
-    tail = tail.trim_matches('.').to_string();
+    tail = tail.trim_matches('-').to_string();
     if tail.is_empty() {
         tail.push_str("mod");
     }
@@ -712,11 +712,15 @@ mod tests {
     fn storage_key_is_deterministic_safe_and_disambiguates_same_tails() {
         let a = CanonicalId::parse("ghcr.io/alice/provider").unwrap();
         let b = CanonicalId::parse("registry.corp.internal:5000/bob/provider").unwrap();
+        let dotted = CanonicalId::parse("local/foo.bar_baz").unwrap();
         assert_eq!(a.storage_key(), a.storage_key());
         assert_ne!(a.storage_key(), b.storage_key());
         assert!(a.storage_key().starts_with("provider--"));
         assert!(!a.storage_key().contains('/'));
         assert!(!a.storage_key().contains(':'));
+        assert!(crate::locator::is_valid_dns_label(&a.storage_key()));
+        assert!(crate::locator::is_valid_dns_label(&dotted.storage_key()));
+        assert!(dotted.storage_key().starts_with("foo-bar-baz--"));
     }
 
     #[test]
@@ -900,5 +904,35 @@ mod tests {
             resolve_listen_channel("#**", "local/self").unwrap(),
             "local/self#**"
         );
+    }
+
+    #[test]
+    fn capability_matches_self_id_interface_and_rpc_prefixes() {
+        let m1_caps = vec!["rpc:self".to_string(), "stream:self".to_string()];
+        let m2_caps = vec!["rpc:interface:ghcr.io/ride/ifaces/api".to_string()];
+        let m1 = ModuleAddress::new("local/m1");
+        let m2 = ModuleAddress::new("local/m2");
+        let api = ModuleAddress::new("ghcr.io/ride/api");
+        let iface_target = ModuleAddress::new("interface:ghcr.io/ride/ifaces/api");
+        let api_provides = vec!["ghcr.io/ride/ifaces/api@0.1.0".to_string()];
+
+        assert!(capability_matches(&m1_caps, &m1, &m1, &[], "rpc"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, &[], "stream"));
+        assert!(!capability_matches(
+            &m1_caps,
+            &m1,
+            &api,
+            &api_provides,
+            "rpc"
+        ));
+        assert!(capability_matches(
+            &m2_caps,
+            &m2,
+            &api,
+            &api_provides,
+            "rpc"
+        ));
+        assert!(capability_matches(&m2_caps, &m2, &iface_target, &[], "rpc"));
+        assert!(!capability_matches(&m2_caps, &m2, &m1, &[], "rpc"));
     }
 }

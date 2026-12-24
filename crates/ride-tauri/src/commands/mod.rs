@@ -1,10 +1,7 @@
 pub mod boot;
 pub mod daemon;
-pub mod ext;
-pub mod media;
 pub mod modules;
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -39,7 +36,6 @@ pub struct HostState {
     boot_error: RwLock<Option<Failure>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
-    module_streams: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
 }
 
@@ -69,7 +65,6 @@ impl HostState {
             boot_error: RwLock::new(None),
             stream_stop: Mutex::new(None),
             stream_handles: Mutex::new(Vec::new()),
-            module_streams: Mutex::new(HashMap::new()),
             last_window_state: Mutex::new(None),
         }
     }
@@ -102,7 +97,6 @@ impl HostState {
 
     pub fn shutdown_client(&self) {
         self.stop_event_stream();
-        self.stop_all_module_streams();
         if let Some(prev) = self
             .client
             .write()
@@ -225,48 +219,6 @@ impl HostState {
             .unwrap_or_else(|e| e.into_inner()) = handles;
     }
 
-    pub fn spawn_module_stream(
-        &self,
-        stream_id: String,
-        fut: impl std::future::Future<Output = ()> + Send + 'static,
-    ) -> tauri::async_runtime::JoinHandle<()> {
-        let mut guard = self
-            .module_streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, h| !h.is_finished());
-        if let Some(old) = guard.remove(&stream_id) {
-            old.abort();
-        }
-        let handle = tauri::async_runtime::spawn(fut);
-        guard.insert(stream_id, handle.inner().abort_handle());
-        handle
-    }
-
-    pub fn stop_module_stream(&self, stream_id: &str) -> bool {
-        if let Some(handle) = self
-            .module_streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(stream_id)
-        {
-            handle.abort();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn stop_all_module_streams(&self) {
-        let mut guard = self
-            .module_streams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for (_, handle) in guard.drain() {
-            handle.abort();
-        }
-    }
-
     pub fn reconnect_if_ready(&self) {
         if let Some(client) = self.optional_client() {
             client.reconnect();
@@ -337,31 +289,11 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn host_state_window_state_and_module_streams_work_without_client() {
+    #[test]
+    fn host_state_window_state_deduplicates_without_client() {
         let state = HostState::default();
         assert!(state.record_window_state(false, true));
         assert!(!state.record_window_state(false, true));
         assert!(state.record_window_state(true, true));
-
-        let task = state.spawn_module_stream("sub-1".into(), std::future::pending());
-        let (ev_stop_tx, _ev_stop_rx) = watch::channel(false);
-        state.set_event_stream(ev_stop_tx, Vec::new());
-        assert!(
-            !task.inner().is_finished(),
-            "re-binding host event stream must not stop active module streams"
-        );
-        assert!(state.stop_module_stream("sub-1"));
-        assert!(task.await.is_err(), "aborted module stream exits cleanly");
-        assert!(!state.stop_module_stream("sub-1"));
-
-        let short = state.spawn_module_stream("sub-2".into(), async {});
-        short.await.expect("natural exit joins cleanly");
-        let _reaped = state.spawn_module_stream("sub-3".into(), std::future::pending());
-        assert!(
-            !state.stop_module_stream("sub-2"),
-            "spawning a new stream reaps finished handles"
-        );
-        assert!(state.stop_module_stream("sub-3"));
     }
 }

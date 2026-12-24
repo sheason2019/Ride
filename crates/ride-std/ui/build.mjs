@@ -55,9 +55,6 @@ for (const name of targets) {
       outDir,
       emptyOutDir: true,
       target: 'es2022',
-      // The L2 sandbox CSP is `connect-src 'none'`; Vite's modulepreload
-      // polyfill fetches preloads and trips that policy on every load.
-      modulePreload: { polyfill: false },
     },
   });
 

@@ -29,7 +29,6 @@ pub use crate::protocol::{
 };
 
 use crate::ride::kernel::bus::{Delivery, ModuleContext};
-use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
 pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
@@ -37,23 +36,19 @@ pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/client#rpc";
 pub struct ClientComponent;
 
 impl exports::ride::kernel::module_guest::Guest for ClientComponent {
-    /// Dormant on center nodes; on peers, subscribes to link signals, RPC
-    /// bridge channels, and chat extension refresh events. Live data feeds
-    /// (`#agents/live`, `#models/live`, `#events/live/<id>`) subscribe
-    /// dynamically on demand.
+    /// Subscribes to link signals, RPC/stream/media channels, and chat extension
+    /// refresh events on both Center (for Web/HTTP) and Peer (for TUI).
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        if ctx.node_info().role != NodeRole::Peer {
-            return Ok(());
-        }
         let channels = [
             network::LINK_UP_CH,
             RPC_CHANNEL,
             client::rpc_bridge::STREAM_CHANNEL,
+            client::rpc_bridge::MEDIA_CHANNEL,
             view::slots::CHAT_EXT_CHANGED,
         ];
         for ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
-            let concurrent = ch == RPC_CHANNEL;
+            let concurrent = ch == RPC_CHANNEL || ch == client::rpc_bridge::MEDIA_CHANNEL;
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
                     if ch == client::rpc_bridge::STREAM_CHANNEL {
@@ -85,6 +80,7 @@ fn finish_channel(res: Result<Vec<u8>, String>, d: &Delivery) {
 async fn dispatch_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
         RPC_CHANNEL => client::rpc_bridge::handle_rpc(d).await,
+        client::rpc_bridge::MEDIA_CHANNEL => client::rpc_bridge::handle_media(d).await,
         view::slots::CHAT_EXT_CHANGED => {
             view::slots::notify_ext_changed();
             Ok(Vec::new())

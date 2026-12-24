@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use ride_kernel::zenoh_net::resolve_confined_file;
-use ride_kernel::{KernelConfig, KernelRuntime, ModuleAddress, ModuleSyncState, RidePaths};
+use ride_kernel::{KernelConfig, KernelRuntime, ModuleSyncState, RidePaths};
 use ride_tauri_lib::commands::HostState;
-use ride_tauri_lib::commands::ext::dispatch_module_rpc;
 use ride_tauri_lib::ext_host::{TauriHostExtension, TauriRouteRegistry};
 
 #[test]
@@ -96,7 +95,7 @@ fn load_hello_fixture_wasm() -> Vec<u8> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ipc() {
+async fn daemon_without_ride_std_reaches_connection_ready_and_assigns_module_origin() {
     let wasm_bytes = load_hello_fixture_wasm();
 
     let base_tmp = std::env::temp_dir().join(format!("ride-tauri-nostd-{}", uuid::Uuid::new_v4()));
@@ -113,7 +112,6 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "wasm": "notes.wasm",
         "assets": "ui",
-        "capabilities": ["rpc:self"],
         "listens": [
             "local/custom-notes#rpc"
         ]
@@ -133,13 +131,14 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
     )
     .await
     .expect("daemon starts");
+    let port = hosted.port().unwrap();
     daemon_paths
         .copy_local_auth_to(&client_paths)
         .expect("copy local auth");
     let registry = Arc::new(TauriRouteRegistry::new());
     let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let client = KernelRuntime::start(
-        KernelConfig::peer(format!("http://127.0.0.1:{}", hosted.port().unwrap()))
+        KernelConfig::peer(format!("http://127.0.0.1:{port}"))
             .with_paths(client_paths)
             .with_extensions(vec![ext]),
     )
@@ -165,35 +164,11 @@ async fn daemon_without_ride_std_reaches_connection_ready_and_enforces_scoped_ip
 
     let modules = client.current_modules();
     assert_eq!(modules.len(), 1);
-    let self_addr = ModuleAddress::new("local/custom-notes");
-    let other_addr = ModuleAddress::new("local/other-mod");
-
-    // Authorized self-scoped RPC dispatch end-to-end without ride-std.
-    let rpc_reply = dispatch_module_rpc(
-        &client,
-        &modules,
-        &self_addr,
-        &self_addr,
-        None,
-        serde_json::json!({ "op": "hello" }),
-    )
-    .await
-    .expect("authorized self module_rpc succeeds");
-    assert_eq!(rpc_reply["caller"], "local/custom-notes");
-    assert_eq!(rpc_reply["request"]["op"], "hello");
-
-    // Unauthorized cross-module targets must return 403.
-    let denied_rpc = dispatch_module_rpc(
-        &client,
-        &modules,
-        &self_addr,
-        &other_addr,
-        None,
-        serde_json::json!({ "op": "steal" }),
-    )
-    .await
-    .expect_err("unauthorized cross-module module_rpc must fail");
-    assert_eq!(denied_rpc.code, "forbidden");
+    let sk = ride_kernel::storage_key("local/custom-notes");
+    assert_eq!(
+        modules[0].assets_base_url.as_deref(),
+        Some(format!("http://{sk}.localhost:{port}").as_str())
+    );
 
     drop(state);
     drop(client);

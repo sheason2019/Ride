@@ -1,8 +1,11 @@
 //! Single-port daemon HTTP server hosting:
-//! - `GET /zenoh`: WebSocket bridge into the daemon's private loopback Zenoh router
-//! - `GET /blobs/{sha256}`: Bearer-authenticated `.wasm` CAS blob download
-//! - `GET /mods/{ticket}/{storage_key}[/{*path}]`: ticket-gated module static assets
-//!   with per-module CSP isolation for direct Tauri WebView iframe loading.
+//! - Kernel apex (`127.0.0.1` / `localhost` / raw IP / apex domain):
+//!   - `GET /zenoh`: WebSocket bridge into the daemon's private loopback Zenoh router
+//!   - `GET /blobs/{sha256}`: Bearer-authenticated `.wasm` CAS blob download
+//! - Per-module isolated origins (`<storage_key>.localhost`,
+//!   `<storage_key>.<ip>.sslip.io`, `<storage_key>.<domain>`):
+//!   - Full `/*` capture for any module exporting `wasi:http/handler@0.3.0`
+//!   - Static `assets` file serving at `/` when the module does not export an HTTP handler
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -10,23 +13,25 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
+use axum::extract::{FromRequest, Request as AxumRequest, State};
+use axum::http::{HeaderMap, Method, Response, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{any, get};
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as TungMessage;
 
 use crate::auth::AuthGate;
 use crate::foundation::is_valid_sha256_hex;
+use crate::locator::extract_module_subdomain;
+use crate::wasm::BusModule;
 
 pub(crate) type BlobReader = Arc<dyn Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync>;
 pub(crate) type AssetsRootResolver =
     Arc<dyn Fn(&str) -> Result<Option<PathBuf>, String> + Send + Sync>;
+pub(crate) type HttpHandlerResolver = Arc<dyn Fn(&str) -> Option<Arc<dyn BusModule>> + Send + Sync>;
 
 #[derive(Clone)]
 struct HttpState {
@@ -34,55 +39,60 @@ struct HttpState {
     internal_zenoh_ws_url: String,
     read_blob: BlobReader,
     resolve_assets_root: AssetsRootResolver,
+    resolve_http_handler: HttpHandlerResolver,
 }
 
 pub(crate) struct DaemonHttpServer {
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    task: AbortHandle,
+    shutdown_tx: Option<watch::Sender<bool>>,
+    tasks: Vec<AbortHandle>,
 }
 
 impl DaemonHttpServer {
     pub(crate) fn spawn(
-        listener: TcpListener,
+        listeners: Vec<TcpListener>,
         auth: AuthGate,
         internal_zenoh_ws_url: String,
         read_blob: BlobReader,
         resolve_assets_root: AssetsRootResolver,
+        resolve_http_handler: HttpHandlerResolver,
     ) -> Self {
         let state = HttpState {
             auth,
             internal_zenoh_ws_url,
             read_blob,
             resolve_assets_root,
+            resolve_http_handler,
         };
-        let app = Router::new()
-            .route("/zenoh", get(handle_zenoh_ws))
-            .route("/blobs/{sha256}", get(handle_blob))
-            .route("/mods/{ticket}/{storage_key}", any(handle_mod_root))
-            .route("/mods/{ticket}/{storage_key}/", any(handle_mod_root))
-            .route("/mods/{ticket}/{storage_key}/{*path}", any(handle_mod_file))
-            .with_state(state);
+        let app = Router::new().fallback(dispatch_request).with_state(state);
 
-        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let _ = shutdown_rx.await;
-                })
-                .await;
-        })
-        .abort_handle();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut tasks = Vec::with_capacity(listeners.len());
+        for listener in listeners {
+            let app = app.clone();
+            let mut rx = shutdown_rx.clone();
+            let handle = tokio::spawn(async move {
+                let _ = axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = rx.wait_for(|done| *done).await;
+                    })
+                    .await;
+            })
+            .abort_handle();
+            tasks.push(handle);
+        }
         Self {
             shutdown_tx: Some(shutdown_tx),
-            task,
+            tasks,
         }
     }
 
     pub(crate) fn shutdown(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         }
-        self.task.abort();
+        for handle in self.tasks.drain(..) {
+            handle.abort();
+        }
     }
 }
 
@@ -92,12 +102,71 @@ impl Drop for DaemonHttpServer {
     }
 }
 
-async fn handle_zenoh_ws(
-    ws: WebSocketUpgrade,
-    State(state): State<HttpState>,
-) -> impl IntoResponse {
-    let internal_url = state.internal_zenoh_ws_url;
-    ws.on_upgrade(move |socket| bridge_axum_to_zenoh(socket, internal_url))
+async fn dispatch_request(State(state): State<HttpState>, req: AxumRequest) -> Response<Body> {
+    let host_header = match req.headers().get(header::HOST) {
+        Some(raw) => match raw.to_str() {
+            Ok(s) => Some(s),
+            Err(_) => return empty_status(StatusCode::BAD_REQUEST),
+        },
+        None => req.uri().authority().map(|a| a.as_str()),
+    };
+    if let Some(host) = host_header {
+        match extract_module_subdomain(host) {
+            Ok(Some(storage_key)) => {
+                return dispatch_module_origin(&state, &storage_key, req).await;
+            }
+            Ok(None) => {}
+            Err(_) => return empty_status(StatusCode::BAD_REQUEST),
+        }
+    }
+
+    let path = req.uri().path();
+    if path == "/zenoh" && req.method() == Method::GET {
+        return match WebSocketUpgrade::from_request(req, &state).await {
+            Ok(ws) => {
+                let internal_url = state.internal_zenoh_ws_url;
+                ws.on_upgrade(move |socket| bridge_axum_to_zenoh(socket, internal_url))
+                    .into_response()
+            }
+            Err(rejection) => rejection.into_response(),
+        };
+    }
+    if req.method() == Method::GET
+        && let Some(sha256) = path.strip_prefix("/blobs/")
+        && !sha256.is_empty()
+        && !sha256.contains('/')
+    {
+        return handle_blob(&state, req.headers(), sha256).await;
+    }
+    empty_status(StatusCode::NOT_FOUND)
+}
+
+async fn dispatch_module_origin(
+    state: &HttpState,
+    storage_key: &str,
+    req: AxumRequest,
+) -> Response<Body> {
+    if let Some(module) = (state.resolve_http_handler)(storage_key) {
+        return match module.handle_http(req).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let (status, message) = match err {
+                    crate::wasm::HttpDispatchError::Unavailable(msg) => {
+                        (StatusCode::SERVICE_UNAVAILABLE, msg)
+                    }
+                    crate::wasm::HttpDispatchError::BadGateway(msg) => {
+                        (StatusCode::BAD_GATEWAY, msg)
+                    }
+                };
+                Response::builder()
+                    .status(status)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(Body::from(message))
+                    .unwrap_or_else(|_| empty_status(status))
+            }
+        };
+    }
+    serve_module_static(state, storage_key, req.method().clone(), req.uri().path()).await
 }
 
 async fn bridge_axum_to_zenoh(client_ws: WebSocket, internal_url: String) {
@@ -167,22 +236,19 @@ async fn bridge_axum_to_zenoh(client_ws: WebSocket, internal_url: String) {
     }
 }
 
-async fn handle_blob(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    AxumPath(sha256): AxumPath<String>,
-) -> Response<Body> {
-    let Some(token) = bearer_token(&headers) else {
+async fn handle_blob(state: &HttpState, headers: &HeaderMap, sha256: &str) -> Response<Body> {
+    let Some(token) = bearer_token(headers) else {
         return empty_status(StatusCode::UNAUTHORIZED);
     };
     if !state.auth.verify_bearer(token) {
         return empty_status(StatusCode::UNAUTHORIZED);
     }
-    if !is_valid_sha256_hex(&sha256) {
+    if !is_valid_sha256_hex(sha256) {
         return empty_status(StatusCode::BAD_REQUEST);
     }
     let reader = Arc::clone(&state.read_blob);
-    let result = tokio::task::spawn_blocking(move || reader(&sha256)).await;
+    let sha_owned = sha256.to_string();
+    let result = tokio::task::spawn_blocking(move || reader(&sha_owned)).await;
     match result {
         Ok(Ok(Some(bytes))) => Response::builder()
             .status(StatusCode::OK)
@@ -197,31 +263,11 @@ async fn handle_blob(
     }
 }
 
-async fn handle_mod_root(
-    State(state): State<HttpState>,
-    method: Method,
-    headers: HeaderMap,
-    AxumPath((ticket, storage_key)): AxumPath<(String, String)>,
-) -> Response<Body> {
-    serve_mod_asset(&state, method, &headers, &ticket, &storage_key, "").await
-}
-
-async fn handle_mod_file(
-    State(state): State<HttpState>,
-    method: Method,
-    headers: HeaderMap,
-    AxumPath((ticket, storage_key, rel_path)): AxumPath<(String, String, String)>,
-) -> Response<Body> {
-    serve_mod_asset(&state, method, &headers, &ticket, &storage_key, &rel_path).await
-}
-
-async fn serve_mod_asset(
+async fn serve_module_static(
     state: &HttpState,
-    method: Method,
-    headers: &HeaderMap,
-    ticket: &str,
     storage_key: &str,
-    rel_path: &str,
+    method: Method,
+    raw_path: &str,
 ) -> Response<Body> {
     if method == Method::OPTIONS {
         return Response::builder()
@@ -234,9 +280,6 @@ async fn serve_mod_asset(
     if method != Method::GET && method != Method::HEAD {
         return empty_status(StatusCode::METHOD_NOT_ALLOWED);
     }
-    if !state.auth.verify_asset_ticket(ticket) || !is_safe_segment(storage_key) {
-        return empty_status(StatusCode::FORBIDDEN);
-    }
     let resolver = Arc::clone(&state.resolve_assets_root);
     let sk_owned = storage_key.to_string();
     let root = match tokio::task::spawn_blocking(move || resolver(&sk_owned)).await {
@@ -244,26 +287,18 @@ async fn serve_mod_asset(
         Ok(Ok(None)) => return empty_status(StatusCode::NOT_FOUND),
         Ok(Err(_)) | Err(_) => return empty_status(StatusCode::INTERNAL_SERVER_ERROR),
     };
-    let rel = if rel_path.is_empty() {
+    let decoded = match percent_decode_path(raw_path.trim_start_matches('/')) {
+        Ok(path) => path,
+        Err(status) => return empty_status(status),
+    };
+    let rel = if decoded.is_empty() {
         "index.html"
     } else {
-        rel_path
+        decoded.as_str()
     };
     let file_path = match resolve_confined_file(&root, rel) {
         Ok(path) => path,
         Err(status) => return empty_status(status),
-    };
-    let is_html = file_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"));
-    let csp = if is_html {
-        match extract_safe_host(headers) {
-            Some(host) => Some(build_mod_html_csp(&host, ticket, storage_key)),
-            None => return empty_status(StatusCode::BAD_REQUEST),
-        }
-    } else {
-        None
     };
     let Ok(bytes) = tokio::fs::read(&file_path).await else {
         return empty_status(StatusCode::NOT_FOUND);
@@ -274,22 +309,44 @@ async fn serve_mod_asset(
     } else {
         Body::from(bytes)
     };
-    let mut builder = Response::builder()
+    Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime_for_path(&file_path))
         .header(header::CONTENT_LENGTH, len.to_string())
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store, must-revalidate")
-        .header("X-Content-Type-Options", "nosniff");
-    if let Some(csp) = csp {
-        let Ok(val) = HeaderValue::from_str(&csp) else {
-            return empty_status(StatusCode::INTERNAL_SERVER_ERROR);
-        };
-        builder = builder.header("Content-Security-Policy", val);
-    }
-    builder
+        .header("X-Content-Type-Options", "nosniff")
         .body(body)
         .unwrap_or_else(|_| empty_status(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn percent_decode_path(raw: &str) -> Result<String, StatusCode> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let hi = hex_nibble(bytes[i + 1]).ok_or(StatusCode::BAD_REQUEST)?;
+            let lo = hex_nibble(bytes[i + 2]).ok_or(StatusCode::BAD_REQUEST)?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -298,58 +355,6 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
         .or_else(|| raw.strip_prefix("bearer "))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-}
-
-fn extract_safe_host(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?.trim();
-    if host.is_empty()
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
-    {
-        return None;
-    }
-    let parsed = url::Url::parse(&format!("http://{host}")).ok()?;
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.host_str().is_none()
-        || parsed.path() != "/"
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return None;
-    }
-    Some(host.to_string())
-}
-
-pub(crate) fn build_mod_html_csp(host: &str, ticket: &str, storage_key: &str) -> String {
-    let prefix = format!(
-        "http://{host}/mods/{ticket}/{storage_key}/ https://{host}/mods/{ticket}/{storage_key}/"
-    );
-    let dev_ancestors = if cfg!(debug_assertions) {
-        " http://localhost:1420 http://127.0.0.1:1420"
-    } else {
-        ""
-    };
-    format!(
-        "default-src 'none'; \
-         script-src {prefix}; \
-         style-src 'unsafe-inline' {prefix}; \
-         img-src {prefix} asset: https://asset.localhost http://asset.localhost data: blob:; \
-         font-src {prefix} data:; \
-         media-src {prefix} asset: https://asset.localhost http://asset.localhost data: blob:; \
-         connect-src 'none'; \
-         frame-ancestors 'self' tauri://localhost https://tauri.localhost http://tauri.localhost{dev_ancestors}"
-    )
-}
-
-fn is_safe_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment != "."
-        && segment != ".."
-        && !segment.contains('/')
-        && !segment.contains('\\')
-        && !segment.contains('\0')
 }
 
 pub fn resolve_confined_file(root: &Path, rel_path: &str) -> Result<PathBuf, StatusCode> {
@@ -414,7 +419,6 @@ fn mime_for_path(path: &Path) -> &'static str {
 fn empty_status(status: StatusCode) -> Response<Body> {
     Response::builder()
         .status(status)
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header("X-Content-Type-Options", "nosniff")
         .body(Body::empty())
         .unwrap_or_else(|_| Response::new(Body::empty()))
@@ -424,133 +428,159 @@ fn empty_status(status: StatusCode) -> Response<Body> {
 mod tests {
     use super::*;
     use crate::host::RidePaths;
+    use crate::wasm::{HttpDispatchError, HttpRequest, HttpResponse, ModuleManifest};
+    use futures::future::BoxFuture;
+    use http_body_util::BodyExt;
 
-    fn make_headers(host: Option<&str>) -> HeaderMap {
-        let mut map = HeaderMap::new();
-        if let Some(h) = host {
-            map.insert(header::HOST, HeaderValue::from_str(h).unwrap());
-        }
-        map
-    }
+    struct StubHttpModule;
 
-    #[test]
-    fn extract_safe_host_allowlists_authorities_and_rejects_csp_injection() {
-        for ok in [
-            "127.0.0.1:17433",
-            "localhost:17433",
-            "ride.example.com",
-            "ride.example.com:8443",
-            "[::1]:8443",
-            "[::1]",
-        ] {
-            assert_eq!(
-                extract_safe_host(&make_headers(Some(ok))).as_deref(),
-                Some(ok),
-                "expected valid Host `{ok}`"
-            );
+    impl BusModule for StubHttpModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new("local/stub-http")
         }
-        for bad in [
-            "",
-            "*",
-            "*.evil.com",
-            "user@evil.com",
-            "evil.com?x=1",
-            "evil.com#frag",
-            "evil.com; script-src *",
-            "evil.com/path",
-            "evil.com:99999",
-            "[]",
-        ] {
-            assert!(
-                extract_safe_host(&make_headers(Some(bad))).is_none(),
-                "expected rejected Host `{bad}`"
-            );
+
+        fn handles_http(&self) -> bool {
+            true
         }
-        assert!(extract_safe_host(&make_headers(None)).is_none());
+
+        fn handle_http(
+            &self,
+            req: HttpRequest,
+        ) -> BoxFuture<'_, Result<HttpResponse, HttpDispatchError>> {
+            Box::pin(async move {
+                if req.uri().path() == "/draining" {
+                    return Err(HttpDispatchError::Unavailable(
+                        "module `local/stub-http` is draining".into(),
+                    ));
+                }
+                let method = req.method().to_string();
+                let uri = req.uri().to_string();
+                let body_bytes = req
+                    .into_body()
+                    .collect()
+                    .await
+                    .map_err(|e| HttpDispatchError::BadGateway(e.to_string()))?
+                    .to_bytes();
+                let body = format!("{method} {uri} {}", String::from_utf8_lossy(&body_bytes));
+                Ok(Response::builder()
+                    .status(StatusCode::CREATED)
+                    .header("x-module", "stub")
+                    .body(Body::from(body))
+                    .unwrap())
+            })
+        }
     }
 
     #[tokio::test]
-    async fn serve_mod_asset_enforces_host_csp_and_propagates_resolver_errors() {
+    async fn subdomain_dispatch_routes_to_http_handler_static_assets_and_isolates_apex() {
         let tmp = tempfile::tempdir().unwrap();
         let ui_dir = tmp.path().join("ui");
         std::fs::create_dir_all(&ui_dir).unwrap();
         std::fs::write(ui_dir.join("index.html"), "<html>ok</html>").unwrap();
         let auth = AuthGate::open(&RidePaths::new(tmp.path())).unwrap();
-        let ticket = auth.asset_ticket().to_string();
 
-        // 1. Valid Host -> 200 OK with strict CSP.
         let root_ok = ui_dir.clone();
-        let state_ok = HttpState {
-            auth: auth.clone(),
-            internal_zenoh_ws_url: "ws://127.0.0.1:1".into(),
-            read_blob: Arc::new(|_| Ok(None)),
-            resolve_assets_root: Arc::new(move |_| Ok(Some(root_ok.clone()))),
-        };
-        for valid_host in ["127.0.0.1:17433", "ride.example.com", "[::1]:8443"] {
-            let resp = serve_mod_asset(
-                &state_ok,
-                Method::GET,
-                &make_headers(Some(valid_host)),
-                &ticket,
-                "demo-mod",
-                "index.html",
-            )
-            .await;
-            assert_eq!(resp.status(), StatusCode::OK);
-            let csp = resp
-                .headers()
-                .get("Content-Security-Policy")
-                .expect("HTML response must include CSP")
-                .to_str()
-                .unwrap();
-            assert!(
-                csp.contains(&format!("http://{valid_host}/mods/{ticket}/demo-mod/")),
-                "unexpected csp: {csp}"
-            );
-        }
-
-        // 2. Malicious or missing Host -> 400 Bad Request (fail closed, never 200 without CSP).
-        for bad_host in [
-            None,
-            Some("*"),
-            Some("*.evil.com"),
-            Some("user@evil.com"),
-            Some("evil.com?x"),
-            Some("evil.com#x"),
-            Some("evil.com; script-src *"),
-        ] {
-            let resp = serve_mod_asset(
-                &state_ok,
-                Method::GET,
-                &make_headers(bad_host),
-                &ticket,
-                "demo-mod",
-                "index.html",
-            )
-            .await;
-            assert_eq!(
-                resp.status(),
-                StatusCode::BAD_REQUEST,
-                "expected 400 for Host={bad_host:?}"
-            );
-        }
-
-        // 3. Resolver error -> 500 Internal Server Error (not silently swallowed into 404).
-        let state_err = HttpState {
+        let http_mod: Arc<dyn BusModule> = Arc::new(StubHttpModule);
+        let state = HttpState {
             auth,
             internal_zenoh_ws_url: "ws://127.0.0.1:1".into(),
-            read_blob: Arc::new(|_| Ok(None)),
-            resolve_assets_root: Arc::new(|_| Err("disk manifest io failure".into())),
+            read_blob: Arc::new(|_| Ok(Some(b"wasm-bytes".to_vec()))),
+            resolve_assets_root: Arc::new(move |sk| {
+                Ok((sk == "static--0123456789ab").then(|| root_ok.clone()))
+            }),
+            resolve_http_handler: Arc::new(move |sk| {
+                (sk == "dyn--0123456789ab").then(|| Arc::clone(&http_mod))
+            }),
         };
-        let resp = serve_mod_asset(
-            &state_err,
-            Method::GET,
-            &make_headers(Some("127.0.0.1:17433")),
-            &ticket,
-            "demo-mod",
-            "index.html",
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        // 1. Dynamic module captures any method and arbitrary path under its own origin.
+        let req = AxumRequest::builder()
+            .method(Method::POST)
+            .uri("/api/v1/echo?a=1")
+            .header(header::HOST, "dyn--0123456789ab.localhost:17433")
+            .body(Body::from("hello"))
+            .unwrap();
+        let resp = dispatch_request(State(state.clone()), req).await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert_eq!(resp.headers().get("x-module").unwrap(), "stub");
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, &b"POST /api/v1/echo?a=1 hello"[..]);
+
+        // 1b. Trailing-dot FQDN still routes to the module origin and never falls through.
+        let fqdn_req = AxumRequest::builder()
+            .method(Method::GET)
+            .uri("/fqdn")
+            .header(header::HOST, "dyn--0123456789ab.localhost.:17433")
+            .body(Body::empty())
+            .unwrap();
+        let resp = dispatch_request(State(state.clone()), fqdn_req).await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+
+        // 1c. Unavailable handler error maps cleanly to 503 Service Unavailable.
+        let draining_req = AxumRequest::builder()
+            .method(Method::GET)
+            .uri("/draining")
+            .header(header::HOST, "dyn--0123456789ab.localhost:17433")
+            .body(Body::empty())
+            .unwrap();
+        let resp = dispatch_request(State(state.clone()), draining_req).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // 2. Static-only module serves root index.html and rejects traversal.
+        let req = AxumRequest::builder()
+            .method(Method::GET)
+            .uri("/")
+            .header(
+                header::HOST,
+                "static--0123456789ab.192-168-1-10.sslip.io:17433",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let resp = dispatch_request(State(state.clone()), req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, &b"<html>ok</html>"[..]);
+
+        let traversal = AxumRequest::builder()
+            .method(Method::GET)
+            .uri("/%2e%2e%2fsecret")
+            .header(header::HOST, "static--0123456789ab.localhost:17433")
+            .body(Body::empty())
+            .unwrap();
+        let resp = dispatch_request(State(state.clone()), traversal).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // 3. Unknown module subdomain (including trailing-dot FQDN) never reaches apex (/blobs/*).
+        for unknown_host in ["unknown.localhost:17433", "unknown.localhost.:17433"] {
+            let probe_blob = AxumRequest::builder()
+                .method(Method::GET)
+                .uri("/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .header(header::HOST, unknown_host)
+                .body(Body::empty())
+                .unwrap();
+            let resp = dispatch_request(State(state.clone()), probe_blob).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::NOT_FOUND,
+                "host=`{unknown_host}`"
+            );
+        }
+
+        // 4. Malformed Host headers fail closed with 400 Bad Request instead of falling to apex.
+        for bad_host in [
+            "bad host:17433",
+            "dyn--0123456789ab.localhost:abc",
+            "foo..bar:17433",
+            "",
+        ] {
+            let req = AxumRequest::builder()
+                .method(Method::GET)
+                .uri("/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .header(header::HOST, bad_host)
+                .body(Body::empty())
+                .unwrap();
+            let resp = dispatch_request(State(state.clone()), req).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "host=`{bad_host}`");
+        }
     }
 }

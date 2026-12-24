@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   detectPlatform,
-  fallbackMediaAssetUrl,
   normalizeGuestSubPath,
   type RideModuleContext,
   type RideThemeSnapshot,
@@ -9,7 +8,7 @@ import {
   type SystemInsets,
 } from '@ride/sdk';
 import { ViewLayer, cn } from '@ride/ui';
-import { hostApi, isTauriEnvironment, type SyncedUiModule } from '../state/hostApi';
+import { hostApi, type SyncedUiModule } from '../state/hostApi';
 import {
   getKeyboardAnimatingSnapshot,
   getViewportInsetsSnapshot,
@@ -169,25 +168,6 @@ export function L2SandboxHost({
     const adapter = hostRef.current;
 
     switch (req.kind) {
-      case 'module:rpc': {
-        const p = req.payload as {
-          target?: string;
-          channel?: string | null;
-          request: unknown;
-        };
-        const target = !p.target || p.target === 'self' ? slot.mod.id : p.target;
-        const doRpc = adapter?.moduleRpc ?? hostApi.moduleRpc;
-        return await doRpc(slot.mod.id, target, p.request, p.channel ?? null);
-      }
-      case 'media:resolveUrl': {
-        const p = req.payload as { scope: string; path: string };
-        if (adapter?.mediaResolveUrl) {
-          return await adapter.mediaResolveUrl(p.scope, p.path);
-        }
-        return isTauriEnvironment()
-          ? await hostApi.mediaResolveUrl(p.scope, p.path)
-          : fallbackMediaAssetUrl(p.scope, p.path);
-      }
       case 'context:get':
         return manager.buildSlotContext(slot);
       case 'navigation:pushSubPath': {
@@ -240,7 +220,7 @@ export function L2SandboxHost({
         return await hostApi.statePatch(entries, slot.mod.id);
       }
       default:
-        throw new Error(`Unsupported sandbox RPC: ${req.kind}`);
+        throw new Error(`Unsupported host bridge request: ${req.kind}`);
     }
   };
 
@@ -254,7 +234,6 @@ export function L2SandboxHost({
       iframe,
       id: slot.mod.id,
       storageKey: slot.mod.storage_key,
-      capabilities: slot.mod.ui.capabilities,
       themeSnapshot: env.themeSnapshot,
       context: manager.buildSlotContext(slot),
       platform,
@@ -264,29 +243,6 @@ export function L2SandboxHost({
       insets: initialInsets,
       windowChromeTop: initialWindowChromeTop,
       keyboardAnimating: initialAnimating,
-      onStreamSubscribe: async (req, onEvent) => {
-        const adapter = hostRef.current;
-        const target = !req.target || req.target === 'self' ? slot.mod.id : req.target;
-        const subFn =
-          adapter?.moduleStreamSubscribe ??
-          (isTauriEnvironment() ? hostApi.moduleStreamSubscribe : undefined);
-        const unsubFn =
-          adapter?.moduleStreamUnsubscribe ??
-          (isTauriEnvironment() ? hostApi.moduleStreamUnsubscribe : undefined);
-        if (!subFn) {
-          return () => {};
-        }
-        const streamId = await subFn(
-          slot.mod.id,
-          target,
-          req.channel,
-          onEvent,
-          req.filter,
-        );
-        return () => {
-          void unsubFn?.(streamId).catch(() => {});
-        };
-      },
       onRequest: (req) => handleRpc(slot, req),
     });
     commitSlotInsets(
@@ -354,11 +310,6 @@ export function L2SandboxHost({
               title={slot.mod.id}
               src={slot.src || undefined}
               allow="clipboard-write"
-              sandbox={
-                slot.remoteUiUrl
-                  ? 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox'
-                  : 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox'
-              }
               onLoad={(event) => {
                 setLoadedFrames((prev) => {
                   if (prev.has(frameKey)) return prev;

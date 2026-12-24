@@ -13,7 +13,6 @@ const sampleModule: SyncedUiModule = {
   ui: {
     assets: 'ui',
     entry: 'ui/index.html',
-    capabilities: ['context.read'],
     routes: [
       {
         path: '/home',
@@ -139,7 +138,6 @@ describe('useHostShell Tier-1 Daemon-first boot and explicit workspace entry', (
       ui: {
             assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: [],
         routes: [
           {
             path: '/prefs',

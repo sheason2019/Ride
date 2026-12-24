@@ -75,7 +75,6 @@ describe('navigation state & shared state sandbox channel', () => {
       iframe,
       id: 'local/notes',
       storageKey: 'local_notes--000000000000',
-      capabilities: ['navigation', 'state:write'],
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',
@@ -122,43 +121,6 @@ describe('navigation state & shared state sandbox channel', () => {
     await clientSdk.state?.set('theme', 'dark');
     await clientSdk.state?.patch({ locale: 'zh' });
     expect(requests.map((r) => r.kind)).toEqual(['state:patch', 'state:patch']);
-    channel.dispose();
-  });
-
-  it('allows open shared state reads/subscribe while gating writes by capability', async () => {
-    const onRequest = vi.fn().mockResolvedValue({ theme: 'light', locale: 'en' });
-    const iframe = makeFakeIframe();
-    const sdkPromise = createSandboxClientSdk();
-    const channel = attachSandboxChannel({
-      iframe,
-      id: 'local/notes',
-      storageKey: 'local_notes--000000000000',
-      capabilities: ['state:theme'],
-      themeSnapshot: makeTheme(),
-      context: makeContext(),
-      platform: 'android',
-      sharedState: { theme: 'light', locale: 'en' },
-      onRequest,
-    });
-    const clientSdk = await sdkPromise;
-
-    await expect(clientSdk.navigation.getState?.()).rejects.toThrow(
-      'capability denied (navigation) for module local/notes',
-    );
-    expect(() => clientSdk.navigation.subscribeState?.(() => {})).toThrow(
-      'capability denied (navigation) for module local/notes',
-    );
-
-    const seen: SharedStateMap[] = [];
-    const unsub = clientSdk.state?.subscribe((s) => seen.push(s)) ?? (() => {});
-    expect(seen).toEqual([{ theme: 'light', locale: 'en' }]);
-    unsub();
-
-    await clientSdk.state?.set('theme', 'dark');
-    await expect(clientSdk.state?.set('locale', 'zh')).rejects.toThrow(
-      'capability denied (state:locale) for module local/notes',
-    );
-    expect(onRequest).toHaveBeenCalledTimes(1);
     channel.dispose();
   });
 });

@@ -23,13 +23,6 @@ export interface SystemInsets {
   ime: number;
 }
 
-export interface ModuleStreamEvent<T = unknown> {
-  subscription_id: string;
-  id: string;
-  channel: string;
-  payload: T;
-}
-
 export interface RideThemeSnapshot {
   mode: ResolvedThemeMode;
   nativeVibrancy?: boolean;
@@ -98,27 +91,17 @@ export interface RideSharedStateSdk {
 
 export type PlatformName = 'macos' | 'windows' | 'linux' | 'ios' | 'android';
 
+export function detectPlatform(): PlatformName {
+  if (typeof navigator === 'undefined') return 'macos';
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod')) return 'ios';
+  if (ua.includes('windows')) return 'windows';
+  if (ua.includes('linux')) return 'linux';
+  return 'macos';
+}
+
 export interface RideModuleSdk {
-  rpc: {
-    call<Res = unknown>(opts: {
-      target?: string;
-      channel?: string | null;
-      request: unknown;
-    }): Promise<Res>;
-  };
-  stream?: {
-    subscribe<T = unknown>(
-      opts: {
-        target?: string;
-        channel: string;
-        filter?: unknown;
-      },
-      cb: (event: ModuleStreamEvent<T>) => void,
-    ): () => void;
-  };
-  media?: {
-    resolveUrl(scope: string, path: string): Promise<string>;
-  };
   context: {
     get(): Promise<RideModuleContext>;
     subscribe(cb: (ctx: RideModuleContext) => void): () => void;

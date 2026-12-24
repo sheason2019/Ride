@@ -66,7 +66,7 @@ impl ActiveDeliveryGuard {
         retired: &Arc<tokio::sync::Notify>,
         draining: &Arc<AtomicBool>,
     ) -> Self {
-        active.fetch_add(1, Ordering::AcqRel);
+        active.fetch_add(1, Ordering::SeqCst);
         Self {
             active: Arc::clone(active),
             retired: Arc::clone(retired),
@@ -77,8 +77,7 @@ impl ActiveDeliveryGuard {
 
 impl Drop for ActiveDeliveryGuard {
     fn drop(&mut self) {
-        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 && self.draining.load(Ordering::Acquire)
-        {
+        if self.active.fetch_sub(1, Ordering::SeqCst) == 1 && self.draining.load(Ordering::SeqCst) {
             self.retired.notify_waiters();
         }
     }

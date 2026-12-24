@@ -67,7 +67,6 @@ describe('read-only sandbox insets channel (zero DOM injection)', () => {
       iframe: makeFakeIframe(),
       id: 'local/notes',
       storageKey: 'local_notes--000000000000',
-      capabilities: [],
       themeSnapshot: makeTheme(),
       context: makeContext(),
       platform: 'android',

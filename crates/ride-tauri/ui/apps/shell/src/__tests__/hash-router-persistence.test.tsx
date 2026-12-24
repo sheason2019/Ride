@@ -103,7 +103,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       ui: {
         assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: [],
         routes: [
           {
             path: '/models',
@@ -114,7 +113,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-provider',
-      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
+      assets_base_url: 'http://demo-mod.localhost:17433',
     };
 
     const bootDef = deferred<BootStatus>();
@@ -222,7 +221,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       ui: {
         assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: [],
         routes: [
           {
             path: '/threads',
@@ -234,7 +232,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-threads',
-      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
+      assets_base_url: 'http://demo-mod.localhost:17433',
     };
     const bridge = makePersistedBridge({
       uiModulesList: vi.fn().mockResolvedValue([mod]),
@@ -321,7 +319,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       ui: {
         assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: [],
         routes: [
           {
             path: '/models',
@@ -332,7 +329,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-provider',
-      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
+      assets_base_url: 'http://demo-mod.localhost:17433',
     };
     const pendingList = deferred<SyncedUiModule[]>();
     const bridge = makePersistedBridge({
@@ -369,7 +366,6 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
       ui: {
         assets: 'ui',
         entry: 'ui/index.html',
-        capabilities: [],
         routes: [
           {
             path: '/models',
@@ -380,7 +376,7 @@ describe('HashRouter persistence and two-way L2 subPath synchronization', () => 
         ],
       },
       ui_sha256: 'sha-provider',
-      assets_base_url: 'http://127.0.0.1:17433/mods/ticket-test/demo-mod',
+      assets_base_url: 'http://demo-mod.localhost:17433',
     };
 
     let emit: ((frame: HostEventFrame) => void) | null = null;

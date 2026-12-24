@@ -177,22 +177,6 @@ fn error_message(err: &KernelError) -> String {
     }
 }
 
-fn build_assets_base_url(
-    daemon_url: &str,
-    asset_ticket: &str,
-    entry: &PeerModuleEntry,
-) -> Option<String> {
-    if entry.assets_sha256.is_none() || asset_ticket.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "{}/mods/{}/{}",
-        daemon_url.trim_end_matches('/'),
-        asset_ticket,
-        entry.storage_key
-    ))
-}
-
 impl KernelRuntime {
     pub(crate) fn set_error_state(&self, message: String) {
         let Ok(peer) = self.peer_state() else {
@@ -326,10 +310,7 @@ impl KernelRuntime {
             return Err(err);
         }
         let prev_modules = self.current_modules();
-        let (synced_modules, warnings) = match self
-            .reconcile_modules(&manifest.asset_ticket, &manifest.modules)
-            .await
-        {
+        let (synced_modules, warnings) = match self.reconcile_modules(&manifest.modules).await {
             Ok(outcome) => outcome,
             Err(err) => {
                 let msg = error_message(&err);
@@ -510,7 +491,6 @@ impl KernelRuntime {
 
     async fn reconcile_modules(
         &self,
-        asset_ticket: &str,
         modules: &[PeerModuleEntry],
     ) -> Result<(Vec<SyncedModule>, Vec<String>), KernelError> {
         use std::sync::atomic::AtomicUsize;
@@ -551,7 +531,8 @@ impl KernelRuntime {
             .iter()
             .copied()
             .filter_map(|entry| {
-                let assets_base_url = build_assets_base_url(daemon_url, asset_ticket, entry);
+                let assets_base_url =
+                    crate::locator::module_origin_url(daemon_url, &entry.storage_key);
                 (!peer.matches_entry(entry, assets_base_url.as_deref()))
                     .then_some((entry, assets_base_url))
             })
@@ -608,7 +589,7 @@ impl KernelRuntime {
             let sandbox_dir = mounted_sandboxes
                 .remove(&entry.id)
                 .unwrap_or_else(|| self.module_sandbox_for(&entry.id));
-            let assets_base_url = build_assets_base_url(daemon_url, asset_ticket, entry);
+            let assets_base_url = crate::locator::module_origin_url(daemon_url, &entry.storage_key);
             inventory.push(SyncedModule {
                 id: entry.id.clone(),
                 storage_key: storage_key(&entry.id),

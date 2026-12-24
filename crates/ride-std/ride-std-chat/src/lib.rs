@@ -8,6 +8,7 @@ mod config_schema;
 mod dom;
 mod help_card;
 mod history;
+mod http_server;
 mod inbox;
 mod model;
 mod models_modal;
@@ -54,19 +55,6 @@ impl Guest for ChatComponent {
         }
         let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
         let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
-        let mut rpc_sub = ctx
-            .subscribe(config_schema::CHAT_RPC_CHANNEL.to_string())
-            .await?;
-        spawn_local(async move {
-            while let Some(d) = rpc_sub.next().await {
-                spawn_local(async move {
-                    match config_schema::proxy_peer_rpc(&d).await {
-                        Ok(bytes) => d.reply(&bytes),
-                        Err(err) => d.fail(&err),
-                    }
-                });
-            }
-        });
         if has_tauri {
             let chat_source = match option_env!("RIDE_STD_VITE_URL") {
                 Some(base) if !base.trim().is_empty() => WebSource::Remote(format!(

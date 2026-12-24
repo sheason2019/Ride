@@ -139,6 +139,166 @@ fn has_port(authority: &str) -> bool {
         .is_some_and(|(host, port)| !host.is_empty() && !host.contains(':') && !port.is_empty())
 }
 
+/// Default stateless wildcard-IP DNS suffix used when turning raw remote IP
+/// daemon URLs into per-module subdomain origins (`<storage_key>.<ip>.sslip.io`).
+/// Chosen over `nip.io` for better Mainland China network reachability.
+pub const DEFAULT_IP_DNS_DOMAIN: &str = "sslip.io";
+
+/// Whether `label` is a valid single RFC 1123 lowercase DNS label (`[a-z0-9-]`,
+/// 1..=63 bytes, not starting or ending with `-`).
+pub fn is_valid_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Derives the isolated per-module HTTP(S) origin URL for `storage_key` from
+/// the daemon's base URL:
+/// - Loopback (`127.0.0.1` / `localhost` / `[::1]`) -> `http://<storage_key>.localhost[:port]`
+/// - IPv4 (`192.168.1.10`) -> `<scheme>://<storage_key>.192-168-1-10.sslip.io[:port]`
+/// - IPv6 (`2001:db8::1`) -> `<scheme>://<storage_key>.2001-db8-0-0-0-0-0-1.sslip.io[:port]`
+/// - Domain (`ride.example.com`) -> `<scheme>://<storage_key>.ride.example.com[:port]`
+pub fn module_origin_url(daemon_url: &str, storage_key: &str) -> Option<String> {
+    if !is_valid_dns_label(storage_key) {
+        return None;
+    }
+    let ip_suffix = DEFAULT_IP_DNS_DOMAIN;
+    let normalized = normalize_locator(daemon_url).ok()?;
+    let parsed = Url::parse(&normalized).ok()?;
+    let scheme = parsed.scheme();
+    let host = parsed.host_str()?.trim_matches(['[', ']']);
+    let host_lower = host.to_ascii_lowercase();
+    let parent = if matches!(host_lower.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        "localhost".to_string()
+    } else if let Ok(ip) = host_lower.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                let [a, b, c, d] = v4.octets();
+                format!("{a}-{b}-{c}-{d}.{ip_suffix}")
+            }
+            IpAddr::V6(v6) => {
+                let segs = v6
+                    .segments()
+                    .iter()
+                    .map(|s| format!("{s:x}"))
+                    .collect::<Vec<_>>()
+                    .join("-");
+                format!("{segs}.{ip_suffix}")
+            }
+        }
+    } else {
+        host_lower
+    };
+    let port_part = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!("{scheme}://{storage_key}.{parent}{port_part}"))
+}
+
+/// Extracts the target module `storage_key` from an HTTP `Host` header when the
+/// request targets a per-module subdomain:
+/// - `Ok(Some(storage_key))`: request targets a module origin subdomain
+/// - `Ok(None)`: request targets the kernel apex (`localhost`, raw IP, apex domain)
+/// - `Err(reason)`: malformed `Host` header (caller must fail closed with `400 Bad Request`)
+pub fn extract_module_subdomain(host_header: &str) -> Result<Option<String>, &'static str> {
+    let host = strip_host_port(host_header)
+        .ok_or("malformed Host header")?
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return Err("empty Host header");
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(None);
+    }
+    // Strip at most one RFC 1034/9110 trailing FQDN root dot so `<sk>.localhost.`
+    // routes to the module origin instead of falling through to the kernel apex.
+    let dns = host.strip_suffix('.').unwrap_or(&host);
+    if !is_valid_hostname(dns) {
+        return Err("invalid hostname in Host header");
+    }
+    if dns == "localhost" {
+        return Ok(None);
+    }
+    let Some((first, rest)) = dns.split_once('.') else {
+        return Ok(None);
+    };
+    if rest == "localhost" {
+        return Ok(Some(first.to_string()));
+    }
+    if rest.ends_with(".localhost") {
+        return Err("nested localhost subdomain is not supported");
+    }
+    if is_storage_key_label(first) || is_ip_wildcard_parent(rest) {
+        Ok(Some(first.to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn strip_host_port(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        let (addr, rest) = after_open.split_once(']')?;
+        if !rest.is_empty() {
+            let port = rest.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        return addr.parse::<Ipv6Addr>().is_ok().then_some(addr);
+    }
+    match trimmed.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(host)
+        }
+        Some(_) => None,
+        None => Some(trimmed),
+    }
+}
+
+fn is_valid_hostname(host: &str) -> bool {
+    !host.is_empty() && host.split('.').all(is_valid_dns_label)
+}
+
+fn is_storage_key_label(label: &str) -> bool {
+    let Some((prefix, digest)) = label.rsplit_once("--") else {
+        return false;
+    };
+    !prefix.is_empty()
+        && digest.len() == 12
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_ip_wildcard_parent(parent: &str) -> bool {
+    let Some(encoded_ip) = parent
+        .strip_suffix(".sslip.io")
+        .or_else(|| parent.strip_suffix(".nip.io"))
+    else {
+        return false;
+    };
+    if encoded_ip.is_empty() {
+        return false;
+    }
+    // Dashed IPv4 (`192-168-1-10`), dotted IPv4 (`192.168.1.10`), or dashed IPv6.
+    encoded_ip.parse::<Ipv4Addr>().is_ok()
+        || encoded_ip.replace('-', ".").parse::<Ipv4Addr>().is_ok()
+        || encoded_ip.replace('-', ":").parse::<Ipv6Addr>().is_ok()
+}
+
 pub fn local_url(port: u16) -> String {
     local_locator(port)
 }
@@ -149,4 +309,97 @@ pub fn daemon_url(typed: &str) -> Result<String, String> {
 
 pub fn is_loopback(typed: &str) -> bool {
     locator_is_loopback(typed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_origin_url_maps_loopback_ip_and_custom_domain() {
+        let sk = "ride-std-chat--0123456789ab";
+        assert_eq!(
+            module_origin_url("http://127.0.0.1:17433", sk).as_deref(),
+            Some("http://ride-std-chat--0123456789ab.localhost:17433")
+        );
+        assert_eq!(
+            module_origin_url("http://localhost:17433", sk).as_deref(),
+            Some("http://ride-std-chat--0123456789ab.localhost:17433")
+        );
+        assert_eq!(
+            module_origin_url("http://[::1]:17433", sk).as_deref(),
+            Some("http://ride-std-chat--0123456789ab.localhost:17433")
+        );
+        assert_eq!(
+            module_origin_url("http://192.168.1.10:17433", sk).as_deref(),
+            Some("http://ride-std-chat--0123456789ab.192-168-1-10.sslip.io:17433")
+        );
+        assert_eq!(
+            module_origin_url("http://[2001:db8::1]:17433", sk).as_deref(),
+            Some("http://ride-std-chat--0123456789ab.2001-db8-0-0-0-0-0-1.sslip.io:17433")
+        );
+        assert_eq!(
+            module_origin_url("https://ride.example.com", sk).as_deref(),
+            Some("https://ride-std-chat--0123456789ab.ride.example.com")
+        );
+        assert_eq!(
+            module_origin_url("https://ride.example.com:8443", sk).as_deref(),
+            Some("https://ride-std-chat--0123456789ab.ride.example.com:8443")
+        );
+        assert_eq!(module_origin_url("http://127.0.0.1:17433", "bad_key"), None);
+    }
+
+    #[test]
+    fn extract_module_subdomain_separates_modules_from_kernel_apex() {
+        let sk = "chat--0123456789ab";
+        for (host, expected) in [
+            ("chat--0123456789ab.localhost:17433", Ok(Some(sk))),
+            ("CHAT--0123456789AB.LOCALHOST:17433", Ok(Some(sk))),
+            ("chat--0123456789ab.localhost.:17433", Ok(Some(sk))),
+            (
+                "chat--0123456789ab.192-168-1-10.sslip.io:17433",
+                Ok(Some(sk)),
+            ),
+            (
+                "chat--0123456789ab.192-168-1-10.sslip.io.:17433",
+                Ok(Some(sk)),
+            ),
+            ("chat--0123456789ab.192-168-1-10.nip.io:17433", Ok(Some(sk))),
+            (
+                "chat--0123456789ab.192.168.1.10.sslip.io:17433",
+                Ok(Some(sk)),
+            ),
+            ("chat--0123456789ab.ride.example.com", Ok(Some(sk))),
+            ("chat--0123456789ab.my-cn-dns.cn:8443", Ok(Some(sk))),
+            ("unknown.localhost:17433", Ok(Some("unknown"))),
+            ("unknown.localhost.:17433", Ok(Some("unknown"))),
+            ("unknown.192-168-1-10.sslip.io:17433", Ok(Some("unknown"))),
+            // Valid kernel apex hosts must return Ok(None)
+            ("127.0.0.1:17433", Ok(None)),
+            ("[::1]:17433", Ok(None)),
+            ("localhost:17433", Ok(None)),
+            ("localhost.:17433", Ok(None)),
+            ("192.168.1.10:17433", Ok(None)),
+            ("192-168-1-10.sslip.io:17433", Ok(None)),
+            ("ride.example.com", Ok(None)),
+            ("ride.example.com:8443", Ok(None)),
+            // Malformed Host headers must fail closed with Err(())
+            ("", Err(())),
+            ("bad host:17433", Err(())),
+            ("chat--0123456789ab.localhost:abc", Err(())),
+            ("foo..bar:17433", Err(())),
+            ("chat--0123456789ab.localhost..:17433", Err(())),
+            ("a.b.localhost:17433", Err(())),
+            (":17433", Err(())),
+            ("[::1]:abc", Err(())),
+            ("[not-ipv6]:17433", Err(())),
+        ] {
+            let actual = extract_module_subdomain(host);
+            assert_eq!(
+                actual.as_ref().map(|opt| opt.as_deref()).map_err(|_| ()),
+                expected,
+                "host=`{host}`"
+            );
+        }
+    }
 }

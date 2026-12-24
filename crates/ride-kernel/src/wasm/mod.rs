@@ -73,6 +73,15 @@ pub struct PublishOptions {
     pub express: bool,
 }
 
+pub type HttpRequest = http::Request<axum::body::Body>;
+pub type HttpResponse = http::Response<axum::body::Body>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpDispatchError {
+    Unavailable(String),
+    BadGateway(String),
+}
+
 /// Unified declarative module interface for WASM components and native stubs.
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
@@ -91,6 +100,23 @@ pub trait BusModule: Send + Sync + 'static {
 
     fn exports_interface(&self, _iface: &str) -> bool {
         false
+    }
+
+    fn handles_http(&self) -> bool {
+        false
+    }
+
+    fn handle_http(
+        &self,
+        req: HttpRequest,
+    ) -> BoxFuture<'_, Result<HttpResponse, HttpDispatchError>> {
+        let _ = req;
+        Box::pin(async {
+            Err(HttpDispatchError::BadGateway(format!(
+                "module `{}` does not export `wasi:http/handler@0.3.0`",
+                self.manifest().id
+            )))
+        })
     }
 
     fn subscriptions(&self) -> Vec<String> {

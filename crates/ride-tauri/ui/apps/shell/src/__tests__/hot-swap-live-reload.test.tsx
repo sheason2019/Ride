@@ -34,11 +34,10 @@ function makeMod(
     storage_key: key,
     version,
     ui_sha256: uiSha,
-    assets_base_url: assetsBaseUrl ?? `http://127.0.0.1:17433/mods/ticket-test/${key}`,
+    assets_base_url: assetsBaseUrl ?? `http://${key}.localhost:17433`,
     ui: {
       assets: 'ui',
       entry: 'ui/index.html',
-      capabilities: ['context.read'],
       routes: [
         {
           path: '/main',
@@ -94,7 +93,6 @@ function makeBridge(
       onEventCb(cb);
     }),
     pickModuleArchive: vi.fn().mockResolvedValue(null),
-    moduleRpc: vi.fn().mockResolvedValue({}),
   };
 }
 
@@ -107,10 +105,10 @@ describe('UI hot-swap & cache busting', () => {
       'Notes',
       {},
       'ride-std-ext-notes--abc123',
-      'http://127.0.0.1:17433/mods/ticket-abc/ride-std-ext-notes--abc123',
+      'http://ride-std-ext-notes--abc123.localhost:17433',
     );
     expect(resolveL2ModuleEntry(modV1).iframeSrc).toBe(
-      'http://127.0.0.1:17433/mods/ticket-abc/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
+      'http://ride-std-ext-notes--abc123.localhost:17433/index.html?v=sha256-v1',
     );
     const modRemote = makeMod(
       'ghcr.io/sheason2019/ride-std-ext-notes',
@@ -119,10 +117,10 @@ describe('UI hot-swap & cache busting', () => {
       'Notes',
       {},
       'ride-std-ext-notes--abc123',
-      'https://ride.example.com/mods/ticket-abc/ride-std-ext-notes--abc123/',
+      'https://ride-std-ext-notes--abc123.ride.example.com/',
     );
     expect(resolveL2ModuleEntry(modRemote, 'https://tauri.localhost').iframeSrc).toBe(
-      'https://ride.example.com/mods/ticket-abc/ride-std-ext-notes--abc123/index.html?v=sha256-v1',
+      'https://ride-std-ext-notes--abc123.ride.example.com/index.html?v=sha256-v1',
     );
     const modNoBase = makeMod(
       'ghcr.io/sheason2019/ride-std-ext-notes',
@@ -207,7 +205,7 @@ describe('UI hot-swap & cache busting', () => {
     manager.resetForDaemonSwitch();
   });
 
-  it('evicts and disposes warm slots when assets_base_url rotates ticket with identical version and ui_sha256', () => {
+  it('evicts and disposes warm slots when module origin changes with identical version and ui_sha256', () => {
     const manager = new SandboxPoolManager(4, {
       themeSnapshot: { mode: 'light', nativeVibrancy: false },
       locale: 'en',
@@ -222,16 +220,16 @@ describe('UI hot-swap & cache busting', () => {
         nativeVibrancy: false,
       },
     });
-    const modTicketA = makeMod(
+    const modOriginA = makeMod(
       'alpha-module/alpha',
       '0.1.0',
       'sha-same',
       'Alpha',
       {},
       'alpha',
-      'http://127.0.0.1:17433/mods/ticket-a/alpha',
+      'http://alpha.localhost:17433',
     );
-    const slot = manager.activate({ mod: modTicketA, subPath: '/main' });
+    const slot = manager.activate({ mod: modOriginA, subPath: '/main' });
     const dispose = vi.fn();
     slot.channel = {
       pushContext: vi.fn(),
@@ -243,22 +241,22 @@ describe('UI hot-swap & cache busting', () => {
       dispose,
     };
 
-    const modTicketB = makeMod(
+    const modOriginB = makeMod(
       'alpha-module/alpha',
       '0.1.0',
       'sha-same',
       'Alpha',
       {},
       'alpha',
-      'http://127.0.0.1:17433/mods/ticket-b/alpha',
+      'http://alpha.localhost:18433',
     );
-    manager.reconcileModules([modTicketB]);
+    manager.reconcileModules([modOriginB]);
 
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(manager.getSlots()).toHaveLength(0);
 
-    const nextSlot = manager.activate({ mod: modTicketB, subPath: '/main' });
-    expect(nextSlot.src).toBe('http://127.0.0.1:17433/mods/ticket-b/alpha/index.html?v=sha-same');
+    const nextSlot = manager.activate({ mod: modOriginB, subPath: '/main' });
+    expect(nextSlot.src).toBe('http://alpha.localhost:18433/index.html?v=sha-same');
     manager.resetForDaemonSwitch();
   });
 
@@ -300,11 +298,8 @@ describe('UI hot-swap & cache busting', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
 
-    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-      capabilities: ['context.read', 'navigation'],
-    });
+    const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {});
     const betaV1 = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta V1', {
-      capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1, betaV1], (cb) => {
       eventCb = cb;
@@ -401,11 +396,8 @@ describe('UI hot-swap & cache busting', () => {
   it('reuses the warm slot iframe on nav round-trip', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
-    const alpha = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha', {
-      capabilities: ['context.read', 'navigation'],
-    });
+    const alpha = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha', {});
     const beta = makeMod('beta-module/beta', '0.1.0', 'sha-b-1', 'Beta', {
-      capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alpha, beta], () => {});
 
@@ -473,7 +465,6 @@ describe('UI hot-swap & cache busting', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-      capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
@@ -611,7 +602,6 @@ describe('UI hot-swap & cache busting', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-      capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
@@ -679,7 +669,6 @@ describe('UI hot-swap & cache busting', () => {
     const user = userEvent.setup();
     let eventCb: ((frame: HostEventFrame) => void) | null = null;
     const alphaV1 = makeMod('alpha-module/alpha', '0.1.0', 'sha-a-1', 'Alpha V1', {
-      capabilities: ['context.read', 'navigation'],
     });
     const bridge = makeBridge([alphaV1], (cb) => {
       eventCb = cb;
@@ -770,7 +759,7 @@ describe('UI hot-swap & cache busting', () => {
       },
     };
     expect(resolveL2ModuleEntry(blockedRemoteMod, 'tauri://localhost').iframeSrc).toBe(
-      'http://127.0.0.1:17433/mods/ticket-test/live-iframe/index.html',
+      'http://live-iframe.localhost:17433/index.html',
     );
 
     const manager = new SandboxPoolManager(4, {
@@ -816,10 +805,7 @@ describe('UI hot-swap & cache busting', () => {
       />,
     );
     const liveFrame = screen.getByTestId('l2-sandbox-iframe-live-iframe');
-    expect(liveFrame).toHaveAttribute(
-      'sandbox',
-      'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox',
-    );
+    expect(liveFrame).not.toHaveAttribute('sandbox');
     expect(liveFrame).toHaveAttribute('src', 'http://127.0.0.1:5173');
 
     const staticMod = makeMod('local/static-iframe', '0.1.0', 'sha-static', 'Static', {
@@ -835,9 +821,6 @@ describe('UI hot-swap & cache busting', () => {
       />,
     );
     const staticFrame = screen.getByTestId('l2-sandbox-iframe-static-iframe');
-    expect(staticFrame).toHaveAttribute(
-      'sandbox',
-      'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
-    );
+    expect(staticFrame).not.toHaveAttribute('sandbox');
   });
 });

@@ -15,7 +15,8 @@ import {
   useToast,
   type LightboxImage,
 } from '@ride/ui';
-import { peekMediaAssetUrl, resolveMediaAssetUrl, type RideModuleSdk } from '@ride/sdk';
+import type { RideModuleSdk } from '@ride/sdk';
+import { resolveMediaUrl } from '../shared/api';
 import {
   chromeSlotText,
   uint8ArrayToBase64,
@@ -72,7 +73,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     deleteAgent,
     syncRowsForTick,
     ensureVisibleRowsLoaded,
-  } = useChatSession(sdk, showToast);
+  } = useChatSession(showToast);
 
   const [activityCache, setActivityCache] = useState<{
     agentId: string | null;
@@ -370,16 +371,12 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         setComposerText((prev) => (prev.trim() ? `${nextText}\n${prev}` : nextText));
       }
       if (nextMedia.length > 0) {
-        const restored: ComposerAttachment[] = await Promise.all(
-          nextMedia.map(async (handle, idx) => ({
-            id: `withdrawn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2)}`,
-            handle,
-            previewUrl:
-              peekMediaAssetUrl(selectedAgentId, handle) ||
-              (await resolveMediaAssetUrl(selectedAgentId, handle)),
-            label: handle.split('/').pop() || 'image.png',
-          })),
-        );
+        const restored: ComposerAttachment[] = nextMedia.map((handle, idx) => ({
+          id: `withdrawn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2)}`,
+          handle,
+          previewUrl: resolveMediaUrl(selectedAgentId, handle),
+          label: handle.split('/').pop() || 'image.png',
+        }));
         setAttachments((prev) => [...restored, ...prev]);
       }
       requestAnimationFrame(() => {

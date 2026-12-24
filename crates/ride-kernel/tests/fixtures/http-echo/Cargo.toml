@@ -1,0 +1,16 @@
+# Minimal WASIp3 component fixture exporting both `ride:kernel/module-guest@0.1.2`
+# and `wasi:http/handler@0.3.0`. Compiled on demand for wasm32-wasip3 by kernel tests.
+[package]
+name = "http-echo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+futures = "0.3"
+
+[workspace]
