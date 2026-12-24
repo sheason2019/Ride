@@ -1,9 +1,9 @@
 //! Pure WIT `ride:ratatui@0.1.2` modal view controller for `ride-std-chat` (`/models`).
-//! Communicates exclusively via `ride-api/peer` RPC (zero `provider` permissions).
+//! Communicates exclusively via `ride-std-peer` RPC (zero `provider` permissions).
 
 use serde_json::{Value, json};
 
-use crate::model::{AgentView, ModelView, PEER_TARGET, PeerSnapshot};
+use crate::model::{AgentView, ModelView, PeerSnapshot};
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{
@@ -291,9 +291,7 @@ impl ModelsModalState {
     }
 
     async fn load_all(&mut self) {
-        if let Ok(snap) =
-            rpc_json::<_, PeerSnapshot>(PEER_TARGET, &json!({ "op": "snapshot" })).await
-        {
+        if let Ok(snap) = rpc_json::<_, PeerSnapshot>(&json!({ "op": "snapshot" })).await {
             self.models = snap.models;
             self.active_agent_id = snap.selected;
         }
@@ -312,9 +310,7 @@ impl ModelsModalState {
         let Some(id) = self.active_agent_id.as_deref() else {
             return;
         };
-        if let Ok(info) =
-            rpc_json::<_, AgentView>(PEER_TARGET, &json!({ "op": "get_agent", "id": id })).await
-        {
+        if let Ok(info) = rpc_json::<_, AgentView>(&json!({ "op": "get_agent", "id": id })).await {
             self.agent_info = Some(info);
         }
     }
@@ -325,7 +321,6 @@ impl ModelsModalState {
         };
         if let Some(id) = self.active_agent_id.clone() {
             match rpc_json::<_, Value>(
-                PEER_TARGET,
                 &json!({ "op": "set_model", "agent_id": id, "model": model.name }),
             )
             .await
@@ -374,11 +369,8 @@ impl ModelsModalState {
             .map(|i| (i + 1) % efforts.len())
             .unwrap_or(0);
         let next = efforts[idx].to_string();
-        match rpc_json::<_, Value>(
-            PEER_TARGET,
-            &json!({ "op": "set_effort", "agent_id": id, "effort": next }),
-        )
-        .await
+        match rpc_json::<_, Value>(&json!({ "op": "set_effort", "agent_id": id, "effort": next }))
+            .await
         {
             Ok(_) => {
                 self.load_agent_info().await;
@@ -389,7 +381,7 @@ impl ModelsModalState {
     }
 
     async fn reload_config(&mut self, surface: &Surface) {
-        match rpc_json::<_, Value>(PEER_TARGET, &json!({ "op": "reload_config" })).await {
+        match rpc_json::<_, Value>(&json!({ "op": "reload_config" })).await {
             Ok(val) => {
                 self.load_all().await;
                 if let Some(models) = val

@@ -204,7 +204,6 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
         storage_key: 'local_custom-notes',
         version: '0.1.0',
         enabled: true,
-        provides: [],
         has_wasm: true,
         has_assets: true,
         essential: false,
@@ -247,7 +246,7 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
     await user.click(screen.getByTestId('module-incompatible-btn-local/custom-notes'));
     const dialog = await screen.findByRole('dialog');
     const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
-    expect(dialogSurface.className).toContain('glass-pane-elevated');
+    expect(dialogSurface.className).toContain('glass-pane-drawer');
     expect(dialog).toHaveTextContent('local/custom-notes is incompatible');
     expect(dialog).toHaveTextContent('local/custom-notes on this Central is incompatible with this Peer');
     expect(within(dialog).getByTestId('central-open-candidates-upgrade-btn')).toHaveTextContent(

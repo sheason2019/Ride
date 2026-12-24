@@ -12,7 +12,7 @@ use crate::wire::{self, RemoteExecuteChunk, RemoteExecuteRequest};
 use serde_json::Value;
 
 const DISPATCH_TIMEOUT_MS: u64 = 300_000;
-const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
+const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-output";
 
 /// Dispatches `request` to `peer` using a single Zenoh multi-reply streaming
 /// query (`bus::request_stream`). Live `ToolOutputEvent` chunks arrive in-band

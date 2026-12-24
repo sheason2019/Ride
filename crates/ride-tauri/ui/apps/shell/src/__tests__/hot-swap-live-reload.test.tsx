@@ -120,9 +120,9 @@ describe('UI hot-swap & cache busting', () => {
     const frameV1 = screen.getByTestId('module-frame-iframe-alpha');
     expect(frameV1).toHaveAttribute('src', 'http://alpha.localhost:17433/?v=sha-a-1');
 
-    // Metadata-only provides change with same version/sha/origin keeps the exact iframe DOM node.
-    const alphaMeta = { ...alphaV1, provides: ['ghcr.io/example/alpha@0.1.0'] };
-    rerender(<ModuleFrame mod={alphaMeta} themeSnapshot={{ mode: 'light' }} locale="en" />);
+    // Re-rendering with a fresh object carrying the same module identity keeps the exact iframe DOM node.
+    const alphaClone = { ...alphaV1 };
+    rerender(<ModuleFrame mod={alphaClone} themeSnapshot={{ mode: 'light' }} locale="en" />);
     expect(screen.getByTestId('module-frame-iframe-alpha')).toBe(frameV1);
 
     // Changing ui_sha256 remounts the iframe with the new cache-busted src.

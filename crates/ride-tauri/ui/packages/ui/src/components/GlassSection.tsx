@@ -77,7 +77,7 @@ export function GlassSectionHeader({
     <div
       data-slot="glass-section-header"
       className={cn(
-        'flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2',
+        'flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2',
         compact ? 'px-3.5 py-2.5' : 'px-4 py-3',
         className,
       )}

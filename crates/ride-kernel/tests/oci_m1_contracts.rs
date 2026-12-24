@@ -1,5 +1,5 @@
 //! Milestone M1 integration tests for CNCF Wasm OCI metadata extraction,
-//! zero-WASM Meta-Packages, and `interface:<url>` dynamic target routing.
+//! zero-WASM Meta-Packages, and direct `<module_id>` target routing.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -119,7 +119,7 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
             "dependencies": [
-                { "interface": "ghcr.io/ride/api/agent", "version": "^0.1" }
+                { "package": "ghcr.io/ride/agent", "version": "^0.1", "optional": true }
             ]
         })
         .to_string(),
@@ -146,11 +146,7 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].id, "ghcr.io/ride/coding-preset");
     assert_eq!(views[0].dependencies.len(), 1);
-    assert!(matches!(
-        &views[0].dependencies[0],
-        ride_kernel::PackageDependency::Interface { interface, .. }
-            if interface == "ghcr.io/ride/api/agent"
-    ));
+    assert_eq!(views[0].dependencies[0].package, "ghcr.io/ride/agent");
 
     let disabled = loader
         .set_enabled(&orch.bus(), "ghcr.io/ride/coding-preset", false, &[])
@@ -164,16 +160,11 @@ async fn zero_wasm_meta_package_installs_lists_toggles_and_removes() {
     assert!(loader.list_views().unwrap().is_empty());
 }
 
-fn prepare_greeter_module(
-    id: &str,
-    provides: &str,
-    sandbox: &Path,
-    identity: &str,
-) -> Arc<WasmModule> {
+fn prepare_greeter_module(id: &str, sandbox: &Path, identity: &str) -> Arc<WasmModule> {
     std::fs::create_dir_all(sandbox).unwrap();
     std::fs::write(sandbox.join("identity"), identity).unwrap();
     let runtime = WasmRuntime::new().unwrap();
-    let manifest = ModuleManifest::new(id).with_provides(provides);
+    let manifest = ModuleManifest::new(id);
     let ctx = ModuleContext::new(id, sandbox.to_path_buf(), ModulePermissions::default());
     Arc::new(
         runtime
@@ -183,7 +174,7 @@ fn prepare_greeter_module(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_or_ambiguous() {
+async fn direct_module_target_routing_resolves_active_module_and_rejects_missing() {
     let central_home = tempfile::tempdir().unwrap();
     let peer_home = tempfile::tempdir().unwrap();
     let caller_src = tempfile::tempdir().unwrap();
@@ -198,9 +189,9 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
             "protocol": PROTOCOL_VERSION,
             "wasm": "caller.wasm",
             "capabilities": [
-                "rpc:interface:ghcr.io/ride/ifaces/greeter",
-                "stream:interface:ghcr.io/ride/ifaces/greeter",
-                "rpc:interface:ghcr.io/ride/ifaces/missing"
+                "rpc:local/greeter-one",
+                "stream:local/greeter-one",
+                "rpc:local/greeter-missing"
             ]
         })
         .to_string(),
@@ -224,7 +215,6 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         .orchestrator()
         .mount_and_start(prepare_greeter_module(
             "local/greeter-one",
-            "ghcr.io/ride/ifaces/greeter@0.1.0",
             &sandbox1,
             "greeter-1",
         ))
@@ -240,7 +230,7 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     peer.sync_modules().await.expect("sync");
 
     let caller = ride_kernel::ModuleKey::new("local/caller");
-    let iface_target = ride_kernel::ModuleKey::new("interface:ghcr.io/ride/ifaces/greeter");
+    let target = ride_kernel::ModuleKey::new("local/greeter-one");
     let opts = |target: ride_kernel::ModuleKey| ride_kernel::RequestOptions {
         node: ride_kernel::wasm::RequestNode::Auto,
         allow_draining: false,
@@ -248,19 +238,19 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
         timeout_ms: Some(10_000),
     };
 
-    // 1. Unique interface provider resolves for bus request_typed and request_stream_typed.
+    // 1. Direct module target resolves for bus request_typed and request_stream_typed.
     let rpc_bytes = peer
         .bus()
         .request_typed(
             caller.clone(),
             Some("local".to_string()),
-            "ghcr.io/ride/ifaces/greeter#rpc",
+            "local/greeter-one#rpc",
             serde_json::to_vec(&json!({ "n": 7 })).unwrap(),
-            opts(iface_target.clone()),
+            opts(target.clone()),
             false,
         )
         .await
-        .expect("bus request over interface:<url>");
+        .expect("bus request to direct module target");
     let rpc_reply: serde_json::Value = serde_json::from_slice(&rpc_bytes).unwrap();
     assert_eq!(rpc_reply["identity"], "greeter-1");
     assert_eq!(rpc_reply["request"]["n"], 7);
@@ -272,11 +262,11 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
             Some("local".to_string()),
             "local/greeter-one#updates",
             Vec::new(),
-            opts(iface_target.clone()),
+            opts(target),
             false,
         )
         .await
-        .expect("stream over interface:<url>");
+        .expect("stream to direct module target");
     assert_eq!(responder.as_str(), "local/greeter-one");
     let chunk = tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -290,51 +280,18 @@ async fn interface_target_routing_resolves_unique_provider_and_rejects_missing_o
     assert_eq!(ev["identity"], "greeter-1");
     drop(stream);
 
-    // 2. Unprovided interface returns 404.
+    // 2. Unmounted target module returns 404.
     let missing_err = peer
         .bus()
         .request_typed(
-            caller.clone(),
+            caller,
             Some("local".to_string()),
-            "ghcr.io/ride/ifaces/missing#rpc",
+            "local/greeter-missing#rpc",
             serde_json::to_vec(&json!({})).unwrap(),
-            opts(ride_kernel::ModuleKey::new(
-                "interface:ghcr.io/ride/ifaces/missing",
-            )),
+            opts(ride_kernel::ModuleKey::new("local/greeter-missing")),
             false,
         )
         .await
         .unwrap_err();
     assert_eq!(missing_err.code(), "not_found", "{missing_err:?}");
-
-    // 3. Second provider makes interface:<url> ambiguous -> returns 400 Invalid.
-    let sandbox2 = central_paths.module_sandbox("local/greeter-two");
-    server
-        .orchestrator()
-        .mount_and_start(prepare_greeter_module(
-            "local/greeter-two",
-            "ghcr.io/ride/ifaces/greeter@0.2.0",
-            &sandbox2,
-            "greeter-2",
-        ))
-        .await
-        .expect("mount greeter-two");
-    let ambig_err = peer
-        .bus()
-        .request_typed(
-            caller,
-            Some("local".to_string()),
-            "ghcr.io/ride/ifaces/greeter#rpc",
-            serde_json::to_vec(&json!({})).unwrap(),
-            opts(iface_target),
-            false,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(ambig_err.code(), "invalid_request", "{ambig_err:?}");
-    let msg = ambig_err.to_string();
-    assert!(
-        msg.contains("local/greeter-one") && msg.contains("local/greeter-two"),
-        "{msg}"
-    );
 }

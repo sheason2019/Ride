@@ -1,5 +1,5 @@
 //! Declarative module configuration schema AST and Central coordinator
-//! (`ghcr.io/sheason2019/ride-api/chat#config`).
+//! (`ghcr.io/sheason2019/ride-std-chat#config`).
 
 use crate::ride::kernel::bus::{self, ModuleContext, RequestNode, RequestOptions};
 use serde::{Deserialize, Serialize};
@@ -9,9 +9,9 @@ use wit_bindgen::rt::async_support::spawn_local;
 
 pub const CONFIG_SCHEMA_GATHER: &str = "host/kernel#config/schema";
 pub const CONFIG_APPLY_PREFIX: &str = "host/kernel#config/apply";
-pub const AGENT_CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-schema";
-pub const AGENT_CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-apply";
-pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/chat#config";
+pub const AGENT_CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-std-agent#ext/config-schema";
+pub const AGENT_CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-std-agent#ext/config-apply";
+pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-chat#config";
 const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
 const GATHER_TIMEOUT_MS: u64 = 5_000;
 
@@ -644,7 +644,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             ag_apply_ch,
-            "ghcr.io/sheason2019/ride-api/agent#ext/config-apply/ghcr.io/sheason2019/ride-std-agent"
+            "ghcr.io/sheason2019/ride-std-agent#ext/config-apply/ghcr.io/sheason2019/ride-std-agent"
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&ag_apply_payload).unwrap(),

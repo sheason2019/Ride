@@ -466,7 +466,6 @@ impl KernelRuntime {
                 id: m.id,
                 storage_key: m.storage_key,
                 version: m.version,
-                provides: m.provides,
                 wasm_sha256: m.wasm_sha256,
                 assets_sha256: m.assets_sha256,
                 peer_origin_url: m.peer_origin_url,
@@ -548,8 +547,6 @@ impl KernelRuntime {
         &self,
         modules: &[PeerModuleEntry],
     ) -> Result<(Vec<SyncedModule>, Vec<String>), KernelError> {
-        use std::sync::atomic::AtomicUsize;
-
         let peer = self.peer_state()?;
         let Some(loader) = crate::module::bus_loader(self.bus()) else {
             return Err(KernelError::Transport(
@@ -571,14 +568,19 @@ impl KernelRuntime {
             .map(|entry| entry.id)
             .collect();
         if !stale.is_empty() {
-            let unload_results = futures::future::join_all(
-                stale
-                    .into_iter()
-                    .map(|id| async move { peer.unload(self.bus(), &id).await }),
-            )
-            .await;
-            for res in unload_results {
-                res?;
+            // Unmount stale modules in reverse dependency order so dependents stop before dependencies.
+            let mut dep_rank: HashMap<&str, usize> = HashMap::new();
+            for (idx, entry) in modules.iter().enumerate() {
+                dep_rank.insert(entry.id.as_str(), idx);
+            }
+            let mut ordered_stale = stale;
+            ordered_stale.sort_by(|a, b| {
+                let ra = dep_rank.get(a.as_str()).copied().unwrap_or(usize::MAX);
+                let rb = dep_rank.get(b.as_str()).copied().unwrap_or(usize::MAX);
+                rb.cmp(&ra).then_with(|| b.cmp(a))
+            });
+            for id in ordered_stale {
+                peer.unload(self.bus(), &id).await?;
             }
         }
         let central_url = self.url();
@@ -610,36 +612,42 @@ impl KernelRuntime {
                 total,
                 current: pending[0].0.id.clone(),
             });
-            let completed = AtomicUsize::new(0);
-            let completed_ref = &completed;
-            let outcomes = futures::future::join_all(pending.into_iter().map(
-                |(entry, central_origin_url)| {
-                    let loader = std::sync::Arc::clone(&loader);
-                    async move {
-                        let res = self
-                            .reconcile_one_module(&loader, entry, central_origin_url)
-                            .await;
-                        let done = completed_ref.fetch_add(1, Ordering::AcqRel) + 1;
-                        let _ = peer.sync_state.send_replace(ModuleSyncState::Mounting {
-                            completed: done,
-                            total,
-                            current: entry.id.clone(),
-                        });
-                        (entry.id.clone(), res)
-                    }
-                },
-            ))
-            .await;
-            for (id, res) in outcomes {
-                match res {
-                    Ok(sandbox) => {
-                        mounted_sandboxes.insert(id, sandbox);
-                    }
-                    Err(err) => {
-                        warnings.push(format!("{id}: {err}"));
-                        failed_modules.insert(id.clone(), self.preserved_module(&id));
+            // Mount in strict topological dependency order (as delivered by Central's peer manifest)
+            // so required dependencies are subscribed on the bus before dependents start.
+            for (idx, (entry, central_origin_url)) in pending.into_iter().enumerate() {
+                let blocked_by = entry
+                    .manifest
+                    .dependencies
+                    .iter()
+                    .filter(|d| !d.optional)
+                    .find(|d| failed_modules.contains_key(&d.package));
+                if let Some(dep) = blocked_by {
+                    let msg = format!(
+                        "{}: skipped because required dependency `{}` failed to mount",
+                        entry.id, dep.package
+                    );
+                    warnings.push(msg);
+                    failed_modules.insert(entry.id.clone(), self.preserved_module(&entry.id));
+                } else {
+                    match self
+                        .reconcile_one_module(&loader, entry, central_origin_url)
+                        .await
+                    {
+                        Ok(sandbox) => {
+                            mounted_sandboxes.insert(entry.id.clone(), sandbox);
+                        }
+                        Err(err) => {
+                            warnings.push(format!("{}: {err}", entry.id));
+                            failed_modules
+                                .insert(entry.id.clone(), self.preserved_module(&entry.id));
+                        }
                     }
                 }
+                let _ = peer.sync_state.send_replace(ModuleSyncState::Mounting {
+                    completed: idx + 1,
+                    total,
+                    current: entry.id.clone(),
+                });
             }
         }
         let inventory = self.build_synced_inventory(
@@ -688,7 +696,6 @@ impl KernelRuntime {
                 id: entry.id.clone(),
                 storage_key: sk,
                 version: entry.version.clone(),
-                provides: entry.manifest.provides.clone(),
                 wasm_sha256: entry.wasm_sha256.clone(),
                 assets_sha256: entry.assets_sha256.clone(),
                 peer_origin_url,

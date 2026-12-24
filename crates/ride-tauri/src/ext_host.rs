@@ -11,8 +11,6 @@ pub struct TauriUiModuleDto {
     pub id: String,
     pub storage_key: String,
     pub version: String,
-    #[serde(default)]
-    pub provides: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_sha256: Option<String>,
     pub origin_url: String,
@@ -48,7 +46,6 @@ pub fn collect_tauri_ui_modules(
             id: meta.id.clone(),
             storage_key: meta.storage_key.clone(),
             version: meta.version.clone(),
-            provides: meta.provides.clone(),
             ui_sha256: meta.assets_sha256.clone(),
             origin_url,
             host_role,
@@ -73,7 +70,6 @@ mod tests {
             id: id.into(),
             storage_key: ride_kernel::storage_key(id),
             version: "0.2.0".into(),
-            provides: vec![],
             wasm_sha256: "a".repeat(64),
             assets_sha256: Some("b".repeat(64)),
             peer_origin_url: peer_origin.map(str::to_string),

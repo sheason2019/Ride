@@ -276,9 +276,6 @@ impl CentralScreen {
                     return true;
                 }
                 b.id.to_lowercase().contains(&needle)
-                    || b.provides
-                        .iter()
-                        .any(|p| p.to_lowercase().contains(&needle))
             })
             .collect()
     }

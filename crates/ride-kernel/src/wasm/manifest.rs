@@ -1,13 +1,10 @@
 //! The host-side `module.json` model (`protocol: "0.1.2"`): unified
 //! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
-//! assets, provided interface tags, package dependencies, dangerous OS
-//! permissions, and shell capabilities.
+//! assets, package dependencies, dangerous OS permissions, and shell capabilities.
 
 use serde::{Deserialize, Serialize};
 
-use crate::identity::{
-    CanonicalId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, is_wildcard_channel,
-};
+use crate::identity::{CanonicalId, KERNEL_ORIGIN, PackageDependency, is_wildcard_channel};
 
 use crate::foundation::{
     DangerousPermission, ModulePermissions, NodeRole, PROTOCOL_VERSION, default_protocol,
@@ -35,10 +32,7 @@ pub struct ModuleManifest {
     /// Empty means isomorphic (runs on both Central and Peer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<NodeRole>,
-    /// Interface URIs with SemVer satisfied by this implementation (`<interface_url>@<semver>`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provides: Vec<String>,
-    /// Package or interface dependencies declared by this module or meta-package.
+    /// Package dependencies declared by this module or meta-package.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<PackageDependency>,
     /// Dangerous permissions declared by this module (least privilege).
@@ -59,7 +53,6 @@ impl ModuleManifest {
             wasm: None,
             assets: None,
             roles: Vec::new(),
-            provides: Vec::new(),
             dependencies: Vec::new(),
             permissions: ModulePermissions::default(),
             capabilities: Vec::new(),
@@ -96,11 +89,6 @@ impl ModuleManifest {
         self.roles.is_empty() || self.roles.contains(&role)
     }
 
-    pub fn with_provides(mut self, iface: impl Into<String>) -> Self {
-        self.provides.push(iface.into());
-        self
-    }
-
     pub fn with_dependency(mut self, dep: PackageDependency) -> Self {
         self.dependencies.push(dep);
         self
@@ -109,21 +97,6 @@ impl ModuleManifest {
     /// Whether this package is a zero-WASM meta-package (preset of dependencies).
     pub fn is_meta_package(&self) -> bool {
         self.wasm.is_none() && !self.dependencies.is_empty()
-    }
-
-    /// Parse all declared `provides` entries into structured `(interface, version)` pairs.
-    pub fn provided_interfaces(&self) -> Vec<ProvidedInterface> {
-        self.provides
-            .iter()
-            .filter_map(|raw| ProvidedInterface::parse(raw).ok())
-            .collect()
-    }
-
-    /// Whether this module declares that it provides `interface_id` (without version).
-    pub fn provides_interface(&self, interface_id: &str) -> bool {
-        self.provided_interfaces()
-            .iter()
-            .any(|p| p.interface == interface_id)
     }
 
     /// Declare the dangerous permissions requested by this module.
@@ -201,9 +174,6 @@ impl ModuleManifest {
             }
         }
         manifest.roles = seen_roles;
-        for provided in &manifest.provides {
-            ProvidedInterface::parse(provided)?;
-        }
         for dep in &manifest.dependencies {
             dep.validate()?;
         }
@@ -345,7 +315,7 @@ mod tests {
             "version": "0.4.0",
             "protocol": "0.1.2",
             "dependencies": [
-                { "interface": "ghcr.io/sheason2019/ride-api/agent", "version": "^0.1" }
+                { "package": "ghcr.io/sheason2019/ride-std-agent", "version": "^0.1" }
             ]
         }"#;
         let manifest = ModuleManifest::parse(raw).expect("valid meta-package");
@@ -361,7 +331,7 @@ mod tests {
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "../evil.wasm" }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "assets": "/abs/assets" }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "capabilities": [""] }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "provides": ["not-an-iface@0.1.0"] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "dependencies": [{ "package": "not-a-pkg", "version": "0.1.0" }] }),
         ] {
             let raw = bad.to_string();
             assert!(

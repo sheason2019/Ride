@@ -595,7 +595,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(guestBootstrapTsx).toContain('className="ride-ambient-canvas"');
   });
 
-  it('renders CentralAppSettingsButton trigger and popover with borderless glass-pane-card without glass-pane-elevated or outer border', async () => {
+  it('renders CentralAppSettingsButton trigger as TopFab and popover with borderless glass-pane-drawer', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     render(
@@ -610,7 +610,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     );
 
     const btn = screen.getByTestId('central-settings-btn');
-    expect(btn.className.split(/\s+/)).toContain('bg-glass-control');
+    expect(btn).toHaveAttribute('data-slot', 'top-fab');
+    expect(btn.className.split(/\s+/)).toContain('glass-pane-drawer');
     expect(btn.className.split(/\s+/)).toContain('ride-pressable');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-card');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-elevated');
@@ -618,7 +619,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     await user.click(btn);
     const popover = await screen.findByTestId('central-settings-popover');
     const tokens = popover.className.split(/\s+/);
-    expect(tokens).toContain('glass-pane-card');
+    expect(tokens).toContain('glass-pane-drawer');
     expect(tokens).toContain('border-0');
     expect(tokens).not.toContain('glass-pane-elevated');
     expect(tokens.some((tok) => /^border($|-(?!0$))/.test(tok))).toBe(false);

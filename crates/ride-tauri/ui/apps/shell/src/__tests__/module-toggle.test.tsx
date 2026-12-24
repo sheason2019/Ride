@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '../i18n';
 import i18n from '../i18n';
@@ -31,7 +31,6 @@ function makeModule(overrides: Partial<ModuleView> = {}): ModuleView {
     version: '0.1.0',
     enabled: true,
     disabled: false,
-    provides: ['ghcr.io/sheason2019/ride-api/demo@0.1.0'],
     declared_permissions: [],
     approved_permissions: [],
     pending_permissions: [],
@@ -60,7 +59,6 @@ function renderExtensions(modules: ModuleView[], bridge: HostBridge = makeBridge
           actionBusy={false}
           manager={mgr}
           onSelectModule={vi.fn()}
-          onRefreshModules={onRefreshModules}
           onRetrySync={vi.fn().mockResolvedValue(undefined)}
         />
         <ModuleDialogs manager={mgr} />
@@ -89,7 +87,7 @@ function renderExtensions(modules: ModuleView[], bridge: HostBridge = makeBridge
 }
 
 describe('Single-module OCI package toggles and approvals', () => {
-  it('toggles an individual OCI module package enable/disable and approves pending permissions', async () => {
+  it('toggles an individual OCI module package via context menu and approves pending permissions', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = makeBridge();
@@ -106,8 +104,9 @@ describe('Single-module OCI package toggles and approvals', () => {
       bridge,
     );
 
-    const disableBtn = screen.getByRole('button', { name: 'Disable' });
-    await user.click(disableBtn);
+    expect(screen.queryByRole('button', { name: 'Disable' })).not.toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByTestId('central-module-row-local/mod-a'));
+    await user.click(await screen.findByTestId('module-context-toggle-local/mod-a'));
     await waitFor(() => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-a', false, []);
     });
@@ -119,7 +118,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     });
   });
 
-  it('shows error status instead of running when an enabled module has last_error', async () => {
+  it('shows destructive status dot instead of running when an enabled module has last_error', async () => {
     const bridge = makeBridge();
     const brokenModule = makeModule({
       id: 'ghcr.io/sheason2019/ride-std-sources',
@@ -136,11 +135,10 @@ describe('Single-module OCI package toggles and approvals', () => {
             ready
             modules={[brokenModule]}
             moduleSync={{ phase: 'ready', module_count: 0, ui_module_count: 0 }}
-              canRemove={false}
+            canRemove={false}
             actionBusy={false}
             manager={mgr}
             onSelectModule={vi.fn()}
-            onRefreshModules={vi.fn().mockResolvedValue(undefined)}
             onRetrySync={vi.fn().mockResolvedValue(undefined)}
           />
         </ToastProvider>
@@ -149,17 +147,14 @@ describe('Single-module OCI package toggles and approvals', () => {
 
     await i18n.changeLanguage('zh');
     const { rerender } = render(<ErrorHarness lang="zh" />);
-    const zhLabel = screen.getByText('运行异常');
-    const zhStatus = zhLabel.parentElement as HTMLElement;
-    expect(zhStatus.className).toContain('text-destructive');
-    expect(zhStatus.querySelector('.bg-destructive')).toBeInTheDocument();
+    const zhDot = screen.getByRole('img', { name: '运行异常' });
+    expect(zhDot.className).toContain('bg-destructive');
     expect(screen.queryByText('运行中')).not.toBeInTheDocument();
 
     await i18n.changeLanguage('en');
     rerender(<ErrorHarness lang="en" />);
-    const enLabel = screen.getByText('error');
-    const enStatus = enLabel.parentElement as HTMLElement;
-    expect(enStatus.className).toContain('text-destructive');
+    const enDot = screen.getByRole('img', { name: 'error' });
+    expect(enDot.className).toContain('bg-destructive');
     expect(screen.queryByText('running')).not.toBeInTheDocument();
   });
 
@@ -177,11 +172,14 @@ describe('Single-module OCI package toggles and approvals', () => {
       }),
     } as unknown as HostBridge;
     const { onRefreshModules } = renderExtensions(
-      [makeModule({ id: 'ghcr.io/sheason2019/ride-std-sources', enabled: false })],
+      [makeModule({ id: 'ghcr.io/sheason2019/ride-std-sources', enabled: false, disabled: true })],
       bridge,
     );
 
-    await user.click(screen.getByRole('button', { name: 'Enable' }));
+    fireEvent.contextMenu(screen.getByTestId('central-module-row-ghcr.io/sheason2019/ride-std-sources'));
+    await user.click(
+      await screen.findByTestId('module-context-toggle-ghcr.io/sheason2019/ride-std-sources'),
+    );
 
     await waitFor(() => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith(
@@ -196,7 +194,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     await act(async () => {});
   });
 
-  it('marks outdated state-format modules as incompatible and allows removing them from row and dialog', async () => {
+  it('marks outdated state-format modules as incompatible and allows removing them from dialog and context menu', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = {
@@ -207,6 +205,7 @@ describe('Single-module OCI package toggles and approvals', () => {
       id: 'ghcr.io/sheason2019/ride-std-chat',
       version: '0.1.0',
       enabled: false,
+      disabled: true,
       essential: false,
       last_error:
         '/Users/demo/.ride/modules/chat/state.json: incompatible state format 1, expected 4',
@@ -217,10 +216,14 @@ describe('Single-module OCI package toggles and approvals', () => {
     expect(
       screen.getByTestId('module-incompatible-btn-ghcr.io/sheason2019/ride-std-chat'),
     ).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByTestId('central-module-row-ghcr.io/sheason2019/ride-std-chat'));
     expect(
-      screen.getByTestId('module-remove-row-btn-ghcr.io/sheason2019/ride-std-chat'),
+      await screen.findByTestId('module-context-remove-ghcr.io/sheason2019/ride-std-chat'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Enable' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('module-context-toggle-ghcr.io/sheason2019/ride-std-chat'),
+    ).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     await user.click(
       screen.getByTestId('module-incompatible-btn-ghcr.io/sheason2019/ride-std-chat'),
@@ -238,7 +241,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     });
   });
 
-  it('surfaces hidden transitive dependency approvals on explicit meta-modules and detail trees', async () => {
+  it('surfaces hidden transitive dependency approvals on explicit meta-modules and flat detail lists', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const bridge = {
@@ -256,12 +259,10 @@ describe('Single-module OCI package toggles and approvals', () => {
       version: '0.1.2',
       has_wasm: false,
       explicit: true,
-      provides: [],
       dependencies: [
         {
-          interface: 'ghcr.io/sheason2019/ride-api/dispatch',
+          package: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
           version: '0.1.0',
-          default_impl: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
         },
       ],
     });
@@ -270,7 +271,6 @@ describe('Single-module OCI package toggles and approvals', () => {
       version: '0.1.2',
       enabled: false,
       explicit: false,
-      provides: ['ghcr.io/sheason2019/ride-api/dispatch@0.1.0'],
       declared_permissions: ['host_fs', 'host_exec'],
       pending_permissions: ['host_fs', 'host_exec'],
     });
@@ -279,7 +279,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     renderExtensions(modules, bridge);
 
     const row = screen.getByTestId('central-module-row-ghcr.io/sheason2019/ride-std-ext');
-    expect(row).toHaveTextContent('approval needed');
+    expect(row.querySelector('[aria-label="approval needed"]')).toBeInTheDocument();
     await user.click(screen.getByTestId('module-approve-row-btn-ghcr.io/sheason2019/ride-std-ext'));
 
     expect(
@@ -304,11 +304,10 @@ describe('Single-module OCI package toggles and approvals', () => {
             allModules={modules}
             drillDirection={1}
             incompatibleModules={new Set()}
-              canRemove={false}
+            canRemove={false}
             actionBusy={false}
             manager={mgr}
             onBack={vi.fn()}
-            onSelectModule={vi.fn()}
           />
           <ModuleDialogs manager={mgr} />
         </TooltipProvider>
@@ -323,7 +322,10 @@ describe('Single-module OCI package toggles and approvals', () => {
     );
 
     const depItem = screen.getByTestId('module-dep-item-ghcr.io/sheason2019/ride-std-ext-dispatch');
-    expect(depItem).toHaveTextContent('approval needed');
+    expect(depItem).toBeInTheDocument();
+    expect(
+      screen.getByTestId('module-dep-approve-ghcr.io/sheason2019/ride-std-ext-dispatch'),
+    ).toBeInTheDocument();
     expect(screen.getByTestId('module-approve-dep-btn')).toBeInTheDocument();
   });
 
@@ -336,7 +338,7 @@ describe('Single-module OCI package toggles and approvals', () => {
       id: string;
       essential?: boolean;
       permissions?: { dangerous?: string[] };
-      dependencies?: Array<{ interface?: string; default_impl?: string }>;
+      dependencies?: Array<{ package?: string; version?: string }>;
     };
 
     const stdMeta = readJson(path.join(stdDir, 'module.json'));
@@ -351,21 +353,81 @@ describe('Single-module OCI package toggles and approvals', () => {
     for (const manifest of stdManifests) {
       expect(manifest.permissions?.dangerous ?? [], manifest.id).toEqual([]);
       for (const dep of manifest.dependencies ?? []) {
-        expect(dep.interface, manifest.id).not.toBe('ghcr.io/sheason2019/ride-api/dispatch');
-        expect(dep.default_impl ?? '', manifest.id).not.toContain('ride-std-ext-');
+        expect(dep.package ?? '', manifest.id).not.toContain('ride-std-ext-');
       }
     }
 
     const extMeta = readJson(path.join(extDir, 'module.json'));
     expect(extMeta.dependencies).toContainEqual(
       expect.objectContaining({
-        interface: 'ghcr.io/sheason2019/ride-api/dispatch',
-        default_impl: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
+        package: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
       }),
     );
 
     const extDispatch = readJson(path.join(extDir, 'ride-std-ext-dispatch/module.json'));
     expect(extDispatch.essential).toBeFalsy();
     expect(extDispatch.permissions?.dangerous).toEqual(['host_fs', 'host_exec', 'host_env']);
+  });
+
+  it('allows disabling dependency-blocked modules and surfaces warnings instead of disabled toast on blocked enable', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const bridge = {
+      ...makeBridge(),
+      moduleSetEnabled: vi
+        .fn()
+        .mockResolvedValueOnce({
+          id: 'ghcr.io/acme/blocked-mod',
+          version: '0.1.2',
+          enabled: false,
+          pending: [],
+        })
+        .mockResolvedValueOnce({
+          id: 'ghcr.io/acme/disabled-mod',
+          version: '0.1.2',
+          enabled: false,
+          pending: [],
+          warnings: ['waiting for dependency `ghcr.io/acme/provider` (disabled)'],
+        }),
+    } as unknown as HostBridge;
+
+    renderExtensions(
+      [
+        makeModule({
+          id: 'ghcr.io/acme/blocked-mod',
+          enabled: false,
+          disabled: false,
+          last_error: 'waiting for dependency `ghcr.io/acme/provider` (disabled)',
+        }),
+        makeModule({
+          id: 'ghcr.io/acme/disabled-mod',
+          enabled: false,
+          disabled: true,
+        }),
+      ],
+      bridge,
+    );
+
+    // Dependency-blocked module (disabled: false, enabled: false) still offers Disable.
+    fireEvent.contextMenu(screen.getByTestId('central-module-row-ghcr.io/acme/blocked-mod'));
+    const disableItem = await screen.findByTestId('module-context-toggle-ghcr.io/acme/blocked-mod');
+    expect(disableItem).toHaveTextContent('Disable');
+    await user.click(disableItem);
+    await waitFor(() => {
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ghcr.io/acme/blocked-mod', false, []);
+    });
+
+    // Enabling a disabled module that stays blocked by a dependency shows the backend warning instead of "is now off".
+    fireEvent.contextMenu(screen.getByTestId('central-module-row-ghcr.io/acme/disabled-mod'));
+    const enableItem = await screen.findByTestId('module-context-toggle-ghcr.io/acme/disabled-mod');
+    expect(enableItem).toHaveTextContent('Enable');
+    await user.click(enableItem);
+    await waitFor(() => {
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ghcr.io/acme/disabled-mod', true, []);
+    });
+    expect(
+      await screen.findByText('waiting for dependency `ghcr.io/acme/provider` (disabled)'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('ghcr.io/acme/disabled-mod is now off')).not.toBeInTheDocument();
   });
 });

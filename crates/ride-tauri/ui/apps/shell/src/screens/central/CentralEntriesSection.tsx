@@ -2,7 +2,6 @@ import { ChevronRight, Globe } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { GlassSection, GlassSectionEmpty, GlassSectionHeader } from '@ride/ui';
 import type { SyncedUiModule } from '../../state/hostTypes';
-import { formatEntryLabel } from '../../state/moduleRoutes';
 
 export interface CentralEntriesSectionProps {
   connectionReady: boolean;
@@ -23,11 +22,7 @@ export function CentralEntriesSection({
       aria-label={t('entriesTitle')}
       data-testid="central-entries-section"
     >
-      <GlassSectionHeader
-        title={t('entriesTitle')}
-        count={connectionReady ? entries.length : undefined}
-        description={t('entriesDescription')}
-      />
+      <GlassSectionHeader title={t('entriesTitle')} />
 
       {!connectionReady ? (
         <GlassSectionEmpty>
@@ -51,16 +46,14 @@ export function CentralEntriesSection({
             </span>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-sm font-medium text-foreground">
-                  {formatEntryLabel(entry.id)}
-                </span>
-                <span className="shrink-0 rounded-full bg-muted/60 px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+              <div className="break-all font-mono text-[13px] leading-snug font-medium text-foreground">
+                {entry.id}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                <span>{entry.version}</span>
+                <span className="shrink-0 rounded-full bg-muted/60 px-2 py-0.5 text-[10.5px]">
                   {entry.host_role === 'central' ? t('entryHostCentral') : t('entryHostPeer')}
                 </span>
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground">
-                {entry.id}
               </div>
             </div>
 

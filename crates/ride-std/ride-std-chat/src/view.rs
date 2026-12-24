@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::composer::ComposerAction;
 use crate::dom::ChatDom;
-use crate::model::{CHAT_EXT_PASTE, PEER_TARGET, PeerStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
+use crate::model::{CHAT_EXT_PASTE, PeerStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
 use crate::panel_slot::PanelAction;
 use crate::pending_model;
 use crate::ride::kernel::bus;
@@ -252,7 +252,7 @@ impl ChatView {
             Some(id) => json!({ "op": "select", "agent_id": id }),
             None => json!({ "op": "unselect" }),
         };
-        let _ = ui::rpc_json::<_, Value>(PEER_TARGET, &req).await;
+        let _ = ui::rpc_json::<_, Value>(&req).await;
         self.reset_history_with_list(surface, dom).await;
     }
 
@@ -587,7 +587,6 @@ impl ChatView {
                     surface.focus(&dom.composer.input);
                 }
                 let _ = ui::rpc_json::<_, Value>(
-                    PEER_TARGET,
                     &json!({ "op": "panel_action", "row_id": row_id, "action": action }),
                 )
                 .await;
@@ -620,8 +619,7 @@ impl ChatView {
 
     async fn interrupt_agent(&mut self, surface: &Surface, id: &str) {
         if let Err(err) =
-            ui::rpc_json::<_, Value>(PEER_TARGET, &json!({ "op": "interrupt", "agent_id": id }))
-                .await
+            ui::rpc_json::<_, Value>(&json!({ "op": "interrupt", "agent_id": id })).await
         {
             self.last_error = Some(err.clone());
             surface.toast(LogLevel::Error, &err);

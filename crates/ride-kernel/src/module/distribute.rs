@@ -19,7 +19,7 @@ use super::install::ModuleLoader;
 use super::state::ModuleState;
 use super::{
     ModuleDirs, PeerModuleEntry, PeerModuleManifest, is_valid_sha256_hex,
-    module_approved_permissions, module_effectively_enabled, sha256_hex,
+    module_approved_permissions, sha256_hex,
 };
 use crate::wasm::{DangerousPermission, ModuleManifest, NodeRole};
 
@@ -86,21 +86,35 @@ impl ModuleLoader {
     }
 
     fn collect_peer_sources(&self) -> Result<Vec<PeerModuleSource>, String> {
-        let mut out = Vec::new();
-        for state in self.list()? {
-            if state.last_error.is_some() {
-                continue;
-            }
+        let states = self.list()?;
+        let mut records: Vec<(ModuleState, Option<ModuleManifest>, PathBuf)> =
+            Vec::with_capacity(states.len());
+        for state in states {
             let dirs = ModuleDirs::new(&self.context().paths, &state.id);
-            if !dirs.code().join(archive::MANIFEST).is_file() {
+            let manifest = dirs
+                .code()
+                .join(archive::MANIFEST)
+                .is_file()
+                .then(|| self.installed_manifest(&dirs).ok())
+                .flatten();
+            records.push((state, manifest, dirs.code()));
+        }
+        let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+            records.iter().map(|(s, m, _)| (s, m.as_ref())).collect();
+        let plan = super::deps::compute_dependency_plan(&plan_refs);
+        let mut by_id: HashMap<String, (ModuleState, ModuleManifest, PathBuf)> = records
+            .into_iter()
+            .filter_map(|(s, m, code)| m.map(|m| (s.id.clone(), (s, m, code))))
+            .collect();
+
+        let mut out = Vec::new();
+        for id in plan.start_order {
+            if !plan.active_ids.contains(&id) {
                 continue;
             }
-            let Ok(manifest) = self.installed_manifest(&dirs) else {
+            let Some((state, manifest, code_dir)) = by_id.remove(&id) else {
                 continue;
             };
-            if !module_effectively_enabled(&manifest, &state) {
-                continue;
-            }
             let central_web_enabled = self.is_central_web_enabled(&manifest.id);
             let is_peer = manifest.wasm.is_some() && manifest.supports_role(NodeRole::Peer);
             if !is_peer && !central_web_enabled && manifest.normalized_assets().is_none() {
@@ -108,7 +122,7 @@ impl ModuleLoader {
             }
             out.push(PeerModuleSource {
                 manifest,
-                code_dir: dirs.code(),
+                code_dir,
                 state,
                 central_web_enabled,
             });

@@ -15,7 +15,7 @@ use crate::foundation::{
 };
 use crate::identity::{
     capability_matches, channel_origin, channel_pattern_matches, is_wildcard_channel,
-    parse_interface_target, pattern_specificity_key, provided_interface_matches, same_publisher,
+    pattern_specificity_key,
 };
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
@@ -62,9 +62,7 @@ pub(super) fn is_local_only_channel(channel: &str) -> bool {
 
 fn owns_origin(module: &dyn BusModule, origin: &str) -> bool {
     let m = module.manifest();
-    m.id == origin
-        || m.id.starts_with("host/")
-        || (m.provides_interface(origin) && same_publisher(&m.id, origin))
+    m.id == origin || m.id.starts_with("host/")
 }
 
 fn matching_subs(module: &dyn BusModule, channel: &str) -> Vec<String> {
@@ -368,18 +366,7 @@ impl Bus {
         channel: &str,
         opts: &RequestOptions,
     ) -> Result<Option<MatchedHandler>, KernelError> {
-        let effective_target = match opts.target.as_ref() {
-            Some(target) => match parse_interface_target(target.as_str()) {
-                Some(iface) => match self.resolve_interface_provider(iface) {
-                    Ok(key) => Some((key, true)),
-                    Err(KernelError::NotFound(_)) => return Ok(None),
-                    Err(err) => return Err(err),
-                },
-                None => Some((target.clone(), false)),
-            },
-            None => None,
-        };
-        let target_ref = effective_target.as_ref().map(|(k, _)| k);
+        let target_ref = opts.target.as_ref();
         let found = {
             let table = self.0.table.read().expect("orchestrator lock");
             pick_request_handler(
@@ -405,7 +392,7 @@ impl Bus {
             )
         });
         if found.is_none()
-            && let Some((target_key, _)) = effective_target
+            && let Some(target_key) = target_ref
             && self.is_mounted(target_key.as_str())
         {
             return Err(KernelError::not_found(format!("{target_key} ({channel})")));
@@ -422,23 +409,7 @@ impl Bus {
         let caller_addr = ModuleAddress::new(caller.as_str());
         let target_addr = ModuleAddress::new(target.as_str());
         let caps = self.module_capabilities(caller).unwrap_or_default();
-        let target_iface = parse_interface_target(target.as_str());
-        let target_provides = self
-            .0
-            .table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .find(|m| {
-                m.key == *target
-                    || target_iface.is_some_and(|iface| {
-                        provided_interface_matches(&m.manifest.provides, iface)
-                    })
-            })
-            .map(|m| m.manifest.provides.clone())
-            .unwrap_or_default();
-        if !capability_matches(&caps, &caller_addr, &target_addr, &target_provides, kind) {
+        if !capability_matches(&caps, &caller_addr, &target_addr, kind) {
             return Err(KernelError::Forbidden(format!(
                 "module `{caller}` lacks `{kind}:{target}` capability"
             )));

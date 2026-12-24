@@ -4,7 +4,7 @@ import { X } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
-import { cn } from '../lib/utils';
+import { cn, swallowNextOutsideClick } from '../lib/utils';
 import { DIALOG_MOTION } from '../lib/motion';
 
 interface DialogMotionContextValue {
@@ -54,6 +54,9 @@ export function Dialog(props: DialogProps) {
     if (!next && !dismissible) {
       eventDetails.cancel();
       return;
+    }
+    if (!next && eventDetails.reason === 'outside-press') {
+      swallowNextOutsideClick(eventDetails.event);
     }
     if (open === undefined) {
       setInternalOpen(next);
@@ -107,7 +110,7 @@ export function DialogOverlay({
       data-slot="dialog-overlay"
       hidden={false}
       forceRender
-      className="fixed inset-0 z-[55] data-[closed]:pointer-events-none"
+      className="fixed inset-0 z-[55]"
       {...props}
     >
       <m.div
@@ -187,7 +190,7 @@ export function DialogContent({
                 }
                 transformTemplate={preserveGpuTransform}
                 className={cn(
-                  'glass-pane-elevated ride-dialog-surface pointer-events-auto relative grid max-h-full w-full gap-4 rounded-2xl p-6 text-foreground outline-none overflow-y-auto',
+                  'glass-pane-drawer ride-dialog-surface pointer-events-auto relative grid max-h-full w-full gap-4 rounded-2xl p-6 text-foreground outline-none overflow-y-auto',
                   className,
                 )}
               >

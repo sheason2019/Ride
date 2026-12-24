@@ -42,15 +42,15 @@
 - **物理边界薄胶水，边界内强制扁平**：跨 Host ↔ WIT ↔ Guest、Central ↔ Zenoh ↔ Peer、Rust ↔ Tauri IPC ↔ TS 允许极薄编解码胶水；**单个边界内部禁止模仿跨进程架构再分层**；若某处物理边界胶水本身已严重膨胀，优先收敛跨边界协议动词或撤销多余边界，而非把厚胶水拆成多层小 adapter。
 - **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：当某个函数、兼容分支、状态字段或中间类型在真实生产路径中已被简化或替代、只剩旧单测还在调用时，必须连同这些过时单测一起删掉或迁移到新契约，严禁为了“不改旧单测”而保留死代码或堆叠已被新架构覆盖的历史重复测试。
 
-### Step 4：格式化、编译检查与测试验证（Format, Check, Build & Test）
-- **验证要求**：使用 `cargo fmt`、`cargo check --tests`、`cargo clippy --tests` 检查编译与 lint，并按需运行 `cargo build`、`cargo test`（原生业务逻辑单元测试与宿主轻量夹具测试）以及前端 Vitest 验证改动无回归；涉及 `ride-std` wasm crate 改动时，同步按 `BUILD.md` §1 构建 wasm 目标并通过各 wasm crate 的 `cargo clippy` 校验。
+### Step 4：迭代期轻量验证（Fast Local Verification）
+- **迭代期快反馈（禁止每轮空转全量测试与审查）**：在 `.worktrees/<task>` 内与用户多轮交互迭代、真机联调或快速修补时，**只运行与当前改动直接相关的最小验证**（例如改 Rust 跑对应 crate 的 `cargo check` / `cargo build`，改 UI 跑对应包构建或真机安装验证），**不要每改一轮就自动跑全仓单测、全量 `.githooks/pre-commit` 或拉起 Reviewer Subagent**。全量测试、`.githooks/pre-commit` 与独立对抗评审统一延后到 Step 5「准备合入 `main` 前由用户手动确认触发」时一次性执行。
 - **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM module 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 central/peer 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_module_hotload`、`e2e_headless`）进行验证。
-- **零警告要求**：`cargo check --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
+- **零警告要求**：合入前 `cargo check --tests` / `cargo clippy --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
-### Step 5：Worktree 提交、对抗式 Agent Review 与合入裁决（Commit, Adversarial Agent Review & Merge Gate）
-- **随修随交（Commit in worktree）**：在 `.worktrees/<task>` 分支上，解决一个问题就提交一个原子 commit，不要攒成大杂烩。
-- **Commit Message 规范**：使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
-- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配 commit」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
+### Step 5：合入 `main` 前的全量门禁、独立对抗评审与合入裁决（Pre-Merge Gate, Adversarial Review & Merge）
+- **触发时机（关键铁律）**：**全量单测、`.githooks/pre-commit` 与独立 Reviewer Subagent 对抗评审仅在「代码准备合入 `main` 分支之前，由用户手动确认触发」后执行**（例如用户明确说“准备合入”、“提审”、“跑门禁并合入 main”，或在指令/`/goal` 中明确要求直接审完合入）。迭代过程中如需在 worktree 内暂存节点，可直接保持改动或用 `--no-verify` 做临时 WIP commit（合入前统一整理/过门禁），**严禁在迭代中途未经用户要求反复自动进入测试 + Review Loop**。
+- **Commit Message 规范**：合入前整理好的 commit 使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
+- **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配进入 `main`」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
   0. `cargo fmt --check`（Rust 格式化校验）
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
   2. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
@@ -61,20 +61,21 @@
   6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
-  只有纯文档/脚本改动才允许加 `--no-verify`，代码改动严禁跳过。注意在 `.worktrees/<task>` 内提交时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`，确保跑的是当前分支自己的钩子。
+  合入 `main` 前的代码改动严禁跳过门禁（纯文档/脚本改动允许 `--no-verify`）。在 `.worktrees/<task>` 内执行正式提交或跑门禁时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`（或直接运行 `sh .githooks/pre-commit`），确保跑的是当前分支自己的钩子。
 - **内核不含引擎，module 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
   `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Central 并同步到Peer 端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-module`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI module 安装到目标 home 的 `modules/ride-std/`，再分发原生程序。
-- **阶段 A — Worktree 原子提交与本地验证（所有任务必做）**：
+- **阶段 A — 合入前完整验证与提交（用户确认进入合入流程后执行）**：
   ```bash
   cargo fmt && cargo check --tests && cargo clippy --tests
   git add -A && git -c core.hooksPath="$PWD/.githooks" commit -m "<all-lowercase imperative sentence>"
+  # 若此前已做过 WIP commit 且无新改动，则直接显式跑 sh .githooks/pre-commit（或 squash/amend 触发钩子）
   node scripts/version.mjs status
   ```
   涉及 Rust crate 改动时同步运行变更 crate 的 `cargo test`，涉及 UI 改动时同步构建 `@ride/shell` 与 `ride-std/ui`。
-- **阶段 B — 独立只读 Subagent 对抗评审（详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
-  - **严禁写代码的 Agent 自己审自己放行！** 提交并完成本地验证后，必须拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
+- **阶段 B — 独立只读 Subagent 对抗评审（仅在阶段 A 后、合入 `main` 前执行一次，详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
+  - **严禁写代码的 Agent 自己审自己放行！** 仅当用户确认准备合入 `main` 并完成阶段 A 后，拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
   - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
 - **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与合入 `main` 权限边界**：
   - 核对 `node scripts/version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
@@ -109,7 +110,7 @@
 | `crates/ride-tauri/gen/android/` 源码骨架（`MainActivity.kt` 等） | 同目录源码 | 直接维护源码，构建产物与 `.so` 已在 `.gitignore` 中忽略 |
 
 ### 3. 单一事实源与单一端口通信架构 (One truth, one port)
-- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-api/agent#events/stream` / `ghcr.io/sheason2019/ride-api/peer#stream`）增量同步给Peer 端副本**：
+- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-std-agent#events/stream` / `ghcr.io/sheason2019/ride-std-peer#stream`）增量同步给Peer 端副本**：
   - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`）**全部在这个 `Conversation` 文档里**。
   - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**用 HTTP 轮询或 SSE 旁路同步会话业务状态。
 - **单端口 HTTP(S) 承载静态分发 + `/zenoh` WebSocket 承载纯 Zenoh 消息总线（`http(s)://<host>:17433`）**：
@@ -117,7 +118,7 @@
     - `GET /zenoh`（WebSocket 升级）：桥接回环 Zenoh 路由器，承载所有跨节点调用、事件流（`WireQueryMode::{Unary, Stream, Gather}`）与原生 Zenoh Session liveliness 活跃探测；
     - `GET /blobs/{sha256}`（Bearer Token 鉴权）：下发 `.wasm` CAS 构件；
     - `GET/HEAD /mods/<ticket>/<storage_key>/*`（每次启动随机不透明访问令牌 + 严格每模块 CSP）：直接为Peer 端 WebView `<iframe>` 提供模块静态资源，Peer 端不再本地缓存或注册 `ride-mod://` 自定义协议。
-  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-api/peer#rpc`、`ghcr.io/sheason2019/ride-api/provider#rpc`）。
+  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-std-peer#rpc`、`ghcr.io/sheason2019/ride-std-provider#rpc`）。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-peer/src/view/row.rs` 计算**：
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_peer::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-peer/wit/peer.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/peer.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在Peer 端各自解析工具 JSON 参数去猜视图状态**。
 
@@ -149,16 +150,16 @@
 
 ---
 
-## 四、提交与提审前强制自检清单 (Pre-Commit & Pre-Review Checklist)
+## 四、合入 `main` 前强制自检清单 (Pre-Merge Checklist)
 
-在提交与向用户呈交《Agent 评审裁决单》之前，必须逐条确认以下 6 个问题（全部回答“是”才允许放行）：
+在用户确认准备合入 `main`、执行正式提审并呈交《Agent 评审裁决单》之前，必须逐条确认以下 6 个问题（全部回答“是”才允许放行；迭代中途无需跑这套全量清单）：
 
 1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保未经 `VERDICT: APPROVE` 与合入许可（或预授权三条件）**不触碰 `main` 分支**？
 2. **[真减法与零垫片检查]**：我的改动是否把旧函数、参数、枚举变体、字段及只剩旧单测调用的死代码彻底删干净（无 `#[allow(dead_code)]`）？是否确认没有把业务逻辑转嫁到新的直通 `Adapter`/`Bridge`/`Wrapper`、同边界 Mirror DTO 或单实现内部 `trait` 里？
 3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和单端口 HTTP(S) 静态分发 + `/zenoh` WS 总线 / `request_stream` 通道，而没有发明新的旁路状态、业务 HTTP/SSE 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
-5. **[编译与 lint 门禁检查]**：我是否在 worktree 中运行了 `cargo fmt && cargo check --tests && cargo clippy --tests` 与 `git -c core.hooksPath="$PWD/.githooks" commit`，且输出为 **0 errors, 0 warnings**？
-6. **[独立对抗评审检查]**：我是否已完成本地门禁与变更测试，并由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？
+5. **[合入前全量门禁检查]**：在进入合入流程后，我是否已在 worktree 中跑通 `cargo fmt && cargo check --tests && cargo clippy --tests`、受影响单测与 `.githooks/pre-commit`，且输出为 **0 errors, 0 warnings**？
+6. **[独立对抗评审检查]**：在进入合入流程后，我是否已由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）对最终 `main..HEAD` 给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？
 
 ### 反劣化规则从哪来
 

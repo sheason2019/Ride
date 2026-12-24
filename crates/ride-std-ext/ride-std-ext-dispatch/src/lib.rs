@@ -36,10 +36,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use wit_bindgen::rt::async_support::spawn_local;
 
-const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/peer#ext/chrome";
-const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/peer#ext/paste";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
+const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-std-peer#ext/chrome";
+const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-std-peer#ext/paste";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
 
 wit_bindgen::generate!({
     path: "wit",
@@ -61,14 +61,14 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                     bus::subscribe_liveliness(machines::PRESENCE_CHANNEL.to_string(), true).await?;
                 spawn_central_presence(live);
                 &[
-                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-                    "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
-                    "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
-                    "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
+                    "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
+                    "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
+                    "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts",
+                    "ghcr.io/sheason2019/ride-std-agent#ext/instruction",
                 ]
             }
             NodeRole::Peer => &[
-                "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest",
+                "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest",
                 CHAT_EXT_CHROME,
                 CHAT_EXT_PASTE,
                 CHAT_EXT_DECORATE_ROW,
@@ -237,11 +237,11 @@ where
 
 async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => central::catalog(d).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => central::execute(d).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => central::facts(d).await,
-        "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => listing::instruction(),
-        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest" => peer::prompt_ingest(d).await,
+        "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog" => central::catalog(d).await,
+        "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self" => central::execute(d).await,
+        "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts" => central::facts(d).await,
+        "ghcr.io/sheason2019/ride-std-agent#ext/instruction" => listing::instruction(),
+        "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest" => peer::prompt_ingest(d).await,
         CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),

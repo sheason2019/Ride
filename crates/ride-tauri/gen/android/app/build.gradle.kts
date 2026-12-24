@@ -18,7 +18,7 @@ android {
     compileSdk = System.getenv("ANDROID_COMPILE_SDK")?.toIntOrNull() ?: 36
     namespace = "com.ride.app"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "com.ride.app"
         minSdk = 24
         targetSdk = System.getenv("ANDROID_TARGET_SDK")?.toIntOrNull() ?: 35
@@ -29,7 +29,6 @@ android {
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false

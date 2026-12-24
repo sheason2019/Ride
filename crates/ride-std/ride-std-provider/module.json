@@ -1,14 +1,11 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-provider",
-  "version": "0.1.2-dev.4",
+  "version": "0.1.2-dev.5",
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_provider.wasm",
   "roles": [
     "central"
-  ],
-  "provides": [
-    "ghcr.io/sheason2019/ride-api/provider@0.1.0"
   ],
   "permissions": {
     "dangerous": []

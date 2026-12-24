@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { HashRouter } from 'react-router';
 import '../i18n';
-import type { HostEventFrame, SyncedUiModule } from '../state/hostTypes';
+import type { HostEventFrame, ModuleView, SyncedUiModule } from '../state/hostTypes';
 import type { HostBridge } from '../state/hostBridge';
 import { useHostShell } from '../state/useHostShell';
 
@@ -409,5 +409,57 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
 
     expect(result.current.theme).toBe('light');
     expect(result.current.locale).toBe('en');
+  });
+
+  it('updates installed modules and UI entries live from incoming structured host event frames without manual refresh', async () => {
+    let emitFrame: ((frame: HostEventFrame) => void) | null = null;
+    const modulesList = vi.fn().mockResolvedValue([]);
+    const uiModulesList = vi.fn().mockResolvedValue([]);
+    const bridge = makeBridge({
+      modulesList,
+      uiModulesList,
+      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+        emitFrame = cb;
+      }),
+    });
+
+    const { result } = renderHook(() => useHostShell(bridge), { wrapper: HashRouter });
+
+    await waitFor(() => {
+      expect(result.current.booting).toBe(false);
+    });
+    expect(result.current.modules).toEqual([]);
+    expect(result.current.uiModules).toEqual([]);
+    expect(modulesList).toHaveBeenCalledTimes(1);
+    expect(uiModulesList).toHaveBeenCalledTimes(1);
+
+    const installedModules: ModuleView[] = [
+      {
+        id: 'ghcr.io/sheason2019/ride-std',
+        storage_key: 'ride-std--abc123',
+        version: '0.1.2-dev.4',
+        enabled: true,
+        explicit: true,
+        is_meta: true,
+        essential: false,
+        order: 10,
+        source: { kind: 'binary' },
+        installed_at: '2026-12-24T00:00:00Z',
+        last_error: null,
+        approved_permissions: [],
+        pending_permissions: [],
+        dependencies: [],
+      },
+    ];
+
+    act(() => {
+      emitFrame?.({ type: 'modules', data: installedModules });
+      emitFrame?.({ type: 'ui_modules', data: [sampleModule] });
+    });
+
+    expect(result.current.modules).toEqual(installedModules);
+    expect(result.current.uiModules).toEqual([sampleModule]);
+    expect(modulesList).toHaveBeenCalledTimes(1);
+    expect(uiModulesList).toHaveBeenCalledTimes(1);
   });
 });

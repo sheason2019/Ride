@@ -65,23 +65,6 @@ export function resolveModuleEntryUrl(mod: SyncedUiModule, pageOrigin?: string):
   return v ? `${url}?v=${encodeURIComponent(v)}` : url;
 }
 
-const decoder = new TextDecoder();
-
-export function decodeHostEventPayload<Frame = HostEventFrame>(
-  payload: ArrayBuffer | Uint8Array | string | Frame,
-): Frame {
-  if (typeof payload === 'string') {
-    return JSON.parse(payload) as Frame;
-  }
-  if (payload instanceof ArrayBuffer) {
-    return JSON.parse(decoder.decode(new Uint8Array(payload))) as Frame;
-  }
-  if (payload instanceof Uint8Array) {
-    return JSON.parse(decoder.decode(payload)) as Frame;
-  }
-  return payload;
-}
-
 export const hostApi = {
   bootStatus: () => invoke<BootStatus>('boot_status'),
   bootRetry: () => invoke<BootStatus>('boot_retry'),
@@ -143,10 +126,8 @@ export const hostApi = {
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
 
   subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
-    const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (raw) => {
-      onFrame(decodeHostEventPayload<Frame>(raw));
-    };
+    const channel = new Channel<Frame>();
+    channel.onmessage = onFrame;
     await invoke<void>('subscribe_host_events', { onEvent: channel });
   },
 

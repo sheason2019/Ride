@@ -1,11 +1,13 @@
 ---
 name: ride-agent-review
-description: Author execution-ready specs and run mandatory adversarial code reviews via an independent clean-context read-only Reviewer Subagent before reporting or merging any Ride worktree.
+description: Author execution-ready specs and run mandatory adversarial code reviews via an independent clean-context read-only Reviewer Subagent only right before merging a Ride worktree into main (after user confirmation).
 ---
 
 # Ride Agent Review & Handoff Protocol
 
 This skill replaces manual line-by-line diff review with a clean-context, physically read-only **Reviewer Subagent** issuing a binary `APPROVE` / `REJECT` verdict on top of local `.githooks/pre-commit`, targeted tests, and `node scripts/version.mjs status`.
+
+> **When to run**: Run Phase 2–4 **ONLY when the user explicitly confirms the worktree is ready to merge into `main`** (or explicitly pre-authorized review+merge in the current instruction / `/goal`). Do **NOT** run full test suites, `.githooks/pre-commit`, or Reviewer Subagent loops after every intermediate iteration/fix during active debugging or multi-turn iteration.
 
 ---
 
@@ -26,11 +28,11 @@ Every handoff plan MUST include four blocks:
 
 ---
 
-## Phase 2: Mandatory Independent Adversarial Review
+## Phase 2: Pre-Merge Independent Adversarial Review (User-Triggered Only)
 
-**Author self-review is banned.** An agent that just authored the diff suffers from confirmation bias and sunk-cost anchoring. Before presenting any branch as ready (or auto-merging under explicit pre-authorization):
+**Author self-review is banned.** An agent that just authored the diff suffers from confirmation bias and sunk-cost anchoring. Once the user confirms the branch is ready to merge into `main` (never automatically after intermediate iteration rounds):
 
-1. **Local Verification & Commit**:
+1. **Final Local Verification & Gate**:
    - Worktree is isolated under `.worktrees/<task>` on a named task branch with a clean working tree and lowercase imperative commit messages.
    - Branch-local `.githooks/pre-commit` passes (plus touched-crate `cargo test` and UI build when UI files changed), and `node scripts/version.mjs status` is checked.
 2. **Clean-Context Read-Only Reviewer Subagent**:

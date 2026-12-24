@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -214,6 +215,11 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     rideWebView = webView
+
+    // Release builds serve the shell from https://tauri.localhost while module
+    // iframes run on isolated loopback (http://*.localhost:<port>) or LAN HTTP
+    // Central origins (http://*.sslip.io:<port>); allow loading those iframes.
+    webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
 
     // The fixed app surface never scrolls at the document level (inner
     // regions own scrolling), and CSS ::-webkit-scrollbar rules already

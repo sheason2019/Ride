@@ -401,7 +401,7 @@ mod tests {
                 "version": "0.4.0",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [
-                    { "interface": "ghcr.io/sheason2019/ride-api/agent", "version": "^0.1" }
+                    { "package": "ghcr.io/sheason2019/ride-std-agent", "version": "^0.1" }
                 ]
             }),
             &[],

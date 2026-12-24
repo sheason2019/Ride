@@ -3,7 +3,6 @@ import { Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
 import {
-  IconButton,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -12,6 +11,7 @@ import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
+  TopFab,
   getLocaleOptions,
   getThemeOptions,
 } from '@ride/ui';
@@ -41,24 +41,18 @@ export function CentralAppSettingsButton({
   );
 
   const triggerBtn = (
-    <IconButton
-      variant="tonal"
-      size="default"
-      label={t('appSettings')}
-      data-testid="central-settings-btn"
-      className="pointer-events-auto"
-    >
-      <Settings size={16} strokeWidth={1.75} />
-    </IconButton>
+    <TopFab label={t('appSettings')} data-testid="central-settings-btn">
+      <Settings size={18} strokeWidth={1.75} />
+    </TopFab>
   );
 
   return (
     <SafeArea
       top={false}
       left={false}
-      minimum={{ right: 16, bottom: 16 }}
+      minimum={{ right: 20, bottom: 20 }}
+      bottomInset="keyboard"
       className="pointer-events-none fixed right-0 bottom-0 z-30"
-      style={{ transform: 'translateY(var(--keyboard-height, 0px))' }}
     >
     <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
@@ -67,7 +61,7 @@ export function CentralAppSettingsButton({
       </Tooltip>
 
       <PopoverContent
-        surface="card"
+        surface="drawer"
         side="top"
         align="end"
         sideOffset={10}

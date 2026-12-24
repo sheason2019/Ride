@@ -33,9 +33,9 @@ pub use host::{DEFAULT_PORT, RidePaths, central_url, declare_machine, is_loopbac
 pub use module::{
     BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,
     CandidateInstallStatus, CandidateModuleEntry, CandidateModuleView, CandidateSourceConfig,
-    CandidateSourceView, CanonicalId, InterfaceId, ModuleReport, ModuleRpcExt, ModuleView,
-    PackageDependency, ProvidedInterface, RemoteModulePreview, SemVer, bus_loader,
-    mount_module_loader, parse_interface_target, storage_key, valid_host_module_id,
+    CandidateSourceView, CanonicalId, ModuleReport, ModuleRpcExt, ModuleView, PackageDependency,
+    RemoteModulePreview, SemVer, bus_loader, mount_module_loader, storage_key,
+    valid_host_module_id, version_satisfies,
 };
 
 pub use foundation::ModuleAddress;

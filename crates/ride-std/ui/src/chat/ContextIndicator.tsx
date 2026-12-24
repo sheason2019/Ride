@@ -137,6 +137,7 @@ export function ContextIndicator({
         }
       />
       <PopoverContent
+        surface="drawer"
         side="top"
         align="end"
         sideOffset={8}

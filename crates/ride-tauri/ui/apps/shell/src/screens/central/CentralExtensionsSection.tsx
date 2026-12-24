@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ChevronRight, Package, Plus, RefreshCw, Store } from 'lucide-react';
+import { AlertCircle, ChevronRight, Plus, Power, PowerOff, Store, Trash2 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
   Dialog,
-  IconButton,
   ProgressRing,
   SPRING_DISCLOSURE,
   TextField,
@@ -16,6 +19,7 @@ import type { ModuleSyncState, ModuleView } from '../../state/hostTypes';
 import { getModuleStatus } from '../../components/ModuleManagement';
 import {
   hasPendingApprovals,
+  isModuleUserDisabled,
   type ModuleManagerState,
 } from '../../state/useModuleManager';
 import { useBackHandler } from '../../state/backStack';
@@ -41,10 +45,7 @@ export function findIncompatibleModuleNames(
   const msg = moduleSync.message.toLowerCase();
   let matchedByName = false;
   for (const module of modules) {
-    if (
-      msg.includes(module.id.toLowerCase()) ||
-      (module.provides ?? []).some((p) => msg.includes(p.toLowerCase()))
-    ) {
+    if (msg.includes(module.id.toLowerCase())) {
       incompatible.add(module.id);
       matchedByName = true;
     }
@@ -68,7 +69,6 @@ export function CentralExtensionsSection({
   manager,
   onSelectModule,
   onOpenCandidates,
-  onRefreshModules,
   onRetrySync,
 }: {
   ready: boolean;
@@ -79,7 +79,6 @@ export function CentralExtensionsSection({
   manager: ModuleManagerState;
   onSelectModule: (id: string) => void;
   onOpenCandidates?: () => void;
-  onRefreshModules: () => Promise<void>;
   onRetrySync: () => Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -90,7 +89,6 @@ export function CentralExtensionsSection({
   const installBusy = manager.busyName === '__install__';
   const installEmpty = !manager.specInput.trim();
   const explicitModules = modules.filter((b) => b.explicit !== false);
-  const hiddenDepsCount = Math.max(0, modules.length - explicitModules.length);
 
   useEffect(() => {
     if (!installOpen) return;
@@ -177,21 +175,11 @@ export function CentralExtensionsSection({
             {ready && (
               <span className="font-mono text-xs text-muted-foreground tabular-nums">
                 {explicitModules.length}
-                {hiddenDepsCount > 0 ? ` · ${t('moduleDepsCount', { count: hiddenDepsCount })}` : ''}
               </span>
             )}
           </div>
           {ready && (
             <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-3">
-              <IconButton
-                variant="tonal"
-                size="sm"
-                label={t('modulesRefresh')}
-                data-testid="central-modules-refresh-btn"
-                onClick={() => void onRefreshModules()}
-              >
-                <RefreshCw size={14} />
-              </IconButton>
               {onOpenCandidates && (
                 <Button
                   variant="tonal"
@@ -252,98 +240,93 @@ export function CentralExtensionsSection({
                     ? { ...status, dotClass: 'bg-amber-500', label: t('moduleApprovalNeeded') }
                     : status;
 
-                return (
+                const rowContent = (
                   <div
-                    key={module.id}
                     data-testid={`central-module-row-${module.id}`}
-                    className="flex flex-col"
+                    className="ride-pressable-row relative flex min-h-[56px] min-w-0 items-center justify-between gap-3 px-4 py-2.5 select-none"
                   >
-                    <div className="ride-pressable-row relative flex min-h-[52px] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-2.5">
-                      <button
-                        type="button"
-                        data-testid={`central-module-toggle-${module.id}`}
-                        onClick={() => onSelectModule(module.id)}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
-                      >
-                        <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
-                        <Package size={15} className="shrink-0 text-muted-foreground" />
-                        <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                    <button
+                      type="button"
+                      data-testid={`central-module-toggle-${module.id}`}
+                      onClick={() => onSelectModule(module.id)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+                    >
+                      <span
+                        role="img"
+                        aria-label={rowStatus.label}
+                        title={rowStatus.label}
+                        className={cn('size-2 shrink-0 rounded-full', rowStatus.dotClass)}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="break-all font-mono text-[13px] leading-snug font-medium text-foreground">
                           {module.id}
-                        </span>
-                        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                        </div>
+                        <div className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
                           {module.version}
-                        </span>
-                      </button>
-
-                      <div className="pointer-events-none relative z-10 flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-3">
-                        {isIncompatible ? (
-                          <button
-                            type="button"
-                            data-testid={`module-incompatible-btn-${module.id}`}
-                            aria-label={t('moduleIncompatibleActionLabel', { name: module.id })}
-                            onClick={() => openIncompatibleDialog(module.id)}
-                            className="pointer-events-auto ride-pressable inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={cn('size-1.5 rounded-full', rowStatus.dotClass)}
-                            />
-                            <span>{rowStatus.label}</span>
-                          </button>
-                        ) : (
-                          <span
-                            className={cn(
-                              'items-center gap-1.5 text-xs',
-                              status.hasError
-                                ? 'inline-flex font-medium text-destructive'
-                                : 'hidden text-muted-foreground sm:inline-flex',
-                            )}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={cn('size-1.5 rounded-full', rowStatus.dotClass)}
-                            />
-                            <span>{rowStatus.label}</span>
-                          </span>
-                        )}
-                        {approvalTarget && (
-                          <Button
-                            variant="cobalt"
-                            size="sm"
-                            data-testid={`module-approve-row-btn-${module.id}`}
-                            className="pointer-events-auto"
-                            onClick={() => manager.setApprovalModule(approvalTarget)}
-                          >
-                            {t('moduleApprove')}
-                          </Button>
-                        )}
-                        {isIncompatible && !module.enabled ? (
-                          canRemove && (
-                            <Button
-                              variant="destructive"
-                              size="sm"
-                              disabled={isBusy}
-                              data-testid={`module-remove-row-btn-${module.id}`}
-                              className="pointer-events-auto"
-                              onClick={() => manager.setRemoveTarget(module)}
-                            >
-                              {t('moduleRemove')}
-                            </Button>
-                          )
-                        ) : (
-                          <Button
-                            variant="tonal"
-                            size="sm"
-                            disabled={isBusy}
-                            className="pointer-events-auto text-muted-foreground"
-                            onClick={() => void manager.handleToggle(module)}
-                          >
-                            {module.enabled ? t('moduleDisable') : t('moduleEnable')}
-                          </Button>
-                        )}
+                        </div>
                       </div>
+                    </button>
+
+                    <div className="pointer-events-none relative z-10 flex shrink-0 items-center justify-end gap-2">
+                      {isIncompatible && (
+                        <button
+                          type="button"
+                          data-testid={`module-incompatible-btn-${module.id}`}
+                          aria-label={t('moduleIncompatibleActionLabel', { name: module.id })}
+                          onClick={() => openIncompatibleDialog(module.id)}
+                          className="pointer-events-auto ride-pressable inline-flex items-center rounded-md px-2 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        >
+                          {rowStatus.label}
+                        </button>
+                      )}
+                      {approvalTarget && (
+                        <Button
+                          variant="cobalt"
+                          size="sm"
+                          data-testid={`module-approve-row-btn-${module.id}`}
+                          className="pointer-events-auto"
+                          onClick={() => manager.setApprovalModule(approvalTarget)}
+                        >
+                          {t('moduleApprove')}
+                        </Button>
+                      )}
+                      <ChevronRight
+                        size={15}
+                        aria-hidden="true"
+                        className="shrink-0 text-muted-foreground"
+                      />
                     </div>
                   </div>
+                );
+
+                const userDisabled = isModuleUserDisabled(module);
+                return (
+                  <ContextMenu key={module.id}>
+                    <ContextMenuTrigger render={rowContent} />
+                    <ContextMenuContent>
+                      {!(isIncompatible && userDisabled) && (
+                        <ContextMenuItem
+                          disabled={isBusy}
+                          data-testid={`module-context-toggle-${module.id}`}
+                          onClick={() => void manager.handleToggle(module)}
+                        >
+                          {userDisabled ? <Power size={14} /> : <PowerOff size={14} />}
+                          <span>{userDisabled ? t('moduleEnable') : t('moduleDisable')}</span>
+                        </ContextMenuItem>
+                      )}
+                      {canRemove && (
+                        <ContextMenuItem
+                          variant="destructive"
+                          disabled={isBusy}
+                          data-testid={`module-context-remove-${module.id}`}
+                          onClick={() => manager.setRemoveTarget(module)}
+                        >
+                          <Trash2 size={14} />
+                          <span>{t('moduleRemove')}</span>
+                        </ContextMenuItem>
+                      )}
+                    </ContextMenuContent>
+                  </ContextMenu>
                 );
               })
             )}

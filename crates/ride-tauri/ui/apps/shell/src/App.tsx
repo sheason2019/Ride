@@ -12,7 +12,6 @@ import {
   useToast,
 } from '@ride/ui';
 import {
-  installNativeContextMenuGuard,
   type NavigationEntryItem,
   type NavigationStateSnapshot,
   type RideThemeSnapshot,
@@ -27,7 +26,6 @@ import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
 import type { HostBridge } from './state/hostBridge';
 import {
-  formatEntryLabel,
   makeModuleAppPath,
   normalizeRoutePath,
   resolveAppRouteTarget,
@@ -171,7 +169,6 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   }, [viewKind, handleGlobalShortcut]);
 
   useEffect(() => installRideBackHandler(), []);
-  useEffect(() => installNativeContextMenuGuard(), []);
 
   // Bottom of the back stack: leave workspace back to the central page. At
   // CentralScreen or NotFoundScreen this yields to their own registered handlers.
@@ -198,7 +195,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     const entries: NavigationEntryItem[] = shell.uiModules.map((mod) => ({
       moduleId: mod.id,
       appPath: makeModuleAppPath(mod.id, '/'),
-      label: formatEntryLabel(mod.id),
+      label: mod.id,
       hostRole: mod.host_role,
     }));
     return {

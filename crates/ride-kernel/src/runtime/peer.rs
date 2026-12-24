@@ -23,7 +23,6 @@ pub struct MountedModule {
     pub id: String,
     pub storage_key: String,
     pub version: String,
-    pub provides: Vec<String>,
     pub wasm_sha256: String,
     pub assets_sha256: Option<String>,
     pub assets_root: Option<PathBuf>,
@@ -131,7 +130,6 @@ impl PeerState {
             && mounted.central_origin_url.as_deref() == central_origin_url
             && mounted.approved == entry.approved
             && mounted.capabilities == entry.manifest.capabilities
-            && mounted.provides == entry.manifest.provides
             && mounted.version == entry.version;
         if unchanged {
             mounted.central_web_enabled = entry.central_web_enabled;
@@ -227,7 +225,6 @@ impl PeerState {
                     id: entry.id.clone(),
                     storage_key: sk,
                     version: entry.version.clone(),
-                    provides: entry.manifest.provides.clone(),
                     wasm_sha256: entry.wasm_sha256.clone(),
                     assets_sha256: entry.assets_sha256.clone(),
                     assets_root,

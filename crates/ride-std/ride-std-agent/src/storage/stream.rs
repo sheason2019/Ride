@@ -19,7 +19,7 @@ const MAX_FETCH_LIMIT: u32 = 500;
 const PUSH_WINDOW: Duration = Duration::from_millis(16);
 
 pub(crate) fn live_channel(agent_id: &str) -> String {
-    format!("ghcr.io/sheason2019/ride-api/agent#events/live/{agent_id}")
+    format!("ghcr.io/sheason2019/ride-std-agent#events/live/{agent_id}")
 }
 
 pub(crate) fn build_catchup(held: &HeldDoc, epoch: &str, since_seq: u64) -> CatchupReply {

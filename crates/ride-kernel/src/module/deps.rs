@@ -1,19 +1,233 @@
 //! Recursive dependency resolution and background installation for module packages.
 //!
 //! Direct user installs commit with [`ExplicitMode::MarkExplicit`]; transitive
-//! packages pulled to satisfy `PackageDependency::Interface` (via `default_impl`)
-//! or `PackageDependency::Package` commit with [`ExplicitMode::AsDependency`],
-//! keeping `explicit: false` on new dependency records while never stripping an
-//! existing explicit flag.
+//! packages pulled to satisfy [`PackageDependency`] commit with
+//! [`ExplicitMode::AsDependency`], keeping `explicit: false` on new dependency
+//! records while never stripping an existing explicit flag.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use super::identity::{PackageDependency, ProvidedInterface, storage_key};
+use super::identity::{PackageDependency, storage_key};
 use super::install::{CommitOptions, ExplicitMode, ModuleLoader};
-use super::state::ModuleSource;
-use super::{ModuleDirs, layout, oci};
+use super::state::{ModuleSource, ModuleState};
+use super::{ModuleDirs, layout, module_effectively_enabled, module_pending_permissions, oci};
 use crate::wasm::{DangerousPermission, ModuleManifest};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DepBlockReason {
+    PendingApproval(String),
+    Hard(String),
+}
+
+pub(super) struct DependencyPlan {
+    /// Deterministic topological startup order (dependencies before dependents).
+    pub(super) start_order: Vec<String>,
+    /// Installed modules that are locally runnable and have every required
+    /// (non-optional) dependency installed, SemVer-compatible, and active.
+    pub(super) active_ids: HashSet<String>,
+    /// Reason why a locally runnable module is blocked from activating.
+    pub(super) blocked: HashMap<String, DepBlockReason>,
+}
+
+/// Computes topological startup order and effective activation state across all
+/// installed modules. Optional dependencies participate in `start_order` when
+/// installed, but never block activation.
+pub(super) fn compute_dependency_plan(
+    entries: &[(&ModuleState, Option<&ModuleManifest>)],
+) -> DependencyPlan {
+    let by_id: HashMap<&str, (&ModuleState, Option<&ModuleManifest>)> = entries
+        .iter()
+        .map(|&(state, manifest)| (state.id.as_str(), (state, manifest)))
+        .collect();
+
+    // 1. Deterministic Kahn topological sort (dep -> dependent).
+    let mut indegree: HashMap<String, usize> = HashMap::with_capacity(entries.len());
+    let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+    for &(state, manifest) in entries {
+        indegree.entry(state.id.clone()).or_insert(0);
+        if let Some(m) = manifest {
+            let mut seen_deps = HashSet::new();
+            for dep in &m.dependencies {
+                if dep.package != state.id
+                    && by_id.contains_key(dep.package.as_str())
+                    && seen_deps.insert(dep.package.as_str())
+                {
+                    *indegree.entry(state.id.clone()).or_insert(0) += 1;
+                    dependents
+                        .entry(dep.package.clone())
+                        .or_default()
+                        .push(state.id.clone());
+                }
+            }
+        }
+    }
+    let mut ready: BTreeSet<String> = indegree
+        .iter()
+        .filter(|&(_, &deg)| deg == 0)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut start_order = Vec::with_capacity(entries.len());
+    while let Some(id) = ready.pop_first() {
+        start_order.push(id.clone());
+        if let Some(children) = dependents.get(&id) {
+            for child in children {
+                if let Some(deg) = indegree.get_mut(child) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        ready.insert(child.clone());
+                    }
+                }
+            }
+        }
+    }
+    if start_order.len() < entries.len() {
+        let mut remaining: Vec<String> = indegree
+            .into_iter()
+            .filter_map(|(id, deg)| (deg > 0).then_some(id))
+            .collect();
+        remaining.sort();
+        start_order.extend(remaining);
+    }
+
+    // 2. Inductive (least fixed-point) effective activation over required dependencies
+    // so acyclic runnable subgraphs activate while required cycles stay blocked.
+    let mut locally_runnable: HashSet<String> = HashSet::new();
+    for &(state, manifest) in entries {
+        if let Some(m) = manifest
+            && module_effectively_enabled(m, state)
+            && state.last_error.is_none()
+        {
+            locally_runnable.insert(state.id.clone());
+        }
+    }
+    let mut active_ids: HashSet<String> = HashSet::new();
+    loop {
+        let mut added = false;
+        for id in &start_order {
+            if !locally_runnable.contains(id) || active_ids.contains(id) {
+                continue;
+            }
+            let Some((_, Some(m))) = by_id.get(id.as_str()) else {
+                continue;
+            };
+            let deps_ok = m.dependencies.iter().filter(|d| !d.optional).all(|dep| {
+                let Some((_, Some(dep_m))) = by_id.get(dep.package.as_str()) else {
+                    return false;
+                };
+                dep.matches_version(&dep_m.version) && active_ids.contains(&dep.package)
+            });
+            if deps_ok {
+                active_ids.insert(id.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    // 3. Classify block reasons in topological order (deps before dependents) so
+    // hard failures and cycles propagate transitively while PendingApproval stays
+    // strictly for modules whose non-active required deps are only awaiting approval.
+    let mut blocked = HashMap::new();
+    for id in &start_order {
+        if !locally_runnable.contains(id) || active_ids.contains(id) {
+            continue;
+        }
+        if let Some((_, Some(m))) = by_id.get(id.as_str())
+            && let Some(reason) = classify_block_reason(m, &by_id, &active_ids, &blocked)
+        {
+            blocked.insert(id.clone(), reason);
+        }
+    }
+
+    DependencyPlan {
+        start_order,
+        active_ids,
+        blocked,
+    }
+}
+
+fn classify_block_reason(
+    manifest: &ModuleManifest,
+    by_id: &HashMap<&str, (&ModuleState, Option<&ModuleManifest>)>,
+    active_ids: &HashSet<String>,
+    blocked: &HashMap<String, DepBlockReason>,
+) -> Option<DepBlockReason> {
+    let mut pending_reason: Option<String> = None;
+    for dep in manifest.dependencies.iter().filter(|d| !d.optional) {
+        match by_id.get(dep.package.as_str()) {
+            None => {
+                return Some(DepBlockReason::Hard(format!(
+                    "waiting for dependency `{}` (not installed)",
+                    dep.package
+                )));
+            }
+            Some((_, None)) => {
+                return Some(DepBlockReason::Hard(format!(
+                    "waiting for dependency `{}` (invalid manifest)",
+                    dep.package
+                )));
+            }
+            Some((dep_state, Some(dep_m))) => {
+                if !dep.matches_version(&dep_m.version) {
+                    return Some(DepBlockReason::Hard(format!(
+                        "incompatible dependency `{}`: installed {} does not satisfy `{}`",
+                        dep.package,
+                        dep_m.version,
+                        dep.version.as_deref().unwrap_or("*")
+                    )));
+                }
+                if active_ids.contains(&dep.package) {
+                    continue;
+                }
+                match blocked.get(&dep.package) {
+                    Some(DepBlockReason::Hard(reason)) => {
+                        return Some(DepBlockReason::Hard(format!(
+                            "waiting for dependency `{}` ({reason})",
+                            dep.package
+                        )));
+                    }
+                    Some(DepBlockReason::PendingApproval(_)) => {
+                        pending_reason.get_or_insert_with(|| {
+                            format!(
+                                "waiting for dependency `{}` (pending approval)",
+                                dep.package
+                            )
+                        });
+                    }
+                    None => {
+                        if !module_pending_permissions(dep_m, dep_state).is_empty() {
+                            pending_reason.get_or_insert_with(|| {
+                                format!(
+                                    "waiting for dependency `{}` (pending approval)",
+                                    dep.package
+                                )
+                            });
+                        } else if dep_state.disabled {
+                            return Some(DepBlockReason::Hard(format!(
+                                "waiting for dependency `{}` (disabled)",
+                                dep.package
+                            )));
+                        } else if dep_state.last_error.is_some() {
+                            return Some(DepBlockReason::Hard(format!(
+                                "waiting for dependency `{}` (runtime error)",
+                                dep.package
+                            )));
+                        } else {
+                            return Some(DepBlockReason::Hard(format!(
+                                "circular dependency involving `{}`",
+                                dep.package
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pending_reason.map(DepBlockReason::PendingApproval)
+}
 
 pub(super) enum DepSourceContext {
     Remote { tag_hint: Option<String> },
@@ -41,79 +255,58 @@ impl ModuleLoader {
         while let Some(manifest) = queue.pop_front() {
             let installed = self.installed_manifests();
             for dep in &manifest.dependencies {
-                match dep {
-                    PackageDependency::Interface {
-                        interface,
-                        version,
-                        default_impl,
-                        optional,
-                    } => {
-                        if let Some(provider) =
-                            find_satisfying_module(&installed, interface, version)
-                        {
-                            if visited.insert(provider.id.clone()) {
-                                queue.push_back(provider);
-                            }
-                            continue;
-                        }
-                        let Some(target_id) = default_impl.as_deref() else {
-                            if !*optional {
-                                warnings.push(format!(
-                                    "missing dependency: no installed module provides `{interface}@{version}`"
-                                ));
-                            }
-                            continue;
-                        };
-                        if !visited.insert(target_id.to_string()) {
-                            continue;
-                        }
-                        self.enqueue_dependency_install(
-                            bus, target_id, source_ctx, approve, *optional, &mut queue, warnings,
-                        )
-                        .await;
+                if let Some(existing) = installed.iter().find(|m| m.id == dep.package) {
+                    if !dep.matches_version(&existing.version) && !dep.optional {
+                        warnings.push(format!(
+                            "incompatible dependency `{}`: installed {} does not satisfy `{}`",
+                            dep.package,
+                            existing.version,
+                            dep.version.as_deref().unwrap_or("*")
+                        ));
                     }
-                    PackageDependency::Package {
-                        package, optional, ..
-                    } => {
-                        if !visited.insert(package.clone()) {
-                            continue;
-                        }
-                        if let Some(existing) = installed.iter().find(|m| m.id == *package) {
-                            queue.push_back(existing.clone());
-                            continue;
-                        }
-                        self.enqueue_dependency_install(
-                            bus, package, source_ctx, approve, *optional, &mut queue, warnings,
-                        )
-                        .await;
+                    if visited.insert(existing.id.clone()) {
+                        queue.push_back(existing.clone());
                     }
+                    continue;
                 }
+                if !visited.insert(dep.package.clone()) {
+                    continue;
+                }
+                self.enqueue_dependency_install(
+                    bus, dep, source_ctx, approve, &mut queue, warnings,
+                )
+                .await;
             }
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "dependency installer carries bus, source context, queue, and warnings in one pass"
-    )]
     async fn enqueue_dependency_install(
         &self,
         bus: &crate::wasm::Bus,
-        target_id: &str,
+        dep: &PackageDependency,
         source_ctx: &DepSourceContext,
         approve: &[DangerousPermission],
-        optional: bool,
         queue: &mut VecDeque<ModuleManifest>,
         warnings: &mut Vec<String>,
     ) {
         match self
-            .install_dependency_target(bus, target_id, source_ctx, approve)
+            .install_dependency_target(bus, &dep.package, source_ctx, approve)
             .await
         {
-            Ok(dep_manifest) => queue.push_back(dep_manifest),
+            Ok(dep_manifest) => {
+                if !dep.matches_version(&dep_manifest.version) && !dep.optional {
+                    warnings.push(format!(
+                        "incompatible dependency `{}`: installed {} does not satisfy `{}`",
+                        dep.package,
+                        dep_manifest.version,
+                        dep.version.as_deref().unwrap_or("*")
+                    ));
+                }
+                queue.push_back(dep_manifest);
+            }
             Err(err) => {
-                if !optional {
-                    warnings.push(format!("dependency `{target_id}`: {err}"));
+                if !dep.optional {
+                    warnings.push(format!("dependency `{}`: {err}", dep.package));
                 }
             }
         }
@@ -234,83 +427,38 @@ impl ModuleLoader {
 
         while let Some(manifest) = queue.pop_front() {
             for dep in &manifest.dependencies {
-                match dep {
-                    PackageDependency::Package { package, .. } => {
-                        for (state, target_manifest) in states.iter().zip(manifests.iter()) {
-                            if state.id == *package
-                                && reachable.insert(state.id.clone())
-                                && let Some(m) = target_manifest
-                            {
-                                queue.push_back(m);
-                            }
-                        }
-                    }
-                    PackageDependency::Interface {
-                        interface, version, ..
-                    } => {
-                        for (state, target_manifest) in states.iter().zip(manifests.iter()) {
-                            if let Some(m) = target_manifest
-                                && m.provides
-                                    .iter()
-                                    .any(|p| provides_satisfies(p, interface, version))
-                                && reachable.insert(state.id.clone())
-                            {
-                                queue.push_back(m);
-                            }
-                        }
+                for (state, target_manifest) in states.iter().zip(manifests.iter()) {
+                    if state.id == dep.package
+                        && reachable.insert(state.id.clone())
+                        && let Some(m) = target_manifest
+                    {
+                        queue.push_back(m);
                     }
                 }
             }
         }
 
-        let mut removed_any = false;
-        for state in &states {
-            if state.explicit || reachable.contains(&state.id) {
+        let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> = states
+            .iter()
+            .zip(manifests.iter())
+            .map(|(s, m)| (s, m.as_ref()))
+            .collect();
+        let plan = compute_dependency_plan(&plan_refs);
+        let orphan_ids: HashSet<&str> = states
+            .iter()
+            .filter(|s| !s.explicit && !reachable.contains(&s.id))
+            .map(|s| s.id.as_str())
+            .collect();
+        for id in plan.start_order.iter().rev() {
+            if !orphan_ids.contains(id.as_str()) {
                 continue;
             }
-            let _ = super::lifecycle::unmount_module_id(bus, &state.id).await;
-            self.clear_module_fingerprint(&state.id);
-            let dirs = ModuleDirs::new(&self.context.paths, &state.id);
+            let _ = super::lifecycle::unmount_module_id(bus, id).await;
+            self.clear_module_fingerprint(id);
+            let dirs = ModuleDirs::new(&self.context.paths, id);
             let _ = std::fs::remove_dir_all(&dirs.root);
-            removed_any = true;
-        }
-        if removed_any {
-            self.bump_generation();
         }
     }
-}
-
-pub(super) fn provides_satisfies(
-    provided_raw: &str,
-    req_interface: &str,
-    req_version: &str,
-) -> bool {
-    let Ok(provided) = ProvidedInterface::parse(provided_raw) else {
-        return false;
-    };
-    if provided.interface != req_interface {
-        return false;
-    }
-    let trimmed = req_version.trim();
-    if trimmed.is_empty() || trimmed == "*" {
-        return true;
-    }
-    semver::VersionReq::parse(trimmed).is_ok_and(|req| req.matches(&provided.version))
-}
-
-fn find_satisfying_module(
-    installed: &[ModuleManifest],
-    req_interface: &str,
-    req_version: &str,
-) -> Option<ModuleManifest> {
-    installed
-        .iter()
-        .find(|m| {
-            m.provides
-                .iter()
-                .any(|p| provides_satisfies(p, req_interface, req_version))
-        })
-        .cloned()
 }
 
 fn append_tag_hint_if_untagged(resolved: &str, tag_hint: Option<&str>) -> String {
@@ -426,32 +574,252 @@ mod tests {
     }
 
     #[test]
-    fn provides_satisfies_uses_semver_version_req_ranges() {
-        assert!(provides_satisfies(
-            "ghcr.io/acme/api/b@0.1.5",
-            "ghcr.io/acme/api/b",
-            "^0.1"
-        ));
-        assert!(provides_satisfies(
-            "ghcr.io/acme/api/b@0.1.5",
-            "ghcr.io/acme/api/b",
-            "~0.1.2"
-        ));
-        assert!(provides_satisfies(
-            "ghcr.io/acme/api/b@0.1.5",
-            "ghcr.io/acme/api/b",
-            ">=0.1.0, <0.2.0"
-        ));
-        assert!(!provides_satisfies(
-            "ghcr.io/acme/api/b@0.2.0",
-            "ghcr.io/acme/api/b",
-            ">=0.1.0, <0.2.0"
-        ));
-        assert!(!provides_satisfies(
-            "ghcr.io/acme/api/b@0.1.5",
-            "ghcr.io/acme/api/b",
-            "not-a-req"
-        ));
+    fn compute_dependency_plan_orders_topologically_and_cascades_blocks() {
+        let mut s_provider = ModuleState::new("ghcr.io/acme/provider", "0.1.2-dev.4");
+        let s_agent = ModuleState::new("ghcr.io/acme/agent", "0.1.2-dev.4");
+        let s_peer = ModuleState::new("ghcr.io/acme/peer", "0.1.2-dev.4");
+        let s_ext = ModuleState::new("ghcr.io/acme/ext", "0.1.2-dev.4");
+
+        let m_provider = ModuleManifest::new("ghcr.io/acme/provider").with_version("0.1.2-dev.4");
+        let m_agent = ModuleManifest::new("ghcr.io/acme/agent")
+            .with_version("0.1.2-dev.4")
+            .with_dependency(PackageDependency {
+                package: "ghcr.io/acme/provider".into(),
+                version: Some("0.1.0".into()),
+                optional: false,
+            });
+        let m_peer = ModuleManifest::new("ghcr.io/acme/peer")
+            .with_version("0.1.2-dev.4")
+            .with_dependency(PackageDependency {
+                package: "ghcr.io/acme/agent".into(),
+                version: Some("0.1.0".into()),
+                optional: false,
+            });
+        let m_ext = ModuleManifest::new("ghcr.io/acme/ext")
+            .with_version("0.1.2-dev.4")
+            .with_dependency(PackageDependency {
+                package: "ghcr.io/acme/agent".into(),
+                version: Some("0.1.0".into()),
+                optional: false,
+            })
+            .with_dependency(PackageDependency {
+                package: "ghcr.io/acme/peer".into(),
+                version: Some("0.1.0".into()),
+                optional: true,
+            });
+
+        // All enabled: dependencies strictly precede dependents.
+        let plan = compute_dependency_plan(&[
+            (&s_ext, Some(&m_ext)),
+            (&s_peer, Some(&m_peer)),
+            (&s_agent, Some(&m_agent)),
+            (&s_provider, Some(&m_provider)),
+        ]);
+        let pos = |id: &str| plan.start_order.iter().position(|x| x == id).unwrap();
+        assert!(pos("ghcr.io/acme/provider") < pos("ghcr.io/acme/agent"));
+        assert!(pos("ghcr.io/acme/agent") < pos("ghcr.io/acme/peer"));
+        assert!(pos("ghcr.io/acme/peer") < pos("ghcr.io/acme/ext"));
+        assert_eq!(plan.active_ids.len(), 4);
+        assert!(plan.blocked.is_empty());
+
+        // Disabling provider transitively hard-blocks agent, peer, and ext.
+        s_provider.disabled = true;
+        let blocked_plan = compute_dependency_plan(&[
+            (&s_ext, Some(&m_ext)),
+            (&s_peer, Some(&m_peer)),
+            (&s_agent, Some(&m_agent)),
+            (&s_provider, Some(&m_provider)),
+        ]);
+        assert!(blocked_plan.active_ids.is_empty());
+        for id in [
+            "ghcr.io/acme/agent",
+            "ghcr.io/acme/peer",
+            "ghcr.io/acme/ext",
+        ] {
+            assert!(
+                matches!(blocked_plan.blocked.get(id), Some(DepBlockReason::Hard(_))),
+                "expected Hard block for {id}, got {:?}",
+                blocked_plan.blocked.get(id)
+            );
+        }
+
+        // Pending approval on provider propagates PendingApproval transitively to agent, peer, and ext.
+        s_provider.disabled = false;
+        let mut m_provider_risky = m_provider.clone();
+        m_provider_risky.permissions.dangerous = vec![crate::wasm::DangerousPermission::HostFs];
+        let pending_plan = compute_dependency_plan(&[
+            (&s_ext, Some(&m_ext)),
+            (&s_peer, Some(&m_peer)),
+            (&s_agent, Some(&m_agent)),
+            (&s_provider, Some(&m_provider_risky)),
+        ]);
+        assert!(pending_plan.active_ids.is_empty());
+        for id in [
+            "ghcr.io/acme/agent",
+            "ghcr.io/acme/peer",
+            "ghcr.io/acme/ext",
+        ] {
+            assert!(
+                matches!(
+                    pending_plan.blocked.get(id),
+                    Some(DepBlockReason::PendingApproval(_))
+                ),
+                "expected PendingApproval for {id}, got {:?}",
+                pending_plan.blocked.get(id)
+            );
+        }
+
+        // Required dependency cycle A <-> B hard-blocks both modules.
+        let s_a = ModuleState::new("ghcr.io/acme/cyc-a", "0.1.0");
+        let s_b = ModuleState::new("ghcr.io/acme/cyc-b", "0.1.0");
+        let m_a = ModuleManifest::new("ghcr.io/acme/cyc-a")
+            .with_version("0.1.0")
+            .with_dependency(PackageDependency {
+                package: "ghcr.io/acme/cyc-b".into(),
+                version: Some("0.1.0".into()),
+                optional: false,
+            });
+        let m_b = ModuleManifest::new("ghcr.io/acme/cyc-b")
+            .with_version("0.1.0")
+            .with_dependency(PackageDependency {
+                package: "ghcr.io/acme/cyc-a".into(),
+                version: Some("0.1.0".into()),
+                optional: false,
+            });
+        let cycle_plan = compute_dependency_plan(&[(&s_a, Some(&m_a)), (&s_b, Some(&m_b))]);
+        assert!(cycle_plan.active_ids.is_empty());
+        for id in ["ghcr.io/acme/cyc-a", "ghcr.io/acme/cyc-b"] {
+            assert!(
+                matches!(
+                    cycle_plan.blocked.get(id),
+                    Some(DepBlockReason::Hard(msg)) if msg.contains("circular")
+                ),
+                "expected circular Hard block for {id}, got {:?}",
+                cycle_plan.blocked.get(id)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_and_prune_unmount_dependents_before_dependencies() {
+        use std::sync::Mutex;
+
+        struct RecordingModule {
+            id: String,
+            unmounted: Arc<Mutex<Vec<String>>>,
+        }
+        impl crate::wasm::BusModule for RecordingModule {
+            fn manifest(&self) -> ModuleManifest {
+                ModuleManifest::new(&self.id)
+            }
+            fn teardown(&self) -> futures::future::BoxFuture<'_, Option<Result<(), String>>> {
+                let id = self.id.clone();
+                let log = Arc::clone(&self.unmounted);
+                Box::pin(async move {
+                    log.lock().unwrap().push(id);
+                    Some(Ok(()))
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp.path().join("packages");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+
+        // Alphabetical order would unmount `a-base` before `z-top`; reverse topo must unmount `z-top` -> `m-mid` -> `a-base`.
+        write_meta_oci_layout(
+            &pkg_dir.join("a-base.oci"),
+            json!({
+                "id": "ghcr.io/acme/a-base",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+            }),
+        );
+        write_meta_oci_layout(
+            &pkg_dir.join("m-mid.oci"),
+            json!({
+                "id": "ghcr.io/acme/m-mid",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [{ "package": "ghcr.io/acme/a-base", "version": "0.1.0" }]
+            }),
+        );
+        write_meta_oci_layout(
+            &pkg_dir.join("z-top.oci"),
+            json!({
+                "id": "ghcr.io/acme/z-top",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "dependencies": [{ "package": "ghcr.io/acme/m-mid", "version": "0.1.0" }]
+            }),
+        );
+
+        let (orch, loader) = setup_loader(&home);
+        loader
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("z-top.oci"), &[])
+            .await
+            .expect("install chain");
+
+        let unmounted = Arc::new(Mutex::new(Vec::new()));
+        for id in [
+            "ghcr.io/acme/a-base",
+            "ghcr.io/acme/m-mid",
+            "ghcr.io/acme/z-top",
+        ] {
+            orch.mount_and_start(Arc::new(RecordingModule {
+                id: id.into(),
+                unmounted: Arc::clone(&unmounted),
+            }))
+            .await
+            .unwrap();
+        }
+
+        // Removing the root `z-top` prunes `m-mid` and `a-base` in reverse topological order.
+        loader
+            .remove(&orch.bus(), "ghcr.io/acme/z-top", false)
+            .await
+            .expect("remove top");
+        assert_eq!(
+            *unmounted.lock().unwrap(),
+            vec![
+                "ghcr.io/acme/z-top".to_string(),
+                "ghcr.io/acme/m-mid".to_string(),
+                "ghcr.io/acme/a-base".to_string(),
+            ]
+        );
+
+        // Reinstall and remove leaf `a-base` directly: dependents (`z-top`, `m-mid`) must unmount before `a-base`.
+        loader
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("z-top.oci"), &[])
+            .await
+            .expect("reinstall chain");
+        unmounted.lock().unwrap().clear();
+        for id in [
+            "ghcr.io/acme/a-base",
+            "ghcr.io/acme/m-mid",
+            "ghcr.io/acme/z-top",
+        ] {
+            orch.mount_and_start(Arc::new(RecordingModule {
+                id: id.into(),
+                unmounted: Arc::clone(&unmounted),
+            }))
+            .await
+            .unwrap();
+        }
+        loader
+            .remove(&orch.bus(), "ghcr.io/acme/a-base", false)
+            .await
+            .expect("remove base");
+        assert_eq!(
+            *unmounted.lock().unwrap(),
+            vec![
+                "ghcr.io/acme/z-top".to_string(),
+                "ghcr.io/acme/m-mid".to_string(),
+                "ghcr.io/acme/a-base".to_string(),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -465,9 +833,8 @@ mod tests {
             &pkg_dir.join("mod-c.oci"),
             json!({
                 "id": "ghcr.io/acme/mod-c",
-                "version": "0.1.0",
+                "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/acme/api/c@0.1.0"],
                 "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
@@ -475,9 +842,8 @@ mod tests {
             &pkg_dir.join("mod-b.oci"),
             json!({
                 "id": "ghcr.io/acme/mod-b",
-                "version": "0.1.0",
+                "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/acme/api/b@0.1.0"],
                 "dependencies": [
                     { "package": "ghcr.io/acme/mod-c", "version": "0.1.0" }
                 ]
@@ -487,14 +853,10 @@ mod tests {
             &pkg_dir.join("mod-a.oci"),
             json!({
                 "id": "ghcr.io/acme/mod-a",
-                "version": "0.1.0",
+                "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [
-                    {
-                        "interface": "ghcr.io/acme/api/b",
-                        "version": "0.1.0",
-                        "default_impl": "ghcr.io/acme/mod-b"
-                    }
+                    { "package": "ghcr.io/acme/mod-b", "version": "0.1.0" }
                 ]
             }),
         );
@@ -505,6 +867,7 @@ mod tests {
             .await
             .expect("install mod-a");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert!(report.enabled);
 
         let views = loader.list_views().expect("list views");
         let view_of = |id: &str| views.iter().find(|v| v.id == id).expect(id);
@@ -524,19 +887,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skips_default_impl_when_interface_is_already_satisfied_and_handles_cycles() {
+    async fn warns_on_incompatible_semver_and_handles_cyclic_package_dependencies() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg_dir = tmp.path().join("packages");
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&pkg_dir).unwrap();
 
         write_meta_oci_layout(
-            &pkg_dir.join("alt-b.oci"),
+            &pkg_dir.join("mod-b.oci"),
             json!({
-                "id": "ghcr.io/acme/alt-b",
-                "version": "0.1.0",
+                "id": "ghcr.io/acme/mod-b",
+                "version": "0.2.0",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/acme/api/b@0.1.0"],
                 "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
@@ -546,29 +908,30 @@ mod tests {
                 "id": "ghcr.io/acme/mod-a",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/acme/api/a@0.1.0"],
                 "dependencies": [
-                    {
-                        "interface": "ghcr.io/acme/api/b",
-                        "version": "0.1.0",
-                        "default_impl": "ghcr.io/acme/default-b"
-                    }
+                    { "package": "ghcr.io/acme/mod-b", "version": "0.1.0" }
                 ]
             }),
         );
 
         let (orch, loader) = setup_loader(&home);
         loader
-            .install_oci_layout(&orch.bus(), &pkg_dir.join("alt-b.oci"), &[])
+            .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-b.oci"), &[])
             .await
-            .expect("install alt-b");
+            .expect("install mod-b 0.2.0");
         let report = loader
             .install_oci_layout(&orch.bus(), &pkg_dir.join("mod-a.oci"), &[])
             .await
             .expect("install mod-a");
-        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-        let views = loader.list_views().expect("views");
-        assert!(!views.iter().any(|v| v.id == "ghcr.io/acme/default-b"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("incompatible dependency")),
+            "{:?}",
+            report.warnings
+        );
+        assert!(!report.enabled);
 
         // Cyclic package dependency A2 <-> B2 terminates cleanly.
         write_meta_oci_layout(
@@ -612,7 +975,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn meta_package_installs_dependency_with_pending_permissions_as_disabled_non_explicit() {
+    async fn meta_package_waits_for_pending_dependency_and_activates_upon_approval() {
         let tmp = tempfile::tempdir().unwrap();
         let pkg_dir = tmp.path().join("packages");
         let home = tmp.path().join("home");
@@ -624,7 +987,6 @@ mod tests {
                 "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/sheason2019/ride-api/dispatch@0.1.0"],
                 "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }],
                 "permissions": { "dangerous": ["host_fs", "host_exec"] }
             }),
@@ -636,11 +998,7 @@ mod tests {
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [
-                    {
-                        "interface": "ghcr.io/sheason2019/ride-api/dispatch",
-                        "version": "0.1.0",
-                        "default_impl": "ghcr.io/sheason2019/ride-std-ext-dispatch"
-                    }
+                    { "package": "ghcr.io/sheason2019/ride-std-ext-dispatch", "version": "0.1.0" }
                 ],
                 "permissions": { "dangerous": [] }
             }),
@@ -652,7 +1010,7 @@ mod tests {
             .await
             .expect("install meta-package");
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
-        assert!(report.enabled);
+        assert!(!report.enabled);
         assert!(report.pending.is_empty());
 
         let views = loader.list_views().expect("views");
@@ -661,7 +1019,8 @@ mod tests {
             .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext")
             .unwrap();
         assert!(meta.explicit);
-        assert!(meta.enabled);
+        assert!(!meta.enabled);
+        assert!(meta.last_error.is_none());
 
         let dep = views
             .iter()
@@ -672,6 +1031,25 @@ mod tests {
         assert_eq!(
             dep.pending_permissions,
             vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
+        );
+
+        // Approving the dependency automatically activates both the dependency and the meta-package.
+        loader
+            .set_enabled(
+                &orch.bus(),
+                "ghcr.io/sheason2019/ride-std-ext-dispatch",
+                true,
+                &[DangerousPermission::HostFs, DangerousPermission::HostExec],
+            )
+            .await
+            .expect("approve dispatch");
+        let views_after = loader.list_views().expect("views after approve");
+        assert!(
+            views_after
+                .iter()
+                .find(|v| v.id == "ghcr.io/sheason2019/ride-std-ext")
+                .unwrap()
+                .enabled
         );
     }
 
@@ -688,7 +1066,6 @@ mod tests {
                 "id": "ghcr.io/acme/mod-kept",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/acme/api/kept@0.1.0"],
                 "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
@@ -698,7 +1075,6 @@ mod tests {
                 "id": "ghcr.io/acme/mod-dropped",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "provides": ["ghcr.io/acme/api/dropped@0.1.0"],
                 "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
@@ -718,16 +1094,8 @@ mod tests {
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [
-                    {
-                        "interface": "ghcr.io/acme/api/kept",
-                        "version": "0.1.0",
-                        "default_impl": "ghcr.io/acme/mod-kept"
-                    },
-                    {
-                        "interface": "ghcr.io/acme/api/dropped",
-                        "version": "0.1.0",
-                        "default_impl": "ghcr.io/acme/mod-dropped"
-                    }
+                    { "package": "ghcr.io/acme/mod-kept", "version": "0.1.0" },
+                    { "package": "ghcr.io/acme/mod-dropped", "version": "0.1.0" }
                 ]
             }),
         );
@@ -756,7 +1124,7 @@ mod tests {
             ]
         );
 
-        // Upgrade meta-package to drop `api/dropped`.
+        // Upgrade meta-package to drop `mod-dropped`.
         write_meta_oci_layout(
             &pkg_dir.join("meta.oci"),
             json!({
@@ -764,11 +1132,7 @@ mod tests {
                 "version": "0.2.0",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [
-                    {
-                        "interface": "ghcr.io/acme/api/kept",
-                        "version": "0.1.0",
-                        "default_impl": "ghcr.io/acme/mod-kept"
-                    }
+                    { "package": "ghcr.io/acme/mod-kept", "version": "0.1.0" }
                 ]
             }),
         );

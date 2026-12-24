@@ -24,7 +24,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.2-dev.4"
+version = "0.1.2-dev.5"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -33,6 +33,12 @@ license = "MIT OR Apache-2.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 infer = { version = "0.22", default-features = false }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks", "backup"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [profile.dev.package.wasmtime]
 opt-level = 2

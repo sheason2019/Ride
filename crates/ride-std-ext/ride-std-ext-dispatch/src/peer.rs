@@ -15,7 +15,7 @@ fn has_info_prefix(content: &[ContentBlock], prefix: &str) -> bool {
         .any(|block| matches!(block, ContentBlock::Info(text) if text.starts_with(prefix)))
 }
 
-/// `ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest`: attaches the owning
+/// `ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest`: attaches the owning
 /// peer's `[machine: ...]` `Info` block when a peer sends a prompt.
 pub(crate) async fn prompt_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
     let req_raw = d.payload();

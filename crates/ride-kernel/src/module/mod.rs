@@ -42,11 +42,10 @@ pub use candidates::{
 };
 pub use channel::{MODULES_CHANNEL, ModuleChangeNotice, ModuleRpcExt};
 pub use identity::{
-    CanonicalId, InterfaceId, KERNEL_ORIGIN, PackageDependency, ProvidedInterface, SemVer,
-    canonicalize_channel, channel_origin, channel_pattern_matches, is_ext_channel,
-    is_wildcard_channel, parse_channel, parse_channel_pattern, parse_interface_target,
-    pattern_specificity_key, resolve_channel, resolve_listen_channel, same_publisher, storage_key,
-    valid_host_module_id,
+    CanonicalId, KERNEL_ORIGIN, PackageDependency, SemVer, canonicalize_channel, channel_origin,
+    channel_pattern_matches, is_ext_channel, is_wildcard_channel, parse_channel,
+    parse_channel_pattern, pattern_specificity_key, resolve_channel, resolve_listen_channel,
+    storage_key, valid_host_module_id, version_satisfies,
 };
 pub use install::{BatchInstallItem, BatchInstallReport, ModuleLoader, ModuleReport};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
@@ -107,8 +106,6 @@ pub struct ModuleView {
     pub explicit: bool,
     #[serde(default)]
     pub is_meta: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provides: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<PackageDependency>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

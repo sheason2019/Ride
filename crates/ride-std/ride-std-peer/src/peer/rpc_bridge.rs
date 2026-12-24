@@ -24,8 +24,8 @@ use crate::ride::std_peer::view::{
 use crate::view::slash::catalog;
 use crate::view::{PublicModel, models_summary};
 
-pub const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#stream";
-pub const MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#media";
+pub const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
+pub const MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#media";
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
 
 pub fn ensure_peer() -> PeerSession {

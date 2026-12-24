@@ -18,7 +18,7 @@ use super::dispatch::is_local_only_channel;
 use super::*;
 use crate::identity::{
     KERNEL_ORIGIN, canonicalize_channel, channel_origin, decode_channel_tail, decode_seg,
-    is_wildcard_channel, resolve_channel, same_publisher,
+    is_wildcard_channel, resolve_channel,
 };
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, KEY_BUS_PUB_PREFIX, NetworkLink, WirePubMeta, build_local_session_config,
@@ -420,9 +420,7 @@ impl Bus {
                 KERNEL_ORIGIN
             ));
         }
-        let owns = manifest.id == origin
-            || caller.is_host()
-            || (manifest.provides_interface(origin) && same_publisher(&manifest.id, origin));
+        let owns = manifest.id == origin || caller.is_host();
         if !owns {
             return Err(format!(
                 "module `{caller}` is not allowed to declare liveliness on `{channel}`"
@@ -524,28 +522,6 @@ impl Bus {
             .modules
             .iter()
             .any(|entry| entry.key == key && entry.module.is_subscribed(channel))
-    }
-
-    /// Resolves an `interface:<url>` address to the single currently mounted module providing it.
-    pub fn resolve_interface_provider(&self, interface_id: &str) -> Result<ModuleKey, KernelError> {
-        let table = self.0.table.read().expect("orchestrator lock");
-        let matches: Vec<ModuleKey> = table
-            .modules
-            .iter()
-            .filter(|entry| entry.manifest.provides_interface(interface_id))
-            .map(|entry| entry.key.clone())
-            .collect();
-        match matches.as_slice() {
-            [] => Err(KernelError::not_found(format!("interface:{interface_id}"))),
-            [single] => Ok(single.clone()),
-            many => {
-                let ids: Vec<&str> = many.iter().map(ModuleKey::as_str).collect();
-                Err(KernelError::invalid(format!(
-                    "multiple active modules provide interface `{interface_id}`: {}",
-                    ids.join(", ")
-                )))
-            }
-        }
     }
 
     pub(crate) fn central_link(&self) -> Option<Arc<dyn NetworkLink>> {

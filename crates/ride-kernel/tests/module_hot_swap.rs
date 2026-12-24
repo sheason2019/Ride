@@ -178,8 +178,8 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     let assets_sha = manifest_a.modules[0].assets_sha256.clone().unwrap();
     assert!(!assets_sha.is_empty());
     assert!(
-        loader.peer_blob(&assets_sha).unwrap().is_none(),
-        "static assets are served directly via HTTP /mods, not repacked into peer_blob"
+        loader.peer_blob(&assets_sha).unwrap().is_some(),
+        "assets blob is served via peer_blob for peer-side caching"
     );
     let assets_root = loader
         .peer_assets_root(&manifest_a.modules[0].storage_key)

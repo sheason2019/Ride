@@ -938,6 +938,21 @@ async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
     );
     harness.proofs.lock().unwrap().clear();
 
+    // Identical reinstall skips teardown/re-init because fingerprint matches.
+    harness
+        .install(
+            &make_tar("0.1.0", fixture_wasm(), "export const v = 1;"),
+            &[],
+        )
+        .await
+        .expect("identical hot install");
+    assert!(
+        harness.proofs().is_empty(),
+        "unchanged module fingerprint must not teardown or re-init: {:?}",
+        harness.proofs()
+    );
+
+    // Assets-only update swaps the module so preopened /assets stays fresh and bumps generation.
     harness
         .install(
             &make_tar("0.1.0", fixture_wasm(), "export const v = 2;"),
@@ -949,11 +964,6 @@ async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
         harness.loader.generation() > gen_before + 1,
         "generation bumps so peers pull new assets"
     );
-    assert!(
-        harness.proofs().is_empty(),
-        "unchanged wasm must not teardown or re-init: {:?}",
-        harness.proofs()
-    );
     assert_eq!(
         std::fs::read_to_string(harness.module_dir(HELLO_ID).join("code/ui/entry.js"))
             .expect("updated assets on disk"),
@@ -961,7 +971,8 @@ async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
     );
     hello(&harness.bus)
         .await
-        .expect("kept module keeps serving");
+        .expect("swapped module keeps serving");
+    harness.proofs.lock().unwrap().clear();
 
     harness
         .install(

@@ -5,7 +5,7 @@ use ride_kernel::auth::{load_central_prefs, peer_connect_id};
 use ride_kernel::{KernelConfig, KernelRuntime, SharedStateMap, authorize_state_patch};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::ipc::{Channel, Response};
+use tauri::ipc::Channel;
 use tauri::{State, WebviewWindow};
 use tokio::sync::watch;
 
@@ -133,7 +133,7 @@ pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failu
 #[tauri::command]
 pub async fn subscribe_host_events(
     state: State<'_, HostState>,
-    on_event: Channel<Response>,
+    on_event: Channel<Value>,
 ) -> Result<(), Failure> {
     let peer = state.peer()?;
     let registry = state

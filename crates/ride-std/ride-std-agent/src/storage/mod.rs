@@ -21,8 +21,8 @@ use types::{AgentEvent, ContextMessage, Failure, Record, event_agent_id, is_stre
 
 pub(crate) mod store;
 
-pub(crate) const EVENTS_CATCHUP_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#events/catchup";
-pub(crate) const EVENTS_PAGE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#events/page";
+pub(crate) const EVENTS_CATCHUP_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#events/catchup";
+pub(crate) const EVENTS_PAGE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#events/page";
 
 static DOCS: LazyLock<DocTable> = LazyLock::new(DocTable::new);
 

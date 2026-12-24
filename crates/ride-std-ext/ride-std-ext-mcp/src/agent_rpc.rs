@@ -3,7 +3,7 @@
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::std_agent::api::{AgentView, ApiReply, ApiRequest, ApiResponse, PostRequest};
 
-const AGENT_API: &str = "ghcr.io/sheason2019/ride-api/agent#api";
+const AGENT_API: &str = "ghcr.io/sheason2019/ride-std-agent#api";
 
 async fn call_agent(req: &ApiRequest) -> Result<ApiReply, String> {
     let frame = serde_json::to_vec(req).map_err(|e| e.to_string())?;

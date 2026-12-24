@@ -85,9 +85,9 @@ export function AgentDrawer({
         content: 'agent-drawer-content',
       }}
     >
-      <div className="flex items-center justify-between px-1 pt-1">
-        <span className="flex items-center gap-2 text-base font-semibold tracking-tight">
-          <Bot size={18} className="shrink-0 text-primary" />
+      <div className="flex items-center justify-between pl-3">
+        <span className="flex items-center gap-2.5 text-base font-semibold tracking-tight">
+          <Bot size={18} strokeWidth={1.75} className="shrink-0 text-primary" />
           <span>{t('agents')}</span>
           {agents.length > 0 && (
             <span className="text-xs font-medium text-muted-foreground tabular-nums">
@@ -115,9 +115,11 @@ export function AgentDrawer({
           close();
           onNewAgent();
         }}
-        className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-2xl bg-glass-control px-3 text-sm font-medium text-foreground outline-none hover:bg-glass-control-hover focus-visible:ring-[3px] focus-visible:ring-ring/40"
+        className="ride-pressable-row flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-2xl bg-glass-control px-3 text-sm font-medium text-foreground outline-none hover:bg-glass-control-hover focus-visible:ring-[3px] focus-visible:ring-ring/40"
       >
-        <Plus size={15} className="shrink-0 text-primary" />
+        <span className="inline-flex size-[18px] shrink-0 items-center justify-center text-primary">
+          <Plus size={16} strokeWidth={1.75} />
+        </span>
         <span className="flex-1 truncate text-left">{t('newAgent')}</span>
       </button>
 
@@ -146,12 +148,13 @@ export function AgentDrawer({
                     : 'text-foreground/85',
                 )}
               >
-                <span className="inline-flex shrink-0">
+                <span className="inline-flex size-[18px] shrink-0 items-center justify-center">
                   {agent.busy ? (
-                    <ProgressRing size={15} />
+                    <ProgressRing size={16} />
                   ) : (
                     <Bot
-                      size={15}
+                      size={18}
+                      strokeWidth={1.75}
                       className={active ? 'text-primary' : 'text-muted-foreground'}
                     />
                   )}

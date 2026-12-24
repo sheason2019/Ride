@@ -36,8 +36,6 @@ pub struct RemoteModulePreview {
     pub digest: String,
     pub config_digest: String,
     #[serde(default)]
-    pub provides: Vec<String>,
-    #[serde(default)]
     pub permissions: Vec<DangerousPermission>,
     pub is_meta: bool,
     pub total_layer_bytes: u64,
@@ -308,7 +306,6 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteModul
         reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
-        provides: fetched.manifest.provides.clone(),
         permissions: fetched.manifest.permissions.dangerous.clone(),
         is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,

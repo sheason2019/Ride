@@ -2,7 +2,7 @@
 //!
 //! Zero knowledge of any specific extension module: gathers declarative badges,
 //! folded cards, tool section overrides, agent list ordering/panels, chrome
-//! lines, and dynamic slash commands over `ghcr.io/sheason2019/ride-api/peer#ext/*`.
+//! lines, and dynamic slash commands over `ghcr.io/sheason2019/ride-std-peer#ext/*`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
@@ -19,14 +19,14 @@ use crate::ride::kernel::bus;
 use crate::ride::std_provider::types::{ContentBlock, ToolResult};
 use crate::view::AgentInfo;
 
-pub const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
-pub const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-agents";
-pub const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/panels";
-pub const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/peer#ext/panel-action";
-pub const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/peer#ext/chrome";
-pub const CHAT_EXT_COMMANDS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/commands";
-pub const CHAT_EXT_COMMAND_RUN: &str = "ghcr.io/sheason2019/ride-api/peer#ext/command-run";
-pub const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
+pub const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
+pub const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-agents";
+pub const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panels";
+pub const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panel-action";
+pub const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-std-peer#ext/chrome";
+pub const CHAT_EXT_COMMANDS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/commands";
+pub const CHAT_EXT_COMMAND_RUN: &str = "ghcr.io/sheason2019/ride-std-peer#ext/command-run";
+pub const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
 
 const SLOT_TIMEOUT_MS: u64 = 150;
 

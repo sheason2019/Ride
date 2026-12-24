@@ -532,25 +532,7 @@ fn ensure_yes_flag(yes: bool, interactive: bool) -> Result<(), Box<dyn std::erro
 }
 
 fn find_dep_module<'a>(dep: &PackageDependency, all: &'a [ModuleView]) -> Option<&'a ModuleView> {
-    match dep {
-        PackageDependency::Interface {
-            interface,
-            default_impl,
-            ..
-        } => all
-            .iter()
-            .find(|b| {
-                b.provides
-                    .iter()
-                    .any(|p| p.rsplit_once('@').map_or(p.as_str(), |(name, _)| name) == interface)
-            })
-            .or_else(|| {
-                default_impl
-                    .as_deref()
-                    .and_then(|id| all.iter().find(|b| b.id == id))
-            }),
-        PackageDependency::Package { package, .. } => all.iter().find(|b| b.id == *package),
-    }
+    all.iter().find(|b| b.id == dep.package)
 }
 
 fn collect_pending_dependencies(root_id: &str, all: &[ModuleView]) -> Vec<ModuleView> {
@@ -668,9 +650,6 @@ fn print_preview(preview: &RemoteModulePreview) {
             ""
         }
     );
-    if !preview.provides.is_empty() {
-        println!("  provides: {}", preview.provides.join(", "));
-    }
     println!(
         "  layers: {} total ({} bytes), {} to download ({} bytes)",
         preview.layer_count,
@@ -710,16 +689,9 @@ pub(crate) fn print_report(report: &ModuleReport) {
 }
 
 fn format_dep(dep: &PackageDependency) -> String {
-    match dep {
-        PackageDependency::Interface {
-            interface, version, ..
-        } => format!("interface:{interface}@{version}"),
-        PackageDependency::Package {
-            package, version, ..
-        } => match version {
-            Some(v) => format!("{package}@{v}"),
-            None => package.clone(),
-        },
+    match &dep.version {
+        Some(v) => format!("{}@{v}", dep.package),
+        None => dep.package.clone(),
     }
 }
 
@@ -753,9 +725,6 @@ fn print_modules(modules: &[ModuleView]) {
             "disabled"
         };
         println!("{:<40} {:<10} {status}", module.id, module.version);
-        if !module.provides.is_empty() {
-            println!("  provides: {}", module.provides.join(", "));
-        }
         if !module.dependencies.is_empty() {
             let deps: Vec<String> = module.dependencies.iter().map(format_dep).collect();
             println!("  dependencies: {}", deps.join(", "));

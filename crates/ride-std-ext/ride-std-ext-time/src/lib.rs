@@ -35,14 +35,14 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
-const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
-const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
-const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
-const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
-const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-agents";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
+const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#event";
+const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-std-agent#ext/instruction";
+const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest";
+const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-annotate";
+const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/assistant-annotate";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
+const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-agents";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
 
 const THINKING_ELAPSED_KEY: &str = "thinking_elapsed_ms";
 const TIME_INSTRUCTION: &str = "消息与工具结果开头可能带有 `[time: ...]` 运行时元数据：用户消息为 UTC 发送时间（附 `prev=<耗时>` 表示上一轮总耗时，非紧接发送时带 `@<结束时间>`）；工具结果为结束时间与执行耗时（同日省略日期）。据此可还原完整工作时间线，勿在回复中模仿输出。";

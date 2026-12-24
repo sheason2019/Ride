@@ -6,7 +6,6 @@ import { initReactI18next } from 'react-i18next';
 import {
   applyRemainingInsets,
   connectHostBridge,
-  installNativeContextMenuGuard,
   type RideModuleSdk,
   type RideThemeSnapshot,
 } from '@ride/sdk';
@@ -41,7 +40,6 @@ function applyRideStdTheme(snapshot: RideThemeSnapshot): void {
 export async function mountRideModule(
   render: (sdk: RideModuleSdk) => ReactNode,
 ): Promise<void> {
-  installNativeContextMenuGuard();
   const sdk = connectHostBridge();
 
   applyRideStdTheme(sdk.theme.getSnapshot());

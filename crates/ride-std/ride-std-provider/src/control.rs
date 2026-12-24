@@ -12,10 +12,10 @@ use crate::ride::std_provider::types::{Effort, ModelConfig, ProviderConfig};
 use serde::Deserialize;
 use std::sync::{Arc, LazyLock, RwLock};
 
-pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models/live";
-pub(crate) const RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#reload";
-pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
-pub(crate) const PROVIDERS_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#providers";
+pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#models/live";
+pub(crate) const RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#reload";
+pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#catalog";
+pub(crate) const PROVIDERS_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#providers";
 pub(crate) const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
 
 pub(crate) struct ProviderState {

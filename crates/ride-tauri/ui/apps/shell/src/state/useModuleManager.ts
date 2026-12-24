@@ -18,6 +18,10 @@ export function hasPendingApprovals(
   return Boolean(module?.pending_permissions && module.pending_permissions.length > 0);
 }
 
+export function isModuleUserDisabled(module: ModuleView): boolean {
+  return module.disabled ?? !module.enabled;
+}
+
 export function moduleApprovedPermissions(module: ModuleView): string[] {
   return module.approved_permissions ?? [];
 }
@@ -213,7 +217,8 @@ export function useModuleManager({
   };
 
   const handleToggle = async (module: ModuleView) => {
-    if (!module.enabled && hasPendingApprovals(module)) {
+    const nextEnabled = isModuleUserDisabled(module);
+    if (nextEnabled && hasPendingApprovals(module)) {
       openApprovalRequest({
         id: module.id,
         version: module.version,
@@ -223,9 +228,11 @@ export function useModuleManager({
     }
     setBusyName(module.id);
     try {
-      const report = await bridge.moduleSetEnabled(module.id, !module.enabled, []);
+      const report = await bridge.moduleSetEnabled(module.id, nextEnabled, []);
       if (report.last_error) {
         showToast(report.last_error, 'error');
+      } else if (nextEnabled && !report.enabled && report.warnings && report.warnings.length > 0) {
+        showToast(report.warnings[0], 'warning');
       } else {
         showToast(
           report.enabled

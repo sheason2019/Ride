@@ -1,24 +1,20 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-subagents",
-  "version": "0.1.2-dev.4",
+  "version": "0.1.2-dev.5",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_subagents.wasm",
-  "provides": [
-    "ghcr.io/sheason2019/ride-api/subagents@0.1.0"
-  ],
   "dependencies": [
     {
-      "interface": "ghcr.io/sheason2019/ride-api/agent",
-      "version": "0.1.0",
-      "default_impl": "ghcr.io/sheason2019/ride-std-agent"
+      "package": "ghcr.io/sheason2019/ride-std-agent",
+      "version": "0.1.0"
     },
     {
-      "interface": "ghcr.io/sheason2019/ride-api/peer",
+      "package": "ghcr.io/sheason2019/ride-std-peer",
       "version": "0.1.0",
       "optional": true
     },
     {
-      "interface": "ghcr.io/sheason2019/ride-api/provider",
+      "package": "ghcr.io/sheason2019/ride-std-provider",
       "version": "0.1.0"
     }
   ],
@@ -26,6 +22,6 @@
     "dangerous": []
   },
   "capabilities": [
-    "rpc:interface:ghcr.io/sheason2019/ride-api/peer"
+    "rpc:ghcr.io/sheason2019/ride-std-peer"
   ]
 }

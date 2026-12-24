@@ -17,9 +17,8 @@ pub use crate::ride::std_peer::view::{
     ToolPart, ToolStatus,
 };
 
-pub const PEER_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/peer";
-pub const PEER_STREAM: &str = "ghcr.io/sheason2019/ride-api/peer#stream";
-pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-api/peer#ext/paste";
+pub const PEER_STREAM: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
+pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-std-peer#ext/paste";
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 

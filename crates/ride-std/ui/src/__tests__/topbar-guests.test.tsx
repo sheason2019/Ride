@@ -4,7 +4,7 @@ import { useState } from 'react';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type {
@@ -74,7 +74,7 @@ function makeGuestSdk(opts: {
   activeMock = installHttpApiMock({
     onRpc: (request, url) =>
       baseRpc({
-        target: url === '/api/config/rpc' ? 'self' : 'interface:ghcr.io/sheason2019/ride-api/peer',
+        target: url === '/api/config/rpc' ? 'self' : 'ghcr.io/sheason2019/ride-std-peer',
         request,
       }),
     initialStream: opts.initialStream,
@@ -510,9 +510,11 @@ describe('autonomous L2 top bars and navigation', () => {
 
     let capturedSdk: RideModuleSdk | null = null;
     try {
-      await mountRideModule((sdk) => {
-        capturedSdk = sdk;
-        return <div data-testid="mounted-locale">{i18n.language}</div>;
+      await act(async () => {
+        await mountRideModule((sdk) => {
+          capturedSdk = sdk;
+          return <div data-testid="mounted-locale">{i18n.language}</div>;
+        });
       });
       expect(i18n.language).toBe('zh');
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');

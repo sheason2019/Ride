@@ -1,5 +1,5 @@
 //! Provider configuration adapter inside `ride-std-chat`: consumes the strongly
-//! typed `ghcr.io/sheason2019/ride-api/provider#providers` bus channel and owns
+//! typed `ghcr.io/sheason2019/ride-std-provider#providers` bus channel and owns
 //! the unified UI form schema projection for both official integration
 //! providers and custom providers.
 //!
@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub const PROVIDER_MODULE_ID: &str = "ghcr.io/sheason2019/ride-std-provider";
-const PROVIDER_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#providers";
+const PROVIDER_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#providers";
 const REQUEST_TIMEOUT_MS: u64 = 15_000;
 const CUSTOM_PROVIDER_OPTION: &str = "custom";
 

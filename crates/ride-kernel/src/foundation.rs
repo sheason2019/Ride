@@ -179,8 +179,6 @@ pub struct SyncedModule {
     pub id: String,
     pub storage_key: String,
     pub version: String,
-    #[serde(default)]
-    pub provides: Vec<String>,
     pub wasm_sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets_sha256: Option<String>,

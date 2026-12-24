@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    AgentView, ChromeSlotItem, PEER_TARGET, PeerSnapshot, PeerStreamEvent, ROUTE_CONFIG,
-    chrome_slot_text, format_badges, now_utc_ms, translate_agent_status,
+    AgentView, ChromeSlotItem, PeerSnapshot, PeerStreamEvent, ROUTE_CONFIG, chrome_slot_text,
+    format_badges, now_utc_ms, translate_agent_status,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
@@ -434,9 +434,7 @@ impl AgentsModalState {
     }
 
     async fn refresh(&mut self) {
-        if let Ok(snap) =
-            rpc_json::<_, PeerSnapshot>(PEER_TARGET, &json!({ "op": "snapshot" })).await
-        {
+        if let Ok(snap) = rpc_json::<_, PeerSnapshot>(&json!({ "op": "snapshot" })).await {
             self.agents = snap.agents;
             self.chrome_slots = snap.chrome_slots;
             self.active_agent_id = snap.selected;
@@ -598,7 +596,6 @@ impl AgentsModalState {
     async fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
         let model = self.pending_model.clone();
         match rpc_json::<_, AgentView>(
-            PEER_TARGET,
             &json!({ "op": "create_agent", "name": name, "model": model, "effort": null }),
         )
         .await
@@ -646,7 +643,7 @@ impl AgentsModalState {
             Some(id) => json!({ "op": "select", "agent_id": id }),
             None => json!({ "op": "unselect" }),
         };
-        let _ = rpc_json::<_, Value>(PEER_TARGET, &req).await;
+        let _ = rpc_json::<_, Value>(&req).await;
         state_set_active_agent(agent_id.as_deref()).await;
         self.active_agent_id = agent_id;
         surface.toast(LogLevel::Info, message);
@@ -654,16 +651,14 @@ impl AgentsModalState {
     }
 
     async fn execute_delete(&mut self, id: &str, name: &str, surface: &Surface) {
-        let removed =
-            match rpc_json::<_, String>(PEER_TARGET, &json!({ "op": "delete_agent", "id": id }))
-                .await
-            {
-                Ok(removed) => removed,
-                Err(err) => {
-                    surface.toast(LogLevel::Error, &err);
-                    return;
-                }
-            };
+        let removed = match rpc_json::<_, String>(&json!({ "op": "delete_agent", "id": id })).await
+        {
+            Ok(removed) => removed,
+            Err(err) => {
+                surface.toast(LogLevel::Error, &err);
+                return;
+            }
+        };
         if self
             .active_agent_id
             .as_deref()

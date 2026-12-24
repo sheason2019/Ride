@@ -6,7 +6,7 @@ import '../i18n';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
 import { CandidatesView } from '../screens/central/CandidatesView';
 import type { HostBridge } from '../state/hostBridge';
-import type { CandidateCatalogSnapshot } from '../state/hostTypes';
+import type { CandidateCatalogSnapshot, ModuleView } from '../state/hostTypes';
 
 function makeBridge(initial: CandidateCatalogSnapshot): HostBridge {
   let state = structuredClone(initial);
@@ -50,6 +50,17 @@ function makeBridge(initial: CandidateCatalogSnapshot): HostBridge {
     })),
     moduleInstallBytes: vi.fn(async () => ({ id: '', version: '0.1.0', enabled: false })),
     moduleSetEnabled: vi.fn(async (id, enabled) => ({ id, version: '0.1.0', enabled })),
+    moduleRemove: vi.fn(async (id: string) => {
+      state = {
+        ...state,
+        modules: state.modules.map((m) =>
+          m.id === id
+            ? { ...m, status: 'not_installed' as const, installed_version: undefined }
+            : m,
+        ),
+      };
+      return { removed: id };
+    }),
     modulesList: vi.fn(async () => []),
     syncModules: vi.fn(async () => ({ phase: 'ready' as const, module_count: 0 })),
     subscribeHostEvents: vi.fn(async () => {}),
@@ -149,7 +160,11 @@ function makeBridge(initial: CandidateCatalogSnapshot): HostBridge {
   };
 }
 
-function renderCandidates(bridge: HostBridge, onRefreshModules = vi.fn(async () => {})) {
+function renderCandidates(
+  bridge: HostBridge,
+  onRefreshModules = vi.fn(async () => {}),
+  installedModules: ModuleView[] = [],
+) {
   return render(
     <MemoryRouter>
       <RideMotionProvider>
@@ -158,6 +173,7 @@ function renderCandidates(bridge: HostBridge, onRefreshModules = vi.fn(async () 
             <CandidatesView
               bridge={bridge}
               drillDirection={1}
+              installedModules={installedModules}
               onBack={vi.fn()}
               onRefreshModules={onRefreshModules}
             />
@@ -168,8 +184,8 @@ function renderCandidates(bridge: HostBridge, onRefreshModules = vi.fn(async () 
   );
 }
 
-describe('CandidatesView OCI store & batch install', () => {
-  it('starts empty by default, subscribes via the single section header CTA, and batch-installs selected modules', async () => {
+describe('CandidatesView OCI store & detail views', () => {
+  it('collapses sources by default, adds a subscription inline inside the accordion, and installs a module from its detail page', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge({ sources: [], modules: [] });
     const onRefreshModules = vi.fn(async () => {});
@@ -178,10 +194,15 @@ describe('CandidatesView OCI store & batch install', () => {
     await waitFor(() => {
       expect(bridge.candidateList).toHaveBeenCalledTimes(1);
     });
+    const modulesHeader = screen
+      .getByTestId('candidates-modules-card')
+      .querySelector('[data-slot="glass-section-header"]');
+    expect(modulesHeader).toHaveClass('items-center');
+    expect(screen.queryByTestId('candidates-sources-body')).not.toBeInTheDocument();
     expect(screen.queryByTestId('candidates-batch-bar')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('candidates-add-source-btn')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('candidates-sources-add-btn'));
+    await user.click(screen.getByTestId('candidates-sources-accordion-trigger'));
+    await user.click(await screen.findByTestId('candidates-sources-add-btn'));
     const input = screen.getByTestId('candidates-subscribe-input');
     await user.type(input, 'ghcr.io/acme/store');
     await user.click(screen.getByTestId('candidates-subscribe-submit-btn'));
@@ -191,22 +212,19 @@ describe('CandidatesView OCI store & batch install', () => {
       expect(screen.getByTestId('candidate-module-row-ghcr.io/acme/safe-mod')).toBeInTheDocument();
       expect(screen.getByTestId('candidate-module-row-ghcr.io/acme/risky-mod')).toBeInTheDocument();
     });
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('candidates-select-all-btn'));
-    expect(screen.getByTestId('candidates-batch-bar')).toBeInTheDocument();
+    await user.click(screen.getByTestId('candidate-module-row-ghcr.io/acme/safe-mod'));
+    expect(await screen.findByTestId('candidate-module-detail-view')).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('candidates-batch-install-btn'));
+    await user.click(screen.getByTestId('candidate-module-install-ghcr.io/acme/safe-mod'));
     await waitFor(() => {
-      expect(bridge.moduleInstallBatch).toHaveBeenCalledWith([
-        'ghcr.io/acme/safe-mod:0.1.2',
-        'ghcr.io/acme/risky-mod:0.1.2',
-      ]);
+      expect(bridge.moduleInstallBatch).toHaveBeenCalledWith(['ghcr.io/acme/safe-mod:0.1.2']);
       expect(onRefreshModules).toHaveBeenCalledTimes(1);
     });
-    expect(screen.queryByTestId('candidates-batch-bar')).not.toBeInTheDocument();
   });
 
-  it('keeps failed batch items selected, renders update version in font-mono, and prunes selection when disabling a source', async () => {
+  it('shows update version range in font-mono, surfaces install errors in detail view, and manages sources in CandidateSourceDetailView', async () => {
     const user = userEvent.setup();
     const bridge = makeBridge({
       sources: [
@@ -243,40 +261,42 @@ describe('CandidatesView OCI store & batch install', () => {
     });
     renderCandidates(bridge);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('candidate-module-select-ghcr.io/acme/ok-mod')).toBeInTheDocument();
-    });
-
-    const versionRange = screen.getByTestId('candidate-module-version-range-ghcr.io/acme/ok-mod');
+    const versionRange = await screen.findByTestId(
+      'candidate-module-version-range-ghcr.io/acme/ok-mod',
+    );
     expect(versionRange).toHaveTextContent('0.1.0 -> 0.1.2');
     expect(versionRange.className).toContain('font-mono');
 
-    await user.click(screen.getByTestId('candidate-module-select-ghcr.io/acme/ok-mod'));
-    await user.click(screen.getByTestId('candidate-module-select-ghcr.io/acme/fail-mod'));
-    await user.click(screen.getByTestId('candidates-batch-install-btn'));
+    await user.click(screen.getByTestId('candidate-module-row-ghcr.io/acme/fail-mod'));
+    await user.click(await screen.findByTestId('candidate-module-install-ghcr.io/acme/fail-mod'));
 
+    await waitFor(() => {
+      expect(screen.getByTestId('candidate-module-detail-error')).toHaveTextContent(
+        'network timeout',
+      );
+    });
+
+    await user.click(screen.getByTestId('candidate-module-detail-back-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('candidate-module-error-ghcr.io/acme/fail-mod')).toHaveTextContent(
         'network timeout',
       );
     });
-    expect(screen.getByTestId('candidates-batch-bar')).toBeInTheDocument();
 
-    // Disabling the source prunes its selected failed item from the batch bar.
+    await user.click(screen.getByTestId('candidates-sources-accordion-trigger'));
     await user.click(
-      screen.getByTestId('candidate-source-switch-ghcr.io/acme/store:protocol-0.1.2'),
+      await screen.findByTestId('candidate-source-open-ghcr.io/acme/store:protocol-0.1.2'),
     );
+    expect(await screen.findByTestId('candidate-source-detail-view')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('candidate-source-detail-toggle-btn'));
     await waitFor(() => {
       expect(bridge.candidateSetEnabled).toHaveBeenCalledWith(
         'ghcr.io/acme/store:protocol-0.1.2',
         false,
       );
-      expect(screen.queryByTestId('candidates-batch-bar')).not.toBeInTheDocument();
     });
 
-    await user.click(
-      screen.getByTestId('candidate-source-expand-ghcr.io/acme/store:protocol-0.1.2'),
-    );
     await user.click(
       screen.getByTestId('candidate-source-remove-ghcr.io/acme/store:protocol-0.1.2'),
     );
@@ -284,6 +304,7 @@ describe('CandidatesView OCI store & batch install', () => {
       expect(bridge.candidateUnsubscribe).toHaveBeenCalledWith(
         'ghcr.io/acme/store:protocol-0.1.2',
       );
+      expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
     });
   });
 
@@ -322,6 +343,81 @@ describe('CandidatesView OCI store & batch install', () => {
       expect(bridge.candidateUpgrade).toHaveBeenCalledWith(false);
       expect(onRefreshModules).toHaveBeenCalledTimes(1);
       expect(screen.queryByTestId('candidates-upgrade-all-btn')).not.toBeInTheDocument();
+    });
+  });
+
+  it('pins installed modules to the top with plain-text status and removes them via detail dialog', async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge({
+      sources: [
+        {
+          reference: 'ghcr.io/acme/store:protocol-0.1.2',
+          enabled: true,
+          name: 'Acme Store',
+          module_count: 3,
+        },
+      ],
+      modules: [
+        {
+          id: 'ghcr.io/acme/fresh-mod',
+          reference: 'ghcr.io/acme/fresh-mod:0.1.2',
+          name: 'Fresh Mod',
+          version: '0.1.2',
+          protocol: '0.1.2',
+          source_reference: 'ghcr.io/acme/store:protocol-0.1.2',
+          source_name: 'Acme Store',
+          status: 'not_installed',
+        },
+        {
+          id: 'ghcr.io/acme/incompatible-mod',
+          reference: 'ghcr.io/acme/incompatible-mod:0.2.0',
+          name: 'Incompatible Mod',
+          version: '0.2.0',
+          protocol: '0.2.0',
+          source_reference: 'ghcr.io/acme/store:protocol-0.1.2',
+          source_name: 'Acme Store',
+          status: 'incompatible',
+        },
+        {
+          id: 'ghcr.io/acme/installed-mod',
+          reference: 'ghcr.io/acme/installed-mod:0.1.2',
+          name: 'Installed Mod',
+          version: '0.1.2',
+          protocol: '0.1.2',
+          source_reference: 'ghcr.io/acme/store:protocol-0.1.2',
+          source_name: 'Acme Store',
+          status: 'installed',
+          installed_version: '0.1.2',
+        },
+      ],
+    });
+    const onRefreshModules = vi.fn(async () => {});
+    renderCandidates(bridge, onRefreshModules);
+
+    const installedTag = await screen.findByTestId(
+      'candidate-module-installed-ghcr.io/acme/installed-mod',
+    );
+    expect(installedTag.className).not.toMatch(/\bbg-/);
+    expect(
+      screen.getByTestId('candidate-module-incompatible-ghcr.io/acme/incompatible-mod'),
+    ).toBeInTheDocument();
+
+    const rows = screen
+      .getByTestId('candidates-modules-card')
+      .querySelectorAll('[data-testid^="candidate-module-row-"]');
+    expect(Array.from(rows).map((el) => el.getAttribute('data-testid'))).toEqual([
+      'candidate-module-row-ghcr.io/acme/installed-mod',
+      'candidate-module-row-ghcr.io/acme/fresh-mod',
+      'candidate-module-row-ghcr.io/acme/incompatible-mod',
+    ]);
+
+    await user.click(screen.getByTestId('candidate-module-row-ghcr.io/acme/installed-mod'));
+    await user.click(await screen.findByTestId('candidate-module-remove-ghcr.io/acme/installed-mod'));
+    await user.click(await screen.findByTestId('candidate-module-remove-confirm-btn'));
+
+    await waitFor(() => {
+      expect(bridge.moduleRemove).toHaveBeenCalledWith('ghcr.io/acme/installed-mod', false);
+      expect(onRefreshModules).toHaveBeenCalledTimes(1);
     });
   });
 });

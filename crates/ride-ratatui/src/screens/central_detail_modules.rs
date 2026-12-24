@@ -181,15 +181,10 @@ fn build_module_card(
         row_bg,
     ));
 
-    let kind_label = if b.is_meta {
+    let mut detail_info = if b.is_meta {
         format!("元包 · {} 依赖", b.dependencies.len())
     } else {
         format!("{tui_n} 视图")
-    };
-    let mut detail_info = if b.provides.is_empty() {
-        kind_label
-    } else {
-        format!("提供：{} · {kind_label}", b.provides.join(", "))
     };
     if let ModuleSource::Oci { digest, .. } = &b.source {
         let short = digest

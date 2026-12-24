@@ -16,7 +16,6 @@ const sampleRideStdUiModules: SyncedUiModule[] = [
     id: 'ghcr.io/sheason2019/ride-std-chat',
     storage_key: 'ride-std-chat',
     version: '0.1.0',
-    provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
     ui_sha256: 'sha-chat',
     origin_url: 'http://ride-std-chat.localhost:41000',
     host_role: 'peer',
@@ -257,11 +256,10 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-connect-btn')).not.toBeInTheDocument();
 
-    // Extensions header + refresh + install action live inside the unified extensions glass card
+    // Extensions header + install action live inside the unified extensions glass card
     const extensionsCard = screen.getByTestId('central-extensions-card');
     expect(extensionsCard.className).toContain('glass-pane-card');
     expect(extensionsCard.contains(screen.getByTestId('central-extensions-header'))).toBe(true);
-    expect(extensionsCard.contains(screen.getByTestId('central-modules-refresh-btn'))).toBe(true);
     expect(extensionsCard.contains(screen.getByTestId('central-install-toggle-btn'))).toBe(true);
     expect(extensionsCard).toHaveTextContent('No modules are installed yet.');
 
@@ -340,20 +338,15 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(tier2Layer.className).not.toContain('flex-1');
   });
 
-  it('hides package permissions & provided interfaces by default and reveals them on row click in Central Detail', async () => {
+  it('hides package permissions by default and reveals them on row click in Central Detail', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
-    const providedInterfaces = [
-      'ghcr.io/sheason2019/ride-api/workspace@0.1.0',
-      'ghcr.io/sheason2019/ride-api/instructions@0.1.0',
-    ];
     const sampleModules: ModuleView[] = [
       {
         id: 'ride-std',
         storage_key: 'ride-std',
         version: '0.4.2',
         enabled: true,
-        provides: providedInterfaces,
         approved_permissions: ['host_fs', 'host_exec'],
         pending_permissions: [],
         has_wasm: true,
@@ -398,9 +391,9 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     const rowHeader = toggleBtn.parentElement!;
     expect(moduleRow).toHaveTextContent('0.4.2');
     expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
-    expect(screen.queryByText(/ride-api\/instructions/)).not.toBeInTheDocument();
+    expect(within(moduleRow).queryByRole('button', { name: '停用' })).not.toBeInTheDocument();
 
-    // Seamless full-row press feedback (scale only, constant bg) + ::after stretched hit overlay + pointer-events-none actions wrapper
+    // Seamless full-row press feedback (scale only, constant bg) + ::after stretched hit overlay
     expect(rowHeader.className).toContain('relative');
     expect(rowHeader.className).toContain('ride-pressable-row');
     expect(rowHeader.className).not.toContain('hover:bg-foreground/[0.03]');
@@ -409,15 +402,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(toggleBtn.className).toContain("after:content-['']");
     expect(toggleBtn.className).toContain('cursor-pointer');
     expect(toggleBtn.className).toContain('text-left');
-    const disableBtn = within(moduleRow).getByRole('button', { name: '停用' });
-    const actionsWrapper = disableBtn.parentElement!;
-    expect(toggleBtn.contains(disableBtn)).toBe(false);
-    expect(actionsWrapper.className).toContain('pointer-events-none');
-    expect(actionsWrapper.className).toContain('relative');
-    expect(actionsWrapper.className).toContain('z-10');
-    expect(disableBtn.className).toContain('pointer-events-auto');
 
-    // Clicking the row drills into Module Detail with unified header, deps tree, permissions, and provides
+    // Clicking the row drills into Module Detail with unified header, deps list, permissions, and bottom actions
     await user.click(toggleBtn);
     await waitFor(() => {
       expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
@@ -426,8 +412,9 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     const moduleHeader = within(moduleView).getByTestId('module-detail-header');
     expect(moduleHeader.className).toContain('items-center');
     expect(moduleHeader.children[0]).toBe(within(moduleView).getByTestId('module-detail-back-btn'));
-    expect(within(moduleView).getByTestId('module-detail-meta').className).toContain('truncate');
+    expect(within(moduleView).getByTestId('module-detail-meta')).toHaveTextContent('0.4.2');
     expect(within(moduleView).getByTestId('module-deps-tree')).toBeInTheDocument();
+    expect(within(moduleView).queryByTestId('module-provides-list')).not.toBeInTheDocument();
 
     const permsList = within(moduleView).getByTestId('module-permissions-list');
     expect(permsList.tagName).toBe('UL');
@@ -437,13 +424,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       '读写宿主机文件系统（以 /host 暴露的真实根目录）',
       '运行宿主机进程（bash、stdio）',
     ]);
-
-    const providesList = within(moduleView).getByTestId('module-provides-list');
-    const provideItems = within(providesList).getAllByRole('listitem');
-    expect(provideItems).toHaveLength(2);
-    expect(provideItems.map((li) => li.textContent).join(' ')).toContain(
-      'ghcr.io/sheason2019/ride-api/instructions@0.1.0',
-    );
 
     // Clicking Back returns to Central Detail cleanly
     await user.click(within(moduleView).getByTestId('module-detail-back-btn'));
@@ -709,7 +689,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
         permissions: ['host_fs', 'host_exec'],
-        provides: ['ghcr.io/ride/demo-api@0.1.0'],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -763,7 +742,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
         permissions: ['host_fs'],
-        provides: [],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -825,7 +803,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
         permissions: ['host_fs'],
-        provides: [],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -1245,7 +1222,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
             storage_key: 'ride-std',
             version: '0.0.9',
             enabled: true,
-            provides: ['ghcr.io/sheason2019/ride-api/peer@0.1.0'],
             has_wasm: true,
             essential: true,
             order: 0,
@@ -1296,27 +1272,25 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(rideStdRow).not.toHaveTextContent('当前 Central 上的 ride-std 版本与 Peer 不兼容');
 
       const incompatibleBtn = screen.getByTestId('module-incompatible-btn-ride-std');
-      const incompatibleDisableBtn = within(rideStdRow).getByRole('button', { name: '停用' });
       const actionsWrapper = incompatibleBtn.parentElement!;
       expect(incompatibleBtn).toHaveAccessibleName('查看 ride-std 不兼容详情');
       expect(incompatibleBtn.className).toContain('ride-pressable');
       expect(incompatibleBtn.className).not.toContain('hover:bg-amber-500/12');
       expect(incompatibleBtn.className).toContain('pointer-events-auto');
-      expect(incompatibleDisableBtn.className).toContain('pointer-events-auto');
       expect(actionsWrapper.className).toContain('pointer-events-none');
       expect(actionsWrapper.className).toContain('z-10');
       expect(screen.getByTestId('central-module-toggle-ride-std').contains(incompatibleBtn)).toBe(false);
 
       expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
-            expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
       // Clicking the interactive amber Incompatible button opens the Stained Glass Dialog without drilling into Module Detail
       await user.click(incompatibleBtn);
       expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
       const dialog = await screen.findByRole('dialog');
       const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
-      expect(dialogSurface.className).toContain('glass-pane-elevated');
+      expect(dialogSurface.className).toContain('glass-pane-drawer');
       expect(dialog).toHaveTextContent('ride-std 版本不兼容');
       expect(dialog).toHaveTextContent('当前 Central 上的 ride-std 版本与 Peer 不兼容');
 
@@ -1366,13 +1340,15 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         expect(screen.getByTestId('candidates-view')).toBeInTheDocument();
       });
+      // Floating bottom-right app settings button stays hidden on the store view so it never overlaps the sticky batch-install bar
+      expect(screen.queryByTestId('central-settings-btn')).not.toBeInTheDocument();
 
       await user.click(screen.getByTestId('candidates-back-btn'));
       await waitFor(() => {
         expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       });
 
-      await user.click(settingsBtn);
+      await user.click(screen.getByTestId('central-settings-btn'));
       await waitFor(() => {
         expect(screen.getByTestId('settings-theme-dark')).toBeInTheDocument();
       });
@@ -1385,9 +1361,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       await waitFor(() => {
         expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
       });
-      expect(screen.getByTestId('module-detail-view')).toHaveTextContent(
-        'ghcr.io/sheason2019/ride-api/peer@0.1.0',
-      );
+      expect(screen.getByTestId('module-detail-view')).toHaveTextContent('0.0.9');
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     } finally {
       styleEl.remove();
@@ -1722,7 +1696,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       digest: 'sha256:1234',
       config_digest: 'sha256:5678',
       permissions: ['host_fs'],
-      provides: ['ghcr.io/example/chat-api@0.1.0'],
       total_layer_bytes: 2048,
       missing_layer_bytes: 1024,
       layer_count: 2,
@@ -1830,13 +1803,13 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(classes).not.toContain('bg-primary/10');
   });
 
-  it('shows only explicit modules on Central detail and drills into recursive dependency trees in Module detail', async () => {
+  it('shows only explicit modules on Central detail and flattens deduplicated dependencies in Module detail', async () => {
     await i18n.changeLanguage('en');
     const user = userEvent.setup();
     const chatId = 'ghcr.io/sheason2019/ride-std/ride-std-chat';
     const peerId = 'ghcr.io/sheason2019/ride-std/ride-std-peer';
     const agentId = 'ghcr.io/sheason2019/ride-std/ride-std-agent';
-    const optionalIface = 'ghcr.io/sheason2019/ride-api/optional';
+    const optionalPkg = 'ghcr.io/sheason2019/ride-std/ride-std-optional';
 
     const modules: ModuleView[] = [
       {
@@ -1845,14 +1818,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         version: '0.1.2',
         enabled: true,
         explicit: true,
-        provides: ['ghcr.io/sheason2019/ride-api/chat@0.1.0'],
-        dependencies: [
-          {
-            interface: 'ghcr.io/sheason2019/ride-api/peer',
-            version: '0.1.0',
-            default_impl: peerId,
-          },
-        ],
+        dependencies: [{ package: peerId, version: '0.1.0' }],
         declared_permissions: [],
         approved_permissions: [],
         pending_permissions: [],
@@ -1868,18 +1834,9 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         version: '0.1.2',
         enabled: true,
         explicit: false,
-        provides: ['ghcr.io/sheason2019/ride-api/peer@0.1.0'],
         dependencies: [
-          {
-            interface: 'ghcr.io/sheason2019/ride-api/agent',
-            version: '0.1.0',
-            default_impl: agentId,
-          },
-          {
-            interface: optionalIface,
-            version: '0.1.0',
-            optional: true,
-          },
+          { package: agentId, version: '0.1.0' },
+          { package: optionalPkg, version: '0.1.0', optional: true },
         ],
         declared_permissions: [],
         approved_permissions: [],
@@ -1896,7 +1853,6 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         version: '0.1.2',
         enabled: true,
         explicit: false,
-        provides: ['ghcr.io/sheason2019/ride-api/agent@0.1.0'],
         dependencies: [],
         declared_permissions: [],
         approved_permissions: [],
@@ -1931,11 +1887,11 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
     });
 
-    // Only explicitly installed modules appear on Central detail, plus subtle hidden deps count
+    // Only explicitly installed modules appear on Central detail, without noisy hidden-dep counters
     expect(screen.getByTestId(`central-module-row-${chatId}`)).toBeInTheDocument();
     expect(screen.queryByTestId(`central-module-row-${peerId}`)).not.toBeInTheDocument();
     expect(screen.queryByTestId(`central-module-row-${agentId}`)).not.toBeInTheDocument();
-    expect(screen.getByTestId('central-extensions-header')).toHaveTextContent('+2 deps');
+    expect(screen.getByTestId('central-extensions-header')).not.toHaveTextContent('+2 deps');
 
     // Drill into explicit root module's detail page
     await user.click(screen.getByTestId(`central-module-toggle-${chatId}`));
@@ -1947,34 +1903,27 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     const chatBackBtn = screen.getByTestId('module-detail-back-btn');
     const chatMeta = screen.getByTestId('module-detail-meta');
     const chatPrimaryBtn = screen.getByTestId('module-primary-action-btn');
+    const actionsSection = screen.getByTestId('module-detail-actions');
     expect(chatHeader.className).toContain('items-center');
     expect(chatHeader.children[0]).toBe(chatBackBtn);
     expect(chatHeader.children[1].contains(chatMeta)).toBe(true);
-    expect(chatHeader).toHaveTextContent('ride-std-chat');
-    expect(chatMeta.className).toContain('truncate');
-    expect(chatMeta).toHaveTextContent(`${chatId} · 0.1.2`);
-    expect(chatHeader.children[2].contains(chatPrimaryBtn)).toBe(true);
-    expect(screen.getByTestId('module-detail-card')).toHaveTextContent('Explicit');
+    expect(chatHeader).toHaveTextContent(chatId);
+    expect(chatMeta).toHaveTextContent('0.1.2');
+    expect(actionsSection.contains(chatPrimaryBtn)).toBe(true);
+    expect(screen.getByTestId('module-detail-card')).not.toHaveTextContent('Explicit');
 
-    // Complete recursive dependency tree renders direct, transitive, and missing optional nodes
+    // Flat deduplicated dependency list renders direct, transitive, and missing optional nodes without drill-down
     const depsTree = screen.getByTestId('module-deps-tree');
-    expect(within(depsTree).getByTestId(`module-dep-item-${peerId}`)).toBeInTheDocument();
-    expect(within(depsTree).getByTestId(`module-dep-item-${agentId}`)).toBeInTheDocument();
-    const missingOpt = within(depsTree).getByTestId(`module-dep-missing-${optionalIface}`);
+    const peerItem = within(depsTree).getByTestId(`module-dep-item-${peerId}`);
+    const agentItem = within(depsTree).getByTestId(`module-dep-item-${agentId}`);
+    expect(peerItem).toHaveTextContent('0.1.2');
+    expect(peerItem).not.toHaveTextContent('0.1.0');
+    expect(agentItem).toHaveTextContent('0.1.2');
+    expect(agentItem.tagName).toBe('DIV');
+    const missingOpt = within(depsTree).getByTestId(`module-dep-missing-${optionalPkg}`);
     expect(missingOpt).toHaveTextContent('Optional (not installed)');
 
-    // Clicking a transitive dependency drills deeper into that dependency's detail view
-    await user.click(within(depsTree).getByTestId(`module-dep-item-${agentId}`));
-    await waitFor(() => {
-      expect(screen.getByTestId('module-detail-meta')).toHaveTextContent(`${agentId} · 0.1.2`);
-    });
-    expect(screen.getByTestId('module-detail-card')).toHaveTextContent('Dependency');
-
-    // Stepping back pops agent -> chat -> central detail cleanly
-    await user.click(screen.getByTestId('module-detail-back-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('module-detail-meta')).toHaveTextContent(`${chatId} · 0.1.2`);
-    });
+    // Stepping back returns directly to central detail cleanly
     await user.click(screen.getByTestId('module-detail-back-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();

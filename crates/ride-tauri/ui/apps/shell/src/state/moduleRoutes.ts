@@ -23,11 +23,6 @@ export function safeDecodeUriComponent(raw: string): string {
   }
 }
 
-export function formatEntryLabel(moduleId: string): string {
-  const lastSegment = moduleId.split('/').filter(Boolean).pop() ?? moduleId;
-  return lastSegment;
-}
-
 export function parseWorkspaceLocation(
   pathname: string,
   search = '',

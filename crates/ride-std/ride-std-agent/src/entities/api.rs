@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents/live";
-pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/write";
-pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/read";
+pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#agents/live";
+pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/write";
+pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/read";
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
 
 fn ok_response(reply: ApiReply) -> Vec<u8> {

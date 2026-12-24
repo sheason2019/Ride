@@ -8,9 +8,9 @@ use crate::storage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) const SCHEMA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/config-schema";
+pub(crate) const SCHEMA_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#ext/config-schema";
 pub(crate) const APPLY_SELF_CHANNEL: &str =
-    "ghcr.io/sheason2019/ride-api/agent#ext/config-apply/@self";
+    "ghcr.io/sheason2019/ride-std-agent#ext/config-apply/@self";
 
 const SELF_CALLER: &str = "ghcr.io/sheason2019/ride-std-agent";
 const SYSTEM_PROMPT_NAMESPACE: &str = "system_prompt";

@@ -128,29 +128,26 @@ export function CentralScreen({
     versionKey: remoteUrl || url,
   });
 
-  const { subView, activeModuleId, parentStack } = useMemo(() => {
+  const { subView, activeModuleId } = useMemo(() => {
     const pathname = location.pathname;
-    const rawParents = (location.state as { parentStack?: string[] } | null)?.parentStack;
-    const parents = Array.isArray(rawParents) ? rawParents : [];
     if (pathname.startsWith('/central/modules/')) {
       const rawId = pathname.slice('/central/modules/'.length);
       if (rawId) {
         return {
           subView: 'module' as CentralSubView,
           activeModuleId: safeDecodeUriComponent(rawId),
-          parentStack: parents,
         };
       }
-      return { subView: 'detail' as CentralSubView, activeModuleId: null, parentStack: [] };
+      return { subView: 'detail' as CentralSubView, activeModuleId: null };
     }
     if (pathname === '/central/candidates') {
-      return { subView: 'candidates' as CentralSubView, activeModuleId: null, parentStack: [] };
+      return { subView: 'candidates' as CentralSubView, activeModuleId: null };
     }
     if (pathname === '/central/detail') {
-      return { subView: 'detail' as CentralSubView, activeModuleId: null, parentStack: [] };
+      return { subView: 'detail' as CentralSubView, activeModuleId: null };
     }
-    return { subView: 'list' as CentralSubView, activeModuleId: null, parentStack: [] };
-  }, [location.pathname, location.state]);
+    return { subView: 'list' as CentralSubView, activeModuleId: null };
+  }, [location.pathname]);
 
   const [drillDirection, setDrillDirection] = useState(1);
   const [actionBusy, setActionBusy] = useState(false);
@@ -301,24 +298,12 @@ export function CentralScreen({
   const openModule = (moduleId: string) => {
     if (activeModuleId === moduleId) return;
     setDrillDirection(1);
-    const nextParents =
-      subView === 'module' && activeModuleId ? [...parentStack, activeModuleId] : [];
-    navigate(`/central/modules/${encodeURIComponent(moduleId)}`, {
-      state: { parentStack: nextParents },
-    });
+    navigate(`/central/modules/${encodeURIComponent(moduleId)}`);
   };
 
   const backFromModule = () => {
     setDrillDirection(-1);
-    const validParents = parentStack.filter((id) => modules.some((b) => b.id === id));
-    if (validParents.length === 0) {
-      navigate('/central/detail');
-      return;
-    }
-    const prevId = validParents[validParents.length - 1];
-    navigate(`/central/modules/${encodeURIComponent(prevId)}`, {
-      state: { parentStack: validParents.slice(0, -1) },
-    });
+    navigate('/central/detail');
   };
 
   const activeModule = useMemo(
@@ -766,6 +751,7 @@ export function CentralScreen({
               key="candidates"
               bridge={bridge}
               drillDirection={drillDirection}
+              installedModules={modules}
               onBack={backFromCandidates}
               onRefreshModules={onRefreshModules}
             />
@@ -780,7 +766,6 @@ export function CentralScreen({
               actionBusy={actionBusy}
               manager={mgr}
               onBack={backFromModule}
-              onSelectModule={openModule}
             />
           ) : (
             <m.section
@@ -920,7 +905,6 @@ export function CentralScreen({
                   manager={mgr}
                   onSelectModule={openModule}
                   onOpenCandidates={bridge.candidateList ? openCandidates : undefined}
-                  onRefreshModules={onRefreshModules}
                   onRetrySync={() => runAction(onRetrySync)}
                 />
               </div>
@@ -933,12 +917,14 @@ export function CentralScreen({
         </div>
       </main>
 
-      <CentralAppSettingsButton
-        theme={theme}
-        locale={locale}
-        onChangeTheme={onChangeTheme}
-        onChangeLocale={onChangeLocale}
-      />
+      {subView !== 'candidates' && (
+        <CentralAppSettingsButton
+          theme={theme}
+          locale={locale}
+          onChangeTheme={onChangeTheme}
+          onChangeLocale={onChangeLocale}
+        />
+      )}
 
       <CentralConnectDialog
         open={connectDialogOpen}

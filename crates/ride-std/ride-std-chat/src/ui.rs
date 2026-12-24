@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use wit_bindgen::StreamReader;
 use wit_bindgen::rt::async_support::spawn_local;
 
-use crate::model::{PEER_STREAM, PEER_TARGET, TOPIC_ACTIVE_AGENT};
+use crate::model::{PEER_STREAM, TOPIC_ACTIVE_AGENT};
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{
@@ -139,18 +139,15 @@ pub fn modal_list_frame(
     (root, title_left, title_right, list)
 }
 
-pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(
-    target: &str,
-    req: &Req,
-) -> Result<Resp, String> {
+pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(req: &Req) -> Result<Resp, String> {
     let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let out = bus::request(
-        "ghcr.io/sheason2019/ride-api/peer#rpc".to_string(),
+        "ghcr.io/sheason2019/ride-std-peer#rpc".to_string(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
             allow_draining: false,
-            target: Some(target.to_string()),
+            target: None,
             timeout_ms: None,
         },
     )
@@ -165,7 +162,7 @@ pub async fn open_peer_stream() -> Result<StreamReader<Result<Vec<u8>, String>>,
         RequestOptions {
             node: RequestNode::Local,
             allow_draining: false,
-            target: Some(PEER_TARGET.to_string()),
+            target: None,
             timeout_ms: None,
         },
     )

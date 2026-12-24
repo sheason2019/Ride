@@ -37,8 +37,8 @@ pub struct McpComponent;
 
 const MCP_TOOL: &str = "mcp";
 const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
 
 impl exports::ride::kernel::module_guest::Guest for McpComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
@@ -67,10 +67,10 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
             return Ok(());
         }
         let channels = [
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
-            "ghcr.io/sheason2019/ride-api/agent#ext/instruction",
-            "ghcr.io/sheason2019/ride-api/agent#event",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
+            "ghcr.io/sheason2019/ride-std-agent#ext/instruction",
+            "ghcr.io/sheason2019/ride-std-agent#event",
             schema::SCHEMA_CHANNEL,
             schema::APPLY_SELF_CHANNEL,
             CONFIG_CHANGED_CHANNEL,
@@ -94,16 +94,16 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                 while let Some(d) = sub.next().await {
                     spawn_local(async move {
                         let res = match ch {
-                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
+                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog" => {
                                 catalog(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
+                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self" => {
                                 execute(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#ext/instruction" => {
+                            "ghcr.io/sheason2019/ride-std-agent#ext/instruction" => {
                                 instruction(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#event" => {
+                            "ghcr.io/sheason2019/ride-std-agent#event" => {
                                 inbox::on_agent_event(&d.payload())
                                     .await
                                     .map(|()| Vec::new())

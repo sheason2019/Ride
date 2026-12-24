@@ -17,13 +17,13 @@ use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::sync::InboxEntry;
 use crate::view::{AgentInfo, CatalogResponse, PublicModel};
 
-pub(crate) const AGENT_API_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#api";
-pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#agents/live";
-pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/write";
-pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#media/read";
-pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#catalog";
-pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#models/live";
-pub(crate) const PROVIDER_RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#reload";
+pub(crate) const AGENT_API_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#api";
+pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#agents/live";
+pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/write";
+pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/read";
+pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#catalog";
+pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#models/live";
+pub(crate) const PROVIDER_RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#reload";
 const RPC_TIMEOUT_MS: u64 = 60_000;
 
 async fn request_central_raw(channel: &str, payload: Vec<u8>) -> Result<Vec<u8>, Failure> {

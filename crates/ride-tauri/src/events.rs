@@ -1,4 +1,4 @@
-//! Generic host event stream over a single `tauri::ipc::Channel<Response>`
+//! Generic host event stream over a single `tauri::ipc::Channel<Value>`
 //! forwarding module sync, connection status, installed modules, and live UI modules.
 
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ride_kernel::module::ModuleView;
 use ride_kernel::{KernelRuntime, ModulesUpdated, SharedStateStore, SyncedModule};
 use serde_json::{Value, json};
-use tauri::ipc::{Channel, Response};
+use tauri::ipc::Channel;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, watch};
 
@@ -25,15 +25,11 @@ pub fn module_views_json(list: &Option<Vec<ModuleView>>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-pub fn encode_frame(value: &Value) -> Vec<u8> {
-    serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec())
-}
-
 pub fn spawn_host_event_stream(
     peer: KernelRuntime,
     registry: Arc<TauriWebRegistry>,
     shared_state: Arc<SharedStateStore>,
-    channel: Channel<Response>,
+    channel: Channel<Value>,
     mut stopped: watch::Receiver<bool>,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
     let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Value>();
@@ -93,14 +89,14 @@ pub fn spawn_host_event_stream(
                     let Some(frame) = maybe else {
                         break "completed";
                     };
-                    if channel.send(Response::new(encode_frame(&frame))).is_err() {
+                    if channel.send(frame).is_err() {
                         return;
                     }
                 }
             }
         };
         let end_frame = json!({ "type": "stream_end", "reason": reason });
-        let _ = channel.send(Response::new(encode_frame(&end_frame)));
+        let _ = channel.send(end_frame);
     });
     handles.push(writer);
     handles
@@ -223,12 +219,41 @@ fn spawn_modules_updated_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use tauri::ipc::InvokeResponseBody;
 
     #[test]
-    fn encode_frame_serializes_raw_json_bytes_for_channel_response() {
-        let bytes = encode_frame(&json!({ "type": "stream_end", "reason": "completed" }));
-        let parsed: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(parsed["type"], "stream_end");
-        assert_eq!(parsed["reason"], "completed");
+    fn json_channel_emits_structured_json_for_large_module_frames() {
+        let seen = Arc::new(Mutex::new(Vec::<InvokeResponseBody>::new()));
+        let seen_cb = Arc::clone(&seen);
+        let channel: Channel<Value> = Channel::new(move |body| {
+            seen_cb.lock().unwrap().push(body);
+            Ok(())
+        });
+        let large_modules: Vec<Value> = (0..16)
+            .map(|i| {
+                json!({
+                    "id": format!("ghcr.io/sheason2019/ride-std-mod-{i}"),
+                    "version": "0.1.2-dev.4",
+                    "description": "x".repeat(128),
+                    "enabled": true,
+                })
+            })
+            .collect();
+        let frame = json!({ "type": "modules", "data": large_modules });
+        channel.send(frame.clone()).unwrap();
+
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        match &captured[0] {
+            InvokeResponseBody::Json(raw) => {
+                assert!(raw.len() > 1024, "payload should exceed raw threshold");
+                let parsed: Value = serde_json::from_str(raw).unwrap();
+                assert_eq!(parsed, frame);
+            }
+            InvokeResponseBody::Raw(_) => {
+                panic!("host event channel must send Json rather than Raw bytes")
+            }
+        }
     }
 }

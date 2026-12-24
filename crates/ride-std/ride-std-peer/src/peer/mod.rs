@@ -257,7 +257,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
         return content;
     };
     let Ok(contributions) = crate::ride::kernel::bus::gather(
-        "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest".to_string(),
+        "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest".to_string(),
         request_bytes,
         crate::ride::kernel::bus::GatherOptions {
             scope: crate::ride::kernel::bus::GatherScope::Local,

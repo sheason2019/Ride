@@ -137,9 +137,9 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(viewport.className).toContain('pointer-events-none');
 
     // Verify Stained Glass styling lives directly on the animating m.div (never behind a Backdrop Root ancestor)
-    expect(popup.className).not.toContain('glass-pane-elevated');
+    expect(popup.className).not.toContain('glass-pane-drawer');
     expect(popup.contains(motionEl)).toBe(true);
-    expect(motionEl.className).toContain('glass-pane-elevated');
+    expect(motionEl.className).toContain('glass-pane-drawer');
     expect(motionEl.className).toContain('pointer-events-auto');
     expect(motionEl.className).not.toContain('inset_0_1px_0');
     expect(motionEl.className).not.toContain('-translate-x-1/2');

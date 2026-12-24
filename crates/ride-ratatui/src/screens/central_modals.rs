@@ -347,14 +347,6 @@ fn inspect_body(view: &ModuleView, tui_count: usize, w: usize) -> Vec<h::HostVNo
     ] {
         rows.push(kv_row(k, v, tone, w));
     }
-    if !view.provides.is_empty() {
-        rows.push(kv_row(
-            "提供",
-            &view.provides.join(", "),
-            Tone::Secondary,
-            w,
-        ));
-    }
     if !view.approved_permissions.is_empty() {
         rows.push(kv_row(
             "已批",

@@ -4,10 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ToastProvider, formatCjkSpacing } from '@ride/ui';
-import {
-  installNativeContextMenuGuard,
-  type RideModuleSdk,
-} from '@ride/sdk';
+import type { RideModuleSdk } from '@ride/sdk';
 import stdEn from '../i18n/en.json';
 import stdZh from '../i18n/zh.json';
 import { ChatRow } from '../chat/ChatRow';
@@ -917,41 +914,31 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     mockHttp(rpcCall);
     const chatSdk = makeSdk();
 
-    const disposeGuard = installNativeContextMenuGuard();
-    try {
-      render(
-        <ToastProvider>
-          <ChatApp sdk={chatSdk} />
-        </ToastProvider>,
+    render(
+      <ToastProvider>
+        <ChatApp sdk={chatSdk} />
+      </ToastProvider>,
+    );
+
+    await user.click(await screen.findByTestId('chat-agent-drawer-trigger'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer-item-agent-1')).toBeInTheDocument();
+      expect(screen.getByTestId('agent-drawer-item-agent-2')).toBeInTheDocument();
+    });
+    // Inline delete buttons are removed from row layout and opened via context menu instead
+    expect(screen.queryByTestId('delete-agent-agent-1')).toBeNull();
+
+    fireEvent.contextMenu(screen.getByTestId('agent-drawer-item-agent-1'));
+    await user.click(await screen.findByTestId('delete-agent-agent-1'));
+    await user.click(await screen.findByTestId('confirm-delete-agent-btn'));
+
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith(
+        { op: 'delete_agent', id: 'agent-1' },
+        '/api/peer/rpc',
       );
-
-      // Default browser contextmenu is suppressed globally
-      const blankCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-      document.body.dispatchEvent(blankCtx);
-      expect(blankCtx.defaultPrevented).toBe(true);
-
-      await user.click(await screen.findByTestId('chat-agent-drawer-trigger'));
-      await waitFor(() => {
-        expect(screen.getByTestId('agent-drawer-item-agent-1')).toBeInTheDocument();
-        expect(screen.getByTestId('agent-drawer-item-agent-2')).toBeInTheDocument();
-      });
-      // Inline delete buttons are removed from row layout and opened via context menu instead
-      expect(screen.queryByTestId('delete-agent-agent-1')).toBeNull();
-
-      fireEvent.contextMenu(screen.getByTestId('agent-drawer-item-agent-1'));
-      await user.click(await screen.findByTestId('delete-agent-agent-1'));
-      await user.click(await screen.findByTestId('confirm-delete-agent-btn'));
-
-      await waitFor(() => {
-        expect(rpcCall).toHaveBeenCalledWith(
-          { op: 'delete_agent', id: 'agent-1' },
-          '/api/peer/rpc',
-        );
-        expect(rpcCall).toHaveBeenCalledWith({ op: 'unselect' }, '/api/peer/rpc');
-      });
-    } finally {
-      disposeGuard();
-    }
+      expect(rpcCall).toHaveBeenCalledWith({ op: 'unselect' }, '/api/peer/rpc');
+    });
   });
 
   it('renders ModuleConfigView sections vertically with jumpable TOC, hides inactive conditional fields, surfaces per-section issues, and saves multiple dirty modules over /api/config/rpc', async () => {

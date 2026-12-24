@@ -1,5 +1,5 @@
-//! Canonical cloud-native OCI identity, SemVer, `interface:` addressing,
-//! and deterministic single-segment filesystem/protocol storage keys.
+//! Canonical cloud-native OCI identity, Cargo-style SemVer compatibility,
+//! channel addressing, and deterministic single-segment storage keys.
 
 use serde::{Deserialize, Serialize};
 
@@ -50,28 +50,6 @@ impl CanonicalId {
 }
 
 impl std::fmt::Display for CanonicalId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Canonical URI of a WIT interface package (same grammar as [`CanonicalId`]).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct InterfaceId(String);
-
-impl InterfaceId {
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        let canonical = canonicalize_id(raw, "interface id")?;
-        Ok(Self(canonical))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for InterfaceId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
@@ -232,97 +210,90 @@ pub fn valid_host_module_id(raw: &str) -> bool {
 /// Strict `MAJOR.MINOR.PATCH` semantic version (`semver::Version`).
 pub use semver::Version as SemVer;
 
-/// Parsed `"<interface_id>@<semver>"` entry from a module's `provides` list.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ProvidedInterface {
-    pub interface: String,
-    pub version: SemVer,
-}
-
-impl ProvidedInterface {
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        let trimmed = raw.trim();
-        let (iface_raw, ver_raw) = trimmed
-            .rsplit_once('@')
-            .ok_or_else(|| format!("provides entry `{raw}` must be `<interface_url>@<semver>`"))?;
-        let iface = InterfaceId::parse(iface_raw)?;
-        let ver_trimmed = ver_raw.trim();
-        let version = SemVer::parse(ver_trimmed.strip_prefix('v').unwrap_or(ver_trimmed))
-            .map_err(|err| format!("invalid SemVer `{ver_raw}`: {err}"))?;
-        Ok(Self {
-            interface: iface.into_string(),
-            version,
-        })
+/// Evaluates whether `installed_raw` satisfies a Cargo-style SemVer requirement
+/// (`semver::VersionReq`, where bare `"0.1.0"` means caret `^0.1.0`, i.e.
+/// `>=0.1.0, <0.2.0`; `"1.2.3"` means `>=1.2.3, <2.0.0`; `"0.0.3"` means
+/// `>=0.0.3, <0.0.4`).
+///
+/// Pre-release installed versions (e.g. `0.1.2-dev.4`) also satisfy compatible
+/// ranges such as `0.1.0` when their release core (`0.1.2`) falls inside the
+/// range and the version itself is not below any comparator's lower bound.
+pub fn version_satisfies(installed_raw: &str, req_raw: &str) -> bool {
+    let trimmed_req = req_raw.trim();
+    if trimmed_req.is_empty() || trimmed_req == "*" {
+        return true;
     }
-}
-
-impl InterfaceId {
-    pub fn into_string(self) -> String {
-        self.0
+    let trimmed_ver = installed_raw.trim();
+    let Ok(ver) = SemVer::parse(trimmed_ver.strip_prefix('v').unwrap_or(trimmed_ver)) else {
+        return false;
+    };
+    let Ok(req) = semver::VersionReq::parse(trimmed_req) else {
+        return false;
+    };
+    if req.matches(&ver) {
+        return true;
     }
-}
-
-/// Strips the `"interface:"` prefix and validates the remainder as an [`InterfaceId`].
-pub fn parse_interface_target(raw: &str) -> Option<&str> {
-    let rest = raw.trim().strip_prefix("interface:")?;
-    InterfaceId::parse(rest).ok()?;
-    Some(rest)
+    if ver.pre.is_empty() {
+        return false;
+    }
+    let core = SemVer::new(ver.major, ver.minor, ver.patch);
+    if !req.matches(&core) {
+        return false;
+    }
+    req.comparators.iter().all(|c| {
+        let lower = SemVer {
+            major: c.major,
+            minor: c.minor.unwrap_or(0),
+            patch: c.patch.unwrap_or(0),
+            pre: c.pre.clone(),
+            build: semver::BuildMetadata::EMPTY,
+        };
+        match c.op {
+            semver::Op::Greater => ver > lower,
+            semver::Op::GreaterEq | semver::Op::Caret | semver::Op::Tilde => ver >= lower,
+            semver::Op::Less | semver::Op::LessEq | semver::Op::Wildcard => true,
+            _ => false,
+        }
+    })
 }
 
 /// Declarative dependency entry in `module.json` (`dependencies`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum PackageDependency {
-    Interface {
-        interface: String,
-        version: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        default_impl: Option<String>,
-        #[serde(default)]
-        optional: bool,
-    },
-    Package {
-        package: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        version: Option<String>,
-        #[serde(default)]
-        optional: bool,
-    },
+pub struct PackageDependency {
+    pub package: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 impl PackageDependency {
     pub fn validate(&self) -> Result<(), String> {
-        match self {
-            Self::Interface {
-                interface,
-                version,
-                default_impl,
-                ..
-            } => {
-                InterfaceId::parse(interface)?;
-                if version.trim().is_empty() {
-                    return Err(format!(
-                        "interface dependency `{interface}` must specify a non-empty version requirement"
-                    ));
-                }
-                if let Some(def) = default_impl {
-                    CanonicalId::parse(def)?;
-                }
-                Ok(())
+        CanonicalId::parse(&self.package)?;
+        if let Some(ver) = &self.version {
+            let trimmed = ver.trim();
+            if trimmed.is_empty() {
+                return Err(format!(
+                    "package dependency `{}` has an empty version constraint",
+                    self.package
+                ));
             }
-            Self::Package {
-                package, version, ..
-            } => {
-                CanonicalId::parse(package)?;
-                if let Some(ver) = version
-                    && ver.trim().is_empty()
-                {
-                    return Err(format!(
-                        "package dependency `{package}` has an empty version constraint"
-                    ));
-                }
-                Ok(())
+            if trimmed != "*" {
+                semver::VersionReq::parse(trimmed).map_err(|err| {
+                    format!(
+                        "package dependency `{}` has invalid SemVer requirement `{ver}`: {err}",
+                        self.package
+                    )
+                })?;
             }
+        }
+        Ok(())
+    }
+
+    pub fn matches_version(&self, installed_version: &str) -> bool {
+        match self.version.as_deref() {
+            None => true,
+            Some(req) => version_satisfies(installed_version, req),
         }
     }
 }
@@ -550,30 +521,6 @@ pub fn pattern_specificity_key(
     )
 }
 
-/// Returns `true` when two canonical origins share a non-local, non-host `<registry>/<owner>` publisher prefix.
-pub fn same_publisher(a: &str, b: &str) -> bool {
-    if a.starts_with("local/")
-        || b.starts_with("local/")
-        || a.starts_with("host/")
-        || b.starts_with("host/")
-    {
-        return false;
-    }
-    let Some((reg_a, rest_a)) = a.split_once('/') else {
-        return false;
-    };
-    let Some((reg_b, rest_b)) = b.split_once('/') else {
-        return false;
-    };
-    let Some((owner_a, tail_a)) = rest_a.split_once('/') else {
-        return false;
-    };
-    let Some((owner_b, tail_b)) = rest_b.split_once('/') else {
-        return false;
-    };
-    !tail_a.is_empty() && !tail_b.is_empty() && reg_a == reg_b && owner_a == owner_b
-}
-
 /// Returns `true` when `channel` addresses an extension seam (`<origin>#ext/...`).
 pub fn is_ext_channel(channel: &str) -> bool {
     channel
@@ -621,22 +568,13 @@ pub fn decode_channel_tail(prefix: &str, key_expr: &str) -> Result<String, Strin
     canonicalize_channel(&format!("{origin}#{path}"))
 }
 
-pub(crate) fn provided_interface_matches(provides: &[String], interface_id: &str) -> bool {
-    provides.iter().any(|raw| {
-        raw == interface_id
-            || ProvidedInterface::parse(raw).is_ok_and(|parsed| parsed.interface == interface_id)
-    })
-}
-
 pub fn capability_matches(
     declared: &[String],
     caller: &ModuleAddress,
     target: &ModuleAddress,
-    target_provides: &[String],
     kind: &str,
 ) -> bool {
     let same_module = caller == target;
-    let target_iface = parse_interface_target(target.as_str());
     for cap in declared {
         if cap == "*" || cap == &format!("{kind}:*") {
             return true;
@@ -644,21 +582,8 @@ pub fn capability_matches(
         if same_module && cap == &format!("{kind}:self") {
             return true;
         }
-        if let Some(iface) = target_iface {
-            if cap == &format!("{kind}:interface:{iface}") {
-                return true;
-            }
-        } else {
-            if cap == &format!("{kind}:{}", target.as_str()) {
-                return true;
-            }
-            if let Some((cap_prefix, cap_rest)) = cap.split_once(':')
-                && cap_prefix == kind
-                && let Some(cap_iface) = parse_interface_target(cap_rest)
-                && provided_interface_matches(target_provides, cap_iface)
-            {
-                return true;
-            }
+        if cap == &format!("{kind}:{}", target.as_str()) {
+            return true;
         }
     }
     false
@@ -724,31 +649,47 @@ mod tests {
     }
 
     #[test]
-    fn provided_interface_and_dependencies_validate() {
-        let p = ProvidedInterface::parse("ghcr.io/sheason2019/ride-api/provider@0.1.2").unwrap();
-        assert_eq!(p.interface, "ghcr.io/sheason2019/ride-api/provider");
-        assert_eq!(p.version, SemVer::new(0, 1, 2));
-
-        assert_eq!(
-            parse_interface_target("interface:ghcr.io/sheason2019/ride-api/persist"),
-            Some("ghcr.io/sheason2019/ride-api/persist")
-        );
-        assert!(parse_interface_target("interface:not-a-url").is_none());
-
-        let dep_iface = PackageDependency::Interface {
-            interface: "ghcr.io/sheason2019/ride-api/provider".into(),
-            version: "^0.1".into(),
-            default_impl: Some("ghcr.io/sheason2019/ride-std-provider".into()),
+    fn package_dependencies_and_cargo_semver_validate() {
+        let dep_req = PackageDependency {
+            package: "ghcr.io/sheason2019/ride-std-provider".into(),
+            version: Some("0.1.0".into()),
             optional: false,
         };
-        assert!(dep_iface.validate().is_ok());
+        assert!(dep_req.validate().is_ok());
+        assert!(dep_req.matches_version("0.1.0"));
+        assert!(dep_req.matches_version("0.1.2-dev.4"));
+        assert!(dep_req.matches_version("0.1.9"));
+        assert!(!dep_req.matches_version("0.0.9"));
+        assert!(!dep_req.matches_version("0.1.0-dev.1"));
+        assert!(!dep_req.matches_version("0.2.0-dev.1"));
+        assert!(!dep_req.matches_version("0.2.0"));
 
-        let dep_pkg = PackageDependency::Package {
+        let dep_pkg = PackageDependency {
             package: "local/helper".into(),
             version: None,
             optional: true,
         };
         assert!(dep_pkg.validate().is_ok());
+        assert!(dep_pkg.matches_version("9.9.9"));
+
+        assert!(version_satisfies("1.5.0", "1.2.3"));
+        assert!(version_satisfies("1.5.0-dev.1", "1.2.3"));
+        assert!(!version_satisfies("2.0.0", "1.2.3"));
+        assert!(!version_satisfies("2.0.0-alpha.1", "1.2.3"));
+        assert!(version_satisfies("0.0.3", "0.0.3"));
+        assert!(!version_satisfies("0.0.4", "0.0.3"));
+        assert!(!version_satisfies("0.1.2-dev.4", "=0.1.2"));
+        assert!(version_satisfies("0.1.2-dev.4", "0.1.2-dev.4"));
+        assert!(version_satisfies("0.1.3-dev.1", "0.1.2-dev.4"));
+        assert!(!version_satisfies("0.1.2-dev.4", "0.1.2"));
+        assert!(!version_satisfies("0.1.2", "not-a-req"));
+
+        let bad_req = PackageDependency {
+            package: "local/helper".into(),
+            version: Some("not-semver".into()),
+            optional: false,
+        };
+        assert!(bad_req.validate().is_err());
     }
 
     #[test]
@@ -781,37 +722,37 @@ mod tests {
             "local/self#*"
         );
         assert_eq!(
-            resolve_listen_channel("ghcr.io/sheason2019/ride-api/agent#ext/*", "local/self")
+            resolve_listen_channel("ghcr.io/sheason2019/ride-std-agent#ext/*", "local/self")
                 .unwrap(),
-            "ghcr.io/sheason2019/ride-api/agent#ext/*"
+            "ghcr.io/sheason2019/ride-std-agent#ext/*"
         );
         assert_eq!(
             resolve_listen_channel(
-                "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
+                "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
                 "GHCR.IO/sheason2019/ride-std-ext-dispatch",
             )
             .unwrap(),
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch"
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch"
         );
         assert_eq!(
             resolve_listen_channel("#ext/sub/@self/hook", "127.0.0.1:5000/org/mod").unwrap(),
             "127.0.0.1:5000/org/mod#ext/sub/127.0.0.1:5000/org/mod/hook"
         );
         assert!(channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/tool"
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/*",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/tool"
         ));
         assert!(!channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/local/tool"
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/*",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/local/tool"
         ));
         assert!(channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/**",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/local/tool"
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/**",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/local/tool"
         ));
         assert!(!channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/*",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute2/local/tool"
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/*",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute2/local/tool"
         ));
         assert!(channel_pattern_matches(
             "local/self#events/live/*",
@@ -842,24 +783,14 @@ mod tests {
         assert!(
             pattern_specificity_key("local/self#a/*") < pattern_specificity_key("local/self#a/**")
         );
-        assert!(same_publisher(
-            "ghcr.io/sheason2019/ride-std-agent",
-            "ghcr.io/sheason2019/ride-api/agent"
-        ));
-        assert!(!same_publisher(
-            "ghcr.io/sheason2019/ride-std-agent",
-            "ghcr.io/other/ride-api/agent"
-        ));
-        assert!(!same_publisher("local/a", "local/b"));
-        assert!(!same_publisher("host/a", "host/b"));
         assert!(is_wildcard_channel("local/self#ext/*"));
         assert!(is_wildcard_channel("local/self#a/*/b"));
         assert!(is_wildcard_channel("local/self#**"));
         assert!(!is_wildcard_channel("local/self#ext/a"));
         assert!(is_ext_channel(
-            "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest"
+            "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest"
         ));
-        assert!(!is_ext_channel("ghcr.io/sheason2019/ride-api/agent#api"));
+        assert!(!is_ext_channel("ghcr.io/sheason2019/ride-std-agent#api"));
         assert_eq!(channel_origin("host/kernel#egress"), Some("host/kernel"));
 
         for bad in [
@@ -907,32 +838,17 @@ mod tests {
     }
 
     #[test]
-    fn capability_matches_self_id_interface_and_rpc_prefixes() {
+    fn capability_matches_self_id_and_rpc_prefixes() {
         let m1_caps = vec!["rpc:self".to_string(), "stream:self".to_string()];
-        let m2_caps = vec!["rpc:interface:ghcr.io/ride/ifaces/api".to_string()];
+        let m2_caps = vec!["rpc:ghcr.io/ride/api".to_string()];
         let m1 = ModuleAddress::new("local/m1");
         let m2 = ModuleAddress::new("local/m2");
         let api = ModuleAddress::new("ghcr.io/ride/api");
-        let iface_target = ModuleAddress::new("interface:ghcr.io/ride/ifaces/api");
-        let api_provides = vec!["ghcr.io/ride/ifaces/api@0.1.0".to_string()];
 
-        assert!(capability_matches(&m1_caps, &m1, &m1, &[], "rpc"));
-        assert!(capability_matches(&m1_caps, &m1, &m1, &[], "stream"));
-        assert!(!capability_matches(
-            &m1_caps,
-            &m1,
-            &api,
-            &api_provides,
-            "rpc"
-        ));
-        assert!(capability_matches(
-            &m2_caps,
-            &m2,
-            &api,
-            &api_provides,
-            "rpc"
-        ));
-        assert!(capability_matches(&m2_caps, &m2, &iface_target, &[], "rpc"));
-        assert!(!capability_matches(&m2_caps, &m2, &m1, &[], "rpc"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, "rpc"));
+        assert!(capability_matches(&m1_caps, &m1, &m1, "stream"));
+        assert!(!capability_matches(&m1_caps, &m1, &api, "rpc"));
+        assert!(capability_matches(&m2_caps, &m2, &api, "rpc"));
+        assert!(!capability_matches(&m2_caps, &m2, &m1, "rpc"));
     }
 }

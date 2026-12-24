@@ -32,7 +32,7 @@ use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#rpc";
+pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
 
 pub struct PeerComponent;
 

@@ -72,18 +72,11 @@ export type ModuleSyncState =
       message: string;
     };
 
-export type PackageDependency =
-  | {
-      interface: string;
-      version: string;
-      default_impl?: string | null;
-      optional?: boolean;
-    }
-  | {
-      package: string;
-      version?: string | null;
-      optional?: boolean;
-    };
+export interface PackageDependency {
+  package: string;
+  version?: string | null;
+  optional?: boolean;
+}
 
 export type ModuleSourceInfo =
   | { kind: 'binary' }
@@ -107,7 +100,6 @@ export interface ModuleView {
   /** `true` when explicitly installed by the user; `false` when installed as a dependency. */
   explicit?: boolean;
   is_meta?: boolean;
-  provides?: string[];
   dependencies?: PackageDependency[];
   declared_permissions?: string[];
   approved_permissions?: string[];
@@ -190,7 +182,6 @@ export interface RemoteModulePreview {
   reference: string;
   digest: string;
   config_digest: string;
-  provides?: string[];
   permissions?: string[];
   is_meta?: boolean;
   total_layer_bytes: number;
@@ -205,7 +196,6 @@ export interface SyncedUiModule {
   id: string;
   storage_key: string;
   version: string;
-  provides?: string[];
   ui_sha256?: string | null;
   origin_url: string;
   host_role: ModuleHostRole;

@@ -32,17 +32,17 @@ pub(crate) fn set_event_hook(hook: Option<EventHook>) {
     *EVENT_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
 }
 
-const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-api/agent#event";
-const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-api/agent#ext/instruction";
+const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#event";
+const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-std-agent#ext/instruction";
 const IDENTITY: &str = "你是 Ride 中的一个智能体。Ride 是一个多智能体工作区运行时。\n思考和推理过程使用中文；工具名、参数名、协议标记和输出格式保持原样。";
-const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-api/agent#ext/prompt-ingest";
-const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog";
-const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute";
-const TOOL_OUTPUT: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
-const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-annotate";
-const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-api/agent#ext/assistant-annotate";
-const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts";
-const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/provider#stream";
+const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest";
+const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog";
+const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute";
+const TOOL_OUTPUT: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-output";
+const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-annotate";
+const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/assistant-annotate";
+const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts";
+const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#stream";
 
 /// Streaming provider turn backed directly by `bus::request_stream`.
 /// Dropping `ProviderStream` drops the underlying `StreamReader`, triggering

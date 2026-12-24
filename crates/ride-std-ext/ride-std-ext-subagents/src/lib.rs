@@ -21,13 +21,13 @@ use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
 const STATE_PATH: &str = "/module/subagents.json";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-api/peer#ext/decorate-row";
-const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-api/peer#ext/panels";
-const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-api/peer#ext/panel-action";
-const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-api/peer#ext/chrome";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-api/peer#ext/changed";
-const PEER_RPC: &str = "ghcr.io/sheason2019/ride-api/peer#rpc";
-const PEER_TARGET: &str = "interface:ghcr.io/sheason2019/ride-api/peer";
+const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
+const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panels";
+const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panel-action";
+const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-std-peer#ext/chrome";
+const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
+const PEER_RPC: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
+const PEER_TARGET: &str = "ghcr.io/sheason2019/ride-std-peer";
 
 wit_bindgen::generate!({
     path: "wit",
@@ -102,10 +102,10 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
         }
         state::init_state(STATE_PATH);
         let channels = [
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog",
-            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self",
-            "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts",
-            "ghcr.io/sheason2019/ride-api/agent#event",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
+            "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts",
+            "ghcr.io/sheason2019/ride-std-agent#event",
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -116,16 +116,16 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                 while let Some(d) = sub.next().await {
                     spawn_local(async move {
                         let out = match ch {
-                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-catalog" => {
+                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog" => {
                                 tool_catalog(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#ext/tool-execute/@self" => {
+                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self" => {
                                 tool_execute(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#ext/compaction-facts" => {
+                            "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts" => {
                                 compaction_facts(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-api/agent#event" => {
+                            "ghcr.io/sheason2019/ride-std-agent#event" => {
                                 let frame = d.payload();
                                 on_agent_event(&frame).await;
                                 Ok(Vec::new())

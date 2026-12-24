@@ -135,8 +135,8 @@ export function ChatNavDrawer({
         content: 'nav-drawer-content',
       }}
     >
-      <div className="flex items-center justify-between px-1 pt-1">
-        <span className="px-2 text-base font-semibold tracking-tight">Ride</span>
+      <div className="flex items-center justify-between pl-3">
+        <span className="text-base font-semibold tracking-tight">Ride</span>
         <IconButton
           variant="tonal"
           size="sm"
@@ -186,9 +186,11 @@ export function ChatNavDrawer({
           }}
           aria-label={t('centralPageTitle')}
           data-testid="central-switch-btn"
-          className="ride-pressable-row flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl px-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+          className="ride-pressable-row flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-2xl px-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
         >
-          <Server size={15} className="shrink-0 text-primary" />
+          <span className="inline-flex size-[18px] shrink-0 items-center justify-center text-primary">
+            <Server size={18} strokeWidth={1.75} />
+          </span>
           <span className="flex-1 truncate text-left">{centralLabel}</span>
           {pendingModuleCount > 0 && (
             <span
@@ -227,7 +229,7 @@ export function ChatNavDrawer({
               }
             />
             <PopoverContent
-              surface="card"
+              surface="drawer"
               side="top"
               align="end"
               sideOffset={8}

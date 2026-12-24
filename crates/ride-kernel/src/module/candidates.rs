@@ -587,6 +587,7 @@ fn load_cached_catalog(
 fn compute_install_status(
     entry: &CandidateModuleEntry,
     installed: Option<&ModuleView>,
+    has_own_error: bool,
 ) -> (CandidateInstallStatus, Option<String>) {
     let installed_version = installed.map(|b| b.version.clone());
     if entry.protocol != PROTOCOL_VERSION {
@@ -602,7 +603,7 @@ fn compute_install_status(
         (Ok(cand), Ok(cur)) => cand > cur,
         _ => entry.version != module.version,
     };
-    if is_newer || module.last_error.is_some() {
+    if is_newer || has_own_error {
         (CandidateInstallStatus::UpdateAvailable, installed_version)
     } else {
         (CandidateInstallStatus::Installed, installed_version)
@@ -655,6 +656,18 @@ impl ModuleLoader {
         let installed_views = self.list_views()?;
         let installed_by_id: HashMap<&str, &ModuleView> =
             installed_views.iter().map(|b| (b.id.as_str(), b)).collect();
+        let own_error_ids: HashSet<String> = self
+            .scan_module_entries()
+            .into_iter()
+            .filter_map(|(id, res)| match res {
+                Err(_) => Some(id),
+                Ok(state) => {
+                    let dirs = super::ModuleDirs::new(&self.context.paths, &state.id);
+                    let broken_manifest = self.installed_manifest(&dirs).is_err();
+                    (state.last_error.is_some() || broken_manifest).then_some(state.id)
+                }
+            })
+            .collect();
 
         let mut source_views = Vec::with_capacity(sources.len());
         let mut merged_modules = Vec::new();
@@ -681,6 +694,7 @@ impl ModuleLoader {
                     let (status, installed_version) = compute_install_status(
                         &entry,
                         installed_by_id.get(entry.id.as_str()).copied(),
+                        own_error_ids.contains(entry.id.as_str()),
                     );
                     merged_modules.push(CandidateModuleView {
                         entry,
@@ -1080,7 +1094,6 @@ mod tests {
             disabled: false,
             explicit: true,
             is_meta: false,
-            provides: Vec::new(),
             dependencies: Vec::new(),
             declared_permissions: Vec::new(),
             approved_permissions: Vec::new(),
@@ -1095,17 +1108,18 @@ mod tests {
         };
 
         assert_eq!(
-            compute_install_status(&make_entry("0.2.0", "9.9.9"), None).0,
+            compute_install_status(&make_entry("0.2.0", "9.9.9"), None, false).0,
             CandidateInstallStatus::Incompatible
         );
         assert_eq!(
-            compute_install_status(&make_entry("0.2.0", PROTOCOL_VERSION), None).0,
+            compute_install_status(&make_entry("0.2.0", PROTOCOL_VERSION), None, false).0,
             CandidateInstallStatus::NotInstalled
         );
         assert_eq!(
             compute_install_status(
                 &make_entry("0.2.0", PROTOCOL_VERSION),
-                Some(&make_installed("0.1.0"))
+                Some(&make_installed("0.1.0")),
+                false,
             )
             .0,
             CandidateInstallStatus::UpdateAvailable
@@ -1113,7 +1127,8 @@ mod tests {
         assert_eq!(
             compute_install_status(
                 &make_entry("0.2.0", PROTOCOL_VERSION),
-                Some(&make_installed("0.2.0"))
+                Some(&make_installed("0.2.0")),
+                false,
             )
             .0,
             CandidateInstallStatus::Installed
@@ -1121,7 +1136,8 @@ mod tests {
         assert_eq!(
             compute_install_status(
                 &make_entry("0.1.0", PROTOCOL_VERSION),
-                Some(&make_installed("0.2.0"))
+                Some(&make_installed("0.2.0")),
+                false,
             )
             .0,
             CandidateInstallStatus::Installed
@@ -1129,9 +1145,100 @@ mod tests {
         let mut errored = make_installed("0.2.0");
         errored.last_error = Some("protocol mismatch".into());
         assert_eq!(
-            compute_install_status(&make_entry("0.2.0", PROTOCOL_VERSION), Some(&errored)).0,
+            compute_install_status(&make_entry("0.2.0", PROTOCOL_VERSION), Some(&errored), true,).0,
             CandidateInstallStatus::UpdateAvailable
         );
+        // Synthetic dependency block error (has_own_error = false) keeps Installed status.
+        assert_eq!(
+            compute_install_status(
+                &make_entry("0.2.0", PROTOCOL_VERSION),
+                Some(&errored),
+                false,
+            )
+            .0,
+            CandidateInstallStatus::Installed
+        );
+    }
+
+    #[test]
+    fn snapshot_keeps_installed_status_when_required_dependency_is_disabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path());
+        let cas = BlobCas::new(paths.blob_cache());
+
+        // Install provider (disabled) and dependent app (enabled, healthy on disk).
+        for (id, disabled, deps) in [
+            ("ghcr.io/acme/provider", true, json!([])),
+            (
+                "ghcr.io/acme/app",
+                false,
+                json!([{ "package": "ghcr.io/acme/provider", "version": "0.1.0" }]),
+            ),
+        ] {
+            let dirs = super::super::ModuleDirs::new(&paths, id);
+            std::fs::create_dir_all(dirs.code()).unwrap();
+            std::fs::write(
+                dirs.code().join(super::super::archive::MANIFEST),
+                serde_json::to_vec(&json!({
+                    "id": id,
+                    "version": "0.2.0",
+                    "protocol": PROTOCOL_VERSION,
+                    "dependencies": deps,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut state = super::super::state::ModuleState::new(id, "0.2.0");
+            state.disabled = disabled;
+            state.save(&dirs.state()).unwrap();
+        }
+
+        let catalog = json!({
+            "schema": 1,
+            "name": "Acme Store",
+            "modules": [{
+                "id": "ghcr.io/acme/app",
+                "reference": "ghcr.io/acme/app:0.2.0",
+                "name": "App",
+                "version": "0.2.0",
+                "protocol": PROTOCOL_VERSION
+            }]
+        })
+        .to_string();
+        let layer_hex = sha256_hex(catalog.as_bytes());
+        cas.write_verified(&layer_hex, catalog.as_bytes()).unwrap();
+        let canonical = format!("ghcr.io/acme/store:protocol-{PROTOCOL_VERSION}");
+        std::fs::write(
+            paths.config(),
+            json!({
+                "candidate_sources": [{ "reference": canonical, "enabled": true }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut cache = CandidateCacheFile::default();
+        cache.entries.insert(
+            canonical.clone(),
+            CandidateCacheRecord {
+                manifest_digest: None,
+                layer_digest: Some(format!("sha256:{layer_hex}")),
+                name: "Acme Store".into(),
+                description: String::new(),
+                updated_at: None,
+                fetched_at: None,
+                last_error: None,
+            },
+        );
+        cache.save(&paths).unwrap();
+
+        let loader = ModuleLoader::new(crate::module::LoaderContext::new(
+            crate::WasmRuntime::new().unwrap(),
+            paths,
+            crate::NodeRole::Central,
+        ));
+        let snap = loader.candidate_snapshot().expect("snapshot ok");
+        assert_eq!(snap.modules.len(), 1);
+        assert_eq!(snap.modules[0].status, CandidateInstallStatus::Installed);
     }
 
     #[tokio::test]

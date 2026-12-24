@@ -1,13 +1,14 @@
 //! Module package lifecycle management: enable/disable, removal, boot mounting,
 //! offline rollback, CAS GC, and flat `ModuleView` listings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
+use super::deps::{DepBlockReason, DependencyPlan, compute_dependency_plan};
 use super::install::{CommitOptions, ExplicitMode, ModuleLoader, ModuleReport, names};
 use super::layout::stage_from_cas;
 use super::oci_contract::{
@@ -47,7 +48,7 @@ impl ModuleLoader {
             .ok_or_else(|| format!("module package `{id}` is not installed"))?;
         let manifest = self.installed_manifest(&dirs);
         if !enabled {
-            return self.disable_module(bus, id, &dirs, state, manifest).await;
+            return self.disable_module(bus, &dirs, state, manifest).await;
         }
         let manifest = match manifest {
             Ok(manifest) => manifest,
@@ -84,72 +85,41 @@ impl ModuleLoader {
             state.disabled = false;
             state_changed = true;
         }
+        if state.last_error.is_some() {
+            state.last_error = None;
+            state_changed = true;
+        }
         if state_changed {
             state.save(&dirs.state())?;
         }
 
-        let mut prepared_fp = None;
-        if manifest.wasm.is_some() && manifest.supports_role(self.context.role) {
-            let approved = module_approved_permissions(&manifest, &state);
-            let fp = self.module_fingerprint_full(&dirs.code(), &manifest, &approved)?;
-            if !(self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id))
-                && let Some((prepared, _)) =
-                    self.prepare_one_module(&dirs.code(), &manifest, &approved)?
-            {
-                prepared_fp = Some((prepared, fp));
-            }
+        self.reconcile_runtime(bus).await;
+        let updated_state = ModuleState::load(&dirs.state())?.unwrap_or(state);
+        let plan = self.current_dependency_plan();
+        let effective_enabled = plan.active_ids.contains(id);
+        let mut warnings = Vec::new();
+        if let Some(reason) = plan.blocked.get(id) {
+            let msg = match reason {
+                DepBlockReason::PendingApproval(m) | DepBlockReason::Hard(m) => m.clone(),
+            };
+            warnings.push(msg);
         }
-
-        let activation = match prepared_fp {
-            Some((prepared, fp)) => match self.probe_batch(bus, vec![prepared]).await {
-                Ok(probed) => self
-                    .mount_probed_batch(bus, probed)
-                    .await
-                    .map(|()| Some(fp)),
-                Err(err) => Err(err),
-            },
-            None => Ok(None),
-        };
-
-        match activation {
-            Ok(fp) => {
-                if let Some(fp) = fp
-                    && bus.is_mounted(id)
-                {
-                    self.record_mounted_fingerprint(id, fp);
-                }
-                state.last_error = None;
-                state.save(&dirs.state())?;
-                self.bump_generation();
-                Ok(self.report(&manifest, true, pending, Vec::new()))
-            }
-            Err(err) => {
-                let _ = unmount_module_id(bus, id).await;
-                self.clear_module_fingerprint(id);
-                state.last_error = Some(err.clone());
-                state.save(&dirs.state())?;
-                self.bump_generation();
-                let mut report = self.report(&manifest, false, pending, Vec::new());
-                report.last_error = Some(err);
-                Ok(report)
-            }
-        }
+        let mut report = self.report(&manifest, effective_enabled, pending, warnings);
+        report.last_error = updated_state.last_error;
+        Ok(report)
     }
 
     async fn disable_module(
         &self,
         bus: &crate::wasm::Bus,
-        id: &str,
         dirs: &ModuleDirs,
         mut state: ModuleState,
         manifest: Result<ModuleManifest, String>,
     ) -> Result<ModuleReport, String> {
-        unmount_module_id(bus, id).await?;
-        self.clear_module_fingerprint(id);
         state.disabled = true;
         state.last_error = None;
         state.save(&dirs.state())?;
-        self.bump_generation();
+        self.reconcile_runtime(bus).await;
         Ok(match &manifest {
             Ok(manifest) => self.report(
                 manifest,
@@ -184,6 +154,39 @@ impl ModuleLoader {
         if !dirs.state().is_file() && !dirs.code().is_dir() {
             return Err(format!("module package `{id}` is not installed"));
         }
+        // Unmount transitive dependents before unmounting this module so teardown stays ordered.
+        let records = self.scan_module_records();
+        let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+            records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+        let plan = compute_dependency_plan(&refs);
+        let mut reverse_edges: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (state, manifest) in &records {
+            if let Some(m) = manifest {
+                for dep in m.dependencies.iter().filter(|d| !d.optional) {
+                    reverse_edges
+                        .entry(dep.package.as_str())
+                        .or_default()
+                        .push(state.id.as_str());
+                }
+            }
+        }
+        let mut affected: HashSet<&str> = HashSet::from([id]);
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            if let Some(children) = reverse_edges.get(cur) {
+                for &child in children {
+                    if affected.insert(child) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        for target_id in plan.start_order.iter().rev() {
+            if target_id != id && affected.contains(target_id.as_str()) {
+                unmount_module_id(bus, target_id).await?;
+                self.clear_module_fingerprint(target_id);
+            }
+        }
         unmount_module_id(bus, id).await?;
         self.clear_module_fingerprint(id);
         let _ = std::fs::remove_dir_all(&dirs.root);
@@ -191,9 +194,128 @@ impl ModuleLoader {
             let _ = std::fs::remove_dir_all(self.context.paths.module_sandbox(id));
             let _ = std::fs::remove_file(self.context.paths.module_storage_file(id));
         }
-        self.bump_generation();
         self.prune_orphan_dependencies(bus).await;
+        self.reconcile_runtime(bus).await;
         Ok(())
+    }
+
+    fn scan_module_records(&self) -> Vec<(ModuleState, Option<ModuleManifest>)> {
+        self.scan_module_entries()
+            .into_iter()
+            .filter_map(|(_, res)| res.ok())
+            .map(|state| {
+                let dirs = ModuleDirs::new(&self.context.paths, &state.id);
+                let manifest = dirs
+                    .code()
+                    .join(archive::MANIFEST)
+                    .is_file()
+                    .then(|| self.installed_manifest(&dirs).ok())
+                    .flatten();
+                (state, manifest)
+            })
+            .collect()
+    }
+
+    pub(super) fn current_dependency_plan(&self) -> DependencyPlan {
+        let records = self.scan_module_records();
+        let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+            records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+        compute_dependency_plan(&refs)
+    }
+
+    /// Reconciles live mounted WASM modules against the current dependency graph:
+    /// unmounts inactive/blocked modules in reverse topological order (dependents first),
+    /// then mounts active modules in strict topological order (dependencies first).
+    /// Caller must hold `self.lock`.
+    pub(super) async fn reconcile_runtime(&self, bus: &crate::wasm::Bus) {
+        let records = self.scan_module_records();
+        let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+            records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+        let plan = compute_dependency_plan(&refs);
+        let by_id: HashMap<String, (ModuleState, Option<ModuleManifest>)> = records
+            .into_iter()
+            .map(|(s, m)| (s.id.clone(), (s, m)))
+            .collect();
+
+        // 1. Unmount inactive or dependency-blocked modules in reverse topological order.
+        for id in plan.start_order.iter().rev() {
+            if !plan.active_ids.contains(id) && bus.is_mounted(id) {
+                let _ = unmount_module_id(bus, id).await;
+                self.clear_module_fingerprint(id);
+            }
+        }
+
+        // 2. Mount active modules in strict topological order, cascading failures.
+        let mut failed: HashSet<String> = HashSet::new();
+        for id in &plan.start_order {
+            if !plan.active_ids.contains(id) {
+                continue;
+            }
+            let Some((state, Some(manifest))) = by_id.get(id) else {
+                continue;
+            };
+            let dep_failed = manifest
+                .dependencies
+                .iter()
+                .filter(|d| !d.optional)
+                .any(|d| failed.contains(&d.package));
+            if dep_failed {
+                if bus.is_mounted(id) {
+                    let _ = unmount_module_id(bus, id).await;
+                    self.clear_module_fingerprint(id);
+                }
+                failed.insert(id.clone());
+                continue;
+            }
+            if manifest.wasm.is_none() || !manifest.supports_role(self.context.role) {
+                continue;
+            }
+            let dirs = ModuleDirs::new(&self.context.paths, id);
+            let approved = module_approved_permissions(manifest, state);
+            let fp = match self.module_fingerprint_full(&dirs.code(), manifest, &approved) {
+                Ok(fp) => fp,
+                Err(err) => {
+                    let _ = unmount_module_id(bus, id).await;
+                    self.clear_module_fingerprint(id);
+                    self.record_module_error(id, Some(err));
+                    failed.insert(id.clone());
+                    continue;
+                }
+            };
+            if self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id) {
+                continue;
+            }
+            let prepared = match self.prepare_one_module(&dirs.code(), manifest, &approved) {
+                Ok(Some((prepared, _))) => prepared,
+                Ok(None) => continue,
+                Err(err) => {
+                    let _ = unmount_module_id(bus, id).await;
+                    self.clear_module_fingerprint(id);
+                    self.record_module_error(id, Some(err));
+                    failed.insert(id.clone());
+                    continue;
+                }
+            };
+            let activation = match self.probe_batch(bus, vec![prepared]).await {
+                Ok(probed) => self.mount_probed_batch(bus, probed).await,
+                Err(err) => Err(err),
+            };
+            match activation {
+                Ok(()) => {
+                    if bus.is_mounted(id) {
+                        self.record_mounted_fingerprint(id, fp);
+                    }
+                    self.record_module_error(id, None);
+                }
+                Err(err) => {
+                    let _ = unmount_module_id(bus, id).await;
+                    self.clear_module_fingerprint(id);
+                    self.record_module_error(id, Some(err));
+                    failed.insert(id.clone());
+                }
+            }
+        }
+        self.bump_generation();
     }
 
     pub(crate) fn record_module_error(&self, id: &str, error: Option<String>) {
@@ -209,33 +331,69 @@ impl ModuleLoader {
     pub fn mount_installed(&self, orchestrator: &crate::wasm::Orchestrator) -> Result<(), String> {
         let bus = orchestrator.bus();
         let mut broken = Vec::new();
-        let mut states = Vec::new();
+        let mut records: Vec<(ModuleState, Option<ModuleManifest>)> = Vec::new();
         for (id, entry) in self.scan_module_entries() {
             match entry {
-                Ok(state) => states.push(state),
+                Ok(state) => {
+                    let dirs = ModuleDirs::new(&self.context.paths, &state.id);
+                    let manifest = if dirs.code().join(archive::MANIFEST).is_file() {
+                        match self.installed_manifest(&dirs) {
+                            Ok(m) => Some(m),
+                            Err(err) => {
+                                eprintln!("module `{}` did not mount: {err}", state.id);
+                                self.record_module_error(&state.id, Some(err.clone()));
+                                broken.push(format!("{}: {err}", state.id));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    records.push((state, manifest));
+                }
                 Err(err) => {
                     eprintln!("module `{id}` did not mount: {err}");
                     broken.push(format!("{id}: {err}"));
                 }
             }
         }
-        let prepared: Vec<(ModuleState, Result<Option<PreparedModuleWithFp>, String>)> =
-            if states.len() <= 1 {
-                states
+        // Clear stale runtime errors in memory before planning boot so transient
+        // previous-run errors get a clean retry on restart in topological order.
+        for (state, manifest) in &mut records {
+            if manifest.is_some() {
+                state.last_error = None;
+            }
+        }
+        let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+            records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+        let plan = compute_dependency_plan(&plan_refs);
+        let manifests_by_id: HashMap<String, ModuleManifest> = records
+            .iter()
+            .filter_map(|(s, m)| m.as_ref().map(|m| (s.id.clone(), m.clone())))
+            .collect();
+        let to_prepare: Vec<ModuleState> = records
+            .into_iter()
+            .filter_map(|(state, _)| plan.active_ids.contains(&state.id).then_some(state))
+            .collect();
+        let prepared_list: Vec<(String, Result<Option<PreparedModuleWithFp>, String>)> =
+            if to_prepare.len() <= 1 {
+                to_prepare
                     .into_iter()
                     .map(|state| {
+                        let id = state.id.clone();
                         let res = self.prepare_installed_with_fp(&state);
-                        (state, res)
+                        (id, res)
                     })
                     .collect()
             } else {
                 std::thread::scope(|scope| {
-                    let handles: Vec<_> = states
+                    let handles: Vec<_> = to_prepare
                         .into_iter()
                         .map(|state| {
                             scope.spawn(move || {
+                                let id = state.id.clone();
                                 let res = self.prepare_installed_with_fp(&state);
-                                (state, res)
+                                (id, res)
                             })
                         })
                         .collect();
@@ -248,23 +406,49 @@ impl ModuleLoader {
                         .collect()
                 })
             };
-        for (state, outcome) in prepared {
+        let mut prepared_by_id: HashMap<String, Result<Option<PreparedModuleWithFp>, String>> =
+            prepared_list.into_iter().collect();
+
+        // Mount strictly in topological dependency order, cascading mount failures.
+        let mut failed: HashSet<String> = HashSet::new();
+        for id in &plan.start_order {
+            if !plan.active_ids.contains(id) {
+                continue;
+            }
+            if let Some(manifest) = manifests_by_id.get(id)
+                && manifest
+                    .dependencies
+                    .iter()
+                    .filter(|d| !d.optional)
+                    .any(|d| failed.contains(&d.package))
+            {
+                failed.insert(id.clone());
+                continue;
+            }
+            let Some(outcome) = prepared_by_id.remove(id) else {
+                continue;
+            };
             match outcome {
                 Ok(Some((module, fp))) => {
                     if let Err(err) = bus.mount_local(module) {
-                        self.record_module_error(&state.id, Some(err.clone()));
-                        bus.remove_module_local(&state.id);
-                        self.clear_module_fingerprint(&state.id);
-                        broken.push(format!("{}: {err}", state.id));
+                        self.record_module_error(id, Some(err.clone()));
+                        bus.remove_module_local(id);
+                        self.clear_module_fingerprint(id);
+                        broken.push(format!("{id}: {err}"));
+                        failed.insert(id.clone());
                     } else {
-                        self.record_mounted_fingerprint(&state.id, fp);
+                        self.record_mounted_fingerprint(id, fp);
+                        self.record_module_error(id, None);
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    self.record_module_error(id, None);
+                }
                 Err(err) => {
-                    eprintln!("module `{}` did not mount: {err}", state.id);
-                    self.record_module_error(&state.id, Some(err.clone()));
-                    broken.push(format!("{}: {err}", state.id));
+                    eprintln!("module `{id}` did not mount: {err}");
+                    self.record_module_error(id, Some(err.clone()));
+                    broken.push(format!("{id}: {err}"));
+                    failed.insert(id.clone());
                 }
             }
         }
@@ -344,7 +528,7 @@ impl ModuleLoader {
         )))
     }
 
-    fn scan_module_entries(&self) -> Vec<(String, Result<ModuleState, String>)> {
+    pub(super) fn scan_module_entries(&self) -> Vec<(String, Result<ModuleState, String>)> {
         let root = ModuleDirs::modules_root(&self.context.paths);
         let Ok(entries) = std::fs::read_dir(&root) else {
             return Vec::new();
@@ -399,12 +583,30 @@ impl ModuleLoader {
     }
 
     pub fn list_views(&self) -> Result<Vec<ModuleView>, String> {
-        Ok(self
-            .scan_module_entries()
+        let scanned = self.scan_module_entries();
+        let mut valid_records: Vec<(ModuleState, Option<ModuleManifest>)> = Vec::new();
+        let mut parsed_entries = Vec::with_capacity(scanned.len());
+        for (id, res) in scanned {
+            match res {
+                Ok(state) => {
+                    let dirs = ModuleDirs::new(&self.context.paths, &state.id);
+                    let manifest_res = self.installed_manifest(&dirs);
+                    let manifest_opt = manifest_res.as_ref().ok().cloned();
+                    valid_records.push((state.clone(), manifest_opt));
+                    parsed_entries.push(Ok((state, manifest_res)));
+                }
+                Err(err) => parsed_entries.push(Err((id, err))),
+            }
+        }
+        let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+            valid_records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+        let plan = compute_dependency_plan(&plan_refs);
+
+        Ok(parsed_entries
             .into_iter()
-            .map(|(id, res)| match res {
-                Ok(state) => self.view_of(state),
-                Err(err) => self.broken_state_view(&id, err),
+            .map(|entry| match entry {
+                Ok((state, manifest_res)) => self.view_of(state, manifest_res, &plan),
+                Err((id, err)) => self.broken_state_view(&id, err),
             })
             .collect())
     }
@@ -422,7 +624,6 @@ impl ModuleLoader {
             disabled: false,
             explicit: true,
             is_meta: false,
-            provides: Vec::new(),
             dependencies: Vec::new(),
             declared_permissions: Vec::new(),
             approved_permissions: Vec::new(),
@@ -437,30 +638,44 @@ impl ModuleLoader {
         }
     }
 
-    fn view_of(&self, state: ModuleState) -> ModuleView {
-        let dirs = ModuleDirs::new(&self.context.paths, &state.id);
-        match self.installed_manifest(&dirs) {
-            Ok(manifest) => ModuleView {
-                id: manifest.id.clone(),
-                storage_key: storage_key(&manifest.id),
-                version: manifest.version.clone(),
-                enabled: module_effectively_enabled(&manifest, &state),
-                disabled: state.disabled,
-                explicit: state.explicit,
-                is_meta: manifest.is_meta_package(),
-                provides: manifest.provides.clone(),
-                dependencies: manifest.dependencies.clone(),
-                declared_permissions: manifest.permissions.dangerous.clone(),
-                approved_permissions: module_approved_permissions(&manifest, &state),
-                pending_permissions: module_pending_permissions(&manifest, &state),
-                has_wasm: manifest.wasm.is_some(),
-                has_assets: manifest.assets.is_some(),
-                essential: manifest.essential,
-                order: 0,
-                source: state.source.clone(),
-                installed_at: state.installed_at.clone(),
-                last_error: state.last_error.clone(),
-            },
+    fn view_of(
+        &self,
+        state: ModuleState,
+        manifest_res: Result<ModuleManifest, String>,
+        plan: &DependencyPlan,
+    ) -> ModuleView {
+        match manifest_res {
+            Ok(manifest) => {
+                let effective_enabled = plan.active_ids.contains(&manifest.id);
+                let last_error =
+                    state
+                        .last_error
+                        .clone()
+                        .or_else(|| match plan.blocked.get(&manifest.id) {
+                            Some(DepBlockReason::Hard(msg)) => Some(msg.clone()),
+                            _ => None,
+                        });
+                ModuleView {
+                    id: manifest.id.clone(),
+                    storage_key: storage_key(&manifest.id),
+                    version: manifest.version.clone(),
+                    enabled: effective_enabled,
+                    disabled: state.disabled,
+                    explicit: state.explicit,
+                    is_meta: manifest.is_meta_package(),
+                    dependencies: manifest.dependencies.clone(),
+                    declared_permissions: manifest.permissions.dangerous.clone(),
+                    approved_permissions: module_approved_permissions(&manifest, &state),
+                    pending_permissions: module_pending_permissions(&manifest, &state),
+                    has_wasm: manifest.wasm.is_some(),
+                    has_assets: manifest.assets.is_some(),
+                    essential: manifest.essential,
+                    order: 0,
+                    source: state.source.clone(),
+                    installed_at: state.installed_at.clone(),
+                    last_error,
+                }
+            }
             Err(err) => ModuleView {
                 id: state.id.clone(),
                 storage_key: storage_key(&state.id),
@@ -469,7 +684,6 @@ impl ModuleLoader {
                 disabled: state.disabled,
                 explicit: state.explicit,
                 is_meta: false,
-                provides: Vec::new(),
                 dependencies: Vec::new(),
                 declared_permissions: Vec::new(),
                 approved_permissions: state.approved_permissions.clone(),
@@ -557,7 +771,7 @@ impl ModuleLoader {
             metadata_digest,
             last_good_digest: None,
         };
-        let report = self
+        let mut report = self
             .commit_staged_module(
                 bus,
                 &manifest,
@@ -573,6 +787,9 @@ impl ModuleLoader {
             )
             .await?;
         self.prune_orphan_dependencies(bus).await;
+        self.reconcile_runtime(bus).await;
+        let plan = self.current_dependency_plan();
+        report.enabled = plan.active_ids.contains(&manifest.id);
         Ok(report)
     }
 
@@ -672,5 +889,49 @@ fn mark_oci_tree(cas: &BlobCas, manifest_digest: &str, kept: &mut HashSet<String
     kept.insert(validated.config_digest);
     for layer in validated.layers {
         kept.insert(layer.digest_hex);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RidePaths;
+
+    #[test]
+    fn mount_installed_clears_stale_disk_last_error_on_recovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path());
+        let id = "ghcr.io/acme/recovered-meta";
+        let dirs = ModuleDirs::new(&paths, id);
+        std::fs::create_dir_all(dirs.code()).unwrap();
+        let manifest = serde_json::json!({
+            "id": id,
+            "version": "0.1.0",
+            "protocol": crate::wasm::PROTOCOL_VERSION,
+            "dependencies": [{ "package": "ghcr.io/acme/optional-dep", "optional": true }]
+        });
+        std::fs::write(
+            dirs.code().join(archive::MANIFEST),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let mut state = ModuleState::new(id, "0.1.0");
+        state.last_error = Some("transient previous crash".into());
+        state.save(&dirs.state()).unwrap();
+
+        let loader = ModuleLoader::new(crate::module::LoaderContext::new(
+            crate::WasmRuntime::new().unwrap(),
+            paths,
+            crate::NodeRole::Central,
+        ));
+        let orch = crate::wasm::Orchestrator::new();
+        loader.mount_installed(&orch).expect("mount succeeds");
+
+        let disk_state = ModuleState::load(&dirs.state()).unwrap().unwrap();
+        assert_eq!(disk_state.last_error, None);
+        let views = loader.list_views().unwrap();
+        assert_eq!(views.len(), 1);
+        assert!(views[0].enabled);
+        assert_eq!(views[0].last_error, None);
     }
 }

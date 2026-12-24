@@ -2,10 +2,10 @@
 //!
 //! Serves the Chat/Config SPA static assets from the read-only `/assets` preopen alongside
 //! same-origin HTTP/SSE endpoints backed by the Peer bus (and Central for config RPC):
-//! - `POST /api/peer/rpc`   -> `ghcr.io/sheason2019/ride-api/peer#rpc` (Local Peer)
-//! - `GET  /api/peer/stream` -> SSE stream from `ghcr.io/sheason2019/ride-api/peer#stream` (Local Peer)
-//! - `POST /api/config/rpc`   -> `ghcr.io/sheason2019/ride-api/chat#config` (Central)
-//! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-api/peer#media` (Local Peer)
+//! - `POST /api/peer/rpc`   -> `ghcr.io/sheason2019/ride-std-peer#rpc` (Local Peer)
+//! - `GET  /api/peer/stream` -> SSE stream from `ghcr.io/sheason2019/ride-std-peer#stream` (Local Peer)
+//! - `POST /api/config/rpc`   -> `ghcr.io/sheason2019/ride-std-chat#config` (Central)
+//! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-std-peer#media` (Local Peer)
 //! - `GET|HEAD /*`            -> static files under `/assets` (`/` -> `/index.html`)
 
 use std::future::{Future, poll_fn};
@@ -23,9 +23,9 @@ use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 use crate::{ChatComponent, config_schema, wit_future, wit_stream};
 
-const PEER_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#rpc";
-const PEER_STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#stream";
-const PEER_MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/peer#media";
+const PEER_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
+const PEER_STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
+const PEER_MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#media";
 const ASSETS_ROOT: &str = "/assets";
 const RPC_TIMEOUT_MS: u64 = 60_000;
 const SSE_KEEPALIVE_NS: u64 = 15_000_000_000;

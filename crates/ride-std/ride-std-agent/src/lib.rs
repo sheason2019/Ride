@@ -33,8 +33,8 @@ use crate::ride::std_agent::events::{AgentEvent, ToolOutputEvent};
 use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent as ExtToolOutput};
 use wit_bindgen::rt::async_support::spawn_local;
 
-const API_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#api";
-const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-api/agent#ext/tool-output";
+const API_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#api";
+const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-output";
 
 pub struct AgentComponent;
 

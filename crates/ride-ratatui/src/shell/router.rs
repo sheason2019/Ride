@@ -17,7 +17,6 @@ pub use crate::types::RouteId;
 #[derive(Clone)]
 pub struct RegisteredRoute {
     pub id: RouteId,
-    pub provides: Vec<String>,
     pub label: String,
     pub presentation: Presentation,
     pub order: i32,
@@ -125,18 +124,6 @@ impl Router {
 
     pub fn resolve_route(&self, caller_id: &str, path: &str) -> Option<RegisteredRoute> {
         let trimmed = path.trim();
-        if trimmed.starts_with("/m/interface:") {
-            let mut matches = self.routes.iter().filter(|r| {
-                r.provides
-                    .iter()
-                    .any(|p| interface_route_matches(p, &r.id.path, trimmed))
-            });
-            let first = matches.next()?;
-            if matches.next().is_some() {
-                return None;
-            }
-            return Some(first.clone());
-        }
         if trimmed.starts_with("/m/") {
             return self
                 .routes
@@ -190,7 +177,6 @@ impl Router {
                 let mut preserved = slot.route.clone();
                 if let Some(meta) = synced.iter().find(|m| m.id == preserved.id.id) {
                     preserved.capabilities = meta.capabilities.clone();
-                    preserved.provides = meta.provides.clone();
                 }
                 new_routes.push(preserved);
             }
@@ -474,19 +460,6 @@ impl Router {
     }
 }
 
-fn interface_route_matches(provided: &str, route_path: &str, target_uri: &str) -> bool {
-    let iface = provided
-        .rsplit_once('@')
-        .map_or(provided, |(head, _)| head)
-        .trim();
-    if route_path == "/" {
-        target_uri == format!("/m/interface:{iface}")
-            || target_uri == format!("/m/interface:{iface}/")
-    } else {
-        target_uri == format!("/m/interface:{iface}{route_path}")
-    }
-}
-
 fn slot_matches_route(slot: &RouteSlot, next: Option<&RegisteredRoute>) -> bool {
     let Some(next) = next else {
         return false;
@@ -501,7 +474,6 @@ fn build_registered_route(entry: RegisteredRouteEntry, meta: &SyncedModule) -> R
             storage_key: meta.storage_key.clone(),
             path: entry.spec.path.clone(),
         },
-        provides: meta.provides.clone(),
         label: entry.spec.label.clone(),
         presentation: entry.spec.presentation,
         order: entry.spec.order,

@@ -90,7 +90,6 @@ fn sample_modules() -> Vec<ModuleView> {
             disabled: false,
             explicit: true,
             is_meta: false,
-            provides: vec!["ghcr.io/acme/api/tool-runner@0.1.0".to_string()],
             dependencies: vec![],
             declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
             approved_permissions: vec![],
@@ -117,7 +116,6 @@ fn sample_modules() -> Vec<ModuleView> {
             disabled: false,
             explicit: true,
             is_meta: false,
-            provides: vec!["ghcr.io/ride/api/chat@0.1.0".to_string()],
             dependencies: vec![],
             declared_permissions: vec![],
             approved_permissions: vec![],
@@ -275,7 +273,7 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
     assert_eq!(screen.detail_zone(), DetailZone::Modules);
     let zone2_text = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
     assert!(
-        zone2_text.contains("ghcr.io/acme/api/tool-runner@0.1.0"),
+        zone2_text.contains("ghcr.io/acme/tool-runner:1.2.0"),
         "{zone2_text}"
     );
     assert!(
@@ -524,7 +522,6 @@ fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
         disabled: false,
         explicit: true,
         is_meta: false,
-        provides: vec![],
         dependencies: vec![],
         declared_permissions: vec![],
         approved_permissions: vec![],
@@ -557,7 +554,6 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         disabled: false,
         explicit: true,
         is_meta: false,
-        provides: vec![],
         dependencies: vec![],
         declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
         approved_permissions: vec![],

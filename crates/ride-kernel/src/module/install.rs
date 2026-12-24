@@ -100,7 +100,10 @@ impl ModuleLoader {
             .central_web_registry
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(registry);
-        self.bump_generation();
+        *self
+            .manifest_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub(crate) fn is_central_web_enabled(&self, id: &str) -> bool {
@@ -239,6 +242,11 @@ impl ModuleLoader {
         )
         .await;
         self.prune_orphan_dependencies(bus).await;
+        self.reconcile_runtime(bus).await;
+        report.enabled = self
+            .current_dependency_plan()
+            .active_ids
+            .contains(&pkg.manifest.id);
         Ok(report)
     }
 
@@ -300,6 +308,11 @@ impl ModuleLoader {
         )
         .await;
         self.prune_orphan_dependencies(bus).await;
+        self.reconcile_runtime(bus).await;
+        report.enabled = self
+            .current_dependency_plan()
+            .active_ids
+            .contains(&pulled.manifest.id);
         Ok(report)
     }
 
@@ -432,6 +445,13 @@ impl ModuleLoader {
 
         if !committed_deps.is_empty() {
             self.prune_orphan_dependencies(bus).await;
+            self.reconcile_runtime(bus).await;
+            let plan = self.current_dependency_plan();
+            for (res_idx, manifest, _) in &committed_deps {
+                if let Some(item_report) = report.results[*res_idx].report.as_mut() {
+                    item_report.enabled = plan.active_ids.contains(&manifest.id);
+                }
+            }
         }
         Ok(report)
     }
@@ -538,6 +558,11 @@ impl ModuleLoader {
         )
         .await;
         self.prune_orphan_dependencies(bus).await;
+        self.reconcile_runtime(bus).await;
+        report.enabled = self
+            .current_dependency_plan()
+            .active_ids
+            .contains(&pkg.manifest.id);
         Ok(report)
     }
 
@@ -593,6 +618,21 @@ impl ModuleLoader {
 
         let pending = module_pending_permissions(manifest, &provisional);
         let active = module_effectively_enabled(manifest, &provisional);
+        let deps_ready_now = {
+            let plan = self.current_dependency_plan();
+            manifest
+                .dependencies
+                .iter()
+                .filter(|d| !d.optional)
+                .all(|dep| {
+                    if !plan.active_ids.contains(&dep.package) {
+                        return false;
+                    }
+                    let dep_dirs = ModuleDirs::new(&self.context.paths, &dep.package);
+                    self.installed_manifest(&dep_dirs)
+                        .is_ok_and(|m| dep.matches_version(&m.version))
+                })
+        };
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
         let run_on_this_role = manifest.supports_role(self.context.role);
@@ -619,10 +659,14 @@ impl ModuleLoader {
             }
         }
 
-        let staged_vec: Vec<Arc<dyn crate::wasm::BusModule>> = prepared_fp
-            .as_ref()
-            .map(|(m, _)| vec![Arc::clone(m)])
-            .unwrap_or_default();
+        let staged_vec: Vec<Arc<dyn crate::wasm::BusModule>> = if deps_ready_now {
+            prepared_fp
+                .as_ref()
+                .map(|(m, _)| vec![Arc::clone(m)])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let probe = match self.probe_batch(bus, staged_vec).await {
             Ok(probe) => probe,
             Err(err) => {
@@ -643,22 +687,22 @@ impl ModuleLoader {
             },
         )?;
 
-        if !active || manifest.wasm.is_none() || !run_on_this_role {
+        if !active || !deps_ready_now || manifest.wasm.is_none() || !run_on_this_role {
             let _ = unmount_module_id(bus, &manifest.id).await;
             self.clear_module_fingerprint(&manifest.id);
         }
 
         match self.mount_probed_batch(bus, probe).await {
             Ok(()) => {
-                if let Some((_, fp)) = prepared_fp
+                if deps_ready_now
+                    && let Some((_, fp)) = prepared_fp
                     && bus.is_mounted(&manifest.id)
                 {
                     self.record_mounted_fingerprint(&manifest.id, fp);
                 }
                 state.last_error = None;
                 state.save(&dirs.state())?;
-                self.bump_generation();
-                Ok(self.report(manifest, active, pending, Vec::new()))
+                Ok(self.report(manifest, active && deps_ready_now, pending, Vec::new()))
             }
             Err(err) => {
                 let _ = unmount_module_id(bus, &manifest.id).await;
