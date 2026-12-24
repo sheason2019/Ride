@@ -1,10 +1,12 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-agent",
-  "version": "0.1.2-dev.3",
+  "version": "0.1.2-dev.4",
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_agent.wasm",
-  "roles": ["central"],
+  "roles": [
+    "central"
+  ],
   "provides": [
     "ghcr.io/sheason2019/ride-api/agent@0.1.0"
   ],

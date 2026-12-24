@@ -1,6 +1,6 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-chat",
-  "version": "0.1.2-dev.3",
+  "version": "0.1.2-dev.4",
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_chat.wasm",
