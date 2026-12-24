@@ -14,12 +14,7 @@ use crate::wasm::{Bus, ModuleKey};
 
 pub use crate::foundation::{KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_CHANNEL};
 
-pub const RESERVED_CONFIG_SECTIONS: &[&str] = &[
-    "remote_secret",
-    "oci_mirrors",
-    "require_signed_bundles",
-    "trusted_bundle_keys",
-];
+pub const RESERVED_CONFIG_SECTIONS: &[&str] = &["remote_secret", "oci_mirrors"];
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

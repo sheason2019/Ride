@@ -8,11 +8,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use base64::Engine as _;
-use ed25519_dalek::{Signer as _, SigningKey};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use ride_kernel::bundle::oci_verify::RideBundleSignature;
 use ride_kernel::bundle::{
     LoaderContext, ModuleLoader, OCI_MANIFEST_MEDIA_TYPE, RIDE_ASSETS_LAYER_MEDIA_TYPE,
     RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig,
@@ -171,88 +168,6 @@ pub fn publish_module(
     }
 }
 
-pub fn attach_signature_tag_fallback(
-    state: &MockState,
-    repo: &str,
-    subject_digest: &str,
-    signing_key: &SigningKey,
-    key_id: &str,
-) {
-    let sig = signing_key.sign(subject_digest.as_bytes());
-    let payload = RideBundleSignature {
-        subject_digest: subject_digest.to_string(),
-        key_id: key_id.to_string(),
-        signature: base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
-    };
-    let sig_bytes = serde_json::to_vec(&payload).unwrap();
-    let sig_hex = sha256_hex(&sig_bytes);
-    let empty_cfg = b"{}".to_vec();
-    let empty_cfg_hex = sha256_hex(&empty_cfg);
-
-    let ref_manifest = json!({
-        "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.manifest.v1+json",
-        "artifactType": "application/vnd.ride.signature.v1+json",
-        "config": {
-            "mediaType": "application/vnd.oci.empty.v1+json",
-            "digest": format!("sha256:{empty_cfg_hex}"),
-            "size": empty_cfg.len()
-        },
-        "layers": [{
-            "mediaType": "application/vnd.ride.signature.v1+json",
-            "digest": format!("sha256:{sig_hex}"),
-            "size": sig_bytes.len()
-        }],
-        "subject": {
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "digest": subject_digest,
-            "size": 0
-        }
-    });
-    let ref_bytes = serde_json::to_vec(&ref_manifest).unwrap();
-    let ref_hex = sha256_hex(&ref_bytes);
-
-    let index = json!({
-        "schemaVersion": 2,
-        "mediaType": "application/vnd.oci.image.index.v1+json",
-        "manifests": [{
-            "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "digest": format!("sha256:{ref_hex}"),
-            "size": ref_bytes.len(),
-            "artifactType": "application/vnd.ride.signature.v1+json"
-        }]
-    });
-    let index_bytes = serde_json::to_vec(&index).unwrap();
-    let fallback_tag = subject_digest.replace(':', "-");
-
-    state
-        .blobs
-        .lock()
-        .unwrap()
-        .insert(format!("sha256:{empty_cfg_hex}"), empty_cfg);
-    state
-        .blobs
-        .lock()
-        .unwrap()
-        .insert(format!("sha256:{sig_hex}"), sig_bytes);
-
-    let mut manifests = state.manifests.lock().unwrap();
-    manifests.insert(
-        format!("{repo}@sha256:{ref_hex}"),
-        ManifestEntry {
-            media_type: "application/vnd.oci.image.manifest.v1+json".into(),
-            bytes: ref_bytes,
-        },
-    );
-    manifests.insert(
-        format!("{repo}:{fallback_tag}"),
-        ManifestEntry {
-            media_type: "application/vnd.oci.image.index.v1+json".into(),
-            bytes: index_bytes,
-        },
-    );
-}
-
 pub async fn start_mock_servers() -> (
     Arc<MockState>,
     String,
@@ -380,9 +295,6 @@ async fn registry_get(
     }
     if let Some(resp) = maybe_429(&state) {
         return resp;
-    }
-    if rest.contains("/referrers/") {
-        return StatusCode::NOT_FOUND.into_response();
     }
     if let Some((repo, reference)) = rest.rsplit_once("/manifests/") {
         state.manifest_get_hits.fetch_add(1, Ordering::SeqCst);

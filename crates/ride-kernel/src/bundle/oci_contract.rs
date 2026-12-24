@@ -22,7 +22,6 @@ pub const WASM_CONFIG_MEDIA_TYPE: &str = "application/vnd.wasm.config.v0+json";
 pub const RIDE_WASM_MEDIA_TYPE: &str = "application/wasm";
 pub const RIDE_MODULE_METADATA_MEDIA_TYPE: &str = "application/vnd.ride.module.v1+json";
 pub const RIDE_ASSETS_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.assets.v1.tar+gzip";
-pub const RIDE_SIGNATURE_MEDIA_TYPE: &str = "application/vnd.ride.signature.v1+json";
 
 pub const MAX_OCI_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;

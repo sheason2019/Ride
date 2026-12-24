@@ -204,20 +204,15 @@ jobs:
       - name: Login to GHCR
         run: echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Push OCI modules, channel tags, and Ed25519 signatures to GHCR
+      - name: Push OCI modules and channel tags to GHCR
         id: push
         env:
           MODULES: ${{ steps.meta.outputs.modules }}
           CHANNEL: ${{ steps.meta.outputs.channel }}
           MAJOR_MINOR: ${{ steps.meta.outputs.major_minor }}
           REPO_OWNER: ${{ github.repository_owner }}
-          RIDE_BUNDLE_SIGNING_KEY: ${{ secrets.RIDE_BUNDLE_SIGNING_KEY }}
-          RIDE_BUNDLE_SIGNING_KEY_ID: ${{ vars.RIDE_BUNDLE_SIGNING_KEY_ID || 'ride-std-ci-2026' }}
         run: |
           OWNER=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
-          if [ -z "$RIDE_BUNDLE_SIGNING_KEY" ]; then
-            echo "::notice::RIDE_BUNDLE_SIGNING_KEY is not configured; skipping Ed25519 Referrer signatures."
-          fi
           read -ra MODULE_LIST <<< "$MODULES"
           SUBJECTS_JSON="[]"
           for mod in "${MODULE_LIST[@]}"; do
@@ -237,16 +232,6 @@ jobs:
               oras tag "${IMAGE}@${DIGEST}" "nightly"
             else
               oras tag "${IMAGE}@${DIGEST}" "staging"
-            fi
-            if [ -n "$RIDE_BUNDLE_SIGNING_KEY" ]; then
-              node scripts/sign-oci-manifest.mjs \
-                --digest "$DIGEST" \
-                --key-id "$RIDE_BUNDLE_SIGNING_KEY_ID" \
-                --out "dist/${mod}-signature.json"
-              oras attach \
-                --artifact-type application/vnd.ride.signature.v1+json \
-                "${IMAGE}@${DIGEST}" \
-                "dist/${mod}-signature.json:application/vnd.ride.signature.v1+json"
             fi
             SUBJECTS_JSON=$(node -e "const a = JSON.parse(process.argv[1]); a.push({ name: process.argv[2], image: process.argv[3], digest: process.argv[4] }); console.log(JSON.stringify(a));" "$SUBJECTS_JSON" "$mod" "$IMAGE" "$DIGEST")
           done

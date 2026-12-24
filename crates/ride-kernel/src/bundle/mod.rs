@@ -29,7 +29,6 @@ mod lifecycle;
 pub mod oci;
 pub mod oci_auth;
 pub(crate) mod oci_contract;
-pub mod oci_verify;
 mod pack;
 mod state;
 

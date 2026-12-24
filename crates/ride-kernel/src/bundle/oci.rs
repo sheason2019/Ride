@@ -20,7 +20,6 @@ use super::oci_contract::{
     ValidatedOciManifest, WASM_CONFIG_MEDIA_TYPE, parse_and_validate_manifest, parse_sha256_digest,
     validate_module_package, validate_wasm_config,
 };
-use super::oci_verify::{load_trust_policy, verify_remote_signature};
 use super::sha256_hex;
 use crate::host::RidePaths;
 use crate::wasm::{DangerousPermission, ModuleManifest};
@@ -45,7 +44,6 @@ pub struct RemoteBundlePreview {
     pub missing_layer_bytes: u64,
     pub layer_count: usize,
     pub missing_layer_count: usize,
-    pub signed: bool,
 }
 
 #[derive(Debug)]
@@ -263,14 +261,13 @@ fn open_remote(paths: &RidePaths, spec: &str) -> Result<RemoteSession, String> {
     })
 }
 
-async fn fetch_and_verify_remote(
+async fn fetch_remote(
     paths: &RidePaths,
     spec: &str,
-) -> Result<(RemoteSession, BlobCas, FetchedManifest, bool), String> {
+) -> Result<(RemoteSession, BlobCas, FetchedManifest), String> {
     let session = open_remote(paths, spec)?;
     let expected_origin = session.parsed.canonical_id();
     let cas = BlobCas::new(paths.blob_cache());
-    let policy = load_trust_policy(paths)?;
     let fetched = fetch_and_validate_manifest(
         &session.client,
         &session.target_ref,
@@ -279,15 +276,7 @@ async fn fetch_and_verify_remote(
         &expected_origin,
     )
     .await?;
-    let signed = verify_remote_signature(
-        &session.client,
-        &session.target_ref,
-        &session.auth,
-        &fetched.validated.manifest_digest,
-        &policy,
-    )
-    .await?;
-    Ok((session, cas, fetched, signed))
+    Ok((session, cas, fetched))
 }
 
 /// Perform a lightweight `HEAD` manifest digest check without pulling manifest
@@ -307,7 +296,7 @@ pub async fn check_remote_digest(paths: &RidePaths, spec: &str) -> Result<String
 
 /// Inspect a remote OCI module package without downloading `.wasm` or `assets` layers.
 pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundlePreview, String> {
-    let (session, cas, fetched, signed) = fetch_and_verify_remote(paths, spec).await?;
+    let (session, cas, fetched) = fetch_remote(paths, spec).await?;
     let mut total_layer_bytes = 0u64;
     let mut missing_layer_bytes = 0u64;
     let mut missing_layer_count = 0usize;
@@ -332,13 +321,12 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteBundl
         missing_layer_bytes,
         layer_count: fetched.validated.layers.len(),
         missing_layer_count,
-        signed,
     })
 }
 
 /// Pull missing layers incrementally into host CAS and stage into `modules/.staging/<storage_key>/`.
 pub async fn pull_and_stage(paths: &RidePaths, spec: &str) -> Result<PulledOciBundle, String> {
-    let (session, cas, fetched, _signed) = fetch_and_verify_remote(paths, spec).await?;
+    let (session, cas, fetched) = fetch_remote(paths, spec).await?;
     cas.write_verified(&fetched.validated.manifest_digest, &fetched.manifest_bytes)?;
 
     let missing: Vec<OciLayerPlan> = fetched

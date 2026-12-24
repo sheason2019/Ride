@@ -2,20 +2,17 @@
 //! Covers 401 Bearer handshake, 307 CDN redirect without auth leakage, 429 retry,
 //! incremental CAS layer delta, HEAD-only up-to-date upgrade, `@sha256:` pinning,
 //! protocol mismatch preflight, mirror prefix rewriting, tamper rejection,
-//! Referrers 404 -> `sha256-<hex>` Tag Fallback + Ed25519 verification,
 //! offline CAS rollback, and `gc_blobs`.
 
 mod server;
 
 use std::sync::atomic::Ordering;
 
-use base64::Engine as _;
-use ed25519_dalek::SigningKey;
 use ride_kernel::DangerousPermission;
 use ride_kernel::bundle::BundleSource;
 use serde_json::json;
 
-use server::{attach_signature_tag_fallback, new_harness, publish_module, start_mock_servers};
+use server::{new_harness, publish_module, start_mock_servers};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
@@ -131,7 +128,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn mock_oci_mirror_pinning_origin_binding_protocol_tamper_and_signature_fallback() {
+async fn mock_oci_mirror_pinning_origin_binding_protocol_and_tamper() {
     let (state, reg_addr, _reg_handle, _cdn_handle) = start_mock_servers().await;
     // Mirror maps `ghcr.io` -> `http://{reg_addr}/mirror`; logical canonical ID stays `ghcr.io/acme/std`.
     let rev = publish_module(
@@ -166,16 +163,10 @@ async fn mock_oci_mirror_pinning_origin_binding_protocol_tamper_and_signature_fa
         b"export function mount() {}",
     );
     let tmp = tempfile::tempdir().unwrap();
-    let signing_key = SigningKey::from_bytes(&[9u8; 32]);
-    let untrusted_key = SigningKey::from_bytes(&[1u8; 32]);
-    let pk_b64 =
-        base64::engine::general_purpose::STANDARD.encode(signing_key.verifying_key().as_bytes());
     std::fs::write(
         tmp.path().join("config.json"),
         serde_json::to_vec_pretty(&json!({
-            "oci_mirrors": { "ghcr.io": format!("http://{reg_addr}/mirror") },
-            "require_signed_bundles": true,
-            "trusted_bundle_keys": [{ "id": "ci-key", "public_key": pk_b64 }]
+            "oci_mirrors": { "ghcr.io": format!("http://{reg_addr}/mirror") }
         }))
         .unwrap(),
     )
@@ -198,44 +189,14 @@ async fn mock_oci_mirror_pinning_origin_binding_protocol_tamper_and_signature_fa
         0
     );
 
-    // Unsigned or untrusted-key signature rejected when require_signed_bundles = true.
-    attach_signature_tag_fallback(
-        &state,
-        "mirror/acme/std",
-        &rev.manifest_digest,
-        &untrusted_key,
-        "ci-key",
-    );
     let approve = vec![DangerousPermission::HostFs];
-    let err_forged = loader
-        .install_remote(&orch.bus(), "acme/std@v0.1.0", &approve)
-        .await
-        .unwrap_err();
-    assert!(err_forged.contains("no valid signature"), "{err_forged}");
-
-    // Attach valid Ed25519 signature via sha256-<hex> Tag Fallback (referrers endpoint returns 404).
-    attach_signature_tag_fallback(
-        &state,
-        "mirror/acme/std",
-        &rev.manifest_digest,
-        &signing_key,
-        "ci-key",
-    );
     let preview = loader
         .inspect_remote("acme/std@v0.1.0")
         .await
-        .expect("signed preview via mirror + tag fallback");
-    assert!(preview.signed);
+        .expect("preview via mirror");
     assert_eq!(preview.id, "ghcr.io/acme/std");
 
-    // Origin Binding rejects spoofed `id` even with valid signature.
-    attach_signature_tag_fallback(
-        &state,
-        "mirror/acme/spoofed",
-        &_spoofed.manifest_digest,
-        &signing_key,
-        "ci-key",
-    );
+    // Origin Binding rejects spoofed `id`.
     let err_origin = loader
         .install_remote(&orch.bus(), "acme/spoofed@v0.1.0", &approve)
         .await
@@ -265,7 +226,7 @@ async fn mock_oci_mirror_pinning_origin_binding_protocol_tamper_and_signature_fa
     let installed = loader
         .install_remote(&orch.bus(), &pinned_spec, &approve)
         .await
-        .expect("signed pinned install succeeds");
+        .expect("pinned install succeeds");
     assert!(installed.enabled);
     assert!(matches!(
         loader.list().unwrap().first().unwrap().source,

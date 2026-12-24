@@ -647,12 +647,11 @@ async fn finish_approval(
 
 fn print_preview(preview: &RemoteBundlePreview) {
     println!(
-        "{} {} (protocol {}, {}, signed: {}{})",
+        "{} {} (protocol {}, {}{})",
         preview.id,
         preview.version,
         preview.protocol,
         preview.digest,
-        if preview.signed { "yes" } else { "no" },
         if preview.is_meta {
             ", meta-package"
         } else {

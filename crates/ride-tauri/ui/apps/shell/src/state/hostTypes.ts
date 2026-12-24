@@ -145,7 +145,6 @@ export interface RemoteBundlePreview {
   missing_layer_bytes: number;
   layer_count: number;
   missing_layer_count: number;
-  signed: boolean;
 }
 
 export type ModuleUiPlacement = 'sidebar' | 'settings_tab' | 'hidden';

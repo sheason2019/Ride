@@ -760,7 +760,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         missing_layer_bytes: 512,
         layer_count: 2,
         missing_layer_count: 1,
-        signed: false,
       }),
       bundleInstallUrl: vi.fn().mockResolvedValue({
         id: 'ghcr.io/ride/oci-demo',
@@ -815,7 +814,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         missing_layer_bytes: 512,
         layer_count: 2,
         missing_layer_count: 1,
-        signed: false,
       }),
       bundleInstallUrl: vi.fn().mockRejectedValue({
         code: 'refused',
@@ -878,7 +876,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
         missing_layer_bytes: 512,
         layer_count: 2,
         missing_layer_count: 1,
-        signed: false,
       }),
       bundleInstallUrl,
     });
@@ -1790,7 +1787,6 @@ describe('Two-tier Daemon management & workspace shell (Sparse Two-View Drill-Do
       missing_layer_bytes: 1024,
       layer_count: 2,
       missing_layer_count: 1,
-      signed: false,
     });
     const bundleInstallUrl = vi.fn().mockImplementation(async () => {
       currentUiModules = installedUiModules;
