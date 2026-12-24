@@ -37,6 +37,20 @@ export const DRILL_DOWN_TRANSITION = {
   } satisfies Transition,
 } as const;
 
+export const DRILL_SLIDE_VARIANTS = {
+  initial: (dir: number) => ({ opacity: 0, x: dir >= 0 ? 16 : -16 }),
+  animate: {
+    opacity: 1,
+    x: 0,
+    transition: DRILL_DOWN_TRANSITION.enter,
+  },
+  exit: (dir: number) => ({
+    opacity: 0,
+    x: dir >= 0 ? -12 : 12,
+    transition: DRILL_DOWN_TRANSITION.exit,
+  }),
+};
+
 export const VIEW_SWITCH_TRANSITION = {
   initial: { opacity: 0, scale: 0.985 },
   animate: { opacity: 1, scale: 1 },

@@ -5,7 +5,7 @@ import type { BundleView, PackageDependency } from '../../state/hostTypes';
 import {
   Badge,
   Button,
-  DRILL_DOWN_TRANSITION,
+  DRILL_SLIDE_VARIANTS,
   IconButton,
   Tooltip,
   TooltipContent,
@@ -21,20 +21,6 @@ import {
   hasPendingApprovals,
   type BundleManagerState,
 } from '../../state/useBundleManager';
-
-const moduleDrillVariants = {
-  initial: (dir: number) => ({ opacity: 0, x: dir >= 0 ? 16 : -16 }),
-  animate: {
-    opacity: 1,
-    x: 0,
-    transition: DRILL_DOWN_TRANSITION.enter,
-  },
-  exit: (dir: number) => ({
-    opacity: 0,
-    x: dir >= 0 ? -12 : 12,
-    transition: DRILL_DOWN_TRANSITION.exit,
-  }),
-};
 
 export function formatModuleShortName(id: string): string {
   const leaf = id.split('/').filter(Boolean).pop();
@@ -253,7 +239,7 @@ export function ModuleDetailView({
       key={`module-${bundle.id}`}
       data-testid="module-detail-view"
       custom={drillDirection}
-      variants={moduleDrillVariants}
+      variants={DRILL_SLIDE_VARIANTS}
       initial="initial"
       animate="animate"
       exit="exit"

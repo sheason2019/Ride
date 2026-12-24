@@ -3,6 +3,7 @@ export { formatCjkSpacing } from './lib/cjk';
 export {
   DIALOG_MOTION,
   DRILL_DOWN_TRANSITION,
+  DRILL_SLIDE_VARIANTS,
   EASE_DRAWER,
   EASE_OUT_QUINT,
   SPRING_DISCLOSURE,

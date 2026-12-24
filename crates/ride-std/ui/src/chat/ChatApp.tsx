@@ -456,27 +456,35 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     [],
   );
 
-  if (configTarget) {
-    const configAgentName =
-      configTarget.scope === 'agent'
-        ? (agents.find((a) => a.id === configTarget.agentId)?.name ?? configTarget.fallbackName)
-        : null;
-    return (
-      <ModuleConfigView
-        sdk={sdk}
-        agentId={configTarget.scope === 'agent' ? configTarget.agentId : null}
-        agentName={configAgentName}
-        initialSection={configTarget.section}
-        onBack={() => {
-          setConfigTarget(null);
-        }}
-      />
-    );
-  }
+  const configAgentName =
+    configTarget?.scope === 'agent'
+      ? (agents.find((a) => a.id === configTarget.agentId)?.name ?? configTarget.fallbackName)
+      : null;
+
+  const pageTransitionKey = configTarget
+    ? `config:${configTarget.scope}:${configTarget.scope === 'agent' ? configTarget.agentId : 'workspace'}`
+    : 'chat';
 
   return (
-    <div
-      data-testid="chat-screen"
+    <div className="relative flex h-full min-h-0 flex-1 flex-col min-w-0 overflow-hidden">
+      <PageTransition
+        transitionKey={pageTransitionKey}
+        variant="slide"
+        direction={configTarget ? 1 : -1}
+      >
+        {configTarget ? (
+          <ModuleConfigView
+            sdk={sdk}
+            agentId={configTarget.scope === 'agent' ? configTarget.agentId : null}
+            agentName={configAgentName}
+            initialSection={configTarget.section}
+            onBack={() => {
+              setConfigTarget(null);
+            }}
+          />
+        ) : (
+          <div
+            data-testid="chat-screen"
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
@@ -844,6 +852,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           close: t('close'),
         }}
       />
+    </div>
+        )}
+      </PageTransition>
     </div>
   );
 }

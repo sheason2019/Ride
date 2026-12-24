@@ -172,6 +172,94 @@ describe('PageTransition & ViewLayer shared motion language', () => {
     });
   });
 
+  it('slide variant mounts stacked pages, marks exiting layer inert immediately, and swaps on pop', async () => {
+    function SlideHarness() {
+      const [detail, setDetail] = useState(false);
+      return (
+        <div className="relative h-64 overflow-hidden">
+          <button type="button" onClick={() => setDetail((v) => !v)}>
+            Toggle slide
+          </button>
+          <PageTransition
+            transitionKey={detail ? 'detail' : 'root'}
+            variant="slide"
+            direction={detail ? 1 : -1}
+          >
+            {detail ? <div>Detail page</div> : <div>Root page</div>}
+          </PageTransition>
+        </div>
+      );
+    }
+
+    render(
+      <RideMotionProvider>
+        <SlideHarness />
+      </RideMotionProvider>,
+    );
+    await settleFeatures();
+    expect(screen.getByText('Root page')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle slide' }));
+    const exitingRoot = screen.getByText('Root page').parentElement!;
+    const enteringDetail = screen.getByText('Detail page').parentElement!;
+    expect(enteringDetail.className).toContain('absolute');
+    expect(enteringDetail.className).toContain('inset-0');
+    expect(enteringDetail.style.willChange).toBe('');
+    expect(exitingRoot).toHaveAttribute('inert');
+    expect(exitingRoot).toHaveAttribute('aria-hidden', 'true');
+    expect(exitingRoot.style.pointerEvents).toBe('none');
+
+    await waitFor(() => {
+      expect(screen.queryByText('Root page')).not.toBeInTheDocument();
+      expect(screen.getByText('Detail page')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Detail page').parentElement!.style.willChange).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle slide' }));
+    const exitingDetail = screen.getByText('Detail page').parentElement!;
+    expect(exitingDetail).toHaveAttribute('inert');
+    expect(exitingDetail).toHaveAttribute('aria-hidden', 'true');
+    await waitFor(() => {
+      expect(screen.queryByText('Detail page')).not.toBeInTheDocument();
+      expect(screen.getByText('Root page')).toBeInTheDocument();
+    });
+  });
+
+  it('slide variant swaps instantly under prefers-reduced-motion', async () => {
+    mockReducedMotion(true);
+    function ReducedSlideHarness() {
+      const [detail, setDetail] = useState(false);
+      return (
+        <div className="relative h-64 overflow-hidden">
+          <button type="button" onClick={() => setDetail((v) => !v)}>
+            Swap slide
+          </button>
+          <PageTransition
+            transitionKey={detail ? 'detail' : 'root'}
+            variant="slide"
+            direction={detail ? 1 : -1}
+          >
+            {detail ? <div>Detail slide</div> : <div>Root slide</div>}
+          </PageTransition>
+        </div>
+      );
+    }
+
+    render(
+      <RideMotionProvider>
+        <ReducedSlideHarness />
+      </RideMotionProvider>,
+    );
+    await settleFeatures();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Swap slide' }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(screen.queryByText('Root slide')).not.toBeInTheDocument();
+    expect(screen.getByText('Detail slide')).toBeInTheDocument();
+  });
+
   it('swaps instantly under prefers-reduced-motion', async () => {
     mockReducedMotion(true);
     const user = userEvent.setup();

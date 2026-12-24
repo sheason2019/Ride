@@ -1,7 +1,7 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
@@ -239,13 +239,18 @@ describe('Agent-scoped dynamic config schema UI', () => {
 
     const configScreen = await screen.findByTestId('module-config-screen');
     expect(configScreen).toHaveAttribute('data-config-scope', 'agent');
+    expect(configScreen.parentElement?.className).toContain('absolute');
+    expect(configScreen.parentElement?.className).toContain('inset-0');
     expect(rpcCall).toHaveBeenCalledWith({
       target: 'self',
       request: { op: 'list_configs', agent_id: 'agent-1' },
     });
 
-    await user.click(screen.getByTestId('top-fab-back'));
+    await user.click(within(configScreen).getByTestId('top-fab-back'));
     await screen.findByTestId('chat-screen');
+    await waitFor(() => {
+      expect(screen.queryByTestId('module-config-screen')).not.toBeInTheDocument();
+    });
 
     await user.click(screen.getByTestId('chat-agent-drawer-trigger'));
     const betaItem = await screen.findByTestId('agent-drawer-item-agent-2');
@@ -253,18 +258,25 @@ describe('Agent-scoped dynamic config schema UI', () => {
     const configureBeta = await screen.findByTestId('configure-agent-agent-2');
     await user.click(configureBeta);
 
-    await screen.findByTestId('module-config-screen');
+    const betaConfigScreen = await screen.findByTestId('module-config-screen');
     expect(rpcCall).toHaveBeenCalledWith({
       target: 'self',
       request: { op: 'list_configs', agent_id: 'agent-2' },
     });
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Agent settings · beta');
+    expect(within(betaConfigScreen).getByTestId('top-fab-title')).toHaveTextContent(
+      'Agent settings · beta',
+    );
 
-    await user.click(screen.getByTestId('top-fab-back'));
+    await user.click(within(betaConfigScreen).getByTestId('top-fab-back'));
     const composer = await screen.findByTestId('composer-input');
+    await waitFor(() => {
+      expect(screen.queryByTestId('module-config-screen')).not.toBeInTheDocument();
+    });
     await user.type(composer, '/config agent{Enter}');
 
-    await screen.findByTestId('module-config-screen');
-    expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Agent settings · alpha');
+    const alphaConfigScreen = await screen.findByTestId('module-config-screen');
+    expect(within(alphaConfigScreen).getByTestId('top-fab-title')).toHaveTextContent(
+      'Agent settings · alpha',
+    );
   });
 });

@@ -19,7 +19,7 @@ import type {
 import type { ThemePreference } from '@ride/tokens';
 import {
   Button,
-  DRILL_DOWN_TRANSITION,
+  DRILL_SLIDE_VARIANTS,
   EASE_OUT_QUINT,
   IconButton,
   ProgressRing,
@@ -75,20 +75,6 @@ export interface DaemonScreenProps {
 }
 
 type DaemonSubView = 'list' | 'detail' | 'module';
-
-const drillVariants = {
-  initial: (dir: number) => ({ opacity: 0, x: dir >= 0 ? 16 : -16 }),
-  animate: {
-    opacity: 1,
-    x: 0,
-    transition: DRILL_DOWN_TRANSITION.enter,
-  },
-  exit: (dir: number) => ({
-    opacity: 0,
-    x: dir >= 0 ? -12 : 12,
-    transition: DRILL_DOWN_TRANSITION.exit,
-  }),
-};
 
 const ADD_FORM_TRANSITION = {
   enter: {
@@ -491,7 +477,7 @@ export function DaemonScreen({
               key="list"
               data-testid="daemon-list-view"
               custom={drillDirection}
-              variants={drillVariants}
+              variants={DRILL_SLIDE_VARIANTS}
               initial="initial"
               animate="animate"
               exit="exit"
@@ -771,7 +757,7 @@ export function DaemonScreen({
               key="detail"
               data-testid="daemon-detail-view"
               custom={drillDirection}
-              variants={drillVariants}
+              variants={DRILL_SLIDE_VARIANTS}
               initial="initial"
               animate="animate"
               exit="exit"
