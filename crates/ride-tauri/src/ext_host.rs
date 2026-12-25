@@ -3,6 +3,7 @@
 
 pub use ride_kernel::{TauriHostExtension, TauriWebRegistry};
 
+use ride_kernel::module::ModuleView;
 use ride_kernel::{NodeRole, SyncedModule};
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +56,60 @@ pub fn collect_tauri_ui_modules(
     out
 }
 
+/// Resolves any enabled module's isolated web origin for stacked/miniapp routing
+/// without requiring it to register as a top-level Central entry via
+/// `enable_tauri_web_access()`.
+pub fn resolve_tauri_web_module(
+    peer_registry: Option<&TauriWebRegistry>,
+    synced: &[SyncedModule],
+    installed: &[ModuleView],
+    central_url: &str,
+    module_id: &str,
+) -> Option<TauriUiModuleDto> {
+    let target = module_id.trim();
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(meta) = synced.iter().find(|m| m.id == target) {
+        let peer_enabled = peer_registry.is_some_and(|reg| reg.is_enabled(&meta.id));
+        let resolved = if peer_enabled && let Some(origin) = &meta.peer_origin_url {
+            Some((origin.clone(), NodeRole::Peer))
+        } else if meta.central_web_enabled
+            && let Some(origin) = &meta.central_origin_url
+        {
+            Some((origin.clone(), NodeRole::Central))
+        } else if let Some(origin) = &meta.peer_origin_url {
+            Some((origin.clone(), NodeRole::Peer))
+        } else {
+            meta.central_origin_url
+                .as_ref()
+                .map(|origin| (origin.clone(), NodeRole::Central))
+        };
+        let (origin_url, host_role) = resolved?;
+        return Some(TauriUiModuleDto {
+            id: meta.id.clone(),
+            storage_key: meta.storage_key.clone(),
+            version: meta.version.clone(),
+            ui_sha256: meta.assets_sha256.clone(),
+            origin_url,
+            host_role,
+        });
+    }
+
+    let view = installed
+        .iter()
+        .find(|m| m.id == target && m.enabled && !m.is_meta)?;
+    let origin_url = ride_kernel::locator::module_origin_url(central_url, &view.storage_key)?;
+    Some(TauriUiModuleDto {
+        id: view.id.clone(),
+        storage_key: view.storage_key.clone(),
+        version: view.version.clone(),
+        ui_sha256: None,
+        origin_url,
+        host_role: NodeRole::Central,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +132,29 @@ mod tests {
             central_web_enabled,
             capabilities: vec![],
             sandbox_dir: PathBuf::from("/tmp/sandbox"),
+        }
+    }
+
+    fn installed_view(id: &str, enabled: bool, is_meta: bool) -> ModuleView {
+        ModuleView {
+            id: id.into(),
+            storage_key: ride_kernel::storage_key(id),
+            version: "0.3.0".into(),
+            enabled,
+            disabled: !enabled,
+            explicit: true,
+            is_meta,
+            dependencies: vec![],
+            declared_permissions: vec![],
+            approved_permissions: vec![],
+            pending_permissions: vec![],
+            has_wasm: !is_meta,
+            has_assets: false,
+            essential: false,
+            order: 0,
+            source: ride_kernel::module::ModuleSource::Binary,
+            installed_at: String::new(),
+            last_error: None,
         }
     }
 
@@ -131,5 +209,73 @@ mod tests {
         assert_eq!(collected[1].origin_url, "http://local-chat.localhost:41000");
         assert_eq!(collected[2].host_role, NodeRole::Peer);
         assert_eq!(collected[2].origin_url, "http://local-dual.localhost:41000");
+    }
+
+    #[test]
+    fn resolves_non_entry_peer_and_central_miniapp_origins() {
+        let peer_reg = TauriWebRegistry::new();
+        let synced = vec![synced_mod(
+            "local/mini-peer",
+            Some("http://local-mini-peer.localhost:41000"),
+            Some("http://local-mini-peer.localhost:17433"),
+            false,
+        )];
+        let installed = vec![
+            installed_view("local/mini-central", true, false),
+            installed_view("local/disabled-mini", false, false),
+            installed_view("local/meta-pkg", true, true),
+        ];
+
+        let peer_target = resolve_tauri_web_module(
+            Some(&peer_reg),
+            &synced,
+            &installed,
+            "http://127.0.0.1:17433",
+            "local/mini-peer",
+        )
+        .expect("peer miniapp resolves");
+        assert_eq!(peer_target.host_role, NodeRole::Peer);
+        assert_eq!(
+            peer_target.origin_url,
+            "http://local-mini-peer.localhost:41000"
+        );
+
+        let central_target = resolve_tauri_web_module(
+            Some(&peer_reg),
+            &synced,
+            &installed,
+            "http://127.0.0.1:17433",
+            "local/mini-central",
+        )
+        .expect("central-only miniapp resolves");
+        assert_eq!(central_target.host_role, NodeRole::Central);
+        assert_eq!(
+            central_target.origin_url,
+            format!(
+                "http://{}.localhost:17433",
+                ride_kernel::storage_key("local/mini-central")
+            )
+        );
+
+        assert!(
+            resolve_tauri_web_module(
+                Some(&peer_reg),
+                &synced,
+                &installed,
+                "http://127.0.0.1:17433",
+                "local/disabled-mini",
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_tauri_web_module(
+                Some(&peer_reg),
+                &synced,
+                &installed,
+                "http://127.0.0.1:17433",
+                "local/meta-pkg",
+            )
+            .is_none()
+        );
     }
 }

@@ -5041,6 +5041,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-std-ext-counter"
+version = "0.1.2-dev.5"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
 name = "ride-std-ext-dispatch"
 version = "0.1.2-dev.5"
 dependencies = [

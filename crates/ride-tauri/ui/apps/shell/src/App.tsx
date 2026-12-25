@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { HashRouter, useLocation, useNavigate } from 'react-router';
 import { AnimatePresence, useIsPresent } from 'motion/react';
 import * as m from 'motion/react-m';
@@ -24,10 +24,13 @@ import {
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
+import { resolveModuleEntryUrl } from './state/hostApi';
 import type { HostBridge } from './state/hostBridge';
+import type { SyncedUiModule } from './state/hostTypes';
 import {
   makeModuleAppPath,
   normalizeRoutePath,
+  parseWorkspaceLocation,
   resolveAppRouteTarget,
   safeDecodeUriComponent,
 } from './state/moduleRoutes';
@@ -37,6 +40,13 @@ import { useHostShell } from './state/useHostShell';
 import { hasPendingApprovals } from './state/useModuleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
+
+interface StackedWorkspaceFrame {
+  key: string;
+  mod: SyncedUiModule;
+  subPath: string;
+  appPath: string;
+}
 
 function TierLayer({ children }: { children: ReactNode }) {
   const isPresent = useIsPresent();
@@ -73,12 +83,41 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const desktopChrome = useDesktopWindowChrome();
   const windowChromeTopPx = desktopChrome.windowChromeTopPx;
 
-  const activeModule = useMemo(() => {
+  const [pushedStack, setPushedStack] = useState<StackedWorkspaceFrame[]>([]);
+  const stackSeqRef = useRef(0);
+
+  const routeBaseModule = useMemo(() => {
     if (!shell.connectionReady) return null;
     const loc = shell.workspaceLoc;
     if (!loc) return null;
     return shell.uiModules.find((m) => m.id === loc.moduleId) ?? null;
   }, [shell.connectionReady, shell.workspaceLoc, shell.uiModules]);
+
+  const baseFrame = useMemo<StackedWorkspaceFrame | null>(() => {
+    if (!routeBaseModule || !shell.workspaceLoc) return null;
+    return {
+      key: 'base',
+      mod: routeBaseModule,
+      subPath: shell.workspaceLoc.subPath,
+      appPath: makeModuleAppPath(shell.workspaceLoc.moduleId, shell.workspaceLoc.subPath),
+    };
+  }, [routeBaseModule, shell.workspaceLoc]);
+
+  const workspaceFrames = useMemo<StackedWorkspaceFrame[]>(() => {
+    if (!baseFrame) return [];
+    if (pushedStack.length === 0) return [baseFrame];
+    const refreshed = pushedStack.map((frame) => {
+      const live = shell.uiModules.find((m) => m.id === frame.mod.id);
+      return live ? { ...frame, mod: live } : frame;
+    });
+    return [baseFrame, ...refreshed];
+  }, [baseFrame, pushedStack, shell.uiModules]);
+
+  const topFrame = workspaceFrames.length > 0
+    ? workspaceFrames[workspaceFrames.length - 1]
+    : null;
+  const activeModule = topFrame?.mod ?? null;
+  const currentAppPath = `${location.pathname}${location.search}`;
 
   const viewKind = useMemo<'central' | 'workspace' | 'not-found'>(() => {
     const p = location.pathname;
@@ -92,10 +131,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       return shell.modules.some((b) => b.id === modId) ? 'central' : 'not-found';
     }
     if (shell.workspaceLoc) {
-      return activeModule ? 'workspace' : 'not-found';
+      return routeBaseModule ? 'workspace' : 'not-found';
     }
     return 'not-found';
-  }, [location.pathname, shell.modules, shell.workspaceLoc, activeModule]);
+  }, [location.pathname, shell.modules, shell.workspaceLoc, routeBaseModule]);
 
   const pendingModuleCount = useMemo(
     () => shell.modules.filter((b) => hasPendingApprovals(b)).length,
@@ -141,17 +180,109 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
   }, [shell, shell.modules, shell.modulesLoaded, shell.url, showToast, t]);
 
+  const clearWorkspaceStack = useCallback(() => {
+    setPushedStack([]);
+  }, []);
+
+  const popWorkspaceStack = useCallback((): boolean => {
+    if (pushedStack.length === 0) return false;
+    setPushedStack((prev) => prev.slice(0, -1));
+    return true;
+  }, [pushedStack.length]);
+
+  const pushedStackRef = useRef(pushedStack);
+  pushedStackRef.current = pushedStack;
+  const lastStackUpdateSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!shell.connectionReady || viewKind !== 'workspace') {
+      clearWorkspaceStack();
+    }
+  }, [shell.connectionReady, viewKind, clearWorkspaceStack]);
+
+  useEffect(() => {
+    clearWorkspaceStack();
+  }, [shell.url, currentAppPath, clearWorkspaceStack]);
+
+  useEffect(() => {
+    const update = shell.lastModulesUpdate;
+    if (!update || update.seq <= lastStackUpdateSeqRef.current) return;
+    lastStackUpdateSeqRef.current = update.seq;
+    const currentStack = pushedStackRef.current;
+    if (currentStack.length === 0) return;
+    const changedSet = new Set(update.changed_modules);
+    const affectedIds = [...new Set(currentStack.map((f) => f.mod.id))].filter((id) =>
+      changedSet.has(id),
+    );
+    if (affectedIds.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      type StackSyncOutcome = { kind: 'update'; mod: SyncedUiModule } | { kind: 'remove' };
+      const outcomes = new Map<string, StackSyncOutcome>();
+      for (const id of affectedIds) {
+        const entryHit = update.ui_modules.find((m) => m.id === id) ?? null;
+        if (entryHit) {
+          outcomes.set(id, { kind: 'update', mod: entryHit });
+        } else if (shell.bridge.moduleWebTarget) {
+          try {
+            const target = await shell.bridge.moduleWebTarget(id);
+            outcomes.set(id, target ? { kind: 'update', mod: target } : { kind: 'remove' });
+          } catch (err) {
+            console.error(`failed to refresh stacked module target \`${id}\`:`, err);
+          }
+        } else {
+          outcomes.set(id, { kind: 'remove' });
+        }
+      }
+      if (cancelled || outcomes.size === 0) return;
+      setPushedStack((prev) => {
+        let changed = false;
+        const next: StackedWorkspaceFrame[] = [];
+        for (const frame of prev) {
+          const outcome = outcomes.get(frame.mod.id);
+          if (!outcome) {
+            next.push(frame);
+            continue;
+          }
+          if (outcome.kind === 'remove') {
+            changed = true;
+            continue;
+          }
+          const cur = frame.mod;
+          const upd = outcome.mod;
+          if (
+            cur.version === upd.version &&
+            cur.ui_sha256 === upd.ui_sha256 &&
+            cur.origin_url === upd.origin_url &&
+            cur.host_role === upd.host_role &&
+            cur.storage_key === upd.storage_key
+          ) {
+            next.push(frame);
+          } else {
+            changed = true;
+            next.push({ ...frame, mod: upd });
+          }
+        }
+        return changed ? next : prev;
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [shell.lastModulesUpdate, shell.bridge]);
+
   const handleGlobalShortcut = useCallback(
     (e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
       if (viewKind !== 'workspace') return false;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
       if (e.key === ',') {
+        clearWorkspaceStack();
         shell.openCentralPage(true);
         return true;
       }
       return false;
     },
-    [viewKind, shell],
+    [viewKind, shell, clearWorkspaceStack],
   );
 
   useEffect(() => {
@@ -170,11 +301,15 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => installRideBackHandler(), []);
 
-  // Bottom of the back stack: leave workspace back to the central page. At
-  // CentralScreen or NotFoundScreen this yields to their own registered handlers.
+  // Bottom of the back stack: pop pushed stacked routes first, then leave
+  // workspace back to the central page. At CentralScreen or NotFoundScreen
+  // this yields to their own registered handlers.
   useBackHandler(() => {
     if (viewKind !== 'workspace') {
       return false;
+    }
+    if (popWorkspaceStack()) {
+      return true;
     }
     shell.openCentralPage(true);
     return true;
@@ -200,7 +335,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }));
     return {
       entries,
-      activeAppPath: `${location.pathname}${location.search}`,
+      activeAppPath: topFrame?.appPath ?? currentAppPath,
       activeModuleId: activeModule?.id ?? null,
       centralLabel,
       centralReady: shell.ready,
@@ -212,8 +347,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     activeModule?.id,
     shell.ready,
     shell.connectionReady,
-    location.pathname,
-    location.search,
+    topFrame?.appPath,
+    currentAppPath,
     centralLabel,
     pendingModuleCount,
   ]);
@@ -251,25 +386,60 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const hostActions: ModuleFrameHostActions = useMemo(
     () => ({
-      navigateApp: async (targetRoute) => {
+      navigateApp: async (targetRoute, options) => {
         const resolved = resolveAppRouteTarget(targetRoute);
         if (!resolved) {
+          clearWorkspaceStack();
           navigate(normalizeRoutePath(targetRoute));
           return;
         }
         if (resolved.kind === 'central') {
+          clearWorkspaceStack();
           shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
           return;
         }
+        if (options?.push) {
+          const qIdx = resolved.appPath.indexOf('?');
+          const pathPart = qIdx < 0 ? resolved.appPath : resolved.appPath.slice(0, qIdx);
+          const searchPart = qIdx < 0 ? '' : resolved.appPath.slice(qIdx);
+          const parsed = parseWorkspaceLocation(pathPart, searchPart);
+          if (!parsed) {
+            throw new Error(`Invalid module route: ${targetRoute}`);
+          }
+          const targetMod =
+            shell.uiModules.find((m) => m.id === parsed.moduleId) ??
+            (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
+            null;
+          if (!targetMod) {
+            throw new Error(`Module is not available: ${parsed.moduleId}`);
+          }
+          if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath)) {
+            throw new Error(`Invalid module route: ${targetRoute}`);
+          }
+          if (baseFrame) {
+            const nextFrame: StackedWorkspaceFrame = {
+              key: `stack-${++stackSeqRef.current}`,
+              mod: targetMod,
+              subPath: parsed.subPath,
+              appPath: resolved.appPath,
+            };
+            setPushedStack((prev) => [...prev, nextFrame]);
+            return;
+          }
+        }
+        clearWorkspaceStack();
         navigate(resolved.appPath);
       },
       goBack: async () => {
+        if (popWorkspaceStack()) {
+          return;
+        }
         shell.openCentralPage(true);
       },
       setTheme: shell.setTheme,
       setLocale: shell.setLocale,
     }),
-    [shell, navigate],
+    [shell, navigate, baseFrame, clearWorkspaceStack, popWorkspaceStack],
   );
 
   return (
@@ -306,7 +476,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         ) : viewKind === 'not-found' ? (
           <TierLayer key="tier-not-found">
             <NotFoundScreen
-              currentPath={`${location.pathname}${location.search}`}
+              currentPath={currentAppPath}
               onGoHome={() => shell.openCentralPage(false)}
             />
           </TierLayer>
@@ -321,17 +491,28 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 data-testid="host-ready-screen"
                 className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
               >
-                <ViewLayer active={Boolean(activeModule)} testId="tier-page-module">
-                  <ModuleFrame
-                    mod={activeModule}
-                    host={hostActions}
-                    themeSnapshot={themeSnapshot}
-                    locale={i18n.language}
-                    navigationState={navigationState}
-                    preferences={shellPreferences}
-                    windowChromeTopPx={windowChromeTopPx}
-                  />
-                </ViewLayer>
+                {workspaceFrames.map((frame, index) => {
+                  const isTop = index === workspaceFrames.length - 1;
+                  return (
+                    <ViewLayer
+                      key={frame.key}
+                      active={isTop}
+                      testId={index === 0 ? 'tier-page-module' : `tier-page-module-${frame.key}`}
+                    >
+                      <ModuleFrame
+                        mod={frame.mod}
+                        subPath={frame.subPath}
+                        active={isTop}
+                        host={hostActions}
+                        themeSnapshot={themeSnapshot}
+                        locale={i18n.language}
+                        navigationState={navigationState}
+                        preferences={shellPreferences}
+                        windowChromeTopPx={windowChromeTopPx}
+                      />
+                    </ViewLayer>
+                  );
+                })}
               </div>
             </ResponsiveScaffold>
           </TierLayer>

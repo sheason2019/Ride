@@ -1,0 +1,11 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext-counter",
+  "version": "0.1.2-dev.5",
+  "protocol": "0.1.2",
+  "wasm": "ride_std_ext_counter.wasm",
+  "assets": "ui/counter",
+  "roles": ["central"],
+  "permissions": {
+    "dangerous": []
+  }
+}

@@ -84,6 +84,7 @@ pub fn run() {
         commands::modules::module_remove,
         commands::modules::module_version,
         commands::modules::ui_modules_list,
+        commands::modules::module_web_target,
     ]);
 
     let app = builder

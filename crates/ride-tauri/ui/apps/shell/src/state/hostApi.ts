@@ -55,14 +55,40 @@ export function isAllowedRemoteUiUrl(
   }
 }
 
-export function resolveModuleEntryUrl(mod: SyncedUiModule, pageOrigin?: string): string {
+export function resolveModuleEntryUrl(
+  mod: SyncedUiModule,
+  pageOrigin?: string,
+  subPath?: string,
+): string {
   const baseUrl = mod.origin_url?.trim().replace(/\/+$/, '');
   if (!baseUrl || !isAllowedRemoteUiUrl(baseUrl, pageOrigin)) {
     return '';
   }
-  const url = `${baseUrl}/`;
+  const rawSub = subPath?.trim() ?? '';
+  const qIdx = rawSub.indexOf('?');
+  const rawPath = qIdx < 0 ? rawSub : rawSub.slice(0, qIdx);
+  const rawQuery = qIdx < 0 ? '' : rawSub.slice(qIdx + 1);
+  const cleanPath =
+    !rawPath || rawPath === '/' ? '/' : rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  if (
+    cleanPath.startsWith('//') ||
+    cleanPath.includes('://') ||
+    cleanPath.includes('\\') ||
+    cleanPath.includes('#')
+  ) {
+    return '';
+  }
+  const baseWithPath = `${baseUrl}${cleanPath}`;
   const v = mod.ui_sha256?.trim();
-  return v ? `${url}?v=${encodeURIComponent(v)}` : url;
+  if (!rawQuery && !v) {
+    return baseWithPath;
+  }
+  const params = new URLSearchParams(rawQuery);
+  if (v) {
+    params.set('v', v);
+  }
+  const qs = params.toString();
+  return qs ? `${baseWithPath}?${qs}` : baseWithPath;
 }
 
 export const hostApi = {
@@ -96,6 +122,7 @@ export const hostApi = {
   syncModules: () => invoke<ModuleSyncState>('sync_modules'),
   modulesList: () => invoke<ModuleView[]>('modules_list'),
   uiModulesList: () => invoke<SyncedUiModule[]>('ui_modules_list'),
+  moduleWebTarget: (id: string) => invoke<SyncedUiModule | null>('module_web_target', { id }),
   moduleInstallBytes: (bytes: Uint8Array, approve: string[] = []) =>
     invoke<ModuleReport>('module_install_bytes', { bytes: Array.from(bytes), approve }),
   moduleInstallPath: (path: string, approve: string[] = []) =>

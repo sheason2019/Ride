@@ -1,13 +1,8 @@
 //! Direct same-origin HTTP/SSE transport for `ride-std-chat`'s WASIp3 HTTP handler.
 
-import type { PeerStreamPayload } from './types';
+import type { MiniAppEntry, PeerStreamPayload } from './types';
 
-async function postJson<T>(url: string, request: unknown): Promise<T> {
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
-  });
+async function parseJsonResponse<T>(resp: Response, url: string): Promise<T> {
   const text = await resp.text();
   let parsed: unknown = null;
   if (text) {
@@ -33,12 +28,43 @@ async function postJson<T>(url: string, request: unknown): Promise<T> {
   return parsed as T;
 }
 
+async function postJson<T>(url: string, request: unknown): Promise<T> {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  return parseJsonResponse<T>(resp, url);
+}
+
 export function peerRpc<T = unknown>(request: unknown): Promise<T> {
   return postJson<T>('/api/peer/rpc', request);
 }
 
 export function configRpc<T = unknown>(request: unknown): Promise<T> {
   return postJson<T>('/api/config/rpc', request);
+}
+
+export async function fetchMiniApps(): Promise<MiniAppEntry[]> {
+  const url = '/api/miniapps';
+  const resp = await fetch(url, { method: 'GET' });
+  const data = await parseJsonResponse<{ miniapps?: unknown } | null>(resp, url);
+  if (!Array.isArray(data?.miniapps)) {
+    throw new Error('miniapps response missing `miniapps` array');
+  }
+  return data.miniapps as MiniAppEntry[];
+}
+
+export function makeMiniAppRoute(moduleId: string, path = '/'): string {
+  const trimmed = path.trim().replace(/^#/, '').trim();
+  const qIdx = trimmed.indexOf('?');
+  const rawPath = qIdx < 0 ? trimmed : trimmed.slice(0, qIdx);
+  const rawQuery = qIdx < 0 ? '' : trimmed.slice(qIdx);
+  const normPath = !rawPath || rawPath === '/' ? '/' : rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  const queryPart = rawQuery === '?' ? '' : rawQuery;
+  const encodedId = encodeURIComponent(moduleId);
+  const base = normPath === '/' ? `/m/${encodedId}` : `/m/${encodedId}${normPath}`;
+  return `${base}${queryPart}`;
 }
 
 export function subscribePeerStream(

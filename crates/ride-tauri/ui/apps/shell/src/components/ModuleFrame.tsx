@@ -5,6 +5,7 @@ import {
   type HostToModuleMessage,
   type LocalePreference,
   type ModuleToHostMessage,
+  type NavigateAppOptions,
   type NavigationStateSnapshot,
   type RideShellPreferences,
   type RideThemeSnapshot,
@@ -28,7 +29,7 @@ const DEFAULT_PREFERENCES: RideShellPreferences = {
 };
 
 export interface ModuleFrameHostActions {
-  navigateApp?: (route: string) => Promise<void>;
+  navigateApp?: (route: string, options?: NavigateAppOptions) => Promise<void>;
   goBack?: () => Promise<void>;
   setTheme?: (theme: ThemePreference) => Promise<RideShellPreferences | void>;
   setLocale?: (locale: LocalePreference) => Promise<RideShellPreferences | void>;
@@ -36,6 +37,8 @@ export interface ModuleFrameHostActions {
 
 export interface ModuleFrameProps {
   mod: SyncedUiModule | null;
+  subPath?: string;
+  active?: boolean;
   host?: ModuleFrameHostActions;
   themeSnapshot: RideThemeSnapshot;
   locale: string;
@@ -102,6 +105,8 @@ function parseLocalePreference(raw: unknown): LocalePreference {
  */
 export function ModuleFrame({
   mod,
+  subPath,
+  active = true,
   host,
   themeSnapshot,
   locale,
@@ -111,7 +116,7 @@ export function ModuleFrame({
   className,
 }: ModuleFrameProps) {
   const platform = detectPlatform();
-  const src = mod ? resolveModuleEntryUrl(mod) : '';
+  const src = mod ? resolveModuleEntryUrl(mod, undefined, subPath) : '';
   const targetOrigin = resolveModuleOrigin(src);
   const frameKey = mod
     ? `${mod.id}:${src}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.host_role}`
@@ -249,11 +254,15 @@ export function ModuleFrame({
       const actions = hostRef.current;
       switch (kind) {
         case 'navigation:navigateApp': {
-          const p = (payload ?? {}) as { targetRoute?: unknown };
+          const p = (payload ?? {}) as { targetRoute?: unknown; push?: unknown };
           if (typeof p.targetRoute !== 'string') {
             throw new Error('Invalid navigation targetRoute');
           }
-          await actions?.navigateApp?.(p.targetRoute);
+          if (p.push === true) {
+            await actions?.navigateApp?.(p.targetRoute, { push: true });
+          } else {
+            await actions?.navigateApp?.(p.targetRoute);
+          }
           return null;
         }
         case 'navigation:goBack':
@@ -349,7 +358,7 @@ export function ModuleFrame({
         className,
       )}
     >
-      <ViewLayer active shown={loaded} testId={`module-frame-slot-${mod.storage_key}`}>
+      <ViewLayer active={active} shown={active && loaded} testId={`module-frame-slot-${mod.storage_key}`}>
         <iframe
           key={frameKey}
           ref={iframeRef}

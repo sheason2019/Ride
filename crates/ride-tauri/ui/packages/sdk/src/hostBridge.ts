@@ -294,7 +294,11 @@ export function connectHostBridge(): RideModuleSdk {
       },
     },
     navigation: {
-      navigateApp: (targetRoute) => call('navigation:navigateApp', { targetRoute }),
+      navigateApp: (targetRoute, options) =>
+        call(
+          'navigation:navigateApp',
+          options?.push ? { targetRoute, push: true } : { targetRoute },
+        ),
       goBack: () => call('navigation:goBack'),
       getState: () => currentNavState,
       subscribeState: (cb) => {

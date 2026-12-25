@@ -31,6 +31,7 @@ import { Composer, type ComposerAttachment } from './Composer';
 import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ModuleConfigView } from '../config/ModuleConfigView';
+import { MiniAppsView } from './MiniAppsView';
 import { useChatSession } from './useChatSession';
 import {
   REATTACH_THRESHOLD,
@@ -44,6 +45,10 @@ const EMPTY_OPEN_ACTIVITY: Record<string, boolean> = {};
 type ConfigTarget =
   | { scope: 'workspace'; section?: string }
   | { scope: 'agent'; agentId: string; fallbackName: string; section?: string };
+
+type ChatSubView =
+  | { kind: 'config'; target: ConfigTarget }
+  | { kind: 'miniapps' };
 
 export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const { t } = useTranslation();
@@ -93,7 +98,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
-  const [configTarget, setConfigTarget] = useState<ConfigTarget | null>(null);
+  const [subView, setSubView] = useState<ChatSubView | null>(null);
   const [screenDragging, setScreenDragging] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
 
@@ -251,6 +256,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         e.defaultPrevented ||
         navDrawerOpen ||
         agentDrawerOpen ||
+        subView !== null ||
         lightboxImage !== null
       ) {
         return;
@@ -265,7 +271,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navDrawerOpen, agentDrawerOpen, lightboxImage, liveState.busy, rpc]);
+  }, [navDrawerOpen, agentDrawerOpen, subView, lightboxImage, liveState.busy, rpc]);
 
   const handleToggleActivity = useCallback(
     (key: string) => {
@@ -434,18 +440,21 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   };
 
   const openModuleConfig = useCallback((section?: string) => {
-    setConfigTarget({ scope: 'workspace', section });
+    setSubView({ kind: 'config', target: { scope: 'workspace', section } });
     setNavDrawerOpen(false);
     setAgentDrawerOpen(false);
   }, []);
 
   const openAgentConfig = useCallback(
     (agent: { id: string; name: string }, section?: string) => {
-      setConfigTarget({
-        scope: 'agent',
-        agentId: agent.id,
-        fallbackName: agent.name,
-        section,
+      setSubView({
+        kind: 'config',
+        target: {
+          scope: 'agent',
+          agentId: agent.id,
+          fallbackName: agent.name,
+          section,
+        },
       });
       setNavDrawerOpen(false);
       setAgentDrawerOpen(false);
@@ -453,30 +462,47 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     [],
   );
 
+  const openMiniApps = useCallback(() => {
+    setSubView({ kind: 'miniapps' });
+    setNavDrawerOpen(false);
+    setAgentDrawerOpen(false);
+  }, []);
+
+  const configTarget = subView?.kind === 'config' ? subView.target : null;
   const configAgentName =
     configTarget?.scope === 'agent'
       ? (agents.find((a) => a.id === configTarget.agentId)?.name ?? configTarget.fallbackName)
       : null;
 
-  const pageTransitionKey = configTarget
-    ? `config:${configTarget.scope}:${configTarget.scope === 'agent' ? configTarget.agentId : 'workspace'}`
-    : 'chat';
+  const pageTransitionKey =
+    subView?.kind === 'miniapps'
+      ? 'miniapps'
+      : configTarget
+        ? `config:${configTarget.scope}:${configTarget.scope === 'agent' ? configTarget.agentId : 'workspace'}`
+        : 'chat';
 
   return (
     <div className="relative flex h-full min-h-0 flex-1 flex-col min-w-0 overflow-hidden">
       <PageTransition
         transitionKey={pageTransitionKey}
         variant="slide"
-        direction={configTarget ? 1 : -1}
+        direction={subView ? 1 : -1}
       >
-        {configTarget ? (
+        {subView?.kind === 'miniapps' ? (
+          <MiniAppsView
+            sdk={sdk}
+            onBack={() => {
+              setSubView(null);
+            }}
+          />
+        ) : configTarget ? (
           <ModuleConfigView
             sdk={sdk}
             agentId={configTarget.scope === 'agent' ? configTarget.agentId : null}
             agentName={configAgentName}
             initialSection={configTarget.section}
             onBack={() => {
-              setConfigTarget(null);
+              setSubView(null);
             }}
           />
         ) : (
@@ -821,6 +847,8 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         }}
         configActive={false}
         onOpenModuleConfig={openModuleConfig}
+        miniAppsActive={false}
+        onOpenMiniApps={openMiniApps}
       />
 
       <AgentDrawer

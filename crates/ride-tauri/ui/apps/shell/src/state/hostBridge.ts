@@ -41,6 +41,7 @@ export interface HostBridge {
   candidateRefresh?(reference?: string | null): Promise<CandidateCatalogSnapshot>;
   candidateUpgrade?(refresh?: boolean): Promise<BatchInstallReport>;
   uiModulesList?(): Promise<SyncedUiModule[]>;
+  moduleWebTarget?(id: string): Promise<SyncedUiModule | null>;
   syncModules(): Promise<ModuleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
   pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
@@ -82,6 +83,7 @@ function createBrowserDevStub(): HostBridge {
     moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
     modulesList: async () => [],
     uiModulesList: async () => [],
+    moduleWebTarget: async () => null,
     syncModules: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),
     subscribeHostEvents: async () => {},
     pickModuleArchive: async () => null,

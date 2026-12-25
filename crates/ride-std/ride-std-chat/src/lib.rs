@@ -10,6 +10,7 @@ mod help_card;
 mod history;
 mod http_server;
 mod inbox;
+mod miniapps;
 mod model;
 mod models_modal;
 mod panel_slot;

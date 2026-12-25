@@ -110,6 +110,10 @@ describe('UI hot-swap & cache busting', () => {
       '',
     );
     expect(resolveModuleEntryUrl(modNoBase)).toBe('');
+    expect(resolveModuleEntryUrl(modV1, undefined, '/miniapp/board?tab=2')).toBe(
+      'http://ride-std-ext-notes--abc123.localhost:17433/miniapp/board?tab=2&v=sha256-v1',
+    );
+    expect(resolveModuleEntryUrl(modV1, undefined, '//evil.example/hijack')).toBe('');
   });
 
   it('remounts ModuleFrame when ui_sha256 or origin changes while preserving the iframe on metadata-only updates', () => {

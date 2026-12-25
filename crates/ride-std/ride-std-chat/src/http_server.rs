@@ -5,6 +5,7 @@
 //! - `POST /api/peer/rpc`   -> `ghcr.io/sheason2019/ride-std-peer#rpc` (Local Peer)
 //! - `GET  /api/peer/stream` -> SSE stream from `ghcr.io/sheason2019/ride-std-peer#stream` (Local Peer)
 //! - `POST /api/config/rpc`   -> `ghcr.io/sheason2019/ride-std-chat#config` (Central)
+//! - `GET  /api/miniapps`     -> gather `ghcr.io/sheason2019/ride-std-chat#ext/miniapps` (All)
 //! - `GET  /api/media/{scope}/{path...}` -> `ghcr.io/sheason2019/ride-std-peer#media` (Local Peer)
 //! - `GET|HEAD /*`            -> static files under `/assets` (`/` -> `/index.html`)
 
@@ -21,7 +22,7 @@ use crate::exports::wasi::http::handler::Guest as HttpHandler;
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
-use crate::{ChatComponent, config_schema, wit_future, wit_stream};
+use crate::{ChatComponent, config_schema, miniapps, wit_future, wit_stream};
 
 const PEER_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
 const PEER_STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
@@ -42,6 +43,7 @@ impl HttpHandler for ChatComponent {
             (Method::Post, "/api/peer/rpc") => handle_peer_rpc(request).await,
             (Method::Get, "/api/peer/stream") => handle_peer_stream().await,
             (Method::Post, "/api/config/rpc") => handle_config_rpc(request).await,
+            (Method::Get, "/api/miniapps") => handle_miniapps().await,
             (Method::Get | Method::Head, p) if p.starts_with("/api/media/") => {
                 handle_media(p, matches!(method, Method::Head)).await
             }
@@ -103,6 +105,22 @@ async fn handle_config_rpc(request: Request) -> Result<Response, ErrorCode> {
     .await
     {
         Ok(bytes) => bytes_response(200, "application/json; charset=utf-8", None, bytes),
+        Err(err) => json_error_response(500, &err),
+    }
+}
+
+async fn handle_miniapps() -> Result<Response, ErrorCode> {
+    match miniapps::gather_miniapps().await {
+        Ok(list) => {
+            let body = serde_json::to_vec(&json!({ "miniapps": list }))
+                .map_err(|err| ErrorCode::InternalError(Some(err.to_string())))?;
+            bytes_response(
+                200,
+                "application/json; charset=utf-8",
+                Some("no-cache"),
+                body,
+            )
+        }
         Err(err) => json_error_response(500, &err),
     }
 }

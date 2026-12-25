@@ -48,7 +48,7 @@ if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
     --target wasm32-wasip3 --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
@@ -69,6 +69,7 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         crates/ride-std-ext/ride-std-ext-dispatch/src \
         crates/ride-std-ext/ride-std-ext-subagents/src \
         crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src \
+        crates/ride-std-ext/ride-std-ext-counter/src \
         crates/ride-ratatui/src \
         crates/ride-cli/src crates/ride-tauri/src \
         crates/ride-tauri/ui/apps/shell/src \

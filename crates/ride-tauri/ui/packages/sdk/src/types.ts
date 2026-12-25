@@ -80,13 +80,19 @@ export function detectPlatform(): PlatformName {
   return 'macos';
 }
 
+export interface NavigateAppOptions {
+  /** Push the target route onto the shell's native stack while keeping the
+   *  underlying page alive so `goBack()` / system back returns without reload. */
+  push?: boolean;
+}
+
 export interface RideModuleSdk {
   theme: {
     getSnapshot(): RideThemeSnapshot;
     onChange(cb: (snapshot: RideThemeSnapshot) => void): () => void;
   };
   navigation: {
-    navigateApp(targetRoute: string): Promise<void>;
+    navigateApp(targetRoute: string, options?: NavigateAppOptions): Promise<void>;
     goBack(): Promise<void>;
     getState?(): NavigationStateSnapshot | null;
     subscribeState?(cb: (state: NavigationStateSnapshot) => void): () => void;

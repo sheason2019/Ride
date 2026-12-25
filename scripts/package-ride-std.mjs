@@ -90,6 +90,16 @@ export const MODULE_CONFIGS = {
     manifestPath: "crates/ride-std-ext/ride-std-ext-time/module.json",
     description: "Ride optional timestamp annotation aspect module",
   },
+  "ride-std-ext-counter": {
+    group: "ride-std-ext",
+    displayName: "Counter MiniApp",
+    category: "extensions",
+    tags: ["extension", "miniapp", "example"],
+    manifestPath: "crates/ride-std-ext/ride-std-ext-counter/module.json",
+    description: "Shared counter MiniApp example for ride-std-chat",
+    uiTarget: "counter",
+    uiSource: "crates/ride-std/ui/dist/counter",
+  },
   "ride-std-ext": {
     group: "ride-std-ext",
     displayName: "Ride Extensions Suite",

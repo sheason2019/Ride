@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use tauri::State;
 
 use crate::error::Failure;
-use crate::ext_host::{TauriUiModuleDto, TauriWebRegistry, collect_tauri_ui_modules};
+use crate::ext_host::{
+    TauriUiModuleDto, TauriWebRegistry, collect_tauri_ui_modules, resolve_tauri_web_module,
+};
 
 use super::HostState;
 
@@ -256,6 +258,36 @@ pub async fn ui_modules_list(
     };
     let registry = state.tauri_registry();
     Ok(collect_ui_modules(&peer, registry.as_deref()))
+}
+
+#[tauri::command]
+pub async fn module_web_target(
+    state: State<'_, HostState>,
+    id: String,
+) -> Result<Option<TauriUiModuleDto>, Failure> {
+    let Some(peer) = state.optional_peer() else {
+        return Ok(None);
+    };
+    let registry = state.tauri_registry();
+    let synced = peer.current_modules();
+    if let Some(found) =
+        resolve_tauri_web_module(registry.as_deref(), &synced, &[], peer.url(), &id)
+    {
+        return Ok(Some(found));
+    }
+    let ch = peer.module_channel().map_err(Failure::from)?;
+    let cached = ch.watch().borrow().clone();
+    let installed = match cached {
+        Some(list) => list,
+        None => ch.list().await.map_err(Failure::from)?,
+    };
+    Ok(resolve_tauri_web_module(
+        registry.as_deref(),
+        &synced,
+        &installed,
+        peer.url(),
+        &id,
+    ))
 }
 
 #[cfg(test)]

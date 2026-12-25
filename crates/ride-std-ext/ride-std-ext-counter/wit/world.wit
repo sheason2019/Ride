@@ -1,0 +1,8 @@
+package ride:std-ext-counter@0.1.0;
+
+world counter-guest {
+    import ride:kernel/bus@0.1.2;
+    import ride:kernel/sys@0.1.2;
+    export ride:kernel/module-guest@0.1.2;
+    export wasi:http/handler@0.3.0;
+}

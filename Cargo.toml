@@ -9,6 +9,7 @@ members = [
     "crates/ride-std-ext/ride-std-ext-subagents",
     "crates/ride-std-ext/ride-std-ext-mcp",
     "crates/ride-std-ext/ride-std-ext-time",
+    "crates/ride-std-ext/ride-std-ext-counter",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",
@@ -131,6 +132,9 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.ride-std-ext-time]
+opt-level = "s"
+
+[profile.release.package.ride-std-ext-counter]
 opt-level = "s"
 
 [workspace.lints.rust]

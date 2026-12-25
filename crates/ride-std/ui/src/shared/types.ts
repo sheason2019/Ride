@@ -271,6 +271,18 @@ export interface PromptView {
   parts: ChatPart[];
 }
 
+export interface MiniAppEntry {
+  module_id: string;
+  id: string;
+  title: string;
+  title_i18n?: I18nMap;
+  description?: string | null;
+  description_i18n?: I18nMap;
+  icon?: string | null;
+  path: string;
+  order: number;
+}
+
 export const EMPTY_LIVE_STATE: LiveState = {
   inbox: [],
   busy: false,
