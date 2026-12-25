@@ -141,39 +141,6 @@ impl fmt::Display for ModuleKey {
     }
 }
 
-/// Scoped module RPC address carrying the same host/shell principal distinction as [`ModuleKey`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ModuleAddress(pub String);
-
-impl ModuleAddress {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    pub fn host() -> Self {
-        Self("host/host".to_string())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn is_host(&self) -> bool {
-        is_host_principal(&self.0)
-    }
-
-    pub fn is_shell(&self) -> bool {
-        is_shell_principal(&self.0)
-    }
-}
-
-impl fmt::Display for ModuleAddress {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncedModule {
     pub id: String,
@@ -316,10 +283,6 @@ mod tests {
         assert!(!ModuleKey::host("kernel").is_shell());
         assert!(ModuleKey::new("shell/ui").is_shell());
         assert!(!ModuleKey::new("shell/ui").is_host());
-        assert!(ModuleAddress::host().is_host());
-        assert!(!ModuleAddress::host().is_shell());
-        assert!(ModuleAddress::new("shell/ui").is_shell());
-        assert!(!ModuleAddress::new("shell/ui").is_host());
     }
 
     #[test]

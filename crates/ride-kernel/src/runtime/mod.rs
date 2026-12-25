@@ -937,10 +937,7 @@ mod tests {
                 "protocol": "0.1.2",
                 "wasm": "notes_peer.wasm",
                 "assets": "ui",
-                "capabilities": [
-                    "rpc:local/notes-central",
-                    "stream:local/notes-central"
-                ],
+                "capabilities": [],
                 "listens": [
                     "local/notes-peer#rpc",
                     KERNEL_FLUSH_CHANNEL
@@ -1024,22 +1021,6 @@ mod tests {
         assert_eq!(rpc_reply["identity"], "central-notes-id");
         assert_eq!(rpc_reply["caller"], "local/notes-peer");
         assert_eq!(rpc_reply["request"]["ping"], 42);
-
-        // Capability denial when module calls undeclared target.
-        let peer_target = crate::wasm::ModuleKey::new("local/notes-peer");
-        let denied = peer
-            .bus()
-            .request_typed(
-                caller.clone(),
-                Some("local".to_string()),
-                "local/notes-peer#rpc",
-                serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
-                opts(peer_target),
-                false,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(denied.code(), "forbidden");
 
         // Targeted bus request_stream receives chunk directly over Zenoh.
         let (responder, mut stream) = peer

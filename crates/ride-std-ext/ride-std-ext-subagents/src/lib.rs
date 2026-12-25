@@ -40,15 +40,14 @@ wit_bindgen::generate!({
 pub struct SubagentsComponent;
 
 async fn emit_chat_changed() {
-    let _ = bus::publish(
+    let _ = bus::request(
         CHAT_EXT_CHANGED.to_string(),
         Vec::new(),
-        bus::PublishOptions {
-            target: bus::PublishTarget::Local,
-            ordering_key: None,
-            congestion: bus::CongestionControl::Drop,
-            priority: bus::Priority::Data,
-            express: false,
+        bus::RequestOptions {
+            node: bus::RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(1_000),
         },
     )
     .await;
@@ -105,7 +104,7 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
             "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
             "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
             "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts",
-            "ghcr.io/sheason2019/ride-std-agent#event",
+            "ghcr.io/sheason2019/ride-std-agent#events/live",
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -125,9 +124,11 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                             "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts" => {
                                 compaction_facts(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#event" => {
-                                let frame = d.payload();
-                                on_agent_event(&frame).await;
+                            "ghcr.io/sheason2019/ride-std-agent#events/live" => {
+                                if is_trusted_agent_caller(&d.meta().caller) {
+                                    let frame = d.payload();
+                                    on_agent_event(&frame).await;
+                                }
                                 Ok(Vec::new())
                             }
                             other => Err(format!(
@@ -394,7 +395,17 @@ async fn tool_catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
+fn is_trusted_agent_caller(caller: &str) -> bool {
+    caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
+}
+
 async fn tool_execute(d: &Delivery) -> Result<Vec<u8>, String> {
+    let caller = d.meta().caller;
+    if !is_trusted_agent_caller(&caller) {
+        return Err(format!(
+            "forbidden: caller `{caller}` cannot invoke subagents tool-execute"
+        ));
+    }
     let request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let response: ToolExecuteResponse = tools::execute(&request).await?;
@@ -620,5 +631,17 @@ mod tests {
         let (agents, delegations) = collect_subagent_facts(&entries);
         assert_eq!(agents, vec!["worker", "helper"]);
         assert_eq!(delegations, 1);
+    }
+
+    #[test]
+    fn trusted_agent_caller_allows_only_agent_and_host() {
+        assert!(is_trusted_agent_caller(
+            "ghcr.io/sheason2019/ride-std-agent"
+        ));
+        assert!(is_trusted_agent_caller("host/host"));
+        assert!(!is_trusted_agent_caller("local/attacker"));
+        assert!(!is_trusted_agent_caller(
+            "ghcr.io/sheason2019/ride-std-chat"
+        ));
     }
 }

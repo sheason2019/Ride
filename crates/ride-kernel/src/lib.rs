@@ -37,9 +37,6 @@ pub use module::{
     valid_host_module_id, version_satisfies,
 };
 
-pub use foundation::ModuleAddress;
-pub use identity::capability_matches;
-
 pub use zenoh_net::{
     ProbeReply, ZenohRpc, local_locator, locator_is_loopback, login, normalize_locator, probe,
 };

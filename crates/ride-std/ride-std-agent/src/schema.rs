@@ -166,8 +166,14 @@ pub(crate) async fn handle_schema(payload: &[u8]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&agent_schema_json(&current)).map_err(|err| err.to_string())
 }
 
-pub(crate) async fn handle_apply(payload: &[u8]) -> Result<Vec<u8>, String> {
-    let req: ApplyRequest = serde_json::from_slice(payload)
+fn is_trusted_config_caller(caller: &str) -> bool {
+    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
+}
+
+pub(crate) async fn handle_apply(
+    d: &crate::ride::kernel::bus::Delivery,
+) -> Result<Vec<u8>, String> {
+    let req: ApplyRequest = serde_json::from_slice(&d.payload())
         .map_err(|err| format!("invalid agent config-apply payload: {err}"))?;
     let agent_id = req.agent_id.trim();
     if agent_id.is_empty() {
@@ -188,32 +194,42 @@ pub(crate) async fn handle_apply(payload: &[u8]) -> Result<Vec<u8>, String> {
                 }
             }
         },
-        "save" => match parse_profile_value(req.value) {
-            Err(issues) => json!({ "ok": false, "issues": issues }),
-            Ok(mut cfg) => {
-                let _naming = reg.store().naming().await;
-                let _ = reg.record(agent_id).await.map_err(|e| e.to_string())?;
-                match reg.validate_name_change(agent_id, &cfg.name).await {
-                    Ok(valid_name) => cfg.name = valid_name,
-                    Err(AgentError::Agent { message, .. }) => {
-                        return serde_json::to_vec(&json!({ "ok": false, "issues": [message] }))
-                            .map_err(|err| err.to_string());
-                    }
-                    Err(err) => return Err(err.to_string()),
-                }
-                let next_name = cfg.name.clone();
-                let next_desc = cfg.description.clone();
-                write_system_prompt(agent_id, cfg.system_prompt.as_deref()).await?;
-                reg.update(agent_id, move |row| {
-                    row.name = next_name;
-                    row.description = next_desc;
-                    Ok(())
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                json!({ "ok": true, "issues": [], "value": cfg })
+        "save" => {
+            let caller = d.meta().caller;
+            if !is_trusted_config_caller(&caller) {
+                return Err(format!(
+                    "forbidden: caller `{caller}` cannot modify agent config"
+                ));
             }
-        },
+            match parse_profile_value(req.value) {
+                Err(issues) => json!({ "ok": false, "issues": issues }),
+                Ok(mut cfg) => {
+                    let _naming = reg.store().naming().await;
+                    let _ = reg.record(agent_id).await.map_err(|e| e.to_string())?;
+                    match reg.validate_name_change(agent_id, &cfg.name).await {
+                        Ok(valid_name) => cfg.name = valid_name,
+                        Err(AgentError::Agent { message, .. }) => {
+                            return serde_json::to_vec(
+                                &json!({ "ok": false, "issues": [message] }),
+                            )
+                            .map_err(|err| err.to_string());
+                        }
+                        Err(err) => return Err(err.to_string()),
+                    }
+                    let next_name = cfg.name.clone();
+                    let next_desc = cfg.description.clone();
+                    write_system_prompt(agent_id, cfg.system_prompt.as_deref()).await?;
+                    reg.update(agent_id, move |row| {
+                        row.name = next_name;
+                        row.description = next_desc;
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    json!({ "ok": true, "issues": [], "value": cfg })
+                }
+            }
+        }
         other => return Err(format!("unsupported agent config-apply op `{other}`")),
     };
     serde_json::to_vec(&reply).map_err(|err| err.to_string())

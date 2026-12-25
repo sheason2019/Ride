@@ -174,14 +174,14 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         history: bool,
     ) -> Result<StreamReader<bindings::ride::kernel::bus::LivelinessEvent>, String> {
         use futures::StreamExt;
-        let (bus, resolved) = accessor.with(|mut access| {
+        let (bus, caller, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
             let resolved = crate::identity::resolve_listen_channel(&pattern, &caller.0);
-            (state.bus.clone(), resolved)
+            (state.bus.clone(), caller, resolved)
         });
         let resolved = resolved?;
-        if !super::manifest::is_allowed_guest_subscribe(&resolved) {
+        if !super::manifest::is_allowed_guest_subscribe(&caller.0, &resolved) {
             return Err(format!(
                 "module is not allowed to subscribe to liveliness `{resolved}`"
             ));

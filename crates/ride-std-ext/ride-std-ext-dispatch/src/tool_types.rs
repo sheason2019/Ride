@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
+use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::ride::std_agent::ext::{ToolExecuteResponse, ToolOutputEvent};
 use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 
@@ -142,15 +142,14 @@ pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
     let Ok(bytes) = serde_json::to_vec(event) else {
         return;
     };
-    let _ = bus::publish(
+    let _ = bus::request(
         sink.to_string(),
         bytes,
-        PublishOptions {
-            target: PublishTarget::Local,
-            ordering_key: Some(event.agent_id.clone()),
-            congestion: CongestionControl::Block,
-            priority: Priority::InteractiveHigh,
-            express: true,
+        RequestOptions {
+            node: RequestNode::Local,
+            allow_draining: false,
+            target: None,
+            timeout_ms: Some(1_000),
         },
     )
     .await;

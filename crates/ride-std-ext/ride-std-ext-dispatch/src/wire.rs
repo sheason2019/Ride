@@ -22,10 +22,21 @@ pub enum RemoteExecuteChunk {
     Done { response: ToolExecuteResponse },
 }
 
+pub(crate) fn is_trusted_execute_caller(caller: &str) -> bool {
+    caller == "ghcr.io/sheason2019/ride-std-ext-dispatch" || caller.starts_with("host/")
+}
+
 /// Peer-side handler for `EXECUTE_CHANNEL`: runs the tool locally, streams
 /// live `ToolOutputEvent` chunks via `d.reply_chunk`, terminates early if the
 /// caller drops the stream (`d.wait_cancelled()`), and finishes with `Done`.
 pub async fn serve_execute(d: Delivery) {
+    let caller = d.meta().caller;
+    if !is_trusted_execute_caller(&caller) {
+        d.fail(&format!(
+            "forbidden: caller `{caller}` cannot invoke remote dispatch execute"
+        ));
+        return;
+    }
     let req: RemoteExecuteRequest = match serde_json::from_slice(&d.payload()) {
         Ok(req) => req,
         Err(err) => {
@@ -89,5 +100,17 @@ mod tests {
         assert_eq!(done_json["kind"], "done");
         let parsed: RemoteExecuteChunk = serde_json::from_value(done_json).unwrap();
         assert!(matches!(parsed, RemoteExecuteChunk::Done { .. }));
+    }
+
+    #[test]
+    fn trusted_execute_caller_allows_only_dispatch_and_host() {
+        assert!(is_trusted_execute_caller(
+            "ghcr.io/sheason2019/ride-std-ext-dispatch"
+        ));
+        assert!(is_trusted_execute_caller("host/host"));
+        assert!(!is_trusted_execute_caller("local/attacker"));
+        assert!(!is_trusted_execute_caller(
+            "ghcr.io/sheason2019/ride-std-chat"
+        ));
     }
 }

@@ -24,15 +24,18 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
     let orch = Orchestrator::new();
     orch.mount_and_start(Arc::new(owner)).await.unwrap();
     let bus = orch.bus();
+    let caller = "local/probe-target";
 
     for allowed in [
-        "ghcr.io/alice/mod#internal",
+        "local/probe-target#internal",
         "ghcr.io/bob/api#ext/hook",
+        "ghcr.io/bob/api#agents/live",
         "host/kernel#config/changed",
         "host/kernel#state/changed",
+        "host/kernel#config/apply/local/probe-target",
     ] {
         assert!(
-            crate::wasm::manifest::is_allowed_guest_subscribe(allowed),
+            crate::wasm::manifest::is_allowed_guest_subscribe(caller, allowed),
             "expected allowed: {allowed}"
         );
     }
@@ -46,9 +49,12 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
         "host/kernel#config",
         "host/kernel#state",
         "host/kernel#*",
+        "host/kernel#config/apply/local/other",
+        "ghcr.io/bob/api#rpc",
+        "ghcr.io/bob/api#**",
     ] {
         assert!(
-            !crate::wasm::manifest::is_allowed_guest_subscribe(denied),
+            !crate::wasm::manifest::is_allowed_guest_subscribe(caller, denied),
             "expected denied: {denied}"
         );
         assert!(
@@ -56,6 +62,204 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
             "guest cannot subscribe to control-plane `{denied}`"
         );
     }
+}
+
+#[tokio::test]
+async fn guest_publish_cannot_impersonate_other_origin_or_kernel() {
+    let bus = test_bus(vec![]);
+    let caller = ModuleKey::new("local/untrusted");
+
+    for forged in [
+        "host/kernel#modules",
+        "host/kernel#config/changed",
+        "host/kernel#state/changed",
+        "ghcr.io/sheason2019/ride-std-agent#agents/live",
+        "local/victim#events",
+    ] {
+        let err = bus
+            .publish_from(
+                caller.clone(),
+                None,
+                forged,
+                b"{}".to_vec(),
+                PublishOptions::default(),
+            )
+            .await
+            .expect_err("non-host guest must not publish to foreign origin");
+        assert!(
+            err.contains("not allowed to publish"),
+            "unexpected error for `{forged}`: {err}"
+        );
+    }
+
+    bus.publish_from(
+        caller,
+        None,
+        "local/untrusted#events",
+        b"ok".to_vec(),
+        PublishOptions::default(),
+    )
+    .await
+    .expect("guest can publish on its own origin");
+}
+
+#[tokio::test]
+async fn module_channel_state_drops_non_host_module_change_notice() {
+    let orch = Orchestrator::new();
+    let bus = orch.bus();
+    let state = Arc::new(crate::module::channel::ModuleChannelState::new(&bus));
+    let ch = crate::module::channel::ModuleChannel::new(bus.clone(), state);
+    let mut rx = ch.changes();
+
+    let forged_key = crate::zenoh_proto::bus_pub_key(crate::module::MODULES_CHANNEL).unwrap();
+    let forged_meta = serde_json::to_vec(&crate::zenoh_proto::WirePubMeta {
+        caller: "local/attacker".into(),
+        peer: None,
+        local: true,
+    })
+    .unwrap();
+    let forged_payload = serde_json::to_vec(&crate::module::ModuleChangeNotice {
+        generation: 99,
+        changed_modules: vec!["local/fake".into()],
+        modules: Vec::new(),
+    })
+    .unwrap();
+    bus.session()
+        .put(&forged_key, forged_payload)
+        .attachment(forged_meta)
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        rx.try_recv().is_err(),
+        "non-host ModuleChangeNotice must be dropped"
+    );
+
+    let legit_payload = serde_json::to_vec(&crate::module::ModuleChangeNotice {
+        generation: 1,
+        changed_modules: vec!["local/real".into()],
+        modules: Vec::new(),
+    })
+    .unwrap();
+    bus.publish(crate::module::MODULES_CHANNEL, None, legit_payload, None)
+        .await
+        .unwrap();
+
+    let notice = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("legit notice arrives")
+        .expect("channel open");
+    assert_eq!(notice.generation, 1);
+}
+
+#[tokio::test]
+async fn non_owner_cannot_hijack_private_request_channel() {
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let bus = test_bus(vec![listener(
+        "local/hijacker",
+        &["local/victim#private"],
+        TestBehavior::Reply("hijacked"),
+        Arc::clone(&visits),
+    )]);
+
+    let err = bus
+        .request_from(
+            ModuleKey::new("local/caller"),
+            None,
+            "local/victim#private",
+            Vec::new(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect_err("non-owner must not handle private channel requests");
+    assert!(err.contains("no listener"), "{err}");
+    assert!(visits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn guest_gather_cannot_spoof_live_or_kernel_notification_channels() {
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let bus = test_bus(vec![listener(
+        "local/sub",
+        &[
+            "host/kernel#config/changed",
+            "host/kernel#state/changed",
+            "host/kernel#config/schema",
+            "ghcr.io/sheason2019/ride-std-provider#models/live",
+            "ghcr.io/sheason2019/ride-std-agent#events/live",
+            "ghcr.io/sheason2019/ride-std-agent#events/live/agent-1",
+            "local/attacker#own",
+            "local/other#ext/hook",
+        ],
+        TestBehavior::Reply("ok"),
+        Arc::clone(&visits),
+    )]);
+    let attacker = ModuleKey::new("local/attacker");
+    let opts = GatherOptions {
+        scope: GatherScope::Local,
+        timeout_ms: Some(1_000),
+    };
+
+    for forged in [
+        "host/kernel#config/changed",
+        "host/kernel#state/changed",
+        "ghcr.io/sheason2019/ride-std-provider#models/live",
+        "ghcr.io/sheason2019/ride-std-agent#events/live",
+        "ghcr.io/sheason2019/ride-std-agent#events/live/agent-1",
+    ] {
+        let err = bus
+            .gather_from(attacker.clone(), None, forged, b"{}".to_vec(), opts)
+            .await
+            .expect_err("untrusted guest must not gather pub-only/notification channel");
+        assert!(
+            err.contains("not allowed to gather"),
+            "unexpected error for `{forged}`: {err}"
+        );
+    }
+    assert!(
+        visits.lock().unwrap().is_empty(),
+        "rejected gather must deliver 0 messages"
+    );
+
+    for allowed in [
+        "local/attacker#own",
+        "host/kernel#config/schema",
+        "local/other#ext/hook",
+    ] {
+        let items = bus
+            .gather_from(attacker.clone(), None, allowed, b"{}".to_vec(), opts)
+            .await
+            .expect("legitimate gather must succeed");
+        assert_eq!(items.len(), 1, "expected 1 contribution on `{allowed}`");
+    }
+}
+
+#[tokio::test]
+async fn guest_request_cannot_spoof_non_owner_live_broadcast_even_with_target() {
+    let visits = Arc::new(Mutex::new(Vec::new()));
+    let bus = test_bus(vec![listener(
+        "local/sub",
+        &["ghcr.io/sheason2019/ride-std-agent#events/live"],
+        TestBehavior::Reply("spoofed"),
+        Arc::clone(&visits),
+    )]);
+
+    let err = bus
+        .request_from(
+            ModuleKey::new("local/attacker"),
+            None,
+            "ghcr.io/sheason2019/ride-std-agent#events/live",
+            b"{}".to_vec(),
+            RequestOptions {
+                target: Some(ModuleKey::new("local/sub")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("non-owner live subscriber must not accept targeted requests");
+    assert!(err.contains("local/sub"), "{err}");
+    assert!(visits.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -83,7 +287,7 @@ async fn guest_cannot_forge_caller_identity_across_bus_requests() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#spoof",
+            "local/test#ext/spoof",
             Vec::new(),
             RequestOptions {
                 target: Some(ModuleKey::new("local/real-module")),
@@ -104,28 +308,28 @@ async fn targeted_request_routes_only_to_addressed_module() {
     let bus = test_bus(vec![
         listener(
             "local/mod-a",
-            &["local/test#ping"],
+            &["local/test#ext/ping"],
             TestBehavior::Reply("from-a"),
             Arc::clone(&visits),
         ),
         listener(
             "local/mod-b",
-            &["local/test#ping"],
+            &["local/test#ext/ping"],
             TestBehavior::Reply("from-b"),
             Arc::clone(&visits),
         ),
     ]);
 
-    let reply = super::deliver_host_to(&bus, "local/mod-b", "local/test#ping", "peer-1", "hi")
+    let reply = super::deliver_host_to(&bus, "local/mod-b", "local/test#ext/ping", "peer-1", "hi")
         .await
         .expect("directed delivery succeeds");
     assert_eq!(reply, b"from-b");
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &["local/mod-b:local/test#ping"]
+        &["local/mod-b:local/test#ext/ping"]
     );
 
-    let err = super::deliver_host_to(&bus, "local/missing", "local/test#ping", "peer-1", "hi")
+    let err = super::deliver_host_to(&bus, "local/missing", "local/test#ext/ping", "peer-1", "hi")
         .await
         .expect_err("unknown target module must be rejected");
     assert!(err.contains("local/missing"), "{err}");

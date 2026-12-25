@@ -470,11 +470,22 @@ pub(crate) fn parse_reload_changed_sections(raw: &[u8]) -> Result<Value, String>
     }
 }
 
+fn is_trusted_config_caller(caller: &str) -> bool {
+    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
+}
+
 pub async fn start_central(ctx: ModuleContext) -> Result<(), String> {
     let mut sub = ctx.subscribe(CHAT_CONFIG_CHANNEL.to_string()).await?;
     spawn_local(async move {
         while let Some(d) = sub.next().await {
             spawn_local(async move {
+                let caller = d.meta().caller;
+                if !is_trusted_config_caller(&caller) {
+                    d.fail(&format!(
+                        "forbidden: caller `{caller}` cannot access chat config"
+                    ));
+                    return;
+                }
                 match handle_central_payload(&d.payload()).await {
                     Ok(bytes) => d.reply(&bytes),
                     Err(err) => d.fail(&err),

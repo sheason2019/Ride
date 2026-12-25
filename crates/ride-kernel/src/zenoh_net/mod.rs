@@ -228,7 +228,11 @@ mod tests {
             .bus()
             .mount_local(Arc::new(TestModule {
                 id: "local/central-a",
-                subs: vec!["local/test#echo", "local/test#fan", "local/test#pub"],
+                subs: vec![
+                    "local/test#ext/echo",
+                    "local/test#ext/fan",
+                    "local/peer-worker#ext/pub",
+                ],
                 seen: Arc::clone(&central_seen),
                 reply_tag: "ca",
             }))
@@ -237,7 +241,7 @@ mod tests {
             .bus()
             .mount_local(Arc::new(TestModule {
                 id: "local/central-b",
-                subs: vec!["local/test#echo"],
+                subs: vec!["local/test#ext/echo"],
                 seen: Arc::new(Mutex::new(Vec::new())),
                 reply_tag: "cb",
             }))
@@ -268,9 +272,9 @@ mod tests {
             .mount_local(Arc::new(TestModule {
                 id: "local/peer-worker",
                 subs: vec![
-                    "local/peer#op",
-                    "local/test#fan",
-                    "local/test#pub",
+                    "local/peer-worker#op",
+                    "local/test#ext/fan",
+                    "local/peer-worker#ext/pub",
                     "local/test#events/live/*",
                 ],
                 seen: Arc::clone(&peer_seen),
@@ -283,7 +287,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#fan",
+                "local/test#ext/fan",
                 b"offline".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
@@ -321,7 +325,7 @@ mod tests {
             .request_typed(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#echo",
+                "local/test#ext/echo",
                 b"ping".to_vec(),
                 RequestOptions {
                     node: RequestNode::Central,
@@ -338,7 +342,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#echo",
+                "local/test#ext/echo",
                 b"fan".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::All,
@@ -354,7 +358,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#fan",
+                "local/test#ext/fan",
                 b"local-only".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Local,
@@ -370,7 +374,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(ch, _)| ch == "local/test#fan"),
+                .any(|(ch, _)| ch == "local/test#ext/fan"),
             "GatherScope::Local must not dispatch to central"
         );
 
@@ -379,7 +383,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#fan",
+                "local/test#ext/fan",
                 b"central-only".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
@@ -395,7 +399,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(ch, body)| ch == "local/test#fan" && body == "central-only"),
+                .any(|(ch, body)| ch == "local/test#ext/fan" && body == "central-only"),
             "GatherScope::Central must not dispatch to peer"
         );
 
@@ -404,7 +408,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#fan",
+                "local/test#ext/fan",
                 b"both".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::All,
@@ -419,7 +423,7 @@ mod tests {
         let flush_err = peer_orch
             .bus()
             .gather_from(
-                ModuleKey::new("local/peer-worker"),
+                ModuleKey::host("host"),
                 None,
                 crate::foundation::KERNEL_FLUSH_CHANNEL,
                 b"\"Flush\"".to_vec(),
@@ -437,7 +441,7 @@ mod tests {
             .request_typed(
                 ModuleKey::host("host"),
                 None,
-                "local/peer#op",
+                "local/peer-worker#op",
                 b"run".to_vec(),
                 RequestOptions {
                     node: RequestNode::Peer("node-1@abc12345".into()),
@@ -525,7 +529,7 @@ mod tests {
             .bus()
             .mount_local(Arc::new(TestModule {
                 id: "local/peer-b",
-                subs: vec!["local/test#pub"],
+                subs: vec!["local/peer-worker#ext/pub"],
                 seen: Arc::clone(&peer_b_seen),
                 reply_tag: "pb",
             }))
@@ -545,7 +549,7 @@ mod tests {
             .publish_from(
                 ModuleKey::new("local/peer-worker"),
                 Some("node-1@abc12345".into()),
-                "local/test#pub",
+                "local/peer-worker#ext/pub",
                 b"peer-broadcast".to_vec(),
                 PublishOptions {
                     target: PublishTarget::Broadcast,
@@ -557,13 +561,13 @@ mod tests {
         wait_seen(&central_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/test#pub" && body == "peer-broadcast")
+                .any(|(ch, body)| ch == "local/peer-worker#ext/pub" && body == "peer-broadcast")
         })
         .await;
         wait_seen(&peer_b_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/test#pub" && body == "peer-broadcast")
+                .any(|(ch, body)| ch == "local/peer-worker#ext/pub" && body == "peer-broadcast")
         })
         .await;
 
@@ -572,7 +576,7 @@ mod tests {
             .publish_from(
                 ModuleKey::new("local/peer-worker"),
                 Some("node-1@abc12345".into()),
-                "local/test#pub",
+                "local/peer-worker#ext/pub",
                 b"central-only".to_vec(),
                 PublishOptions {
                     target: PublishTarget::Central,
@@ -584,7 +588,7 @@ mod tests {
         wait_seen(&central_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/test#pub" && body == "central-only")
+                .any(|(ch, body)| ch == "local/peer-worker#ext/pub" && body == "central-only")
         })
         .await;
         tokio::time::sleep(Duration::from_millis(150)).await;

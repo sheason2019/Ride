@@ -188,13 +188,13 @@ async fn request_from_returns_the_listeners_json_response() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/echo-slice",
-        &["local/test#echo-slice"],
+        &["local/test#ext/echo-slice"],
         TestBehavior::ReversePayload,
         visits,
     )]);
     let raw = deliver_host(
         &bus,
-        "local/test#echo-slice",
+        "local/test#ext/echo-slice",
         "peer",
         serde_json::to_vec(&"abc").unwrap(),
     )
@@ -209,17 +209,17 @@ async fn a_delivered_frame_reaches_its_listener_with_the_peer() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/chat",
-        &["local/test#chat"],
+        &["local/test#ext/chat"],
         TestBehavior::EchoWithPeer,
         visits.clone(),
     )]);
-    let reply = deliver_host(&bus, "local/test#chat", "peer-7", "hello")
+    let reply = deliver_host(&bus, "local/test#ext/chat", "peer-7", "hello")
         .await
         .expect("listener handles delivery");
     assert_eq!(reply, b"peer-7:hello");
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &["local/chat:local/test#chat"]
+        &["local/chat:local/test#ext/chat"]
     );
 }
 
@@ -229,28 +229,33 @@ async fn a_publish_reaches_every_listener_asynchronously() {
     let bus = test_bus(vec![
         listener(
             "local/first",
-            &["local/test#models"],
+            &["local/test#ext/models"],
             TestBehavior::Fail("subscriber error is isolated"),
             visits.clone(),
         ),
         listener(
             "local/second",
-            &["local/test#models"],
+            &["local/test#ext/models"],
             TestBehavior::Reply("ok"),
             visits.clone(),
         ),
     ]);
-    bus.publish("local/test#models", Some("peer"), b"refresh".to_vec(), None)
-        .await
-        .expect("publish returns Ok immediately");
+    bus.publish(
+        "local/test#ext/models",
+        Some("peer"),
+        b"refresh".to_vec(),
+        None,
+    )
+    .await
+    .expect("publish returns Ok immediately");
     bus.flush_observers().await;
     let mut seen = visits.lock().unwrap().clone();
     seen.sort();
     assert_eq!(
         seen,
         vec![
-            "local/first:local/test#models".to_string(),
-            "local/second:local/test#models".to_string(),
+            "local/first:local/test#ext/models".to_string(),
+            "local/second:local/test#ext/models".to_string(),
         ]
     );
 }
@@ -260,11 +265,11 @@ async fn a_failing_listener_returns_its_error() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/broken",
-        &["local/test#fail"],
+        &["local/test#ext/fail"],
         TestBehavior::Fail("broken disk"),
         visits,
     )]);
-    let err = deliver_host(&bus, "local/test#fail", "peer", "body")
+    let err = deliver_host(&bus, "local/test#ext/fail", "peer", "body")
         .await
         .expect_err("failure returns Err");
     assert_eq!(err, "broken disk");
@@ -273,7 +278,7 @@ async fn a_failing_listener_returns_its_error() {
 #[tokio::test]
 async fn a_channel_nobody_subscribes_is_refused() {
     let bus = test_bus(Vec::new());
-    let err = deliver_host(&bus, "local/test#ghost", "peer", "hello")
+    let err = deliver_host(&bus, "local/test#ext/ghost", "peer", "hello")
         .await
         .expect_err("no subscriber exists");
     assert!(err.contains("no listener subscribes to channel"), "{err}");
@@ -285,18 +290,18 @@ async fn a_listener_can_request_another_channel_from_inside_deliver() {
     let bus = test_bus(vec![
         listener(
             "local/outer",
-            &["local/test#outer"],
-            TestBehavior::RequestInner("local/test#inner"),
+            &["local/test#ext/outer"],
+            TestBehavior::RequestInner("local/test#ext/inner"),
             visits.clone(),
         ),
         listener(
             "local/inner",
-            &["local/test#inner"],
+            &["local/test#ext/inner"],
             TestBehavior::EchoWithPeer,
             visits.clone(),
         ),
     ]);
-    let reply = deliver_host(&bus, "local/test#outer", "peer-2", "ping")
+    let reply = deliver_host(&bus, "local/test#ext/outer", "peer-2", "ping")
         .await
         .expect("nested request succeeds");
     assert_eq!(reply, b"outer:peer-2:ping");
@@ -307,7 +312,7 @@ async fn binary_bytes_survive_a_round_trip_that_is_not_utf8() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/bin",
-        &["local/test#bin"],
+        &["local/test#ext/bin"],
         TestBehavior::ReversePayload,
         visits,
     )]);
@@ -316,7 +321,7 @@ async fn binary_bytes_survive_a_round_trip_that_is_not_utf8() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#bin",
+            "local/test#ext/bin",
             raw.clone(),
             RequestOptions::default(),
         )
@@ -330,11 +335,11 @@ async fn delivery_drop_resolves_with_empty_ok() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/silent",
-        &["local/test#silent"],
+        &["local/test#ext/silent"],
         TestBehavior::ReplyDropped,
         visits,
     )]);
-    let reply = deliver_host(&bus, "local/test#silent", "peer", Vec::new())
+    let reply = deliver_host(&bus, "local/test#ext/silent", "peer", Vec::new())
         .await
         .expect("empty Ok reply succeeds");
     assert!(reply.is_empty());

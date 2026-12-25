@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::foundation::{ModuleAddress, sha256_hex};
+use crate::foundation::sha256_hex;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -568,27 +568,6 @@ pub fn decode_channel_tail(prefix: &str, key_expr: &str) -> Result<String, Strin
     canonicalize_channel(&format!("{origin}#{path}"))
 }
 
-pub fn capability_matches(
-    declared: &[String],
-    caller: &ModuleAddress,
-    target: &ModuleAddress,
-    kind: &str,
-) -> bool {
-    let same_module = caller == target;
-    for cap in declared {
-        if cap == "*" || cap == &format!("{kind}:*") {
-            return true;
-        }
-        if same_module && cap == &format!("{kind}:self") {
-            return true;
-        }
-        if cap == &format!("{kind}:{}", target.as_str()) {
-            return true;
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,20 +814,5 @@ mod tests {
             resolve_listen_channel("#**", "local/self").unwrap(),
             "local/self#**"
         );
-    }
-
-    #[test]
-    fn capability_matches_self_id_and_rpc_prefixes() {
-        let m1_caps = vec!["rpc:self".to_string(), "stream:self".to_string()];
-        let m2_caps = vec!["rpc:ghcr.io/ride/api".to_string()];
-        let m1 = ModuleAddress::new("local/m1");
-        let m2 = ModuleAddress::new("local/m2");
-        let api = ModuleAddress::new("ghcr.io/ride/api");
-
-        assert!(capability_matches(&m1_caps, &m1, &m1, "rpc"));
-        assert!(capability_matches(&m1_caps, &m1, &m1, "stream"));
-        assert!(!capability_matches(&m1_caps, &m1, &api, "rpc"));
-        assert!(capability_matches(&m2_caps, &m2, &api, "rpc"));
-        assert!(!capability_matches(&m2_caps, &m2, &m1, "rpc"));
     }
 }

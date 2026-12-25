@@ -19,7 +19,7 @@ use crate::wasm::{
     Bus, DangerousPermission, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard,
     run_zenoh_sync,
 };
-use crate::zenoh_proto::bus_pub_key;
+use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
 
 pub const MODULES_CHANNEL: &str = "host/kernel#modules";
 pub const MODULES_INSTALL_CHANNEL: &str = "host/kernel#modules/install";
@@ -141,13 +141,27 @@ impl ModuleChannelState {
         let (changes, _) = broadcast::channel(64);
         let sub = bus_pub_key(MODULES_CHANNEL).ok().and_then(|key| {
             let session = bus.session().clone();
+            let allowed_origin = match bus.role() {
+                crate::wasm::NodeRole::Central => Locality::SessionLocal,
+                crate::wasm::NodeRole::Peer => Locality::Any,
+            };
             let modules_tx = modules.clone();
             let changes_tx = changes.clone();
             run_zenoh_sync(async move {
                 session
                     .declare_subscriber(&key)
-                    .allowed_origin(Locality::Any)
+                    .allowed_origin(allowed_origin)
                     .callback(move |sample| {
+                        let Some(att) = sample.attachment() else {
+                            return;
+                        };
+                        let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes())
+                        else {
+                            return;
+                        };
+                        if !ModuleKey::new(&meta.caller).is_host() {
+                            return;
+                        }
                         let Ok(notice) = serde_json::from_slice::<ModuleChangeNotice>(
                             &sample.payload().to_bytes(),
                         ) else {

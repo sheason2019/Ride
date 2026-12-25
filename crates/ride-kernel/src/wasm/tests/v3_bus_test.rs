@@ -110,7 +110,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     let log_a = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/observer",
-        &["local/test#fifo/a", "local/test#fifo/b"],
+        &["local/test#ext/fifo/a", "local/test#ext/fifo/b"],
         move |_bus, d| {
             let log = Arc::clone(&log_a);
             Box::pin(async move {
@@ -128,7 +128,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
 
     let bus = orch.bus();
     bus.publish(
-        "local/test#fifo/a",
+        "local/test#ext/fifo/a",
         Some("peer-1"),
         b"first".to_vec(),
         Some("peer-1"),
@@ -136,7 +136,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     .await
     .unwrap();
     bus.publish(
-        "local/test#fifo/b",
+        "local/test#ext/fifo/b",
         Some("peer-1"),
         b"second".to_vec(),
         Some("peer-1"),
@@ -148,8 +148,8 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     assert_eq!(
         log.lock().unwrap().as_slice(),
         &[
-            "local/test#fifo/a:first".to_string(),
-            "local/test#fifo/b:second".to_string(),
+            "local/test#ext/fifo/a:first".to_string(),
+            "local/test#ext/fifo/b:second".to_string(),
         ],
         "same ordering_key across distinct channels must serialize FIFO"
     );
@@ -163,7 +163,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
     let v_wild = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/other",
-        &["ghcr.io/other/worker#*"],
+        &["ghcr.io/other/worker#ext/*"],
         move |_bus, _d| {
             let v = Arc::clone(&v_wild);
             Box::pin(async move {
@@ -175,7 +175,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
     let v_owner = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "ghcr.io/other/worker",
-        &["ghcr.io/other/worker#work"],
+        &["ghcr.io/other/worker#ext/work"],
         move |_bus, _d| {
             let v = Arc::clone(&v_owner);
             Box::pin(async move {
@@ -190,7 +190,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "ghcr.io/other/worker#work",
+            "ghcr.io/other/worker#ext/work",
             Vec::new(),
             RequestOptions::default(),
         )
@@ -203,7 +203,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "ghcr.io/other/worker#work",
+            "ghcr.io/other/worker#ext/work",
             Vec::new(),
             RequestOptions {
                 target: Some(ModuleKey::new("local/other")),
@@ -218,7 +218,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "ghcr.io/other/worker#work",
+            "ghcr.io/other/worker#ext/work",
             Vec::new(),
             RequestOptions {
                 target: Some(ModuleKey::new("local/missing")),
@@ -235,7 +235,7 @@ async fn request_timeout_triggers_clean_error() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/slow",
-        &["local/test#slow"],
+        &["local/test#ext/slow"],
         |_bus, _d| {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -248,7 +248,7 @@ async fn request_timeout_triggers_clean_error() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#slow",
+            "local/test#ext/slow",
             Vec::new(),
             RequestOptions {
                 timeout_ms: Some(25),

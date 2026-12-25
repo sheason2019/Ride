@@ -11,10 +11,10 @@ use zenoh::sample::Locality;
 
 use crate::foundation::{
     KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_FLUSH_CHANNEL, KERNEL_STATE_CHANGED_CHANNEL,
-    KERNEL_STATE_CHANNEL, ModuleAddress,
+    KERNEL_STATE_CHANNEL,
 };
 use crate::identity::{
-    capability_matches, channel_origin, channel_pattern_matches, is_wildcard_channel,
+    channel_origin, channel_pattern_matches, is_ext_channel, is_wildcard_channel,
     pattern_specificity_key,
 };
 use crate::zenoh_proto::{
@@ -91,6 +91,7 @@ fn pick_request_handler<'a>(
     target: Option<&ModuleKey>,
 ) -> Option<MatchedHandler> {
     let origin = channel_origin(channel);
+    let allow_non_owner = is_ext_channel(channel) || channel.starts_with("host/kernel#config/");
     let mut candidates = Vec::new();
     for (key, module, retired) in modules {
         if target.is_some_and(|t| t != &key) {
@@ -99,8 +100,11 @@ fn pick_request_handler<'a>(
         let Some(sub) = matching_subs(module.as_ref(), channel).into_iter().next() else {
             continue;
         };
-        let spec = pattern_specificity_key(&sub);
         let is_owner = origin.is_some_and(|orig| owns_origin(module.as_ref(), orig));
+        if !allow_non_owner && !is_owner {
+            continue;
+        }
+        let spec = pattern_specificity_key(&sub);
         candidates.push((
             is_wildcard_channel(&sub),
             !is_owner,
@@ -306,18 +310,10 @@ impl Bus {
 
     fn prepare_dispatch(
         &self,
-        caller: &ModuleKey,
         channel: &str,
         opts: &RequestOptions,
         from_network: bool,
-        cap_kind: &str,
     ) -> Result<DispatchTarget, KernelError> {
-        if !caller.is_host()
-            && !from_network
-            && let Some(target) = opts.target.as_ref()
-        {
-            self.authorize_targeted_call(caller, target, cap_kind)?;
-        }
         let can_forward_central = match &opts.node {
             RequestNode::Peer(target_peer) if !from_network => {
                 if self.role() != NodeRole::Central {
@@ -400,23 +396,6 @@ impl Bus {
         Ok(found)
     }
 
-    fn authorize_targeted_call(
-        &self,
-        caller: &ModuleKey,
-        target: &ModuleKey,
-        kind: &str,
-    ) -> Result<(), KernelError> {
-        let caller_addr = ModuleAddress::new(caller.as_str());
-        let target_addr = ModuleAddress::new(target.as_str());
-        let caps = self.module_capabilities(caller).unwrap_or_default();
-        if !capability_matches(&caps, &caller_addr, &target_addr, kind) {
-            return Err(KernelError::Forbidden(format!(
-                "module `{caller}` lacks `{kind}:{target}` capability"
-            )));
-        }
-        Ok(())
-    }
-
     pub async fn request_typed(
         &self,
         caller: ModuleKey,
@@ -426,7 +405,7 @@ impl Bus {
         opts: RequestOptions,
         from_network: bool,
     ) -> Result<Vec<u8>, KernelError> {
-        match self.prepare_dispatch(&caller, channel, &opts, from_network, "rpc")? {
+        match self.prepare_dispatch(channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
                 central,
                 key_expr,
@@ -486,7 +465,7 @@ impl Bus {
         opts: RequestOptions,
         from_network: bool,
     ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
-        match self.prepare_dispatch(&caller, channel, &opts, from_network, "stream")? {
+        match self.prepare_dispatch(channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
                 central,
                 key_expr,
@@ -559,6 +538,12 @@ impl Bus {
         payload: Vec<u8>,
         opts: GatherOptions,
     ) -> Result<Vec<ContributionData>, String> {
+        if !caller.is_host() && !super::manifest::is_allowed_guest_gather(caller.as_str(), channel)
+        {
+            return Err(format!(
+                "module `{caller}` is not allowed to gather on `{channel}`"
+            ));
+        }
         let (session, node_seg) = self.session_and_node();
         let query_timeout = opts
             .timeout_ms
@@ -684,6 +669,11 @@ impl Bus {
         payload: Vec<u8>,
         opts: PublishOptions,
     ) -> Result<(), String> {
+        if !caller.is_host() && channel_origin(channel) != Some(caller.as_str()) {
+            return Err(format!(
+                "module `{caller}` is not allowed to publish on `{channel}`"
+            ));
+        }
         let (session, node_seg) = self.session_and_node();
         let (key_expr, locality, is_local) = match opts.target {
             PublishTarget::Local => (

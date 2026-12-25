@@ -39,12 +39,12 @@ fn assets_manifest_validation_enforces_relative_confinement() {
         "protocol": PROTOCOL_VERSION,
         "wasm": "notes.wasm",
         "assets": "assets/notes",
-        "capabilities": ["agent.read", "rpc:self"]
+        "capabilities": ["config:notes", "state:notes"]
     })
     .to_string();
     let parsed = ModuleManifest::parse(&valid).expect("valid assets manifest");
     assert_eq!(parsed.assets.as_deref(), Some("assets/notes"));
-    assert_eq!(parsed.capabilities, vec!["agent.read", "rpc:self"]);
+    assert_eq!(parsed.capabilities, vec!["config:notes", "state:notes"]);
 
     for bad in [
         // parent traversal

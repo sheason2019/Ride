@@ -188,11 +188,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
             "wasm": "caller.wasm",
-            "capabilities": [
-                "rpc:local/greeter-one",
-                "stream:local/greeter-one",
-                "rpc:local/greeter-missing"
-            ]
+            "capabilities": []
         })
         .to_string(),
     )

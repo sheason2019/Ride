@@ -26,10 +26,7 @@ mod tool_types;
 mod tools;
 mod wire;
 
-use crate::ride::kernel::bus::{
-    self, CongestionControl, Delivery, ModuleContext, Priority, PublishOptions, PublishTarget,
-    RequestNode, RequestOptions,
-};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestNode, RequestOptions};
 use crate::ride::kernel::sys::NodeRole;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -101,36 +98,26 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
             } else {
                 None
             };
-        if role == NodeRole::Peer {
-            let _ = bus::publish(
+        let notify_changed = || {
+            bus::request(
                 CHAT_EXT_CHANGED.to_string(),
                 Vec::new(),
-                PublishOptions {
-                    target: PublishTarget::Local,
-                    ordering_key: None,
-                    congestion: CongestionControl::Drop,
-                    priority: Priority::Data,
-                    express: false,
+                RequestOptions {
+                    node: RequestNode::Local,
+                    allow_draining: false,
+                    target: None,
+                    timeout_ms: Some(1_000),
                 },
             )
-            .await;
+        };
+        if role == NodeRole::Peer {
+            let _ = notify_changed().await;
         }
         ctx.wait_teardown().await;
         drop(presence);
         drop(tasks);
         if role == NodeRole::Peer {
-            let _ = bus::publish(
-                CHAT_EXT_CHANGED.to_string(),
-                Vec::new(),
-                PublishOptions {
-                    target: PublishTarget::Local,
-                    ordering_key: None,
-                    congestion: CongestionControl::Drop,
-                    priority: Priority::Data,
-                    express: false,
-                },
-            )
-            .await;
+            let _ = notify_changed().await;
         }
         Ok(())
     }

@@ -34,7 +34,7 @@ pub struct ModuleManifest {
     /// Dangerous permissions declared by this module (least privilege).
     #[serde(default)]
     pub permissions: ModulePermissions,
-    /// Non-kernel shell/RPC capabilities declared by this module (e.g. `rpc:self`, `stream:self`, `storage:self`).
+    /// Kernel resource capabilities declared by this module (e.g. `config:<section>`, `state:<key>`).
     #[serde(default)]
     pub capabilities: Vec<String>,
 }
@@ -166,18 +166,84 @@ impl ModuleManifest {
     }
 }
 
-/// Whether a guest WASM module may subscribe to `channel`.
-/// Blocks kernel control-plane channels (`modules`, `modules/install`, `module/stream`,
-/// `module/retired`, `config`, `state`, and any `host/kernel#*` wildcard).
-pub(crate) fn is_allowed_guest_subscribe(channel: &str) -> bool {
-    let Some(path) = channel.strip_prefix(&format!("{KERNEL_ORIGIN}#")) else {
-        return !channel.is_empty();
+fn is_public_live_channel(path: &str) -> bool {
+    path == "live"
+        || path.starts_with("live/")
+        || path.ends_with("/live")
+        || path.contains("/live/")
+}
+
+/// Channels that carry host/owner broadcast notifications only and must never
+/// accept guest `gather` queries or expose gather queryables.
+pub(crate) fn is_pub_only_channel(channel: &str) -> bool {
+    let Some((origin, path)) = channel.split_once('#') else {
+        return false;
     };
-    matches!(
-        path,
-        "flush" | "config/changed" | "config/schema" | "state/changed"
-    ) || (!is_wildcard_channel(channel)
-        && (path.starts_with("link/") || path.starts_with("config/apply/")))
+    if origin == KERNEL_ORIGIN {
+        return matches!(path, "config/changed" | "state/changed") || path.starts_with("link/");
+    }
+    is_public_live_channel(path)
+}
+
+/// Whether guest module `caller` may subscribe to resolved `channel`.
+///
+/// - Own origin (`<caller>#*`): always allowed.
+/// - Kernel origin (`host/kernel#*`): explicit allowlist (`flush`, `config/changed`,
+///   `config/schema`, `state/changed`, non-wildcard `link/*`, and own `config/apply/<caller>`).
+/// - Cross-origin extension points (`<other>#ext/*`): allowed when non-wildcard, with
+///   `#ext/tool-execute/<id>` restricted to `<caller>`.
+/// - Cross-origin public live broadcasts (`<other>#.../live` or `#.../live/...`): allowed
+///   when non-wildcard.
+/// - All other cross-origin subscriptions (private endpoints or wildcards): denied.
+pub(crate) fn is_allowed_guest_subscribe(caller: &str, channel: &str) -> bool {
+    let Some((origin, path)) = channel.split_once('#') else {
+        return false;
+    };
+    if origin.is_empty() || path.is_empty() {
+        return false;
+    }
+    if origin == caller {
+        return true;
+    }
+    if origin == KERNEL_ORIGIN {
+        return matches!(
+            path,
+            "flush" | "config/changed" | "config/schema" | "state/changed"
+        ) || (!is_wildcard_channel(channel)
+            && (path.starts_with("link/") || path == format!("config/apply/{caller}")));
+    }
+    if is_wildcard_channel(channel) {
+        return false;
+    }
+    if let Some(target_id) = path.strip_prefix("ext/tool-execute/") {
+        return target_id == caller;
+    }
+    path.starts_with("ext/") || is_public_live_channel(path)
+}
+
+/// Whether guest module `caller` may issue `bus::gather` on resolved `channel`.
+///
+/// - Own origin (`<caller>#*`) when non-wildcard and non-pub-only: allowed.
+/// - Kernel origin (`host/kernel#*`): only `host/kernel#config/schema`.
+/// - Cross-origin extension seams (`<other>#ext/*`) when non-wildcard and non-pub-only: allowed.
+/// - All pub-only live broadcasts and kernel notifications: denied.
+pub(crate) fn is_allowed_guest_gather(caller: &str, channel: &str) -> bool {
+    let Some((origin, path)) = channel.split_once('#') else {
+        return false;
+    };
+    if origin.is_empty() || path.is_empty() || is_wildcard_channel(channel) {
+        return false;
+    }
+    if is_pub_only_channel(channel) {
+        return false;
+    }
+    if origin == caller {
+        return true;
+    }
+    if origin == KERNEL_ORIGIN {
+        return path == "config/schema";
+    }
+    crate::identity::is_ext_channel(channel)
 }
 
 fn is_safe_manifest_rel(raw: &str) -> bool {
@@ -319,20 +385,33 @@ mod tests {
     }
 
     #[test]
-    fn guest_subscribe_policy_protects_kernel_control_plane() {
+    fn guest_subscribe_policy_enforces_origin_ownership_and_kernel_boundaries() {
+        let caller = "ghcr.io/alice/custom";
         for allowed in [
             "ghcr.io/alice/custom#ready",
             "ghcr.io/alice/custom#sub/*",
+            "ghcr.io/alice/custom#**",
             "host/kernel#flush",
+            "host/kernel#config/changed",
+            "host/kernel#config/schema",
+            "host/kernel#state/changed",
             "host/kernel#link/up",
+            "host/kernel#config/apply/ghcr.io/alice/custom",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/ghcr.io/alice/custom",
+            "ghcr.io/sheason2019/ride-std-agent#agents/live",
+            "ghcr.io/sheason2019/ride-std-provider#models/live",
+            "ghcr.io/sheason2019/ride-std-agent#events/live/agent-1",
+            "host/tauri#ext/entries",
         ] {
             assert!(
-                is_allowed_guest_subscribe(allowed),
+                is_allowed_guest_subscribe(caller, allowed),
                 "expected allowed: {allowed}"
             );
         }
         for denied in [
             "",
+            "no-hash",
             "host/kernel#module/rpc",
             "host/kernel#ext/http",
             "host/kernel#modules",
@@ -342,12 +421,56 @@ mod tests {
             "host/kernel#service/changed",
             "host/kernel#*",
             "host/kernel#link/*",
+            "host/kernel#config/apply/ghcr.io/bob/victim",
             "host/kernel#machine/*",
             "host/kernel#machines/*",
+            "ghcr.io/sheason2019/ride-std-agent#api",
+            "ghcr.io/sheason2019/ride-std-agent#**",
+            "ghcr.io/sheason2019/ride-std-agent#ext/*",
+            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/ghcr.io/bob/victim",
+            "ghcr.io/sheason2019/ride-std-provider#providers",
+            "ghcr.io/sheason2019/ride-std-provider#stream",
+            "ghcr.io/sheason2019/ride-std-ext-dispatch#execute",
+            "ghcr.io/sheason2019/ride-std-agent#events/live/*",
         ] {
             assert!(
-                !is_allowed_guest_subscribe(denied),
+                !is_allowed_guest_subscribe(caller, denied),
                 "expected denied: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn guest_gather_policy_blocks_pub_only_and_kernel_notifications() {
+        let caller = "ghcr.io/alice/custom";
+        for allowed in [
+            "ghcr.io/alice/custom#query",
+            "host/kernel#config/schema",
+            "ghcr.io/sheason2019/ride-std-peer#ext/paste",
+            "host/tauri#ext/entries",
+        ] {
+            assert!(
+                is_allowed_guest_gather(caller, allowed),
+                "expected gather allowed: {allowed}"
+            );
+        }
+        for denied in [
+            "",
+            "host/kernel#config/changed",
+            "host/kernel#state/changed",
+            "host/kernel#link/up",
+            "host/kernel#flush",
+            "host/kernel#modules",
+            "ghcr.io/sheason2019/ride-std-provider#models/live",
+            "ghcr.io/sheason2019/ride-std-agent#events/live",
+            "ghcr.io/sheason2019/ride-std-agent#events/live/agent-1",
+            "ghcr.io/alice/custom#events/live",
+            "ghcr.io/sheason2019/ride-std-agent#api",
+            "ghcr.io/sheason2019/ride-std-agent#ext/*",
+        ] {
+            assert!(
+                !is_allowed_guest_gather(caller, denied),
+                "expected gather denied: {denied}"
             );
         }
     }

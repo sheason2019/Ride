@@ -153,8 +153,91 @@ fn validate_mcp_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>,
     Ok(servers)
 }
 
+const SECRET_MASK: &str = "••••••••";
+
+fn is_trusted_config_caller(caller: &str) -> bool {
+    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
+}
+
+fn mask_secret_map(map: &mut BTreeMap<String, String>) {
+    for val in map.values_mut() {
+        if !val.is_empty() {
+            *val = SECRET_MASK.to_string();
+        }
+    }
+}
+
+fn mask_servers(servers: &BTreeMap<String, McpServerConfig>) -> BTreeMap<String, McpServerConfig> {
+    servers
+        .iter()
+        .map(|(name, cfg)| {
+            let mut masked = cfg.clone();
+            match &mut masked.transport {
+                crate::config::McpTransport::Stdio { env, .. } => mask_secret_map(env),
+                crate::config::McpTransport::Http { headers, .. } => mask_secret_map(headers),
+            }
+            (name.clone(), masked)
+        })
+        .collect()
+}
+
+fn resolve_secret_map(
+    server_name: &str,
+    field: &str,
+    incoming: &mut BTreeMap<String, String>,
+    existing: Option<&BTreeMap<String, String>>,
+) -> Result<(), String> {
+    for (k, v) in incoming.iter_mut() {
+        if v == SECRET_MASK {
+            match existing.and_then(|m| m.get(k)) {
+                Some(stored) => *v = stored.clone(),
+                None => {
+                    return Err(format!(
+                        "server `{server_name}` {field} key `{k}` has no stored value to preserve"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_masked_secrets(
+    incoming: &mut BTreeMap<String, McpServerConfig>,
+    existing: &BTreeMap<String, McpServerConfig>,
+) -> Result<(), Vec<String>> {
+    let mut issues = Vec::new();
+    for (name, cfg) in incoming.iter_mut() {
+        let prev = existing.get(name);
+        let res = match &mut cfg.transport {
+            crate::config::McpTransport::Stdio { env, .. } => {
+                let prev_env = prev.and_then(|p| match &p.transport {
+                    crate::config::McpTransport::Stdio { env, .. } => Some(env),
+                    _ => None,
+                });
+                resolve_secret_map(name, "env", env, prev_env)
+            }
+            crate::config::McpTransport::Http { headers, .. } => {
+                let prev_headers = prev.and_then(|p| match &p.transport {
+                    crate::config::McpTransport::Http { headers, .. } => Some(headers),
+                    _ => None,
+                });
+                resolve_secret_map(name, "headers", headers, prev_headers)
+            }
+        };
+        if let Err(err) = res {
+            issues.push(err);
+        }
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues)
+    }
+}
+
 pub(crate) async fn handle_schema() -> Result<Vec<u8>, String> {
-    let servers = config::load().await?;
+    let servers = mask_servers(&config::load().await?);
     let current = serde_json::to_value(&servers).map_err(|err| err.to_string())?;
     serde_json::to_vec(&mcp_schema_json(&current)).map_err(|err| err.to_string())
 }
@@ -175,15 +258,26 @@ pub(crate) async fn handle_apply(d: &Delivery) -> Result<Vec<u8>, String> {
             Err(issues) => json!({ "ok": false, "issues": issues }),
         },
         McpConfigOp::Save { value } => {
-            let servers = match validate_mcp_value(value) {
+            let caller = d.meta().caller;
+            if !is_trusted_config_caller(&caller) {
+                return Err(format!(
+                    "forbidden: caller `{caller}` cannot modify mcp config"
+                ));
+            }
+            let mut servers = match validate_mcp_value(value) {
                 Ok(s) => s,
                 Err(issues) => {
                     return serde_json::to_vec(&json!({ "ok": false, "issues": issues }))
                         .map_err(|err| err.to_string());
                 }
             };
+            let existing = config::load().await?;
+            if let Err(issues) = merge_masked_secrets(&mut servers, &existing) {
+                return serde_json::to_vec(&json!({ "ok": false, "issues": issues }))
+                    .map_err(|err| err.to_string());
+            }
             config::save(&servers).await?;
-            json!({ "ok": true, "issues": [], "value": servers })
+            json!({ "ok": true, "issues": [], "value": mask_servers(&servers) })
         }
     };
     serde_json::to_vec(&body).map_err(|err| err.to_string())
@@ -228,5 +322,83 @@ mod tests {
             "bad": { "type": "http", "url": "ftp://example.com/mcp" }
         });
         assert!(validate_mcp_value(bad_url).is_err());
+    }
+
+    #[test]
+    fn masks_and_preserves_env_and_headers_secrets() {
+        let existing = validate_mcp_value(json!({
+            "fs": {
+                "enabled": true,
+                "type": "stdio",
+                "command": "npx",
+                "env": { "API_KEY": "secret-123", "EMPTY": "" }
+            },
+            "remote": {
+                "enabled": true,
+                "type": "http",
+                "url": "https://example.com/mcp",
+                "headers": { "Authorization": "Bearer topsecret" }
+            }
+        }))
+        .unwrap();
+
+        let masked = mask_servers(&existing);
+        let masked_json = serde_json::to_value(&masked).unwrap();
+        assert_eq!(masked_json["fs"]["env"]["API_KEY"], SECRET_MASK);
+        assert_eq!(masked_json["fs"]["env"]["EMPTY"], "");
+        assert_eq!(
+            masked_json["remote"]["headers"]["Authorization"],
+            SECRET_MASK
+        );
+
+        let mut incoming = validate_mcp_value(json!({
+            "fs": {
+                "enabled": true,
+                "type": "stdio",
+                "command": "npx",
+                "env": { "API_KEY": SECRET_MASK, "NEW_VAR": "plain" }
+            },
+            "remote": {
+                "enabled": true,
+                "type": "http",
+                "url": "https://example.com/mcp",
+                "headers": { "Authorization": SECRET_MASK }
+            }
+        }))
+        .unwrap();
+        merge_masked_secrets(&mut incoming, &existing).expect("preserves existing secrets");
+        let merged_json = serde_json::to_value(&incoming).unwrap();
+        assert_eq!(merged_json["fs"]["env"]["API_KEY"], "secret-123");
+        assert_eq!(merged_json["fs"]["env"]["NEW_VAR"], "plain");
+        assert_eq!(
+            merged_json["remote"]["headers"]["Authorization"],
+            "Bearer topsecret"
+        );
+
+        let mut unknown_mask = validate_mcp_value(json!({
+            "remote": {
+                "enabled": true,
+                "type": "http",
+                "url": "https://example.com/mcp",
+                "headers": { "X-New": SECRET_MASK }
+            }
+        }))
+        .unwrap();
+        let issues = merge_masked_secrets(&mut unknown_mask, &existing)
+            .expect_err("mask without stored value must fail");
+        assert!(issues[0].contains("X-New"), "{issues:?}");
+    }
+
+    #[test]
+    fn trusted_config_caller_allows_only_chat_and_host() {
+        assert!(is_trusted_config_caller(
+            "ghcr.io/sheason2019/ride-std-chat"
+        ));
+        assert!(is_trusted_config_caller("host/host"));
+        assert!(is_trusted_config_caller("host/cli"));
+        assert!(!is_trusted_config_caller("local/untrusted"));
+        assert!(!is_trusted_config_caller(
+            "ghcr.io/sheason2019/ride-std-ext-time"
+        ));
     }
 }

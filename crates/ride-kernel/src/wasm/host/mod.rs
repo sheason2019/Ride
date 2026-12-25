@@ -599,11 +599,9 @@ async fn subscribe_channel(
         let caller = state.caller_key();
         let bus = state.bus.clone();
         let resolved = crate::identity::resolve_listen_channel(&channel, &caller.0);
-        let allowed = resolved.as_ref().is_ok_and(|ch| {
-            let apply_prefix = format!("{}/", crate::foundation::KERNEL_CONFIG_APPLY_PREFIX);
-            super::manifest::is_allowed_guest_subscribe(ch)
-                && (!ch.starts_with(&apply_prefix) || *ch == format!("{apply_prefix}{}", caller.0))
-        });
+        let allowed = resolved
+            .as_ref()
+            .is_ok_and(|ch| super::manifest::is_allowed_guest_subscribe(&caller.0, ch));
         let channels = match ctx_res {
             Some(ref res) => state
                 .table

@@ -30,12 +30,12 @@ impl Guest for Listener {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let mut streams = Vec::new();
         for ch in [
-            "local/test#probe",
-            "local/test#refuse",
-            "local/test#selfemit",
-            "local/test#reply-drop",
-            "local/test#call-target",
-            "local/test#spoof",
+            "local/test#ext/probe",
+            "local/test#ext/refuse",
+            "local/test#ext/selfemit",
+            "local/test#ext/reply-drop",
+            "local/test#ext/call-target",
+            "local/test#ext/spoof",
             "#origin",
         ] {
             if let Ok(stream) = ctx.subscribe(ch.to_string()).await {
@@ -80,40 +80,40 @@ impl Guest for Listener {
 }
 
 async fn handle_delivery(channel: &str, d: &Delivery) -> Result<Option<Vec<u8>>, String> {
-    if channel == "local/test#refuse" {
+    if channel == "local/test#ext/refuse" {
         return Err("refused by guest".into());
     }
-    if channel == "local/test#reply-drop" {
+    if channel == "local/test#ext/reply-drop" {
         return Ok(None);
     }
-    if channel == "local/test#probe" {
+    if channel == "local/test#ext/probe" {
         let meta = d.meta();
         let seed = String::from_utf8(d.payload()).unwrap_or_default();
         return Ok(Some(
             format!("caller={};seed={seed}", meta.caller).into_bytes(),
         ));
     }
-    if channel == "local/test#selfemit" {
+    if channel == "local/test#ext/selfemit" {
         let payload = d.payload();
         if let Some(rest) = payload.strip_prefix(b"inner:") {
             return Ok(Some(rest.to_vec()));
         }
         let mut inner = b"inner:outer".to_vec();
         inner.extend_from_slice(&payload);
-        let reply = bus::request("local/test#selfemit".to_string(), inner, opts()).await?;
+        let reply = bus::request("local/test#ext/selfemit".to_string(), inner, opts()).await?;
         let mut out = reply;
         out.extend_from_slice(b";after=outer-continued");
         return Ok(Some(out));
     }
-    if channel == "local/test#call-target" {
+    if channel == "local/test#ext/call-target" {
         let target_ch =
-            String::from_utf8(d.payload()).unwrap_or_else(|_| "local/test#probe".to_string());
+            String::from_utf8(d.payload()).unwrap_or_else(|_| "local/test#ext/probe".to_string());
         let reply = bus::request(target_ch, b"from-call-target".to_vec(), opts()).await?;
         return Ok(Some(reply));
     }
-    if channel == "local/test#spoof" {
+    if channel == "local/test#ext/spoof" {
         let reply = bus::request(
-            "local/test#probe".to_string(),
+            "local/test#ext/probe".to_string(),
             b"from-spoof".to_vec(),
             opts(),
         )

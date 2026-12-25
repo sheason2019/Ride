@@ -35,7 +35,7 @@ wit_bindgen::generate!({
     additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#event";
+const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#events/live";
 const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-std-agent#ext/instruction";
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest";
 const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-annotate";
@@ -724,7 +724,12 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                 let mut event_sub = ctx.subscribe(AGENT_EVENT.to_string()).await?;
                 spawn_local(async move {
                     while let Some(d) = event_sub.next().await {
-                        handle_agent_event(&d);
+                        let caller = d.meta().caller;
+                        if caller == "ghcr.io/sheason2019/ride-std-agent"
+                            || caller.starts_with("host/")
+                        {
+                            handle_agent_event(&d);
+                        }
                         d.reply(&[]);
                     }
                 });
@@ -750,15 +755,14 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                     }));
                 }
                 let notify_changed = || {
-                    bus::publish(
+                    bus::request(
                         CHAT_EXT_CHANGED.to_string(),
                         Vec::new(),
-                        bus::PublishOptions {
-                            target: bus::PublishTarget::Local,
-                            ordering_key: None,
-                            congestion: bus::CongestionControl::Drop,
-                            priority: bus::Priority::Data,
-                            express: false,
+                        bus::RequestOptions {
+                            node: bus::RequestNode::Local,
+                            allow_draining: false,
+                            target: None,
+                            timeout_ms: Some(1_000),
                         },
                     )
                 };

@@ -32,7 +32,7 @@ pub(crate) fn set_event_hook(hook: Option<EventHook>) {
     *EVENT_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
 }
 
-const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#event";
+const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#events/live";
 const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-std-agent#ext/instruction";
 const IDENTITY: &str = "你是 Ride 中的一个智能体。Ride 是一个多智能体工作区运行时。\n思考和推理过程使用中文；工具名、参数名、协议标记和输出格式保持原样。";
 const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest";

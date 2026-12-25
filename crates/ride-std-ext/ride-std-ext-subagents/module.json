@@ -21,7 +21,5 @@
   "permissions": {
     "dangerous": []
   },
-  "capabilities": [
-    "rpc:ghcr.io/sheason2019/ride-std-peer"
-  ]
+  "capabilities": []
 }

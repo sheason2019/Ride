@@ -3,6 +3,6 @@
   "version": "0.1.0",
   "protocol": "0.1.2",
   "wasm": "example_kernel.wasm",
-  "capabilities": ["rpc:self"],
+  "capabilities": [],
   "permissions": { "dangerous": [] }
 }

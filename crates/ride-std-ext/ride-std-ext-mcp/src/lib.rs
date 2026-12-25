@@ -52,25 +52,24 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                     }
                 }
             });
-            let local_pub = || bus::PublishOptions {
-                target: bus::PublishTarget::Local,
-                ordering_key: None,
-                congestion: bus::CongestionControl::Drop,
-                priority: bus::Priority::Data,
-                express: false,
+            let local_req = || bus::RequestOptions {
+                node: bus::RequestNode::Local,
+                allow_draining: false,
+                target: None,
+                timeout_ms: Some(1_000),
             };
             ctx.ready();
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_pub()).await;
+            let _ = bus::request(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_req()).await;
             ctx.wait_teardown().await;
             drop(row_task);
-            let _ = bus::publish(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_pub()).await;
+            let _ = bus::request(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_req()).await;
             return Ok(());
         }
         let channels = [
             "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
             "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
             "ghcr.io/sheason2019/ride-std-agent#ext/instruction",
-            "ghcr.io/sheason2019/ride-std-agent#event",
+            "ghcr.io/sheason2019/ride-std-agent#events/live",
             schema::SCHEMA_CHANNEL,
             schema::APPLY_SELF_CHANNEL,
             CONFIG_CHANGED_CHANNEL,
@@ -103,10 +102,14 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                             "ghcr.io/sheason2019/ride-std-agent#ext/instruction" => {
                                 instruction(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#event" => {
-                                inbox::on_agent_event(&d.payload())
-                                    .await
-                                    .map(|()| Vec::new())
+                            "ghcr.io/sheason2019/ride-std-agent#events/live" => {
+                                if !is_trusted_agent_caller(&d.meta().caller) {
+                                    Ok(Vec::new())
+                                } else {
+                                    inbox::on_agent_event(&d.payload())
+                                        .await
+                                        .map(|()| Vec::new())
+                                }
                             }
                             schema::SCHEMA_CHANNEL => schema::handle_schema().await,
                             schema::APPLY_SELF_CHANNEL => schema::handle_apply(&d).await,
@@ -257,7 +260,17 @@ async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
+fn is_trusted_agent_caller(caller: &str) -> bool {
+    caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
+}
+
 async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
+    let caller = d.meta().caller;
+    if !is_trusted_agent_caller(&caller) {
+        return Err(format!(
+            "forbidden: caller `{caller}` cannot invoke mcp tool-execute"
+        ));
+    }
     let request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let (blocks, is_error) = if request.tool_name == MCP_TOOL {

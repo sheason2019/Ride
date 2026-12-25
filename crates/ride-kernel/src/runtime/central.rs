@@ -661,7 +661,7 @@ mod tests {
             .gather_from(
                 ModuleKey::host("host"),
                 None,
-                "local/test#probe",
+                "local/test#ext/probe",
                 b"cold-boot".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Local,
@@ -689,7 +689,7 @@ mod tests {
             .gather_from(
                 ModuleKey::host("host"),
                 None,
-                "local/test#probe",
+                "local/test#ext/probe",
                 b"from-peer".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,

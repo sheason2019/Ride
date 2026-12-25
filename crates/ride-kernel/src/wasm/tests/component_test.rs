@@ -87,7 +87,7 @@ async fn a_real_component_listener_reads_payload_and_replies() {
         .await
         .unwrap();
     let bus = orch.bus();
-    let reply = super::deliver_host(&bus, "local/test#probe", "peer", "from-host")
+    let reply = super::deliver_host(&bus, "local/test#ext/probe", "peer", "from-host")
         .await
         .expect("the real guest listener ran");
     assert_eq!(
@@ -107,7 +107,7 @@ async fn a_listener_can_reenter_itself_on_the_bus() {
     let bus = orch.bus();
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        super::deliver_host(&bus, "local/test#selfemit", "peer", ":seed"),
+        super::deliver_host(&bus, "local/test#ext/selfemit", "peer", ":seed"),
     )
     .await
     .expect("the reentrant call completes instead of hanging")
@@ -126,7 +126,7 @@ async fn dropping_delivery_without_reply_resolves_empty_ok() {
     orch.mount_and_start(Arc::new(listener_module(&runtime, "local/drop-probe")))
         .await
         .unwrap();
-    let reply = super::deliver_host(&orch.bus(), "local/test#reply-drop", "peer", Vec::new())
+    let reply = super::deliver_host(&orch.bus(), "local/test#ext/reply-drop", "peer", Vec::new())
         .await
         .expect("dropping Delivery resolves with empty Ok");
     assert!(reply.is_empty());
@@ -142,12 +142,12 @@ async fn runtime_subscription_routing_ignores_unsubscribed_channels() {
         .unwrap();
     let bus = orch.bus();
     assert!(
-        super::deliver_host(&bus, "local/test#probe", "peer", Vec::new())
+        super::deliver_host(&bus, "local/test#ext/probe", "peer", Vec::new())
             .await
             .is_ok()
     );
     assert!(
-        super::deliver_host(&bus, "local/test#never-subscribed", "peer", Vec::new())
+        super::deliver_host(&bus, "local/test#ext/never-subscribed", "peer", Vec::new())
             .await
             .is_err()
     );
@@ -201,6 +201,6 @@ async fn runtime_tracks_registered_host_extensions() {
         .unwrap();
     assert!(
         orch.bus()
-            .has_module_listener("local/ext-mod", "local/test#probe")
+            .has_module_listener("local/ext-mod", "local/test#ext/probe")
     );
 }

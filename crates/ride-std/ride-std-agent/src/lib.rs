@@ -124,7 +124,7 @@ async fn route(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
         storage::EVENTS_CATCHUP_CHANNEL => storage::stream::handle_catchup(&d.payload()).await,
         storage::EVENTS_PAGE_CHANNEL => storage::stream::handle_page(&d.payload()).await,
         schema::SCHEMA_CHANNEL => schema::handle_schema(&d.payload()).await,
-        schema::APPLY_SELF_CHANNEL => schema::handle_apply(&d.payload()).await,
+        schema::APPLY_SELF_CHANNEL => schema::handle_apply(d).await,
         model_cache::MODELS_LIVE_CHANNEL => {
             model_cache::apply_changed(&d.payload());
             Ok(Vec::new())

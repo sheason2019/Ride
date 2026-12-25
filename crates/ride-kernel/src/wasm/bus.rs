@@ -668,6 +668,11 @@ impl Bus {
         if self.role() == NodeRole::Central && !meta.local {
             meta.caller = sanitize_remote_caller(Some(meta.caller)).0;
         }
+        if !ModuleKey::new(&meta.caller).is_host()
+            && channel_origin(&channel) != Some(meta.caller.as_str())
+        {
+            return None;
+        }
         Some((channel, meta, sample.payload().to_bytes().into_owned()))
     }
 
@@ -682,6 +687,10 @@ impl Bus {
         } else {
             ModuleKey::new(att.caller.unwrap_or_else(|| "host/host".into()))
         };
+        if !caller.is_host() && !super::manifest::is_allowed_guest_gather(caller.as_str(), &channel)
+        {
+            return None;
+        }
         let payload = query
             .payload()
             .map(|p| p.to_bytes().into_owned())
@@ -800,7 +809,7 @@ async fn declare_one_pattern(
         pat.clone(),
     );
     let gather_fut = async {
-        if !include_gather {
+        if !include_gather || super::manifest::is_pub_only_channel(&pat) {
             return None;
         }
         let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) else {

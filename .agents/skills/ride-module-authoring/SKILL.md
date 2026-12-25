@@ -44,7 +44,7 @@ Single-module schema (`protocol: "0.1.2"`):
   "provides": [],
   "dependencies": [],
   "permissions": { "dangerous": [] },
-  "capabilities": ["rpc:self", "stream:self", "storage:self"]
+  "capabilities": []
 }
 ```
 
@@ -53,11 +53,11 @@ Single-module schema (`protocol: "0.1.2"`):
 - `protocol` — must be exactly `"0.1.2"`; the kernel refuses any other protocol at parse time.
 - `essential` — platform modules only. Third-party modules must **not** declare `"essential": true`, and must never overwrite `ride-std` modules.
 - `wasm` — module-relative `.wasm` path.
-- `assets` — optional asset directory unpacked to `/assets` in the sandbox and served under `ride-mod://...`.
-- `provides` / `dependencies` — interface URIs (e.g. `ghcr.io/alice/my-api@0.1.0`) for dependency resolution and `interface:<url>` target routing.
+- `assets` — optional asset directory unpacked to `/assets` in the sandbox.
+- `dependencies` — package dependencies for OCI dependency resolution.
 - `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net`.
-- `capabilities` (optional) — flat list of host/shell/bus capabilities (e.g. `rpc:self`, `stream:self`, `rpc:interface:<url>`, `stream:interface:<url>`, `storage:self`, `state:write`, `navigation`, `ui.toast`). Do **not** use retired `module_rpc:`, `module_stream:`, or `media:serve` prefixes.
-- **Semantic channels (pure Zenoh)**: subscribe to relative `#rpc` / `#<path>` (resolves to `<id>#<path>`) or interface-owned `<iface>#rpc` channels; `host/kernel#module/rpc` is retired.
+- `capabilities` (optional) — kernel resource capabilities (`config:<section>`, `state:<key>`). Bus `publish` is origin-owned (`<self>#*`); cross-origin `subscribe` is restricted to non-wildcard `#ext/*` hooks, `#.../live` broadcasts, and the `host/kernel#*` allowlist.
+- **Semantic channels (pure Zenoh)**: subscribe to relative `#rpc` / `#<path>` (resolves to `<id>#<path>`) or explicit cross-origin `#ext/*` / `#.../live` channels; `host/kernel#module/rpc` is retired.
 - **Dynamic UI/TUI registration**: Top-level Tauri shell entries are advertised dynamically by subscribing to `host/tauri#ext/entries` over `ride:kernel/bus` and replying with optional `{ "title", "title_i18n", "order" }` JSON; Ratatui routes (`ride:ratatui/host@0.1.2`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` is true.
 
 A module's `/module` sandbox directory is private and needs no dangerous permission: pure-UI modules and WASM modules that only use their sandbox plus the bus run with `"dangerous": []`.
