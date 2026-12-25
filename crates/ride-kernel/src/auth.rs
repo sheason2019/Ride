@@ -129,7 +129,7 @@ impl std::fmt::Debug for AuthGate {
     }
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -141,7 +141,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The central's application-authentication authority (Zenoh `auth_usrpwd`
-/// and HTTP Bearer token verification for `/blobs/*`).
+/// and unified HTTP Bearer token verification for all Central endpoints).
 #[derive(Clone)]
 pub struct AuthGate {
     paths: RidePaths,

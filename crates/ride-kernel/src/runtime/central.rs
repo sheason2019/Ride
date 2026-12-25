@@ -159,23 +159,12 @@ pub(crate) async fn start_central(
     .map_err(KernelBootError::Wasm)?;
 
     let blob_orch = orchestrator.clone();
-    let assets_orch = orchestrator.clone();
-    let central = ZenohCentral::attach_with_http(
-        orchestrator.clone(),
-        opened,
-        move |sha| {
-            let Some(loader) = crate::module::bus_loader(&blob_orch.bus()) else {
-                return Err("module loader unavailable".into());
-            };
-            loader.peer_blob(sha)
-        },
-        move |storage_key| {
-            let Some(loader) = crate::module::bus_loader(&assets_orch.bus()) else {
-                return Err("module loader unavailable".into());
-            };
-            loader.peer_assets_root(storage_key)
-        },
-    )
+    let central = ZenohCentral::attach_with_http(orchestrator.clone(), opened, move |sha| {
+        let Some(loader) = crate::module::bus_loader(&blob_orch.bus()) else {
+            return Err("module loader unavailable".into());
+        };
+        loader.peer_blob(sha)
+    })
     .await
     .map_err(|message| KernelBootError::Bind {
         addr: config.bind,
@@ -438,8 +427,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn central_serves_module_assets_over_isolated_subdomain_origin() {
-        let wasm_bytes = crate::module::test_network_listener_wasm();
+    async fn central_serves_http_module_over_bearer_origin_and_peer_capability_gateway() {
+        let wasm_bytes = crate::module::test_http_echo_wasm();
         let expected_sha = crate::module::sha256_hex(&wasm_bytes);
         let manifest = serde_json::json!({
             "id": "local/demo-assets-http",
@@ -454,8 +443,7 @@ mod tests {
             manifest,
             &[
                 ("view.wasm", &wasm_bytes),
-                ("assets/index.html", b"<html>hello-mod</html>"),
-                ("assets/app.js", b"export const ok = 1;"),
+                ("assets/index.txt", b"hello-mod"),
             ],
         )
         .await;
@@ -480,50 +468,47 @@ mod tests {
             "unexpected module origin: {mod_origin}"
         );
         let http = reqwest::Client::new();
+        let token = h.cred.bearer_token().expect("bearer token");
 
-        // Root path serves index.html on the module's own subdomain origin.
-        let html_resp = http
-            .get(format!("{mod_origin}/"))
+        // Unauthenticated Central module request is rejected with 401.
+        let unauth = http
+            .get(format!("{mod_origin}/asset-text"))
             .send()
             .await
-            .expect("GET /");
-        assert_eq!(html_resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(html_resp.text().await.unwrap(), "<html>hello-mod</html>");
+            .expect("unauth GET");
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-        // JS subresource served with JS MIME type at root-relative path.
-        let js_resp = http
-            .get(format!("{mod_origin}/app.js"))
+        // Authenticated Central module request serves its preopened /assets via WASM HTTP handler.
+        let resp = http
+            .get(format!("{mod_origin}/asset-text"))
+            .bearer_auth(&token)
             .send()
             .await
-            .expect("GET /app.js");
-        assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(
-            js_resp
-                .headers()
-                .get("content-type")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "text/javascript; charset=utf-8"
-        );
+            .expect("GET /asset-text");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.text().await.unwrap(), "hello-mod");
 
-        // Path traversal rejected by server confinement (percent-encoded slash prevents peer-side URL normalization).
-        let traversal = http
-            .get(format!("{mod_origin}/%2e%2e%2fmodule.json"))
-            .send()
-            .await
-            .expect("traversal");
-        assert_eq!(traversal.status(), reqwest::StatusCode::FORBIDDEN);
-
-        // Peer SyncedModule carries both Peer and Central per-module subdomain origin URLs.
+        // Peer SyncedModule carries signed Peer capability gateway URLs.
         h.peer.sync_modules().await.expect("peer sync");
         let synced = h.peer.current_modules();
         assert_eq!(synced.len(), 1);
-        assert_eq!(
-            synced[0].central_origin_url.as_deref(),
-            Some(mod_origin.as_str())
+        let peer_origin = synced[0]
+            .peer_origin_url
+            .as_deref()
+            .expect("peer_origin_url populated");
+        assert!(
+            peer_origin.starts_with(&format!("http://{sk}-"))
+                && peer_origin.contains(".localhost:"),
+            "unexpected peer capability origin: {peer_origin}"
         );
-        assert!(synced[0].peer_origin_url.is_some());
+        assert_eq!(synced[0].central_origin_url.as_deref(), Some(peer_origin));
+        let peer_resp = http
+            .get(format!("{peer_origin}/asset-text"))
+            .send()
+            .await
+            .expect("GET peer /asset-text");
+        assert_eq!(peer_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(peer_resp.text().await.unwrap(), "hello-mod");
     }
 
     struct MockInitModule {

@@ -29,7 +29,6 @@ pub(super) struct PeerManifestCache {
     cas_digests: HashSet<String>,
     blob_paths: HashMap<String, PathBuf>,
     assets_blobs: HashMap<String, Vec<u8>>,
-    assets_roots: HashMap<String, PathBuf>,
 }
 
 struct PeerModuleSource {
@@ -44,7 +43,6 @@ struct CacheBuildState<'a> {
     cas_digests: HashSet<String>,
     blob_paths: HashMap<String, PathBuf>,
     assets_blobs: HashMap<String, Vec<u8>>,
-    assets_roots: HashMap<String, PathBuf>,
 }
 
 impl ModuleLoader {
@@ -144,7 +142,6 @@ impl ModuleLoader {
             cas_digests: HashSet::new(),
             blob_paths: HashMap::new(),
             assets_blobs: HashMap::new(),
-            assets_roots: HashMap::new(),
         };
         let mut modules = Vec::new();
         for src in self.collect_peer_sources()? {
@@ -162,7 +159,6 @@ impl ModuleLoader {
             cas_digests: state.cas_digests,
             blob_paths: state.blob_paths,
             assets_blobs: state.assets_blobs,
-            assets_roots: state.assets_roots,
         });
         if self.generation() == generation {
             *self
@@ -203,13 +199,6 @@ impl ModuleLoader {
         Ok(None)
     }
 
-    /// Returns the on-disk static assets root for an enabled module,
-    /// served directly on the module's subdomain origin (`<storage_key>.*`).
-    pub fn peer_assets_root(&self, module_storage_key: &str) -> Result<Option<PathBuf>, String> {
-        let cached = self.build_peer_manifest_cache()?;
-        Ok(cached.assets_roots.get(module_storage_key).cloned())
-    }
-
     pub fn prepare_peer_module<F>(
         &self,
         manifest: &ModuleManifest,
@@ -247,9 +236,6 @@ fn build_peer_module_entry(
         state
             .loader
             .resolve_module_assets_root(&src.code_dir, module, oci_index)?;
-    if let Some((assets_root, _)) = &resolved_assets {
-        state.assets_roots.insert(sk.clone(), assets_root.clone());
-    }
 
     let Some(wasm) = module.wasm.as_deref() else {
         return Ok(None);
@@ -485,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_manifest_exposes_wasm_and_assets_blobs_and_live_assets_root() {
+    fn peer_manifest_exposes_wasm_and_assets_blobs() {
         let home = tempfile::tempdir().expect("temp home");
         let paths = RidePaths::new(home.path());
         let dirs = ModuleDirs::new(&paths, "local/demo-mod");
@@ -519,12 +505,6 @@ mod tests {
             .expect("peer_blob")
             .expect("wasm present");
         assert_eq!(blob, wasm_bytes);
-
-        let root = loader
-            .peer_assets_root(&entry.storage_key)
-            .expect("peer_assets_root ok")
-            .expect("assets root present");
-        assert!(root.join("index.html").is_file());
     }
 
     #[test]
@@ -563,8 +543,6 @@ mod tests {
             ids(loader.peer_manifest().unwrap()),
             vec!["local/mod-a", "local/mod-b"]
         );
-        let sk_a = crate::module::storage_key("local/mod-a");
-        assert!(loader.peer_assets_root(&sk_a).unwrap().is_some());
 
         let dirs_a = ModuleDirs::new(&paths, "local/mod-a");
         let mut state_a = ModuleState::load(&dirs_a.state()).unwrap().unwrap();
@@ -573,7 +551,6 @@ mod tests {
         loader.bump_generation();
 
         assert_eq!(ids(loader.peer_manifest().unwrap()), vec!["local/mod-b"]);
-        assert!(loader.peer_assets_root(&sk_a).unwrap().is_none());
     }
 
     #[test]

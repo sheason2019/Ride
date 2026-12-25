@@ -424,50 +424,62 @@ pub fn bus_loader(bus: &crate::wasm::Bus) -> Option<std::sync::Arc<ModuleLoader>
 }
 
 #[cfg(test)]
+fn build_test_fixture_wasm(fixture_dir: &str, artifact_name: &str) -> Vec<u8> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture_dir);
+    let artifact = dir.join("target/wasm32-wasip3/release").join(artifact_name);
+    let sources = [
+        dir.join("src/lib.rs"),
+        dir.join("wit/kernel.wit"),
+        dir.join("Cargo.toml"),
+    ];
+    let stale = match std::fs::metadata(&artifact) {
+        Ok(meta) => {
+            let built = meta.modified().expect("artifact mtime");
+            sources.iter().any(|source| {
+                std::fs::metadata(source)
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|edited| edited > built)
+            })
+        }
+        Err(_) => true,
+    };
+    if stale {
+        let output = std::process::Command::new(env!("CARGO"))
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .args([
+                "build",
+                "--release",
+                "--target",
+                "wasm32-wasip3",
+                "--offline",
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("cargo runs for {fixture_dir} fixture: {e}"));
+        assert!(
+            output.status.success(),
+            "{fixture_dir} fixture build failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::read(&artifact).unwrap_or_else(|e| panic!("{artifact_name} reads: {e}"))
+}
+
+#[cfg(test)]
 pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
     static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     BYTES
-        .get_or_init(|| {
-            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/network-listener");
-            let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
-            let sources = [
-                dir.join("src/lib.rs"),
-                dir.join("wit/kernel.wit"),
-                dir.join("Cargo.toml"),
-            ];
-            let stale = match std::fs::metadata(&artifact) {
-                Ok(meta) => {
-                    let built = meta.modified().expect("artifact mtime");
-                    sources.iter().any(|source| {
-                        std::fs::metadata(source)
-                            .and_then(|meta| meta.modified())
-                            .is_ok_and(|edited| edited > built)
-                    })
-                }
-                Err(_) => true,
-            };
-            if stale {
-                let output = std::process::Command::new(env!("CARGO"))
-                    .current_dir(&dir)
-                    .env("CARGO_TARGET_DIR", dir.join("target"))
-                    .args([
-                        "build",
-                        "--release",
-                        "--target",
-                        "wasm32-wasip3",
-                        "--offline",
-                    ])
-                    .output()
-                    .expect("cargo runs for network-listener fixture");
-                assert!(
-                    output.status.success(),
-                    "network-listener fixture build failed:\n{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            std::fs::read(&artifact).expect("network_listener.wasm reads")
-        })
+        .get_or_init(|| build_test_fixture_wasm("network-listener", "network_listener.wasm"))
+        .clone()
+}
+
+#[cfg(test)]
+pub(crate) fn test_http_echo_wasm() -> Vec<u8> {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES
+        .get_or_init(|| build_test_fixture_wasm("http-echo", "http_echo.wasm"))
         .clone()
 }
 

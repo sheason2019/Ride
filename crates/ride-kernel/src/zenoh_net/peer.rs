@@ -81,7 +81,19 @@ impl ZenohPeer {
                 });
             }
         };
-        let tunnel = WsZenohTunnel::start(&normalized).await?;
+        let bearer_token = match credential.bearer_token() {
+            Ok(token) => token,
+            Err(err) => {
+                return Ok(OpenedPeerSession {
+                    session: None,
+                    initial_err: Some(err),
+                    locator: normalized,
+                    credential: credential.clone(),
+                    tunnel: None,
+                });
+            }
+        };
+        let tunnel = WsZenohTunnel::start(&normalized, bearer_token).await?;
         let retry_max_ms = if locator_is_loopback(&normalized) {
             LOOPBACK_RETRY_MAX_MS
         } else {
@@ -104,7 +116,12 @@ impl ZenohPeer {
                 tunnel: Some(tunnel),
             }),
             Err(err) => {
-                let classified = classify_zenoh_connect_error(&normalized, &err.to_string()).await;
+                let classified = classify_zenoh_connect_error(
+                    &normalized,
+                    &err.to_string(),
+                    tunnel.last_http_status(),
+                )
+                .await;
                 if classified.is_unauthorized() {
                     return Ok(OpenedPeerSession {
                         session: None,

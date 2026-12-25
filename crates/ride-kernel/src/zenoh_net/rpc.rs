@@ -34,7 +34,8 @@ pub async fn open_oneshot_peer(
 ) -> Result<(zenoh::Session, WsZenohTunnel, String), KernelError> {
     let normalized = normalize_locator(locator).map_err(KernelError::Invalid)?;
     let auth = credential.peer_auth()?;
-    let tunnel = WsZenohTunnel::start(&normalized)
+    let bearer_token = credential.bearer_token()?;
+    let tunnel = WsZenohTunnel::start(&normalized, bearer_token)
         .await
         .map_err(KernelError::Transport)?;
     let cfg = build_peer_config(tunnel.local_locator(), &auth, 0, true, 150, 1_000)
@@ -45,7 +46,12 @@ pub async fn open_oneshot_peer(
     let session = match opened {
         Ok(session) => session,
         Err(err) => {
-            return Err(classify_zenoh_connect_error(&normalized, &err.to_string()).await);
+            return Err(classify_zenoh_connect_error(
+                &normalized,
+                &err.to_string(),
+                tunnel.last_http_status(),
+            )
+            .await);
         }
     };
     Ok((session, tunnel, normalized))

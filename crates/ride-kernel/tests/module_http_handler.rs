@@ -42,6 +42,7 @@ struct HttpEchoHarness {
     server: KernelRuntime,
     port: u16,
     base_url: String,
+    token: String,
     mod_id: &'static str,
     sk: String,
     mod_origin: String,
@@ -60,6 +61,10 @@ async fn boot_http_echo_server() -> HttpEchoHarness {
     .expect("central boots");
     let port = server.port().expect("central port");
     let base_url = format!("http://127.0.0.1:{port}");
+    let token = ride_kernel::auth::PeerCredential::key(&ride_kernel::RidePaths::new(home.path()))
+        .expect("central credential")
+        .bearer_token()
+        .expect("central bearer token");
 
     let mod_id = "local/http-echo";
     let sk = storage_key(mod_id);
@@ -89,6 +94,7 @@ async fn boot_http_echo_server() -> HttpEchoHarness {
         server,
         port,
         base_url,
+        token,
         mod_id,
         sk,
         mod_origin,
@@ -101,9 +107,18 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
     let h = boot_http_echo_server().await;
     let client = reqwest::Client::new();
 
+    // 0. Unauthenticated request to Central module origin is rejected with 401.
+    let unauth = client
+        .get(format!("{}/unauth", h.mod_origin))
+        .send()
+        .await
+        .expect("unauth GET");
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
     // 1. Arbitrary method, nested path, query string, headers, and request body.
     let resp = client
         .post(format!("{}/webhooks/custom/v1?foo=bar&n=2", h.mod_origin))
+        .bearer_auth(&h.token)
         .header("x-client-token", "secret-1")
         .body("hello-wasip3")
         .send()
@@ -134,6 +149,7 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
     // 2. Streaming SSE response body flows through Axum without buffering errors.
     let stream_resp = client
         .get(format!("{}/stream", h.mod_origin))
+        .bearer_auth(&h.token)
         .send()
         .await
         .expect("GET /stream");
@@ -153,6 +169,7 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
     // 3. Even kernel apex paths (/zenoh, /blobs/...) belong to the module on its own subdomain.
     let shadow_resp = client
         .get(format!("{}/zenoh", h.mod_origin))
+        .bearer_auth(&h.token)
         .send()
         .await
         .expect("GET /zenoh on module subdomain");
@@ -161,10 +178,11 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
     assert!(shadow_body.contains("path=/zenoh\n"), "body={shadow_body}");
     assert!(shadow_body.contains("seq=3\n"), "body={shadow_body}");
 
-    // 4. Remote sslip.io Host header routes identically to the module.
+    // 4. Remote sslip.io Host header and X-Ride-Module apex routing both work with Bearer auth.
     let sslip_host = format!("{}.192-168-1-10.sslip.io:{}", h.sk, h.port);
     let sslip_resp = client
         .put(format!("{}/api/items/42", h.base_url))
+        .bearer_auth(&h.token)
         .header("host", &sslip_host)
         .body("payload")
         .send()
@@ -182,10 +200,27 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
         "body={sslip_body}"
     );
 
+    let hdr_resp = client
+        .put(format!("{}/api/via-header", h.base_url))
+        .bearer_auth(&h.token)
+        .header("x-ride-module", &h.sk)
+        .body("hdr-payload")
+        .send()
+        .await
+        .expect("PUT with X-Ride-Module");
+    assert_eq!(hdr_resp.status(), reqwest::StatusCode::OK);
+    let hdr_body = hdr_resp.text().await.unwrap();
+    assert!(
+        hdr_body.contains("path=/api/via-header\n"),
+        "body={hdr_body}"
+    );
+    assert!(hdr_body.ends_with("body=hdr-payload"), "body={hdr_body}");
+
     // 5. Default 0.0.0.0 central also binds IPv6 [::1]:port so *.localhost works directly over IPv6.
     if std::net::TcpListener::bind("[::1]:0").is_ok() {
         let v6_resp = client
             .get(format!("http://[::1]:{}/ipv6-direct", h.port))
+            .bearer_auth(&h.token)
             .header("host", format!("{}.localhost:{}", h.sk, h.port))
             .send()
             .await
@@ -205,8 +240,14 @@ async fn wasip3_http_handler_drains_inflight_requests_and_rejects_new_ones_durin
 
     let slow_client = client.clone();
     let slow_url = format!("{}/slow", h.mod_origin);
+    let slow_token = h.token.clone();
     let slow_task = tokio::spawn(async move {
-        let resp = slow_client.get(slow_url).send().await.expect("GET /slow");
+        let resp = slow_client
+            .get(slow_url)
+            .bearer_auth(slow_token)
+            .send()
+            .await
+            .expect("GET /slow");
         let status = resp.status();
         let text = resp.text().await.expect("slow body");
         (status, text)
@@ -246,6 +287,7 @@ async fn wasip3_http_handler_drains_inflight_requests_and_rejects_new_ones_durin
 
     let gone = client
         .get(format!("{}/after-unmount", h.mod_origin))
+        .bearer_auth(&h.token)
         .send()
         .await
         .expect("GET after unmount");
@@ -262,6 +304,7 @@ async fn wasip3_sse_disconnect_cleans_up_guest_task_and_unmount_drains_promptly(
     // 1. Open SSE stream, verify active count == 1, then drop HTTP client -> count returns to 0.
     let mut sse_resp = client
         .get(format!("{}/sse-infinite", h.mod_origin))
+        .bearer_auth(&h.token)
         .send()
         .await
         .expect("GET /sse-infinite");
@@ -277,6 +320,7 @@ async fn wasip3_sse_disconnect_cleans_up_guest_task_and_unmount_drains_promptly(
     );
     let active_while_open = client
         .get(format!("{}/sse-active", h.mod_origin))
+        .bearer_auth(&h.token)
         .send()
         .await
         .expect("GET /sse-active")
@@ -290,6 +334,7 @@ async fn wasip3_sse_disconnect_cleans_up_guest_task_and_unmount_drains_promptly(
     loop {
         let active_now = client
             .get(format!("{}/sse-active", h.mod_origin))
+            .bearer_auth(&h.token)
             .send()
             .await
             .expect("GET /sse-active after drop")
@@ -310,6 +355,7 @@ async fn wasip3_sse_disconnect_cleans_up_guest_task_and_unmount_drains_promptly(
     // not stall for the 5s DRAIN_TIMEOUT, and close the stream cleanly.
     let mut sse_open = client
         .get(format!("{}/sse-infinite", h.mod_origin))
+        .bearer_auth(&h.token)
         .send()
         .await
         .expect("GET /sse-infinite #2");
@@ -354,6 +400,10 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
     central_paths
         .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
+    let token = ride_kernel::auth::PeerCredential::key(&central_paths)
+        .expect("central credential")
+        .bearer_token()
+        .expect("central token");
     let port = server.port().expect("central port");
     let base_url = format!("http://127.0.0.1:{port}");
     let peer = KernelRuntime::start(KernelConfig::peer(&base_url).with_paths(peer_paths))
@@ -377,6 +427,7 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
     let client = reqwest::Client::new();
     let body1 = client
         .get(format!("{mod_origin}/asset-text"))
+        .bearer_auth(&token)
         .send()
         .await
         .expect("GET /asset-text v1")
@@ -398,6 +449,7 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
 
     let body2 = client
         .get(format!("{mod_origin}/asset-text"))
+        .bearer_auth(&token)
         .send()
         .await
         .expect("GET /asset-text v2")
@@ -437,7 +489,7 @@ fn pack_http_echo_module(mod_id: &str, wasm: &[u8], assets: &[(&str, &[u8])]) ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dormant_peer_http_module_omits_peer_origin_returns_404_on_peer_and_resyncs_cleanly() {
+async fn dormant_peer_http_module_proxies_central_over_signed_peer_origin_and_resyncs_cleanly() {
     ride_kernel::ensure_rustls_provider();
     let central_home = TempDir::new().expect("central home");
     let peer_home = TempDir::new().expect("peer home");
@@ -517,37 +569,46 @@ async fn dormant_peer_http_module_omits_peer_origin_returns_404_on_peer_and_resy
     let dormant_central_origin = dormant
         .central_origin_url
         .as_deref()
-        .expect("dormant keeps central_origin_url");
-    assert_eq!(
-        dormant_central_origin,
-        format!("http://{dormant_sk}.localhost:{central_port}")
+        .expect("dormant keeps proxied central_origin_url");
+    assert!(
+        dormant_central_origin.starts_with(&format!("http://{dormant_sk}-"))
+            && dormant_central_origin.ends_with(&format!(".localhost:{peer_port}")),
+        "dormant central_origin_url must point to Peer capability gateway: {dormant_central_origin}"
     );
 
     let client = reqwest::Client::new();
+    // 1. Proxied Peer capability origin transparently forwards with Bearer + X-Ride-Module to Central.
     let central_resp = client
         .get(format!("{dormant_central_origin}/asset-text"))
         .send()
         .await
-        .expect("GET dormant central origin");
+        .expect("GET dormant central origin via Peer proxy");
     assert_eq!(central_resp.status(), reqwest::StatusCode::OK);
     assert_eq!(central_resp.text().await.unwrap(), "central-only-asset");
 
-    // Neither WASM HTTP handler nor Peer static asset fallback should serve a dormant module on Peer.
-    let dormant_peer_origin = format!("http://{dormant_sk}.localhost:{peer_port}");
-    let peer_api_resp = client
-        .get(format!("{dormant_peer_origin}/asset-text"))
-        .send()
-        .await
-        .expect("GET dormant peer api");
-    assert_eq!(peer_api_resp.status(), reqwest::StatusCode::NOT_FOUND);
-    let peer_static_resp = client
-        .get(format!("{dormant_peer_origin}/index.txt"))
-        .send()
-        .await
-        .expect("GET dormant peer static");
-    assert_eq!(peer_static_resp.status(), reqwest::StatusCode::NOT_FOUND);
+    // 2. Direct unsigned Peer origin and unauthenticated Central origin both reject with 401.
+    let unsigned_peer_origin = format!("http://{dormant_sk}.localhost:{peer_port}");
+    assert_eq!(
+        client
+            .get(format!("{unsigned_peer_origin}/asset-text"))
+            .send()
+            .await
+            .expect("unsigned peer GET")
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    let direct_central_origin = format!("http://{dormant_sk}.localhost:{central_port}");
+    assert_eq!(
+        client
+            .get(format!("{direct_central_origin}/asset-text"))
+            .send()
+            .await
+            .expect("unauth central GET")
+            .status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
 
-    // Resync must remain idempotent and keep peer_origin_url = None.
+    // 3. Resync must remain idempotent and keep peer_origin_url = None.
     peer.sync_modules().await.expect("second peer sync");
     let resynced = peer.current_modules();
     let dormant_after = resynced
@@ -557,7 +618,7 @@ async fn dormant_peer_http_module_omits_peer_origin_returns_404_on_peer_and_resy
     assert!(dormant_after.peer_origin_url.is_none());
     assert!(!peer.bus().is_active(dormant_id));
 
-    // Disabling and resyncing must drain and unmount the dormant module cleanly without stalling.
+    // 4. Disabling and resyncing must drain and unmount the dormant module cleanly without stalling.
     use ride_kernel::module::ModuleRpcExt;
     peer.module_channel()
         .expect("module channel")
@@ -566,6 +627,17 @@ async fn dormant_peer_http_module_omits_peer_origin_returns_404_on_peer_and_resy
         .expect("disable dormant");
     peer.sync_modules().await.expect("sync after disable");
     assert!(!peer.bus().is_mounted(dormant_id));
+
+    // After Central disables the module, the Peer proxy gets 404 from Central.
+    assert_eq!(
+        client
+            .get(format!("{dormant_central_origin}/asset-text"))
+            .send()
+            .await
+            .expect("GET disabled proxied module")
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
 
     peer.shutdown();
     server.shutdown();

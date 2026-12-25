@@ -864,7 +864,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn peer_syncs_wasm_and_assets_from_central_into_cache() {
-        let wasm = crate::module::test_network_listener_wasm();
+        let wasm = crate::module::test_http_echo_wasm();
         let expected_sha = crate::module::sha256_hex(&wasm);
         let env = seed_and_serve_module(
             serde_json::json!({
@@ -875,10 +875,7 @@ mod tests {
                 "assets": "ui",
                 "capabilities": ["agent.read"]
             }),
-            &[
-                ("mod.wasm", &wasm),
-                ("ui/entry.js", b"export function mount() {}"),
-            ],
+            &[("mod.wasm", &wasm), ("ui/index.txt", b"asset-payload")],
             &[],
         )
         .await;
@@ -903,28 +900,19 @@ mod tests {
                 .is_file(),
             "peer wasm must be stored in partitioned peer_blob_cache"
         );
-        let central_origin = modules[0]
-            .central_origin_url
-            .as_ref()
-            .expect("central_origin_url populated");
-        let resp = reqwest::get(format!("{central_origin}/entry.js"))
-            .await
-            .expect("GET central entry.js");
-        assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(resp.text().await.unwrap(), "export function mount() {}");
-
         let peer_origin = modules[0]
             .peer_origin_url
             .as_ref()
             .expect("peer_origin_url populated");
-        let peer_resp = reqwest::get(format!("{peer_origin}/entry.js"))
-            .await
-            .expect("GET peer entry.js");
-        assert_eq!(peer_resp.status(), reqwest::StatusCode::OK);
         assert_eq!(
-            peer_resp.text().await.unwrap(),
-            "export function mount() {}"
+            modules[0].central_origin_url.as_deref(),
+            Some(peer_origin.as_str())
         );
+        let peer_resp = reqwest::get(format!("{peer_origin}/asset-text"))
+            .await
+            .expect("GET peer /asset-text");
+        assert_eq!(peer_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(peer_resp.text().await.unwrap(), "asset-payload");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -973,21 +961,33 @@ mod tests {
         assert_eq!(sync_state, ModuleSyncState::Ready { module_count: 1 });
         assert!(peer.connection_ready());
 
-        // Isolated per-module sandbox on peer.
+        // Isolated per-module sandbox and cached /assets on peer.
         assert_eq!(peer.module_sandbox_for("local/notes-peer"), peer_sandbox);
         let synced = peer.current_modules();
         assert_eq!(synced.len(), 1);
         assert_eq!(synced[0].id, "local/notes-peer");
         assert_eq!(synced[0].sandbox_dir, peer_sandbox);
-        let assets_url = synced[0]
-            .peer_origin_url
+        let assets_sha = synced[0]
+            .assets_sha256
             .as_deref()
-            .expect("peer_origin_url present");
-        let html = reqwest::get(format!("{assets_url}/index.html"))
+            .expect("assets_sha256 present");
+        let cached_assets =
+            crate::module::cache::assets_cache_dir(&env.peer_paths.peer_assets_cache(), assets_sha)
+                .expect("cached assets dir");
+        assert_eq!(
+            std::fs::read_to_string(cached_assets.join("index.html")).unwrap(),
+            "<html>notes</html>"
+        );
+        // Non-HTTP module has no local peer_origin_url and returns 404 through gateway.
+        assert!(synced[0].peer_origin_url.is_none());
+        let central_proxy_origin = synced[0]
+            .central_origin_url
+            .as_deref()
+            .expect("central_origin_url present");
+        let resp = reqwest::get(format!("{central_proxy_origin}/index.html"))
             .await
-            .expect("GET notes index.html");
-        assert_eq!(html.status(), reqwest::StatusCode::OK);
-        assert_eq!(html.text().await.unwrap(), "<html>notes</html>");
+            .expect("GET non-HTTP module");
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 
         // Generic flush invokes peer WASM inside its sandbox.
         peer.flush().await;
@@ -1105,7 +1105,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn peer_shutdown_stops_peer_http_server_even_with_surviving_clone() {
-        let wasm = hello_fixture_wasm();
+        let wasm = crate::module::test_http_echo_wasm();
         let env = seed_and_serve_module(
             serde_json::json!({
                 "id": "local/shutdown-web",
@@ -1114,10 +1114,7 @@ mod tests {
                 "wasm": "mod.wasm",
                 "assets": "ui"
             }),
-            &[
-                ("mod.wasm", &wasm),
-                ("ui/index.html", b"<html>alive</html>"),
-            ],
+            &[("mod.wasm", &wasm), ("ui/index.txt", b"alive")],
             &[],
         )
         .await;
@@ -1132,7 +1129,7 @@ mod tests {
             .peer_origin_url
             .clone()
             .expect("peer origin");
-        let resp = reqwest::get(format!("{peer_origin}/index.html"))
+        let resp = reqwest::get(format!("{peer_origin}/asset-text"))
             .await
             .expect("GET before shutdown");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
@@ -1142,7 +1139,7 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            match reqwest::get(format!("{peer_origin}/index.html")).await {
+            match reqwest::get(format!("{peer_origin}/asset-text")).await {
                 Err(_) => break,
                 Ok(_) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -1157,8 +1154,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn isomorphic_module_syncs_both_origins() {
-        let wasm = hello_fixture_wasm();
+    async fn isomorphic_http_module_syncs_signed_origin_on_peer_gateway() {
+        let wasm = crate::module::test_http_echo_wasm();
         let env = seed_and_serve_module(
             serde_json::json!({
                 "id": "local/central-web",
@@ -1167,10 +1164,7 @@ mod tests {
                 "wasm": "mod.wasm",
                 "assets": "ui"
             }),
-            &[
-                ("mod.wasm", &wasm),
-                ("ui/index.html", b"<html>central</html>"),
-            ],
+            &[("mod.wasm", &wasm), ("ui/index.txt", b"central")],
             &[],
         )
         .await;
@@ -1194,16 +1188,17 @@ mod tests {
             .central_origin_url
             .as_deref()
             .expect("central_origin_url populated");
-        let resp = reqwest::get(format!("{central_origin}/index.html"))
+        assert_eq!(entry.peer_origin_url.as_deref(), Some(central_origin));
+        let resp = reqwest::get(format!("{central_origin}/asset-text"))
             .await
-            .expect("GET central origin");
+            .expect("GET signed gateway origin");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(resp.text().await.unwrap(), "<html>central</html>");
+        assert_eq!(resp.text().await.unwrap(), "central");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn peer_resync_recovers_when_both_wasm_and_assets_caches_are_evicted() {
-        let wasm = hello_fixture_wasm();
+        let wasm = crate::module::test_http_echo_wasm();
         let env = seed_and_serve_module(
             serde_json::json!({
                 "id": "local/recover-both",
@@ -1212,10 +1207,7 @@ mod tests {
                 "wasm": "mod.wasm",
                 "assets": "ui"
             }),
-            &[
-                ("mod.wasm", &wasm),
-                ("ui/index.html", b"<html>recovered</html>"),
-            ],
+            &[("mod.wasm", &wasm), ("ui/index.txt", b"recovered")],
             &[],
         )
         .await;
@@ -1244,7 +1236,7 @@ mod tests {
             .into_iter()
             .find(|m| m.id == "local/recover-both")
             .expect("entry present");
-        let central_origin = crate::locator::module_origin_url(peer.url(), &entry.storage_key);
+        let central_origin = peer.current_modules()[0].central_origin_url.clone();
         peer.reconcile_one_module(&loader, &entry, central_origin)
             .await
             .expect("reconcile_one_module recovers both wasm and assets");
@@ -1253,10 +1245,10 @@ mod tests {
             .peer_origin_url
             .clone()
             .expect("peer origin");
-        let resp = reqwest::get(format!("{peer_origin}/index.html"))
+        let resp = reqwest::get(format!("{peer_origin}/asset-text"))
             .await
             .expect("GET recovered peer origin");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        assert_eq!(resp.text().await.unwrap(), "<html>recovered</html>");
+        assert_eq!(resp.text().await.unwrap(), "recovered");
     }
 }

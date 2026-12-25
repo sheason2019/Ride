@@ -1,4 +1,3 @@
-use ride_kernel::zenoh_net::resolve_confined_file;
 use ride_kernel::{KernelConfig, KernelRuntime, ModuleSyncState, RidePaths};
 use ride_tauri_lib::commands::HostState;
 
@@ -35,38 +34,6 @@ async fn host_state_connects_peer_and_reports_http_url() {
     let snap = state.boot_status().await;
     assert!(snap.ready);
     assert_eq!(snap.url, "http://127.0.0.1:1");
-
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn resolve_confined_file_enforces_sandbox_and_rejects_traversal() {
-    let tmp = std::env::temp_dir().join(format!("ride-confined-{}", uuid::Uuid::new_v4()));
-    let media_dir = tmp.join("agent-1/media");
-    std::fs::create_dir_all(&media_dir).unwrap();
-    std::fs::write(media_dir.join("clip.mp4"), b"video-bytes").unwrap();
-    std::fs::write(tmp.join("secret.txt"), b"secret").unwrap();
-
-    let ok = resolve_confined_file(&tmp, "agent-1/media/clip.mp4").expect("valid file resolves");
-    assert_eq!(std::fs::read(&ok).unwrap(), b"video-bytes");
-    assert_eq!(
-        resolve_confined_file(&tmp, "agent-1/../../secret.txt")
-            .unwrap_err()
-            .as_u16(),
-        403
-    );
-    assert_eq!(
-        resolve_confined_file(&tmp, "/etc/passwd")
-            .unwrap_err()
-            .as_u16(),
-        403
-    );
-    assert_eq!(
-        resolve_confined_file(&tmp, "agent-1/media/missing.mp4")
-            .unwrap_err()
-            .as_u16(),
-        404
-    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -158,11 +125,19 @@ async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_or
     let modules = peer.current_modules();
     assert_eq!(modules.len(), 1);
     let sk = ride_kernel::storage_key("local/custom-notes");
-    assert_eq!(
-        modules[0].central_origin_url.as_deref(),
-        Some(format!("http://{sk}.localhost:{port}").as_str())
+    let central_origin = modules[0]
+        .central_origin_url
+        .as_deref()
+        .expect("central_origin_url populated via Peer capability gateway");
+    assert!(
+        central_origin.starts_with(&format!("http://{sk}-"))
+            && central_origin.contains(".localhost:"),
+        "unexpected proxied central origin: {central_origin}"
     );
-    assert!(modules[0].peer_origin_url.is_some());
+    assert!(
+        modules[0].peer_origin_url.is_none(),
+        "non-HTTP module should not expose a local peer_origin_url"
+    );
 
     drop(state);
     drop(peer);

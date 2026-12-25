@@ -565,13 +565,10 @@ impl KernelRuntime {
                 peer.unload(self.bus(), &id).await?;
             }
         }
-        let central_url = self.url();
-        let peer_http_base = &peer.http_base_url;
         let pending: Vec<(&PeerModuleEntry, Option<String>)> = modules
             .iter()
             .filter_map(|entry| {
-                let central_origin =
-                    crate::locator::module_origin_url(central_url, &entry.storage_key);
+                let central_origin = peer.module_origin_url(&entry.storage_key);
                 (!peer.matches_entry(&self.inner.paths, entry, central_origin.as_deref()))
                     .then_some((entry, central_origin))
             })
@@ -624,21 +621,15 @@ impl KernelRuntime {
                 });
             }
         }
-        let inventory = self.build_synced_inventory(
-            modules,
-            central_url,
-            peer_http_base,
-            &mut mounted_sandboxes,
-            &mut failed_modules,
-        );
+        let inventory =
+            self.build_synced_inventory(modules, peer, &mut mounted_sandboxes, &mut failed_modules);
         Ok((inventory, warnings))
     }
 
     fn build_synced_inventory(
         &self,
         modules: &[PeerModuleEntry],
-        central_url: &str,
-        peer_http_base: &str,
+        peer: &super::peer::PeerState,
         mounted_sandboxes: &mut HashMap<String, PathBuf>,
         failed_modules: &mut HashMap<String, Option<SyncedModule>>,
     ) -> Vec<SyncedModule> {
@@ -654,12 +645,13 @@ impl KernelRuntime {
             let sandbox_dir = mounted_sandboxes
                 .remove(&entry.id)
                 .unwrap_or_else(|| self.module_sandbox_for(&entry.id));
+            let origin_url = peer.module_origin_url(&sk);
             let peer_origin_url = self
                 .bus()
-                .is_active(&entry.id)
-                .then(|| crate::locator::module_origin_url(peer_http_base, &sk))
+                .http_handler_by_storage_key(&sk)
+                .is_some()
+                .then(|| origin_url.clone())
                 .flatten();
-            let central_origin_url = crate::locator::module_origin_url(central_url, &sk);
             inventory.push(SyncedModule {
                 id: entry.id.clone(),
                 storage_key: sk,
@@ -667,7 +659,7 @@ impl KernelRuntime {
                 wasm_sha256: entry.wasm_sha256.clone(),
                 assets_sha256: entry.assets_sha256.clone(),
                 peer_origin_url,
-                central_origin_url,
+                central_origin_url: origin_url,
                 capabilities: entry.manifest.capabilities.clone(),
                 sandbox_dir,
             });

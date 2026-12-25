@@ -18,7 +18,6 @@ pub use crate::locator::{
 };
 pub use crate::zenoh_proto::{ProbeReply, format_peer_uid, fresh_connect_id};
 pub use central::ZenohCentral;
-pub use http_server::resolve_confined_file;
 pub use peer::ZenohPeer;
 pub use rpc::{ZenohRpc, login, open_oneshot_peer, probe};
 pub use ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};

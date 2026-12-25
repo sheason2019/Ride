@@ -172,13 +172,6 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
         .expect("assets_sha256 present");
     assert_eq!(assets_sha.len(), 64);
 
-    let assets_root = loader
-        .peer_assets_root(&ui_entry.storage_key)
-        .expect("peer_assets_root ok")
-        .expect("assets root resolved on central");
-    assert!(assets_root.join("index.html").is_file());
-    assert!(assets_root.join("assets/app.js").is_file());
-
     let headless_entry = peer_manifest
         .modules
         .iter()

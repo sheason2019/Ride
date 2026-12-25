@@ -379,7 +379,22 @@ pub(crate) fn run_zenoh_sync<T: Send + 'static>(
     }
 }
 
-pub async fn classify_zenoh_connect_error(locator: &str, err_msg: &str) -> KernelError {
+pub async fn classify_zenoh_connect_error(
+    locator: &str,
+    err_msg: &str,
+    http_status: Option<u16>,
+) -> KernelError {
+    if let Some(status) = http_status {
+        return if matches!(status, 401 | 403) {
+            KernelError::Unauthorized(format!(
+                "central on {locator} rejected credentials (HTTP {status}): {err_msg}"
+            ))
+        } else {
+            KernelError::Transport(format!(
+                "central on {locator} returned HTTP {status} on /zenoh: {err_msg}"
+            ))
+        };
+    }
     let lower = err_msg.to_ascii_lowercase();
     let explicit_auth = [
         "usrpwd",

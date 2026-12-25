@@ -47,6 +47,7 @@ pub(crate) struct PeerState {
     pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
     pub(crate) http_base_url: String,
+    pub(crate) http_gate: crate::zenoh_net::http_server::PeerHttpGate,
     pub(crate) http_server: Mutex<Option<crate::zenoh_net::http_server::KernelHttpServer>>,
 }
 
@@ -55,22 +56,18 @@ impl PeerState {
         bus: &Bus,
         http_listeners: Vec<tokio::net::TcpListener>,
         http_base_url: String,
+        central_proxy: Option<crate::zenoh_net::http_server::CentralProxy>,
     ) -> Self {
         let mounted: Arc<Mutex<HashMap<String, MountedModule>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        let assets_mounted = Arc::clone(&mounted);
+        let http_gate = crate::zenoh_net::http_server::PeerHttpGate::new();
         let http_bus = bus.clone();
         let http_server = crate::zenoh_net::http_server::KernelHttpServer::spawn(
             http_listeners,
-            None,
-            Arc::new(move |sk| {
-                Ok(assets_mounted
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .find(|m| m.storage_key == sk && m.peer_origin_url.is_some())
-                    .and_then(|m| m.assets_root.clone()))
-            }),
+            crate::zenoh_net::http_server::GatewayMode::Peer {
+                gate: http_gate.clone(),
+                central_proxy,
+            },
             Arc::new(move |sk| http_bus.http_handler_by_storage_key(sk)),
         );
         let module_state = Arc::new(ModuleChannelState::new(bus));
@@ -91,8 +88,13 @@ impl PeerState {
             zpeer: OnceLock::new(),
             sync_abort: OnceLock::new(),
             http_base_url,
+            http_gate,
             http_server: Mutex::new(Some(http_server)),
         }
+    }
+
+    pub(crate) fn module_origin_url(&self, storage_key: &str) -> Option<String> {
+        self.http_gate.origin_url(&self.http_base_url, storage_key)
     }
 
     pub(crate) fn mounted_entries(&self) -> Vec<MountedModule> {
@@ -209,8 +211,9 @@ impl PeerState {
             bus.mount(prepared).await.map_err(KernelError::Transport)?;
         }
         let peer_origin_url = bus
-            .is_active(&entry.id)
-            .then(|| crate::locator::module_origin_url(&self.http_base_url, &sk))
+            .http_handler_by_storage_key(&sk)
+            .is_some()
+            .then(|| self.module_origin_url(&sk))
             .flatten();
         let resolved_sandbox = bus
             .module_sandbox_for(&entry.id)
@@ -327,6 +330,7 @@ pub(crate) async fn start_peer(
                 message,
             })?;
     let http_base_url = crate::locator::local_locator(bound_addr.port());
+    let central_proxy = crate::zenoh_net::http_server::CentralProxy::new(&locator, credential);
     let peer_bus = bus.clone();
     let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
@@ -335,7 +339,12 @@ pub(crate) async fn start_peer(
         orchestrator,
         bus,
         shared_state: Some(shared_state),
-        mode: RuntimeMode::Peer(PeerState::new(&peer_bus, http_listeners, http_base_url)),
+        mode: RuntimeMode::Peer(PeerState::new(
+            &peer_bus,
+            http_listeners,
+            http_base_url,
+            Some(central_proxy),
+        )),
     });
     if let RuntimeMode::Peer(peer) = &inner.mode {
         let _ = peer.zpeer.set(zpeer);
@@ -363,11 +372,14 @@ mod tests {
             &orch.bus(),
             listeners,
             crate::locator::local_locator(addr.port()),
+            None,
         );
 
         let id = "local/dormant-entry";
         let sk = storage_key(id);
-        let central_origin = format!("http://{sk}.localhost:17433");
+        let central_origin = peer_state
+            .module_origin_url(&sk)
+            .expect("peer gateway origin");
         let entry = PeerModuleEntry {
             id: id.to_string(),
             storage_key: sk.clone(),

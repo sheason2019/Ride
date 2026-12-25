@@ -4,7 +4,6 @@
 //! and per-module isolated subdomain origins `<storage_key>.*`).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::net::TcpListener;
@@ -21,7 +20,7 @@ use crate::zenoh_proto::{
 };
 
 use super::http_server::{
-    AssetsRootResolver, BlobReader, CentralApex, HttpHandlerResolver, KernelHttpServer,
+    BlobReader, CentralApex, GatewayMode, HttpHandlerResolver, KernelHttpServer,
     bind_http_listeners,
 };
 
@@ -70,15 +69,13 @@ impl ZenohCentral {
         })
     }
 
-    pub async fn attach_with_http<FB, FA>(
+    pub async fn attach_with_http<FB>(
         orchestrator: Orchestrator,
         opened: OpenedRouter,
         read_blob: FB,
-        resolve_assets_root: FA,
     ) -> Result<Arc<Self>, String>
     where
         FB: Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync + 'static,
-        FA: Fn(&str) -> Result<Option<PathBuf>, String> + Send + Sync + 'static,
     {
         let handles = vec![spawn_info(&opened.session).await?];
         let http_bus = orchestrator.bus();
@@ -86,12 +83,11 @@ impl ZenohCentral {
             Arc::new(move |storage_key| http_bus.http_handler_by_storage_key(storage_key));
         let http_server = KernelHttpServer::spawn(
             opened.listeners,
-            Some(CentralApex {
+            GatewayMode::Central(CentralApex {
                 auth: opened.auth,
                 internal_zenoh_ws_url: opened.internal_ws_url,
                 read_blob: Arc::new(read_blob) as BlobReader,
             }),
-            Arc::new(resolve_assets_root) as AssetsRootResolver,
             resolve_http_handler,
         );
         let central = Arc::new(Self {
@@ -109,7 +105,7 @@ impl ZenohCentral {
         orchestrator: Orchestrator,
         opened: OpenedRouter,
     ) -> Result<Arc<Self>, String> {
-        Self::attach_with_http(orchestrator, opened, |_| Ok(None), |_| Ok(None)).await
+        Self::attach_with_http(orchestrator, opened, |_| Ok(None)).await
     }
 
     pub fn locator(&self) -> &str {

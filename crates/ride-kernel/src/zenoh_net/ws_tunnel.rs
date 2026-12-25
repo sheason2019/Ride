@@ -2,6 +2,7 @@
 //! via rustls) and authenticated HTTP `/blobs/{sha256}` download helper.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -10,7 +11,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::AbortHandle;
 use tokio_rustls::TlsConnector;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+use tokio_tungstenite::tungstenite::{Error as TungsteniteError, Message};
 use tokio_tungstenite::{WebSocketStream, accept_async, client_async, connect_async};
 use url::Url;
 
@@ -102,6 +105,7 @@ pub async fn fetch_verified_http_blob(
 #[derive(Debug)]
 pub struct WsZenohTunnel {
     local_locator: String,
+    last_http_status: Arc<AtomicU16>,
     accept_task: AbortHandle,
 }
 
@@ -112,8 +116,10 @@ impl Drop for WsZenohTunnel {
 }
 
 impl WsZenohTunnel {
-    pub async fn start(base_http_url: &str) -> Result<Self, String> {
+    pub async fn start(base_http_url: &str, bearer_token: String) -> Result<Self, String> {
         let remote_ws_url = zenoh_ws_url(base_http_url)?;
+        let bearer_token: Arc<str> = Arc::from(bearer_token);
+        let last_http_status = Arc::new(AtomicU16::new(0));
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
             .map_err(|err| format!("bind local zenoh ws tunnel: {err}"))?;
@@ -121,23 +127,34 @@ impl WsZenohTunnel {
             .local_addr()
             .map_err(|err| format!("local zenoh ws tunnel addr: {err}"))?;
         let local_locator = format!("ws/{local_addr}");
+        let status_sink = Arc::clone(&last_http_status);
         let accept_task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let target = remote_ws_url.clone();
+                let token = Arc::clone(&bearer_token);
+                let status = Arc::clone(&status_sink);
                 tokio::spawn(async move {
-                    let _ = handle_local_conn(stream, &target).await;
+                    let _ = handle_local_conn(stream, &target, &token, &status).await;
                 });
             }
         })
         .abort_handle();
         Ok(Self {
             local_locator,
+            last_http_status,
             accept_task,
         })
     }
 
     pub fn local_locator(&self) -> &str {
         &self.local_locator
+    }
+
+    pub(crate) fn last_http_status(&self) -> Option<u16> {
+        match self.last_http_status.load(Ordering::Acquire) {
+            0 => None,
+            code => Some(code),
+        }
     }
 }
 
@@ -197,16 +214,57 @@ pub(crate) async fn connect_url_tcp(parsed: &Url, timeout: Duration) -> Result<T
         .map_err(|err| err.to_string())
 }
 
-async fn handle_local_conn(local_tcp: TcpStream, remote_ws_url: &str) -> Result<(), String> {
+fn ws_client_request(
+    remote_ws_url: &str,
+    bearer_token: &str,
+) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, String> {
+    let mut req = remote_ws_url
+        .into_client_request()
+        .map_err(|err| err.to_string())?;
+    let auth =
+        HeaderValue::from_str(&format!("Bearer {bearer_token}")).map_err(|err| err.to_string())?;
+    req.headers_mut().insert(header::AUTHORIZATION, auth);
+    Ok(req)
+}
+
+fn record_ws_connect_result<T>(
+    res: Result<T, TungsteniteError>,
+    last_http_status: &AtomicU16,
+) -> Result<T, String> {
+    match res {
+        Ok(value) => {
+            last_http_status.store(0, Ordering::Release);
+            Ok(value)
+        }
+        Err(TungsteniteError::Http(resp)) => {
+            last_http_status.store(resp.status().as_u16(), Ordering::Release);
+            Err(format!("remote ws rejected with HTTP {}", resp.status()))
+        }
+        Err(err) => {
+            last_http_status.store(0, Ordering::Release);
+            Err(err.to_string())
+        }
+    }
+}
+
+async fn handle_local_conn(
+    local_tcp: TcpStream,
+    remote_ws_url: &str,
+    bearer_token: &str,
+    last_http_status: &AtomicU16,
+) -> Result<(), String> {
     let _ = local_tcp.set_nodelay(true);
     let parsed = Url::parse(remote_ws_url).map_err(|err| err.to_string())?;
     match parsed.scheme() {
         "ws" => {
-            let (remote_ws, _) =
-                tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_async(remote_ws_url))
-                    .await
-                    .map_err(|_| "remote ws connect timed out".to_string())?
-                    .map_err(|err| err.to_string())?;
+            let req = ws_client_request(remote_ws_url, bearer_token)?;
+            let connect_res = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_async(req))
+                .await
+                .map_err(|_| {
+                    last_http_status.store(0, Ordering::Release);
+                    "remote ws connect timed out".to_string()
+                })?;
+            let (remote_ws, _) = record_ws_connect_result(connect_res, last_http_status)?;
             let local_ws = accept_async(local_tcp)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -214,19 +272,30 @@ async fn handle_local_conn(local_tcp: TcpStream, remote_ws_url: &str) -> Result<
             Ok(())
         }
         "wss" => {
-            let tcp = connect_url_tcp(&parsed, WS_CONNECT_TIMEOUT).await?;
+            let tcp = connect_url_tcp(&parsed, WS_CONNECT_TIMEOUT)
+                .await
+                .inspect_err(|_| last_http_status.store(0, Ordering::Release))?;
             let _ = tcp.set_nodelay(true);
             let connector = tls_connector()?;
             let server_name = resolve_tls_server_name(&parsed)?;
             let tls = tokio::time::timeout(WS_CONNECT_TIMEOUT, connector.connect(server_name, tcp))
                 .await
-                .map_err(|_| "remote wss tls handshake timed out".to_string())?
-                .map_err(|err| err.to_string())?;
-            let (remote_ws, _) =
-                tokio::time::timeout(WS_CONNECT_TIMEOUT, client_async(remote_ws_url, tls))
-                    .await
-                    .map_err(|_| "remote wss handshake timed out".to_string())?
-                    .map_err(|err| err.to_string())?;
+                .map_err(|_| {
+                    last_http_status.store(0, Ordering::Release);
+                    "remote wss tls handshake timed out".to_string()
+                })?
+                .map_err(|err| {
+                    last_http_status.store(0, Ordering::Release);
+                    err.to_string()
+                })?;
+            let req = ws_client_request(remote_ws_url, bearer_token)?;
+            let connect_res = tokio::time::timeout(WS_CONNECT_TIMEOUT, client_async(req, tls))
+                .await
+                .map_err(|_| {
+                    last_http_status.store(0, Ordering::Release);
+                    "remote wss handshake timed out".to_string()
+                })?;
+            let (remote_ws, _) = record_ws_connect_result(connect_res, last_http_status)?;
             let local_ws = accept_async(local_tcp)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -349,5 +418,72 @@ mod tests {
             resolve_tls_server_name(&domain).unwrap(),
             rustls::pki_types::ServerName::try_from("ride.example.com").unwrap()
         );
+    }
+
+    async fn spawn_status_server(status: axum::http::StatusCode) -> (String, AbortHandle) {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().fallback(move || async move { status });
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        })
+        .abort_handle();
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ws_tunnel_records_http_rejection_status_and_classifies_503_vs_401() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(tmp.path());
+        let cred = crate::auth::PeerCredential::key(&paths).unwrap();
+        let token = cred.bearer_token().unwrap();
+
+        // 1. Upstream /zenoh returning 503 Service Unavailable must classify as Transport (retryable),
+        // NOT Unauthorized, even though TCP is immediately reachable on localhost.
+        let (url_503, srv_503) =
+            spawn_status_server(axum::http::StatusCode::SERVICE_UNAVAILABLE).await;
+        let tunnel_503 = WsZenohTunnel::start(&url_503, token.clone()).await.unwrap();
+        let local_addr: SocketAddr = tunnel_503
+            .local_locator()
+            .strip_prefix("ws/")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let _ = connect_async(format!("ws://{local_addr}/")).await;
+        assert_eq!(tunnel_503.last_http_status(), Some(503));
+
+        let err_503 =
+            crate::zenoh_net::rpc::open_oneshot_peer(&url_503, &cred, Duration::from_secs(3))
+                .await
+                .expect_err("503 fails oneshot connect");
+        assert!(
+            matches!(err_503, KernelError::Transport(_)),
+            "503 on reachable /zenoh must classify as Transport, got {err_503:?}"
+        );
+        srv_503.abort();
+
+        // 2. Upstream /zenoh returning 401 Unauthorized must classify as Unauthorized.
+        let (url_401, srv_401) = spawn_status_server(axum::http::StatusCode::UNAUTHORIZED).await;
+        let tunnel_401 = WsZenohTunnel::start(&url_401, token).await.unwrap();
+        let local_addr: SocketAddr = tunnel_401
+            .local_locator()
+            .strip_prefix("ws/")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let _ = connect_async(format!("ws://{local_addr}/")).await;
+        assert_eq!(tunnel_401.last_http_status(), Some(401));
+
+        let err_401 =
+            crate::zenoh_net::rpc::open_oneshot_peer(&url_401, &cred, Duration::from_secs(3))
+                .await
+                .expect_err("401 fails oneshot connect");
+        assert!(
+            err_401.is_unauthorized(),
+            "401 on /zenoh must classify as Unauthorized, got {err_401:?}"
+        );
+        srv_401.abort();
     }
 }

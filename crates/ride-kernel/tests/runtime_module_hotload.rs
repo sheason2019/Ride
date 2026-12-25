@@ -11,23 +11,27 @@ use ride_kernel::{
     SyncReason,
 };
 
-fn listener_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
-    let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
-    if !artifact.is_file() {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for network-listener");
-        assert!(
-            output.status.success(),
-            "network-listener failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::read(&artifact).expect("read network_listener.wasm")
+fn http_echo_fixture_wasm() -> Vec<u8> {
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/http-echo");
+        let artifact = dir.join("target/wasm32-wasip3/release/http_echo.wasm");
+        if !artifact.is_file() {
+            let output = std::process::Command::new(env!("CARGO"))
+                .current_dir(&dir)
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .args(["build", "--release", "--target", "wasm32-wasip3"])
+                .output()
+                .expect("cargo runs for http-echo");
+            assert!(
+                output.status.success(),
+                "http-echo failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::fs::read(&artifact).expect("read http_echo.wasm")
+    })
+    .clone()
 }
 
 fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], dangerous: &[&str]) {
@@ -43,8 +47,8 @@ fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], dangerous: &[&
         "permissions": { "dangerous": dangerous },
     });
     std::fs::write(dir.join("module.json"), manifest.to_string()).unwrap();
-    std::fs::write(dir.join("mod.wasm"), listener_fixture_wasm()).unwrap();
-    std::fs::write(dir.join("ui/entry.js"), entry_content).unwrap();
+    std::fs::write(dir.join("mod.wasm"), http_echo_fixture_wasm()).unwrap();
+    std::fs::write(dir.join("ui/index.txt"), entry_content).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -97,9 +101,9 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         .peer_origin_url
         .clone()
         .expect("hello has Peer HTTP origin_url");
-    let v1_body = reqwest::get(format!("{base_url}/entry.js"))
+    let v1_body = reqwest::get(format!("{base_url}/asset-text"))
         .await
-        .expect("GET v1 entry.js")
+        .expect("GET v1 /asset-text")
         .bytes()
         .await
         .unwrap();
@@ -110,7 +114,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
 
     // Editing the plain directory and reinstalling hot-swaps the served assets.
     std::fs::write(
-        plain_dir.join("ui/entry.js"),
+        plain_dir.join("ui/index.txt"),
         b"export function mount() { return 'v2'; }",
     )
     .unwrap();
@@ -134,9 +138,9 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         .peer_origin_url
         .clone()
         .expect("hello peer origin url");
-    let v2_body = reqwest::get(format!("{base_url}/entry.js"))
+    let v2_body = reqwest::get(format!("{base_url}/asset-text"))
         .await
-        .expect("GET v2 entry.js")
+        .expect("GET v2 /asset-text")
         .bytes()
         .await
         .unwrap();
@@ -237,9 +241,9 @@ async fn external_install_reaches_online_peer_via_hot_reload_event() {
         .clone()
         .expect("pushed peer_origin_url");
     let sha_v1 = pushed.assets_sha256.clone().expect("pushed assets sha v1");
-    let pushed_body = reqwest::get(format!("{pushed_url}/entry.js"))
+    let pushed_body = reqwest::get(format!("{pushed_url}/asset-text"))
         .await
-        .expect("GET pushed entry.js")
+        .expect("GET pushed /asset-text")
         .text()
         .await
         .unwrap();
@@ -390,7 +394,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         peer.current_modules().iter().all(|m| m.id != "local/mod-a"),
         "mod-a is gone from the peer inventory"
     );
-    let disabled_resp = reqwest::get(format!("{url_before}/entry.js"))
+    let disabled_resp = reqwest::get(format!("{url_before}/asset-text"))
         .await
         .expect("GET disabled module");
     assert_eq!(
@@ -434,7 +438,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
         restored.peer_origin_url.as_deref(),
         Some(url_before.as_str())
     );
-    let restored_resp = reqwest::get(format!("{url_before}/entry.js"))
+    let restored_resp = reqwest::get(format!("{url_before}/asset-text"))
         .await
         .expect("GET restored module");
     assert_eq!(restored_resp.status(), reqwest::StatusCode::OK);
