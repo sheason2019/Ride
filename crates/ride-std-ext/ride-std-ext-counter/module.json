@@ -4,5 +4,27 @@
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_counter.wasm",
   "assets": "ui/counter",
-  "permissions": {}
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "ride-std-ext-counter",
+      "version": "0.1.2-dev.5",
+      "description": "Example shared counter MiniApp extension for ride-std-chat."
+    },
+    "channels": {
+      "chatExtMiniapps": {
+        "address": "chat/ext/miniapps",
+        "description": "Discover MiniApp entries registered for ride-std-chat"
+      }
+    },
+    "operations": {
+      "onMiniappsGather": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/chatExtMiniapps" },
+        "x-mode": "gather",
+        "x-locality": "any",
+        "summary": "Respond with the Counter MiniApp entry descriptor"
+      }
+    }
+  }
 }

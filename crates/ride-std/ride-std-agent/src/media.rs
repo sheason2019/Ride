@@ -1,10 +1,8 @@
 //! Agent-owned `media/` storage, image validation/externalization, and
 //! in-process model-facing image resolution (L1, below `bus` and `runner`).
 
+use crate::contract::{Base64Image, ContentBlock, ImageSource, Prompt, ToolResultBlock};
 use crate::foundation::{AgentError, unknown_agent};
-use crate::ride::std_provider::types::{
-    Base64Image, ContentBlock, ImageSource, Prompt, ToolResultBlock,
-};
 use crate::storage;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;

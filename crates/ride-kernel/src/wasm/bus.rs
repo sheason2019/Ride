@@ -14,10 +14,8 @@ use zenoh::query::Queryable;
 
 use super::lifecycle::{declare_node_queryable, declare_patterns, declare_patterns_async};
 use super::*;
-use crate::identity::{
-    KERNEL_ORIGIN, canonicalize_channel, channel_origin, decode_channel_tail, decode_seg,
-    is_wildcard_channel, resolve_channel,
-};
+use crate::asyncapi::CompiledAsyncApi;
+use crate::identity::{canonicalize_channel, decode_channel_tail, is_wildcard_channel};
 use crate::permission_broker::ApprovalBroker;
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, NetworkLink, WirePubMeta, build_local_session_config, format_peer_uid,
@@ -90,7 +88,7 @@ pub(crate) struct BusInner {
 pub(super) struct ScopedModule {
     pub(super) key: ModuleKey,
     pub(super) instance_id: Option<u64>,
-    pub(super) permissions: Arc<ModulePermissions>,
+    pub(super) asyncapi: Option<Arc<CompiledAsyncApi>>,
     pub(super) grants: Arc<PermissionGrants>,
 }
 
@@ -145,7 +143,7 @@ pub(super) fn spawn_observer_queue(
         bus.scoped_for_module(
             &key,
             instance_id,
-            &module.manifest().permissions,
+            module.manifest().compiled_asyncapi(),
             &module.grants(),
         )
     };
@@ -246,12 +244,79 @@ impl Orchestrator {
     }
 }
 
+pub(crate) fn patterns_overlap(a: &str, b: &str) -> bool {
+    let mut sa = a.split('/');
+    let mut sb = b.split('/');
+    loop {
+        match (sa.next(), sb.next()) {
+            (Some(pa), Some(pb)) => {
+                if pa != pb && pa != "*" && pb != "*" {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+pub(super) fn check_authority_conflict(
+    table: &RoutingTable,
+    new_key: &ModuleKey,
+    new_manifest: &ModuleManifest,
+) -> Result<(), String> {
+    let Some(new_spec) = new_manifest.compiled_asyncapi() else {
+        return Ok(());
+    };
+    let new_auths: Vec<_> = new_spec
+        .operations
+        .iter()
+        .filter(|op| {
+            op.is_authority()
+                && matches!(
+                    op.mode,
+                    OperationMode::Request | OperationMode::RequestStream
+                )
+        })
+        .collect();
+    if new_auths.is_empty() {
+        return Ok(());
+    }
+    for existing in &table.modules {
+        if existing.key == *new_key {
+            continue;
+        }
+        let Some(ex_spec) = existing.manifest.compiled_asyncapi() else {
+            continue;
+        };
+        for ex_op in &ex_spec.operations {
+            if !ex_op.is_authority()
+                || !matches!(
+                    ex_op.mode,
+                    OperationMode::Request | OperationMode::RequestStream
+                )
+            {
+                continue;
+            }
+            for new_op in &new_auths {
+                if patterns_overlap(&ex_op.pattern, &new_op.pattern) {
+                    return Err(format!(
+                        "authority conflict on channel `{}` between `{}` and `{}` (`{}`)",
+                        new_op.pattern, new_key, existing.key, ex_op.pattern
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Bus {
     pub(crate) fn scoped_for_module(
         &self,
         key: &ModuleKey,
         instance_id: Option<u64>,
-        permissions: &ModulePermissions,
+        asyncapi: Option<Arc<CompiledAsyncApi>>,
         grants: &PermissionGrants,
     ) -> Self {
         Self(
@@ -259,7 +324,7 @@ impl Bus {
             Some(ScopedModule {
                 key: key.clone(),
                 instance_id,
-                permissions: Arc::new(permissions.clone()),
+                asyncapi,
                 grants: Arc::new(grants.clone()),
             }),
         )
@@ -397,6 +462,7 @@ impl Bus {
         if table.modules.iter().any(|entry| entry.key == key) {
             return Err(format!("module `{key}` is already mounted"));
         }
+        check_authority_conflict(&table, &key, &manifest)?;
         table.modules.push(ModuleEntry {
             instance_id,
             key: key.clone(),
@@ -444,42 +510,21 @@ impl Bus {
         lifecycle::unmount(self, &key).await
     }
 
-    pub(crate) fn validate_liveliness_channel(
-        manifest: &ModuleManifest,
+    pub(crate) async fn declare_liveliness(
+        &self,
+        _manifest: &ModuleManifest,
         caller: &ModuleKey,
         raw_channel: &str,
-    ) -> Result<String, String> {
-        let channel = resolve_channel(raw_channel, caller.as_str())?;
+    ) -> Result<LivelinessToken, String> {
+        let channel = canonicalize_channel(raw_channel)?;
         if is_wildcard_channel(&channel) {
             return Err(format!(
                 "liveliness token channel `{channel}` must not contain wildcards"
             ));
         }
-        let Some(origin) = channel_origin(&channel) else {
-            return Err(format!("invalid liveliness channel `{channel}`"));
-        };
-        if origin == KERNEL_ORIGIN {
-            return Err(format!(
-                "module `{caller}` cannot declare liveliness on kernel origin `{}`",
-                KERNEL_ORIGIN
-            ));
-        }
-        let owns = manifest.id == origin || caller.is_host();
-        if !owns {
-            return Err(format!(
-                "module `{caller}` is not allowed to declare liveliness on `{channel}`"
-            ));
-        }
-        Ok(channel)
-    }
-
-    pub(crate) async fn declare_liveliness(
-        &self,
-        manifest: &ModuleManifest,
-        caller: &ModuleKey,
-        raw_channel: &str,
-    ) -> Result<LivelinessToken, String> {
-        let channel = Self::validate_liveliness_channel(manifest, caller, raw_channel)?;
+        self.authorize_liveliness(caller, crate::asyncapi::OperationAction::Send, &channel)
+            .await
+            .map_err(|err| err.guest_error())?;
         let node_id = match self.role() {
             NodeRole::Central => CENTRAL_NODE_SEG.to_string(),
             NodeRole::Peer => self.peer_uid(),
@@ -735,11 +780,6 @@ impl Bus {
                 .collect();
             meta.caller = caller.0;
         }
-        if !ModuleKey::new(&meta.caller).is_host()
-            && channel_origin(&channel) != Some(meta.caller.as_str())
-        {
-            return None;
-        }
         Some((channel, meta, sample.payload().to_bytes().into_owned()))
     }
 
@@ -762,10 +802,6 @@ impl Bus {
             }
             (c, chain)
         };
-        if !caller.is_host() && !super::manifest::is_allowed_guest_gather(caller.as_str(), &channel)
-        {
-            return None;
-        }
         let payload = query
             .payload()
             .map(|p| p.to_bytes().into_owned())
@@ -800,18 +836,14 @@ pub(super) struct DecodedGather {
 }
 
 fn decode_gather_channel(key_expr: &str) -> Result<String, String> {
-    let mut parts = key_expr.splitn(7, '/');
-    let _ = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    );
-    let origin_seg = parts.next().ok_or("missing gather origin segment")?;
+    let mut parts = key_expr.splitn(6, '/');
+    if (parts.next(), parts.next(), parts.next()) != (Some("ride"), Some("v1"), Some("g")) {
+        return Err(format!("invalid gather key `{key_expr}`"));
+    }
+    let _node_seg = parts.next().ok_or("missing gather node segment")?;
+    let _mod_seg = parts.next().ok_or("missing gather module segment")?;
     let path = parts.next().ok_or("missing gather channel path")?;
-    let origin = decode_seg(origin_seg)?;
-    canonicalize_channel(&format!("{origin}#{path}"))
+    canonicalize_channel(path)
 }
 
 #[cfg(test)]
@@ -839,14 +871,14 @@ mod tests {
         let bus = orch.bus();
         let module = Arc::new(DynamicSubModule {
             id: "local/dyn",
-            subs: RwLock::new(vec!["local/dyn#a".into()]),
+            subs: RwLock::new(vec!["dyn/sub/a".into()]),
         });
         let key = bus.mount_local(module.clone()).expect("mount dynamic");
 
         // Race 1: pattern `b` is snapshotted into `to_add`, then unsubscribed before `apply_subscription_diff`.
-        module.subs.write().unwrap().push("local/dyn#b".into());
+        module.subs.write().unwrap().push("dyn/sub/b".into());
         let diff = bus.subscription_diff(&key).expect("diff sees b");
-        assert_eq!(diff.to_add, vec!["local/dyn#b".to_string()]);
+        assert_eq!(diff.to_add, vec!["dyn/sub/b".to_string()]);
         let added = declare_patterns_async(
             &bus,
             &key,
@@ -857,30 +889,30 @@ mod tests {
             true,
         )
         .await;
-        assert!(added.contains_key("local/dyn#b"));
-        module.subs.write().unwrap().retain(|p| p != "local/dyn#b");
+        assert!(added.contains_key("dyn/sub/b"));
+        module.subs.write().unwrap().retain(|p| p != "dyn/sub/b");
         bus.apply_subscription_diff(&key, added);
         {
             let table = bus.0.table.read().unwrap();
             let entry = table.modules.iter().find(|e| e.key == key).unwrap();
             assert!(
-                !entry.zenoh_subs.contains_key("local/dyn#b"),
+                !entry.zenoh_subs.contains_key("dyn/sub/b"),
                 "unsubscribed pattern must not leak into zenoh_subs"
             );
-            assert!(entry.zenoh_subs.contains_key("local/dyn#a"));
+            assert!(entry.zenoh_subs.contains_key("dyn/sub/a"));
         }
 
         // Race 2: pattern `a` is absent during `subscription_diff` (scheduled for drop), then re-subscribed before `apply_subscription_diff`.
         module.subs.write().unwrap().clear();
         let drop_diff = bus.subscription_diff(&key).expect("diff sees drop of a");
         assert!(drop_diff.to_add.is_empty());
-        module.subs.write().unwrap().push("local/dyn#a".into());
+        module.subs.write().unwrap().push("dyn/sub/a".into());
         bus.apply_subscription_diff(&key, HashMap::new());
         {
             let table = bus.0.table.read().unwrap();
             let entry = table.modules.iter().find(|e| e.key == key).unwrap();
             assert!(
-                entry.zenoh_subs.contains_key("local/dyn#a"),
+                entry.zenoh_subs.contains_key("dyn/sub/a"),
                 "re-subscribed pattern must not be dropped from zenoh_subs"
             );
         }

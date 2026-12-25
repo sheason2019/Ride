@@ -7,16 +7,15 @@ mod protocol;
 pub(crate) mod sync;
 pub mod view;
 
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
+
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-peer/peer-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
-    additional_derives: [
-        PartialEq,
-        serde::Serialize,
-        serde::Deserialize,
-    ],
 });
 
 pub use crate::protocol::{
@@ -32,27 +31,31 @@ use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub const RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
+pub const SESSION_READ_CHANNEL: &str = crate::contract::channels::PEER_SESSION_READ;
+pub const SESSION_CONTROL_CHANNEL: &str = crate::contract::channels::PEER_SESSION_CONTROL;
 
 pub struct PeerComponent;
 
 impl exports::ride::kernel::module_guest::Guest for PeerComponent {
-    /// Subscribes to link signals, RPC/stream/media channels, and chat extension
-    /// refresh events on Peer (serving both Web/HTTP and TUI).
+    /// Subscribes to link signals, read/control RPC, stream/media channels, and
+    /// chat extension refresh events on Peer (serving both Web/HTTP and TUI).
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         if ctx.node_info().role != NodeRole::Peer {
             return Ok(());
         }
         let channels = [
             network::LINK_UP_CH,
-            RPC_CHANNEL,
+            SESSION_READ_CHANNEL,
+            SESSION_CONTROL_CHANNEL,
             peer::rpc_bridge::STREAM_CHANNEL,
             peer::rpc_bridge::MEDIA_CHANNEL,
             view::slots::CHAT_EXT_CHANGED,
         ];
         for ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
-            let concurrent = ch == RPC_CHANNEL || ch == peer::rpc_bridge::MEDIA_CHANNEL;
+            let concurrent = ch == SESSION_READ_CHANNEL
+                || ch == SESSION_CONTROL_CHANNEL
+                || ch == peer::rpc_bridge::MEDIA_CHANNEL;
             spawn_local(async move {
                 while let Some(d) = sub.next().await {
                     if ch == peer::rpc_bridge::STREAM_CHANNEL {
@@ -83,7 +86,8 @@ fn finish_channel(res: Result<Vec<u8>, String>, d: &Delivery) {
 
 async fn dispatch_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     match channel {
-        RPC_CHANNEL => peer::rpc_bridge::handle_rpc(d).await,
+        SESSION_READ_CHANNEL => peer::rpc_bridge::handle_rpc(false, d).await,
+        SESSION_CONTROL_CHANNEL => peer::rpc_bridge::handle_rpc(true, d).await,
         peer::rpc_bridge::MEDIA_CHANNEL => peer::rpc_bridge::handle_media(d).await,
         view::slots::CHAT_EXT_CHANGED => {
             view::slots::notify_ext_changed();

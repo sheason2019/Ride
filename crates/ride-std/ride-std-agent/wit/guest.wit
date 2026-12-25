@@ -3,11 +3,6 @@ package ride:std-agent@0.1.0;
 /// Complete Agent domain microservice: entity CRUD, media, SQLite conversation
 /// store + WS event stream, and multi-round execution & auto-compaction loop.
 world agent-guest {
-    import ride:std-provider/types@0.1.0;
-    import ride:std-provider/provider@0.1.0;
-    import events;
-    import ext;
-    import api;
-      import wasi:clocks/monotonic-clock@0.3.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
     include ride:kernel/ride-module@0.1.2;
 }

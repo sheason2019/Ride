@@ -2,7 +2,7 @@
 
 use super::display;
 use crate::api;
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolSpec};
+use crate::contract::{ContentBlock, ToolDisplayStyle, ToolSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

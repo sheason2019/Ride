@@ -603,19 +603,16 @@ impl ModuleLoader {
         let mut all_defs = self
             .list_permission_definitions()
             .unwrap_or_else(|_| crate::permissions::builtin_kernel_definitions());
-        all_defs.extend(crate::permissions::definitions_for_module(
-            &manifest.id,
-            &manifest.permissions,
-        ));
+        all_defs.extend(super::module_defined_permissions(manifest));
         let pending = module_pending_permissions(manifest, &provisional, &all_defs);
         let active = module_effectively_enabled(manifest, &provisional, &all_defs);
         let deps_ready_now = {
-            let plan = self.current_dependency_plan();
-            manifest
-                .dependencies
-                .iter()
-                .filter(|d| !d.optional)
-                .all(|dep| {
+            let records = self.scan_module_records();
+            let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+                records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+            let plan = super::deps::compute_dependency_plan(&refs);
+            if manifest.is_meta_package() {
+                manifest.packages.iter().filter(|d| !d.optional).all(|dep| {
                     if !plan.active_ids.contains(&dep.package) {
                         return false;
                     }
@@ -623,6 +620,10 @@ impl ModuleLoader {
                     self.installed_manifest(&dep_dirs)
                         .is_ok_and(|m| dep.matches_version(&m.version))
                 })
+            } else {
+                let (req_ids, block) = super::deps::resolve_channel_providers(manifest, &refs);
+                block.is_none() && req_ids.iter().all(|id| plan.active_ids.contains(id))
+            }
         };
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
@@ -913,40 +914,63 @@ async fn pull_batch_slots(
 mod tests {
     use super::*;
     use crate::permissions::{
-        ModulePermissions, PERM_HOST_ENV, PERM_HOST_FS, PermissionDecision,
-        builtin_kernel_definitions, compute_pending_permissions,
+        PermissionDecision, VIRTUAL_HOST_ENV, VIRTUAL_HOST_FS, builtin_kernel_definitions,
     };
+    use crate::wasm::AsyncApiSpec;
+
+    fn virtual_manifest(id: &str, channels: &[&str]) -> ModuleManifest {
+        let mut ch_map = serde_json::Map::new();
+        let mut op_map = serde_json::Map::new();
+        for (i, &addr) in channels.iter().enumerate() {
+            let key = format!("c{i}");
+            ch_map.insert(key.clone(), serde_json::json!({ "address": addr }));
+            op_map.insert(
+                format!("o{i}"),
+                serde_json::json!({
+                    "action": "send",
+                    "channel": { "$ref": format!("#/channels/{key}") },
+                    "x-mode": "virtual",
+                }),
+            );
+        }
+        let spec: AsyncApiSpec = serde_json::from_value(serde_json::json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": id, "version": "0.1.0" },
+            "channels": ch_map,
+            "operations": op_map,
+        }))
+        .unwrap();
+        ModuleManifest::new(id).with_asyncapi(spec).unwrap()
+    }
 
     #[test]
     fn a_permission_declared_but_not_approved_stays_pending_across_a_restart() {
-        let mut module = ModuleManifest::new("local/risky-mod");
-        module.permissions = ModulePermissions::with_uses([PERM_HOST_FS, PERM_HOST_ENV]);
+        let module = virtual_manifest("local/risky-mod", &[VIRTUAL_HOST_FS, VIRTUAL_HOST_ENV]);
         let mut state = ModuleState::new("local/risky-mod", "0.1.0");
         state
             .permission_grants
-            .insert(PERM_HOST_ENV.into(), PermissionDecision::Allow);
+            .insert(VIRTUAL_HOST_ENV.into(), PermissionDecision::Allow);
         let defs = builtin_kernel_definitions();
         assert_eq!(
-            compute_pending_permissions(&module.permissions, &state.permission_grants, &defs),
-            vec![PERM_HOST_FS.to_string()],
+            module_pending_permissions(&module, &state, &defs),
+            vec![VIRTUAL_HOST_FS.to_string()],
             "the unapproved permission is still pending after a restart"
         );
         state
             .permission_grants
-            .insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
+            .insert(VIRTUAL_HOST_FS.into(), PermissionDecision::Allow);
         assert!(module_effectively_enabled(&module, &state, &defs));
     }
 
     #[test]
     fn unapproved_publish_does_not_inherit_a_previous_approval() {
-        let manifest = ModuleManifest::new("local/risky")
-            .with_permissions(ModulePermissions::with_uses([PERM_HOST_FS]));
+        let manifest = virtual_manifest("local/risky", &[VIRTUAL_HOST_FS]);
         let mut state = ModuleState::new("local/risky", "0.1.0");
         state
             .permission_grants
-            .insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
+            .insert(VIRTUAL_HOST_FS.into(), PermissionDecision::Allow);
         assert_eq!(
-            grants_for(&manifest, Some(&state), &[], true).get(PERM_HOST_FS),
+            grants_for(&manifest, Some(&state), &[], true).get(VIRTUAL_HOST_FS),
             Some(&PermissionDecision::Allow),
             "a regular upgrade keeps existing approvals"
         );

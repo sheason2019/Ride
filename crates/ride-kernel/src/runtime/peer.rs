@@ -17,9 +17,7 @@ use crate::host::RidePaths;
 use crate::module::channel::ModuleChannelState;
 use crate::module::{ModuleLoader, PeerModuleEntry, storage_key};
 use crate::permission_broker::PermissionChannelState;
-use crate::permissions::{
-    ModulePermissions, PermissionGrants, grants_allow, requires_wasi_reinstantiate,
-};
+use crate::permissions::{PermissionGrants, grants_allow, requires_wasi_reinstantiate};
 use crate::wasm::{Bus, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,7 +29,6 @@ pub struct MountedModule {
     pub assets_sha256: Option<String>,
     pub assets_root: Option<PathBuf>,
     pub grants: PermissionGrants,
-    pub permissions: ModulePermissions,
     pub sandbox_dir: PathBuf,
     pub peer_origin_url: Option<String>,
     pub central_origin_url: Option<String>,
@@ -142,7 +139,7 @@ impl PeerState {
             && assets_present
             && mounted.central_origin_url.as_deref() == central_origin_url
             && wasi_grants_unchanged(&mounted.grants, &entry.grants)
-            && mounted.permissions == entry.manifest.permissions
+            && mounted.peer_entry.manifest == entry.manifest
             && mounted.version == entry.version;
         if unchanged {
             if mounted.grants != entry.grants {
@@ -252,7 +249,6 @@ impl PeerState {
                     assets_sha256: entry.assets_sha256.clone(),
                     assets_root,
                     grants: entry.grants.clone(),
-                    permissions: entry.manifest.permissions.clone(),
                     sandbox_dir: resolved_sandbox.clone(),
                     peer_origin_url,
                     central_origin_url,
@@ -423,7 +419,6 @@ mod tests {
                 assets_sha256: None,
                 assets_root: None,
                 grants: PermissionGrants::new(),
-                permissions: ModulePermissions::default(),
                 sandbox_dir: paths.module_sandbox(id),
                 peer_origin_url: None,
                 central_origin_url: Some(central_origin.clone()),

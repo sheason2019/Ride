@@ -1,9 +1,9 @@
 //! Bash: delegates command execution to the kernel host's `process.spawn` stream
 //! capability, forwarding real-time stdout/stderr increments and exit/cut status.
 
+use crate::contract::ContentBlock;
+use crate::contract::{ToolOutputDelta, ToolOutputEvent};
 use crate::ride::kernel::process;
-use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent};
-use crate::ride::std_provider::types::ContentBlock;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

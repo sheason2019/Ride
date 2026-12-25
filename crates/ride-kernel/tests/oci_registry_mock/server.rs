@@ -89,7 +89,7 @@ pub fn publish_module(
         module_id,
         (tag, version, protocol),
         ui_js,
-        &[ride_kernel::PERM_HOST_FS],
+        &[ride_kernel::VIRTUAL_HOST_FS],
     )
 }
 
@@ -101,17 +101,36 @@ pub fn publish_module_with_perms(
     ui_js: &[u8],
     uses_perms: &[&str],
 ) -> ModuleRevision {
-    publish_module_with_permissions_json(
+    let mut ch_map = serde_json::Map::new();
+    let mut op_map = serde_json::Map::new();
+    for (i, &ch) in uses_perms.iter().enumerate() {
+        let key = format!("c{i}");
+        ch_map.insert(key.clone(), json!({ "address": ch }));
+        op_map.insert(
+            format!("o{i}"),
+            json!({
+                "action": "send",
+                "channel": { "$ref": format!("#/channels/{key}") },
+                "x-mode": "virtual",
+            }),
+        );
+    }
+    publish_module_with_asyncapi_json(
         state,
         repo,
         module_id,
         (tag, version, protocol),
         ui_js,
-        json!({ "uses": uses_perms }),
+        json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": module_id, "version": version },
+            "channels": ch_map,
+            "operations": op_map,
+        }),
     )
 }
 
-pub fn publish_module_with_permissions_json(
+pub fn publish_module_with_asyncapi_json(
     state: &MockState,
     repo: &str,
     module_id: &str,
@@ -125,7 +144,7 @@ pub fn publish_module_with_permissions_json(
         "id": module_id,
         "version": version,
         "protocol": protocol,
-        "permissions": permissions,
+        "asyncapi": permissions,
         "wasm": "hello.wasm",
         "assets": "ui/hello"
     });

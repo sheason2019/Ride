@@ -5,12 +5,12 @@
 use super::parse_frame;
 use crate::protocol::ProviderError;
 
-use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
-use crate::ride::std_provider::types::{
+use crate::contract::{
     ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolResultBlock,
     ToolSpec as Tool, Usage,
 };
-use crate::ride::std_provider::types::{Effort, ModelConfig};
+use crate::contract::{Effort, ModelConfig};
+use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -109,7 +109,7 @@ impl<'a> Message<'a> {
                 let mut messages = Vec::with_capacity(blocks.len() + 1);
                 let mut images = Vec::new();
                 for answer in blocks {
-                    let ContentBlock::ToolResult(crate::ride::std_provider::types::ToolResult {
+                    let ContentBlock::ToolResult(crate::contract::ToolResult {
                         tool_use_id,
                         name,
                         content,
@@ -224,7 +224,7 @@ struct CallFunction<'a> {
 impl<'a> ToolCall<'a> {
     /// The call a tool call block is sent as. Other blocks are no call.
     fn from_content(block: &'a ContentBlock) -> Option<Self> {
-        let ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
+        let ContentBlock::ToolCall(crate::contract::ToolCall {
             id,
             name,
             input_json,

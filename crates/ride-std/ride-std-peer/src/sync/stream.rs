@@ -22,7 +22,7 @@ static IN_FLIGHT: LazyLock<Mutex<BTreeSet<(String, u64)>>> =
     LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 fn live_channel(agent_id: &str) -> String {
-    format!("ghcr.io/sheason2019/ride-std-agent#events/live/{agent_id}")
+    crate::contract::channels::agent_events_live(agent_id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

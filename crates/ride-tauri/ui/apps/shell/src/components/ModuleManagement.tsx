@@ -44,8 +44,7 @@ export function getModuleStatus(
   return { dotClass, badgeVariant, label, hasError };
 }
 
-const PROMPT_DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'ask', 'deny'];
-const INSTALL_DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'deny'];
+const DEFAULT_DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'ask', 'deny'];
 
 export function ModuleExpandedDetails({
   requiredPermissions,
@@ -74,6 +73,13 @@ export function ModuleExpandedDetails({
         ? t('modulePermissionDecisionAsk')
         : t('modulePermissionDecisionDeny');
 
+  const defaultPermLabel = (policy: string) =>
+    policy === 'allow'
+      ? 'allow'
+      : policy === 'approve'
+        ? 'approve'
+        : 'reject';
+
   return (
     <div className={cn('flex flex-col gap-4 text-xs', className)}>
       <div className="flex flex-col gap-2">
@@ -88,11 +94,12 @@ export function ModuleExpandedDetails({
             {requiredPermissions.map((grant) => {
               const summary = describeModulePermission(t, grant.permission, grant.description);
               const effectiveDecision: PermissionDecision =
-                grant.decision ?? (grant.approval === 'prompt' ? 'ask' : 'deny');
-              const decisionOptions =
-                grant.approval === 'prompt' || grant.decision === 'ask'
-                  ? PROMPT_DECISION_OPTIONS
-                  : INSTALL_DECISION_OPTIONS;
+                grant.decision ??
+                (grant.in_allow_list || grant.default_permission === 'allow'
+                  ? 'allow'
+                  : grant.default_permission === 'approve'
+                    ? 'ask'
+                    : 'deny');
               return (
                 <li
                   key={grant.permission}
@@ -104,11 +111,14 @@ export function ModuleExpandedDetails({
                       <span className="break-all font-mono text-[11.5px] font-medium text-foreground select-text">
                         {grant.permission}
                       </span>
-                      <Badge variant="secondary" className="text-[10.5px]">
-                        {grant.approval === 'prompt'
-                          ? t('modulePermissionPolicyPrompt')
-                          : t('modulePermissionPolicyInstall')}
+                      <Badge variant="secondary" className="font-mono text-[10.5px]">
+                        {defaultPermLabel(grant.default_permission)}
                       </Badge>
+                      {grant.in_allow_list && (
+                        <Badge variant="success" className="font-mono text-[10.5px]">
+                          allow-list
+                        </Badge>
+                      )}
                       {grant.optional && (
                         <Badge variant="secondary" className="text-[10.5px]">
                           {t('modulePermissionOptional')}
@@ -122,12 +132,10 @@ export function ModuleExpandedDetails({
                     </div>
                     {onSetGrant && (
                       <div className="flex shrink-0 items-center gap-1">
-                        {decisionOptions.map((option) => {
+                        {DEFAULT_DECISION_OPTIONS.map((option) => {
                           const active =
                             grant.decision === option ||
-                            (!grant.decision &&
-                              option === effectiveDecision &&
-                              grant.approval === 'prompt');
+                            (!grant.decision && option === effectiveDecision);
                           const variant = active
                             ? option === 'deny'
                               ? 'destructive'
@@ -182,20 +190,21 @@ export function ModuleExpandedDetails({
                   <span className="break-all font-mono text-[11.5px] font-medium text-foreground select-text">
                     {def.id}
                   </span>
-                  <Badge variant="secondary" className="text-[10.5px]">
-                    {def.approval === 'prompt'
-                      ? t('modulePermissionPolicyPrompt')
-                      : t('modulePermissionPolicyInstall')}
+                  <Badge variant="secondary" className="font-mono text-[10.5px]">
+                    {def.mode}
+                  </Badge>
+                  <Badge variant="glass" className="font-mono text-[10.5px]">
+                    {defaultPermLabel(def.default_permission)}
                   </Badge>
                 </div>
                 {def.description && (
                   <div className="leading-relaxed text-foreground/85">{def.description}</div>
                 )}
-                {def.channels && def.channels.length > 0 && (
+                {def.allow_list && def.allow_list.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-0.5">
-                    {def.channels.map((ch) => (
-                      <Badge key={ch} variant="glass" className="font-mono text-[10.5px]">
-                        {ch}
+                    {def.allow_list.map((allowed) => (
+                      <Badge key={allowed} variant="glass" className="font-mono text-[10.5px]">
+                        {allowed}
                       </Badge>
                     ))}
                   </div>

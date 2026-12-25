@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use ride_kernel::module::pack_module_dir_to_oci_tar;
 use ride_kernel::{
-    KernelConfig, KernelRuntime, ModuleRpcExt, ModulesUpdated, PERM_HOST_FS, RidePaths, SyncReason,
+    KernelConfig, KernelRuntime, ModuleRpcExt, ModulesUpdated, RidePaths, SyncReason,
+    VIRTUAL_HOST_FS,
 };
 
 fn http_echo_fixture_wasm() -> Vec<u8> {
@@ -33,16 +34,34 @@ fn http_echo_fixture_wasm() -> Vec<u8> {
     .clone()
 }
 
-fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], uses: &[&str]) {
+fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], virtual_channels: &[&str]) {
     std::fs::create_dir_all(dir.join("ui")).unwrap();
-    let uses: Vec<serde_json::Value> = uses.iter().map(|d| serde_json::json!(d)).collect();
+    let mut ch_map = serde_json::Map::new();
+    let mut op_map = serde_json::Map::new();
+    for (i, &ch) in virtual_channels.iter().enumerate() {
+        let key = format!("c{i}");
+        ch_map.insert(key.clone(), serde_json::json!({ "address": ch }));
+        op_map.insert(
+            format!("o{i}"),
+            serde_json::json!({
+                "action": "send",
+                "channel": { "$ref": format!("#/channels/{key}") },
+                "x-mode": "virtual",
+            }),
+        );
+    }
     let manifest = serde_json::json!({
         "id": id,
         "version": "0.2.0",
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "wasm": "mod.wasm",
         "assets": "ui",
-        "permissions": { "uses": uses },
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": id, "version": "0.2.0" },
+            "channels": ch_map,
+            "operations": op_map,
+        }
     });
     std::fs::write(dir.join("module.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join("mod.wasm"), http_echo_fixture_wasm()).unwrap();
@@ -154,7 +173,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         &risky_dir,
         "local/risky",
         b"export function mount() {}",
-        &[PERM_HOST_FS],
+        &[VIRTUAL_HOST_FS],
     );
     let report = peer
         .modules_install(
@@ -167,7 +186,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         !report.enabled,
         "unapproved module must not run: {report:?}"
     );
-    assert_eq!(report.pending, vec![PERM_HOST_FS.to_string()]);
+    assert_eq!(report.pending, vec![VIRTUAL_HOST_FS.to_string()]);
     peer.sync_modules().await.expect("sync after risky install");
     assert!(
         !peer.current_modules().iter().any(|m| m.id == "local/risky"),
@@ -464,7 +483,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         &risky_dir,
         "local/risky-mod",
         b"export function mount() { return 'risky'; }",
-        &[PERM_HOST_FS],
+        &[VIRTUAL_HOST_FS],
     );
     let safe_report = installer
         .install(
@@ -482,7 +501,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         .await
         .expect("risky pending install");
     assert!(!risky_report.enabled, "{risky_report:?}");
-    assert_eq!(risky_report.pending, vec![PERM_HOST_FS.to_string()]);
+    assert_eq!(risky_report.pending, vec![VIRTUAL_HOST_FS.to_string()]);
 
     wait_for_module_presence(&mut updates, "local/safe-mod", true).await;
     assert!(
@@ -492,7 +511,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         "risky-mod stays pending and unsynced"
     );
     let inline_approved = installer
-        .set_enabled("local/risky-mod", true, &[PERM_HOST_FS.to_string()])
+        .set_enabled("local/risky-mod", true, &[VIRTUAL_HOST_FS.to_string()])
         .await
         .expect("inline package approve succeeds");
     assert!(inline_approved.pending.is_empty(), "{inline_approved:?}");

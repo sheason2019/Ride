@@ -1,20 +1,20 @@
 //! `ride-network` bus helpers, provider delta routing, targeted tool calls,
 //! in-process event projection, and coarse `ride-std::agent::event` publishing.
 
-use crate::ride::kernel::bus::{
-    self, CongestionControl, Priority, PublishOptions, PublishTarget, RequestNode, RequestOptions,
-};
-use crate::ride::std_agent::events::AgentEvent;
-use crate::ride::std_agent::ext::{
+use crate::contract::AgentEvent;
+use crate::contract::ProviderStreamRequest;
+use crate::contract::{
     AssistantAnnotateRequest, AssistantAnnotateResponse, CompactionFactsRequest,
     CompactionFactsResponse, InstructionRequest, InstructionResponse, InstructionSection,
     PromptIngestRequest, PromptIngestResponse, ToolAnnotateRequest, ToolAnnotateResponse,
     ToolCatalogRequest, ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_provider::provider::ProviderStreamRequest;
-use crate::ride::std_provider::types::{
+use crate::contract::{
     ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolResult, ToolResultBlock,
     ToolSpec,
+};
+use crate::ride::kernel::bus::{
+    self, CongestionControl, Priority, PublishOptions, PublishTarget, RequestNode, RequestOptions,
 };
 use crate::storage::types::{event_agent_id, is_coarse_event};
 use std::collections::{HashMap, VecDeque};
@@ -32,17 +32,17 @@ pub(crate) fn set_event_hook(hook: Option<EventHook>) {
     *EVENT_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
 }
 
-const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#events/live";
-const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-std-agent#ext/instruction";
+const AGENT_EVENT: &str = crate::contract::channels::AGENT_EVENTS_BUS;
+const INSTRUCTION: &str = crate::contract::channels::AGENT_EXT_INSTRUCTION;
 const IDENTITY: &str = "你是 Ride 中的一个智能体。Ride 是一个多智能体工作区运行时。\n思考和推理过程使用中文；工具名、参数名、协议标记和输出格式保持原样。";
-const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest";
-const TOOL_CATALOG: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog";
-const TOOL_EXECUTE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute";
-const TOOL_OUTPUT: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-output";
-const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-annotate";
-const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/assistant-annotate";
-const COMPACTION_FACTS: &str = "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts";
-const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#stream";
+const PROMPT_INGEST: &str = crate::contract::channels::AGENT_EXT_PROMPT_INGEST;
+const TOOL_CATALOG: &str = crate::contract::channels::AGENT_EXT_TOOL_CATALOG;
+const TOOL_EXECUTE: &str = "agent/ext/tool-execute";
+const TOOL_OUTPUT: &str = crate::contract::channels::AGENT_EXT_TOOL_OUTPUT;
+const TOOL_ANNOTATE: &str = crate::contract::channels::AGENT_EXT_TOOL_ANNOTATE;
+const ASSISTANT_ANNOTATE: &str = crate::contract::channels::AGENT_EXT_ASSISTANT_ANNOTATE;
+const COMPACTION_FACTS: &str = crate::contract::channels::AGENT_EXT_COMPACTION_FACTS;
+const STREAM_CHANNEL: &str = crate::contract::channels::PROVIDER_LLM_STREAM;
 
 /// Streaming provider turn backed directly by `bus::request_stream`.
 /// Dropping `ProviderStream` drops the underlying `StreamReader`, triggering

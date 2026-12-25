@@ -1,8 +1,8 @@
 //! L0 foundation types, clock/sleep helpers, retirement flag, and error
 //! vocabulary for `ride-std-agent`.
 
-use crate::ride::std_agent::events::Failure;
-use crate::ride::std_provider::types::{ContentBlock, Prompt, PromptDelta, Role, Usage};
+use crate::contract::Failure;
+use crate::contract::{ContentBlock, Prompt, PromptDelta, Role, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,7 +1,7 @@
 //! Wire shapes, sync frames, version vector encoding and media path helpers
 //! spoken between this peer module and the central.
 
-pub use crate::ride::std_agent::events::Failure;
+pub use crate::contract::Failure;
 use base64::Engine;
 use sha2::{Digest, Sha256};
 

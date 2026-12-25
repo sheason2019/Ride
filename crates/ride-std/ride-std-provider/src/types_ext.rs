@@ -1,6 +1,6 @@
 //! Small conveniences over this crate's own protocol bindings.
 
-use crate::ride::std_provider::types::*;
+use crate::contract::*;
 use serde_json::Value;
 
 impl Usage {

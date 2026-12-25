@@ -2,9 +2,9 @@
 //! host images, and structured bash outcome decoration) are served by
 //! `ride-std-ext-dispatch`.
 
+use crate::contract::{InstructionResponse, InstructionSection};
+use crate::contract::{ToolResult, ToolResultBlock};
 use crate::ride::kernel::bus::Delivery;
-use crate::ride::std_agent::ext::{InstructionResponse, InstructionSection};
-use crate::ride::std_provider::types::{ToolResult, ToolResultBlock};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

@@ -120,13 +120,93 @@ pub fn build_tui_package_tar(
     wasm_bytes: &[u8],
     spec: &TestModuleSpec<'_>,
 ) -> Vec<u8> {
+    let slug = id.rsplit('/').next().unwrap_or("guest");
+    let config_ch = format!("test-tui/{slug}/config");
+    let mut channels = serde_json::Map::new();
+    let mut operations = serde_json::Map::new();
+
+    channels.insert(
+        "testConfig".into(),
+        serde_json::json!({
+            "address": config_ch,
+            "x-default-permissions": "allow",
+        }),
+    );
+    operations.insert(
+        "serveTestConfig".into(),
+        serde_json::json!({
+            "action": "receive",
+            "channel": { "$ref": "#/channels/testConfig" },
+            "x-mode": "request",
+            "x-locality": "central",
+        }),
+    );
+    operations.insert(
+        "fetchTestConfig".into(),
+        serde_json::json!({
+            "action": "send",
+            "channel": { "$ref": "#/channels/testConfig" },
+            "x-mode": "request",
+            "x-locality": "central",
+        }),
+    );
+
+    channels.insert(
+        "stateRead".into(),
+        serde_json::json!({ "address": "kernel/state/read" }),
+    );
+    operations.insert(
+        "readState".into(),
+        serde_json::json!({
+            "action": "send",
+            "channel": { "$ref": "#/channels/stateRead" },
+            "x-mode": "request",
+        }),
+    );
+    channels.insert(
+        "stateChanged".into(),
+        serde_json::json!({ "address": "kernel/state/changed" }),
+    );
+    operations.insert(
+        "onStateChanged".into(),
+        serde_json::json!({
+            "action": "receive",
+            "channel": { "$ref": "#/channels/stateChanged" },
+            "x-mode": "publish",
+        }),
+    );
+
+    for (idx, addr) in spec.uses.iter().enumerate() {
+        let ch_key = format!("ext{idx}");
+        let op_key = format!("useExt{idx}");
+        let mode = if addr.starts_with("kernel/host/") || addr.starts_with("kernel/clipboard/") {
+            "virtual"
+        } else {
+            "request"
+        };
+        channels.insert(ch_key.clone(), serde_json::json!({ "address": addr }));
+        operations.insert(
+            op_key,
+            serde_json::json!({
+                "action": "send",
+                "channel": { "$ref": format!("#/channels/{ch_key}") },
+                "x-mode": mode,
+            }),
+        );
+    }
+
     let manifest = serde_json::json!({
         "id": id,
         "version": version,
         "protocol": "0.1.2",
         "wasm": "test_tui_guest.wasm",
         "assets": "assets",
-        "permissions": { "uses": spec.uses },
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": id, "version": version },
+            "channels": channels,
+            "operations": operations,
+        },
     })
     .to_string();
     let cfg = serde_json::json!({
@@ -189,7 +269,7 @@ pub fn build_module_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
                         presentation: Presentation::Modal,
                     },
                 ],
-                uses: vec!["host/kernel:state/shared.status"],
+                uses: vec!["kernel/state/write/shared.status"],
             },
             TestModuleSpec {
                 name: "beta",

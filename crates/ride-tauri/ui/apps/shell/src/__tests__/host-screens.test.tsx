@@ -51,7 +51,7 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       id: 'ride-std',
       version: '0.1.0',
       enabled: false,
-      pending: ['host/kernel:fs', 'host/kernel:exec'],
+      pending: ['kernel/host/fs', 'kernel/host/exec'],
     }),
     moduleInstallBytes: vi.fn().mockResolvedValue({
       id: 'local-std',
@@ -349,17 +349,17 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         enabled: true,
         required_permissions: [
           {
-            permission: 'host/kernel:fs',
+            permission: 'kernel/host/fs',
             provider: 'host/kernel',
             description: 'Read and write host filesystem',
-            approval: 'install',
+            default_permission: 'approve',
             decision: 'allow',
           },
           {
-            permission: 'host/kernel:exec',
+            permission: 'kernel/host/exec',
             provider: 'host/kernel',
             description: 'Run host processes',
-            approval: 'install',
+            default_permission: 'approve',
             decision: 'allow',
           },
         ],
@@ -435,9 +435,9 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(permsList.tagName).toBe('UL');
     const permItems = within(permsList).getAllByRole('listitem');
     expect(permItems).toHaveLength(2);
-    expect(permItems[0]).toHaveTextContent('host/kernel:fs');
+    expect(permItems[0]).toHaveTextContent('kernel/host/fs');
     expect(permItems[0]).toHaveTextContent('读写宿主机文件系统（以 /host 暴露的真实根目录）');
-    expect(permItems[1]).toHaveTextContent('host/kernel:exec');
+    expect(permItems[1]).toHaveTextContent('kernel/host/exec');
     expect(permItems[1]).toHaveTextContent('运行宿主机进程（bash、stdio）');
 
     // Clicking Back returns to Central Detail cleanly
@@ -665,8 +665,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     });
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('ride-std', true, [
-      'host/kernel:fs',
-      'host/kernel:exec',
+      'kernel/host/fs',
+      'kernel/host/exec',
     ]);
 
     act(() => {
@@ -703,7 +703,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['host/kernel:fs', 'host/kernel:exec'],
+        permissions: ['kernel/host/fs', 'kernel/host/exec'],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -739,8 +739,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByRole('button', { name: 'Approve and enable' }));
     await waitFor(() => {
       expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', [
-        'host/kernel:fs',
-        'host/kernel:exec',
+        'kernel/host/fs',
+        'kernel/host/exec',
       ]);
     });
   });
@@ -756,7 +756,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['host/kernel:fs'],
+        permissions: ['kernel/host/fs'],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -796,7 +796,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(screen.queryByText('[object Object]')).not.toBeInTheDocument();
     expect(screen.getByText('Approve ghcr.io/ride/oci-demo')).toBeInTheDocument();
     expect(screen.getByTestId('module-approve-confirm-btn')).not.toBeDisabled();
-    expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['host/kernel:fs']);
+    expect(bridge.moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['kernel/host/fs']);
   });
 
   it('disables approve and cancel while the approval install is in flight', async () => {
@@ -817,7 +817,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
         reference: 'ghcr.io/ride/oci-demo:protocol-0.1.2',
         digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
         config_digest: 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        permissions: ['host/kernel:fs'],
+        permissions: ['kernel/host/fs'],
         total_layer_bytes: 1024,
         missing_layer_bytes: 512,
         layer_count: 2,
@@ -860,7 +860,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await waitFor(() => {
       expect(screen.queryByTestId('module-approve-confirm-btn')).not.toBeInTheDocument();
     });
-    expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['host/kernel:fs']);
+    expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/ride/oci-demo', ['kernel/host/fs']);
   });
 
   it('keeps the module install dialog closed by default and shows the full form on demand', async () => {
@@ -1710,7 +1710,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       reference: 'ghcr.io/example/starter-pack:protocol-0.1.2',
       digest: 'sha256:1234',
       config_digest: 'sha256:5678',
-      permissions: ['host/kernel:fs'],
+      permissions: ['kernel/host/fs'],
       total_layer_bytes: 2048,
       missing_layer_bytes: 1024,
       layer_count: 2,
@@ -1774,7 +1774,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await user.click(screen.getByRole('button', { name: '审批并启用' }));
 
     await waitFor(() => {
-      expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['host/kernel:fs']);
+      expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['kernel/host/fs']);
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
       expect(screen.getByTestId('central-entry-starter-chat')).toBeInTheDocument();

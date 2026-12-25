@@ -24,7 +24,7 @@ fn identity() -> String {
 
 async fn prove(key: &str, value: &str) {
     let _ = bus::request(
-        "local/test#ext/proof".to_string(),
+        "test/ext/proof".to_string(),
         format!("{key}={value}").into_bytes(),
         RequestOptions {
             node: RequestNode::Auto,
@@ -46,7 +46,7 @@ impl Guest for Component {
         }
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        for ch in ["local/test#ext/proof", "local/test#ext/work", "local/test#ext/slow"] {
+        for ch in ["test/ext/proof", "test/ext/work", "test/ext/slow"] {
             if let Ok(mut stream) = ctx.subscribe(ch.to_string()).await {
                 let tx = tx.clone();
                 let ch_name = ch.to_string();
@@ -85,9 +85,9 @@ impl Guest for Component {
 async fn handle(channel: &str) -> Result<Vec<u8>, String> {
     let id = identity();
     match channel {
-        "local/test#ext/proof" => Ok(b"proof-seen=yes".to_vec()),
-        "local/test#ext/work" => Ok(format!(r#"{{"who":"{id}","done:{id}":"yes"}}"#).into_bytes()),
-        "local/test#ext/slow" => {
+        "test/ext/proof" => Ok(b"proof-seen=yes".to_vec()),
+        "test/ext/work" => Ok(format!(r#"{{"who":"{id}","done:{id}":"yes"}}"#).into_bytes()),
+        "test/ext/slow" => {
             tokio_sleep(400).await;
             Ok(format!(r#"{{"started":"{id}","done:{id}":"yes"}}"#).into_bytes())
         }

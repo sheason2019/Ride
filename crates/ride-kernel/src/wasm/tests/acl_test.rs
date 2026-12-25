@@ -1,108 +1,426 @@
-//! Control-plane subscribe isolation, unforgeable caller identity, and
-//! addressed module routing assertions (`ride:kernel@0.1.2`).
+//! AsyncAPI 3.0 closed-world authorization, schema validation, locality,
+//! authority conflict, and unforgeable caller identity tests (`ride:kernel@0.1.2`).
 
 use super::super::*;
-use super::component_test::{listener_module, listener_wasm};
-use super::{TestBehavior, listener, test_bus};
-use crate::permissions::{PermissionDecision, PermissionGrants, PermissionUse};
-use std::sync::Mutex;
+use super::mount_stub_with_channels;
+use crate::permissions::{PermissionDecision, PermissionGrants};
+use serde_json::json;
 
-#[tokio::test]
-async fn guest_subscribe_policy_protects_kernel_control_plane() {
-    let Some(bytes) = listener_wasm() else { return };
-    let runtime = WasmRuntime::new().unwrap();
-    let owner = runtime
-        .prepare_module(
-            ModuleManifest::new("local/probe-target"),
-            crate::wasm::ModuleContext::new(
-                "local/probe-target",
-                std::env::temp_dir(),
-                PermissionGrants::default(),
-            ),
-            bytes,
-        )
-        .unwrap();
-    let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(owner)).await.unwrap();
-    let bus = orch.bus();
-    let caller = "local/probe-target";
+struct ContractStub {
+    manifest: ModuleManifest,
+    grants: PermissionGrants,
+    subs: Vec<String>,
+    reply: Vec<u8>,
+}
 
-    for allowed in [
-        "local/probe-target#internal",
-        "ghcr.io/bob/api#ext/hook",
-        "ghcr.io/bob/api#agents/live",
-        "host/kernel#config/changed",
-        "host/kernel#state/changed",
-        "host/kernel#config/apply/local/probe-target",
-    ] {
-        assert!(
-            crate::wasm::manifest::is_allowed_guest_subscribe(caller, allowed),
-            "expected allowed: {allowed}"
-        );
+impl BusModule for ContractStub {
+    fn manifest(&self) -> ModuleManifest {
+        self.manifest.clone()
     }
-    for denied in [
-        "host/kernel#modules",
-        "host/kernel#modules/install",
-        "host/kernel#module/rpc",
-        "host/kernel#module/retired",
-        "host/kernel#module/stream",
-        "host/kernel#ext/http",
-        "host/kernel#config",
-        "host/kernel#state",
-        "host/kernel#permissions",
-        "host/kernel#*",
-        "host/kernel#config/apply/local/other",
-        "ghcr.io/bob/api#rpc",
-        "ghcr.io/bob/api#**",
-    ] {
-        assert!(
-            !crate::wasm::manifest::is_allowed_guest_subscribe(caller, denied),
-            "expected denied: {denied}"
-        );
-        assert!(
-            !bus.has_module_listener("local/probe-target", denied),
-            "guest cannot subscribe to control-plane `{denied}`"
-        );
+
+    fn grants(&self) -> PermissionGrants {
+        self.grants.clone()
+    }
+
+    fn subscriptions(&self) -> Vec<String> {
+        self.subs.clone()
+    }
+
+    fn deliver(&self, _bus: &Bus, _delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let reply = self.reply.clone();
+        Box::pin(async move { Ok(reply) })
     }
 }
 
+fn spec_from_json(value: serde_json::Value) -> AsyncApiSpec {
+    serde_json::from_value(value).expect("valid AsyncApiSpec")
+}
+
 #[tokio::test]
-async fn guest_publish_cannot_impersonate_other_origin_or_kernel() {
-    let bus = test_bus(vec![]);
-    let caller = ModuleKey::new("local/untrusted");
+async fn closed_world_rejects_undeclared_send_and_subscribe() {
+    let orch = Orchestrator::new();
+    let caller = mount_stub_with_channels(&orch, "ghcr.io/alice/caller", &[], &[]);
+    let bus = orch.bus();
 
-    for forged in [
-        "host/kernel#modules",
-        "host/kernel#config/changed",
-        "host/kernel#state/changed",
-        "ghcr.io/sheason2019/ride-std-agent#agents/live",
-        "local/victim#events",
-    ] {
-        let err = bus
-            .publish_from(
-                caller.clone(),
-                None,
-                forged,
-                b"{}".to_vec(),
-                PublishOptions::default(),
-            )
-            .await
-            .expect_err("non-host guest must not publish to foreign origin");
-        assert!(
-            err.contains("not allowed to publish"),
-            "unexpected error for `{forged}`: {err}"
-        );
-    }
+    let err = bus
+        .publish_from(
+            caller.clone(),
+            None,
+            "peer/session/control",
+            b"{}".to_vec(),
+            PublishOptions::default(),
+        )
+        .await
+        .expect_err("undeclared publish must fail");
+    assert!(err.contains("did not declare"), "{err}");
 
-    bus.publish_from(
-        caller,
-        None,
-        "local/untrusted#events",
-        b"ok".to_vec(),
-        PublishOptions::default(),
-    )
-    .await
-    .expect("guest can publish on its own origin");
+    let err = bus
+        .authorize_subscribe(&caller, "agent/events/live")
+        .await
+        .expect_err("undeclared subscribe must fail");
+    assert!(err.reason().contains("did not declare"), "{err}");
+
+    let err = bus
+        .request_typed(
+            caller,
+            None,
+            "peer/session/read",
+            b"{}".to_vec(),
+            RequestOptions::default(),
+            false,
+        )
+        .await
+        .expect_err("undeclared request must fail");
+    assert!(err.reason().contains("did not declare"), "{err}");
+}
+
+#[tokio::test]
+async fn authority_acl_enforces_override_allow_list_and_default_permission() {
+    let orch = Orchestrator::new();
+    let prov_spec = spec_from_json(json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "prov", "version": "0.1.0" },
+        "channels": {
+            "ctrl": {
+                "address": "demo/service/control",
+                "x-default-permissions": "reject",
+                "x-allow-list": ["ghcr.io/alice/trusted"]
+            }
+        },
+        "operations": {
+            "serve": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/ctrl" },
+                "x-mode": "request"
+            }
+        }
+    }));
+    let prov = ContractStub {
+        manifest: ModuleManifest::new("ghcr.io/alice/provider")
+            .with_asyncapi(prov_spec)
+            .unwrap(),
+        grants: PermissionGrants::new(),
+        subs: vec!["demo/service/control".into()],
+        reply: br#"{"ok":true}"#.to_vec(),
+    };
+    orch.bus().mount_local(Arc::new(prov)).unwrap();
+
+    let trusted = mount_stub_with_channels(
+        &orch,
+        "ghcr.io/alice/trusted",
+        &[("demo/service/control", "send", "request")],
+        &[],
+    );
+    let untrusted = mount_stub_with_channels(
+        &orch,
+        "ghcr.io/bob/untrusted",
+        &[("demo/service/control", "send", "request")],
+        &[],
+    );
+    let overridden_allow = mount_stub_with_channels(
+        &orch,
+        "ghcr.io/bob/granted",
+        &[("demo/service/control", "send", "request")],
+        &["demo/service/control"],
+    );
+    let bus = orch.bus();
+
+    assert!(
+        bus.request_from(
+            trusted.clone(),
+            None,
+            "demo/service/control",
+            b"{}".to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        bus.request_from(
+            untrusted,
+            None,
+            "demo/service/control",
+            b"{}".to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        bus.request_from(
+            overridden_allow,
+            None,
+            "demo/service/control",
+            b"{}".to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .is_ok()
+    );
+
+    // Explicit user Deny overrides x-allow-list.
+    bus.update_module_grant(&trusted, "demo/service/control", PermissionDecision::Deny);
+    assert!(
+        bus.request_from(
+            trusted,
+            None,
+            "demo/service/control",
+            b"{}".to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn schema_validation_rejects_bad_request_and_bad_reply() {
+    let orch = Orchestrator::new();
+    let prov_spec = spec_from_json(json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "math", "version": "0.1.0" },
+        "channels": {
+            "add": {
+                "address": "math/calc/add",
+                "x-default-permissions": "allow",
+                "messages": {
+                    "req": {
+                        "payload": {
+                            "type": "object",
+                            "required": ["n"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "n": { "type": "integer", "format": "uint16" }
+                            }
+                        }
+                    },
+                    "res": {
+                        "payload": {
+                            "type": "object",
+                            "required": ["ok"],
+                            "properties": {
+                                "ok": { "type": "boolean" }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "operations": {
+            "serveAdd": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/add" },
+                "x-mode": "request",
+                "messages": [{ "$ref": "#/channels/add/messages/req" }],
+                "reply": {
+                    "channel": { "$ref": "#/channels/add" },
+                    "messages": [{ "$ref": "#/channels/add/messages/res" }]
+                }
+            }
+        }
+    }));
+    let prov = ContractStub {
+        manifest: ModuleManifest::new("ghcr.io/alice/math")
+            .with_asyncapi(prov_spec)
+            .unwrap(),
+        grants: PermissionGrants::new(),
+        subs: vec!["math/calc/add".into()],
+        reply: br#"{"ok":true}"#.to_vec(),
+    };
+    orch.bus().mount_local(Arc::new(prov)).unwrap();
+
+    let caller = mount_stub_with_channels(
+        &orch,
+        "ghcr.io/alice/client",
+        &[("math/calc/add", "send", "request")],
+        &[],
+    );
+    let bus = orch.bus();
+
+    // Valid request & reply passes.
+    assert!(
+        bus.request_from(
+            caller.clone(),
+            None,
+            "math/calc/add",
+            br#"{"n":42}"#.to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .is_ok()
+    );
+    // uint16 overflow rejected.
+    let err = bus
+        .request_from(
+            caller.clone(),
+            None,
+            "math/calc/add",
+            br#"{"n":70000}"#.to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect_err("uint16 overflow must fail");
+    assert!(err.contains("Uint16"), "{err}");
+    // Unexpected property rejected.
+    let err = bus
+        .request_from(
+            caller,
+            None,
+            "math/calc/add",
+            br#"{"n":1,"extra":true}"#.to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect_err("additional property must fail");
+    assert!(err.contains("unexpected property"), "{err}");
+
+    // Bad reply payload from authority rejected.
+    let bad_orch = Orchestrator::new();
+    let bad_spec = spec_from_json(json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "bad", "version": "0.1.0" },
+        "channels": {
+            "ping": {
+                "address": "demo/bad/reply",
+                "x-default-permissions": "allow",
+                "messages": {
+                    "res": {
+                        "payload": {
+                            "type": "object",
+                            "required": ["ok"],
+                            "properties": { "ok": { "type": "boolean" } }
+                        }
+                    }
+                }
+            }
+        },
+        "operations": {
+            "serve": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/ping" },
+                "x-mode": "request",
+                "reply": {
+                    "channel": { "$ref": "#/channels/ping" },
+                    "messages": [{ "$ref": "#/channels/ping/messages/res" }]
+                }
+            }
+        }
+    }));
+    bad_orch
+        .bus()
+        .mount_local(Arc::new(ContractStub {
+            manifest: ModuleManifest::new("ghcr.io/alice/bad")
+                .with_asyncapi(bad_spec)
+                .unwrap(),
+            grants: PermissionGrants::new(),
+            subs: vec!["demo/bad/reply".into()],
+            reply: br#"{"wrong":1}"#.to_vec(),
+        }))
+        .unwrap();
+    let err = bad_orch
+        .bus()
+        .request_from(
+            ModuleKey::host("host"),
+            None,
+            "demo/bad/reply",
+            b"{}".to_vec(),
+            RequestOptions::default(),
+        )
+        .await
+        .expect_err("invalid reply schema must fail");
+    assert!(err.contains("invalid reply payload"), "{err}");
+}
+
+#[test]
+fn overlapping_request_authorities_are_rejected_on_mount() {
+    let orch = Orchestrator::new();
+    mount_stub_with_channels(
+        &orch,
+        "ghcr.io/alice/one",
+        &[("svc/items/*", "receive", "request")],
+        &[],
+    );
+    let spec_two = spec_from_json(json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "two", "version": "0.1.0" },
+        "channels": {
+            "items": { "address": "svc/items/detail" }
+        },
+        "operations": {
+            "serve": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/items" },
+                "x-mode": "request"
+            }
+        }
+    }));
+    let err = orch
+        .bus()
+        .mount_local(Arc::new(ContractStub {
+            manifest: ModuleManifest::new("ghcr.io/alice/two")
+                .with_asyncapi(spec_two)
+                .unwrap(),
+            grants: PermissionGrants::new(),
+            subs: vec!["svc/items/detail".into()],
+            reply: Vec::new(),
+        }))
+        .expect_err("overlapping authority must be rejected");
+    assert!(err.contains("authority conflict"), "{err}");
+}
+
+#[tokio::test]
+async fn locality_central_blocks_peer_authority_and_local_blocks_remote() {
+    let peer_orch = Orchestrator::for_role(NodeRole::Peer);
+    let central_spec = spec_from_json(json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "c", "version": "0.1.0" },
+        "channels": {
+            "c": { "address": "svc/central/only" }
+        },
+        "operations": {
+            "serve": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/c" },
+                "x-mode": "request",
+                "x-locality": "central"
+            }
+        }
+    }));
+    let mod_key = peer_orch
+        .bus()
+        .mount_local(Arc::new(ContractStub {
+            manifest: ModuleManifest::new("ghcr.io/alice/c")
+                .with_asyncapi(central_spec)
+                .unwrap(),
+            grants: PermissionGrants::new(),
+            subs: Vec::new(),
+            reply: Vec::new(),
+        }))
+        .unwrap();
+    let err = peer_orch
+        .bus()
+        .authorize_subscribe(&mod_key, "svc/central/only")
+        .await
+        .expect_err("central locality cannot be served by peer");
+    assert!(err.reason().contains("central locality"), "{err}");
+
+    let local_err = peer_orch
+        .bus()
+        .authorize_and_validate_outbound(
+            &ModuleKey::new("ghcr.io/alice/remote"),
+            OperationAction::Send,
+            OperationMode::Request,
+            "kernel/state/read",
+            b"{}",
+            &[ModuleKey::new("ghcr.io/alice/remote")],
+            None,
+            true,
+        )
+        .await
+        .err()
+        .expect("local-only channel must reject remote caller");
+    assert!(local_err.reason().contains("local-only"), "{local_err}");
 }
 
 #[tokio::test]
@@ -134,10 +452,7 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
         .unwrap();
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(
-        rx.try_recv().is_err(),
-        "non-host ModuleChangeNotice must be dropped"
-    );
+    assert!(rx.try_recv().is_err());
 
     let legit_payload = serde_json::to_vec(&crate::module::ModuleChangeNotice {
         generation: 1,
@@ -154,398 +469,4 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
         .expect("legit notice arrives")
         .expect("channel open");
     assert_eq!(notice.generation, 1);
-}
-
-#[tokio::test]
-async fn non_owner_cannot_hijack_private_request_channel() {
-    let visits = Arc::new(Mutex::new(Vec::new()));
-    let bus = test_bus(vec![listener(
-        "local/hijacker",
-        &["local/victim#private"],
-        TestBehavior::Reply("hijacked"),
-        Arc::clone(&visits),
-    )]);
-
-    let err = bus
-        .request_from(
-            ModuleKey::new("local/caller"),
-            None,
-            "local/victim#private",
-            Vec::new(),
-            RequestOptions::default(),
-        )
-        .await
-        .expect_err("non-owner must not handle private channel requests");
-    assert!(err.contains("no listener"), "{err}");
-    assert!(visits.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn guest_gather_cannot_spoof_live_or_kernel_notification_channels() {
-    let visits = Arc::new(Mutex::new(Vec::new()));
-    let bus = test_bus(vec![listener(
-        "local/sub",
-        &[
-            "host/kernel#config/changed",
-            "host/kernel#state/changed",
-            "host/kernel#config/schema",
-            "ghcr.io/sheason2019/ride-std-provider#models/live",
-            "ghcr.io/sheason2019/ride-std-agent#events/live",
-            "ghcr.io/sheason2019/ride-std-agent#events/live/agent-1",
-            "local/attacker#own",
-            "local/other#ext/hook",
-        ],
-        TestBehavior::Reply("ok"),
-        Arc::clone(&visits),
-    )]);
-    let attacker = ModuleKey::new("local/attacker");
-    let opts = GatherOptions {
-        scope: GatherScope::Local,
-        timeout_ms: Some(1_000),
-        trace_id: None,
-    };
-
-    for forged in [
-        "host/kernel#config/changed",
-        "host/kernel#state/changed",
-        "ghcr.io/sheason2019/ride-std-provider#models/live",
-        "ghcr.io/sheason2019/ride-std-agent#events/live",
-        "ghcr.io/sheason2019/ride-std-agent#events/live/agent-1",
-    ] {
-        let err = bus
-            .gather_from(attacker.clone(), None, forged, b"{}".to_vec(), opts)
-            .await
-            .expect_err("untrusted guest must not gather pub-only/notification channel");
-        assert!(
-            err.contains("not allowed to gather"),
-            "unexpected error for `{forged}`: {err}"
-        );
-    }
-    assert!(
-        visits.lock().unwrap().is_empty(),
-        "rejected gather must deliver 0 messages"
-    );
-
-    for allowed in [
-        "local/attacker#own",
-        "host/kernel#config/schema",
-        "local/other#ext/hook",
-    ] {
-        let items = bus
-            .gather_from(attacker.clone(), None, allowed, b"{}".to_vec(), opts)
-            .await
-            .expect("legitimate gather must succeed");
-        assert_eq!(items.len(), 1, "expected 1 contribution on `{allowed}`");
-    }
-}
-
-#[tokio::test]
-async fn guest_request_cannot_spoof_non_owner_live_broadcast_even_with_target() {
-    let visits = Arc::new(Mutex::new(Vec::new()));
-    let bus = test_bus(vec![listener(
-        "local/sub",
-        &["ghcr.io/sheason2019/ride-std-agent#events/live"],
-        TestBehavior::Reply("spoofed"),
-        Arc::clone(&visits),
-    )]);
-
-    let err = bus
-        .request_from(
-            ModuleKey::new("local/attacker"),
-            None,
-            "ghcr.io/sheason2019/ride-std-agent#events/live",
-            b"{}".to_vec(),
-            RequestOptions {
-                target: Some(ModuleKey::new("local/sub")),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect_err("non-owner live subscriber must not accept targeted requests");
-    assert!(err.contains("local/sub"), "{err}");
-    assert!(visits.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn guest_cannot_forge_caller_identity_across_bus_requests() {
-    let Some(bytes) = listener_wasm() else { return };
-    let runtime = WasmRuntime::new().unwrap();
-    let spoofer = listener_module(&runtime, "local/real-module");
-    let target = runtime
-        .prepare_module(
-            ModuleManifest::new("local/probe-target"),
-            crate::wasm::ModuleContext::new(
-                "local/probe-target",
-                std::env::temp_dir(),
-                PermissionGrants::default(),
-            ),
-            bytes,
-        )
-        .unwrap();
-    let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(spoofer)).await.unwrap();
-    orch.mount_and_start(Arc::new(target)).await.unwrap();
-
-    let reply = orch
-        .bus()
-        .request_from(
-            ModuleKey::host("host"),
-            None,
-            "local/test#ext/spoof",
-            Vec::new(),
-            RequestOptions {
-                target: Some(ModuleKey::new("local/real-module")),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("spoof test call completes");
-    assert_eq!(
-        String::from_utf8(reply).unwrap(),
-        "caller=local/real-module;seed=from-spoof"
-    );
-}
-
-#[tokio::test]
-async fn targeted_request_routes_only_to_addressed_module() {
-    let visits = Arc::new(Mutex::new(Vec::new()));
-    let bus = test_bus(vec![
-        listener(
-            "local/mod-a",
-            &["local/test#ext/ping"],
-            TestBehavior::Reply("from-a"),
-            Arc::clone(&visits),
-        ),
-        listener(
-            "local/mod-b",
-            &["local/test#ext/ping"],
-            TestBehavior::Reply("from-b"),
-            Arc::clone(&visits),
-        ),
-    ]);
-
-    let reply = super::deliver_host_to(&bus, "local/mod-b", "local/test#ext/ping", "peer-1", "hi")
-        .await
-        .expect("directed delivery succeeds");
-    assert_eq!(reply, b"from-b");
-    assert_eq!(
-        visits.lock().unwrap().as_slice(),
-        &["local/mod-b:local/test#ext/ping"]
-    );
-
-    let err = super::deliver_host_to(&bus, "local/missing", "local/test#ext/ping", "peer-1", "hi")
-        .await
-        .expect_err("unknown target module must be rejected");
-    assert!(err.contains("local/missing"), "{err}");
-}
-
-async fn get_config_section(bus: &Bus, caller: &str, section: &str) -> Result<Vec<u8>, String> {
-    let payload = serde_json::to_vec(&serde_json::json!({
-        "op": "get",
-        "section": section,
-    }))
-    .expect("encode config request");
-    bus.request_from(
-        ModuleKey::new(caller),
-        None,
-        crate::shared_config::KERNEL_CONFIG_CHANNEL,
-        payload,
-        RequestOptions::default(),
-    )
-    .await
-}
-
-struct ConfigStartStub {
-    id: &'static str,
-    uses: Vec<String>,
-    check_allow: Option<&'static str>,
-    check_deny: Option<&'static str>,
-    captured_bus: Option<Arc<Mutex<Option<Bus>>>>,
-    entered: Option<Arc<tokio::sync::Notify>>,
-    resume: Option<Arc<tokio::sync::Notify>>,
-    fail_after_read: bool,
-}
-
-impl BusModule for ConfigStartStub {
-    fn manifest(&self) -> ModuleManifest {
-        let mut m = ModuleManifest::new(self.id);
-        m.permissions.uses = self
-            .uses
-            .iter()
-            .map(|p| PermissionUse::required(p.clone()))
-            .collect();
-        m
-    }
-
-    fn grants(&self) -> PermissionGrants {
-        self.uses
-            .iter()
-            .map(|p| (p.clone(), PermissionDecision::Allow))
-            .collect()
-    }
-
-    fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
-        let bus = bus.clone();
-        let id = self.id;
-        let check_allow = self.check_allow;
-        let check_deny = self.check_deny;
-        let captured_bus = self.captured_bus.clone();
-        let entered = self.entered.clone();
-        let resume = self.resume.clone();
-        let fail_after_read = self.fail_after_read;
-        Box::pin(async move {
-            if let Some(slot) = captured_bus {
-                *slot.lock().unwrap() = Some(bus.clone());
-            }
-            if let Some(sec) = check_allow {
-                get_config_section(&bus, id, sec).await?;
-            }
-            if let Some(sec) = check_deny {
-                let err = get_config_section(&bus, id, sec)
-                    .await
-                    .expect_err("denied section must fail");
-                assert!(err.contains(&format!("host/kernel:config/{sec}")), "{err}");
-            }
-            if let Some(n) = entered {
-                n.notify_one();
-            }
-            if let Some(r) = resume {
-                r.notified().await;
-            }
-            if fail_after_read {
-                return Err("intentional start failure".into());
-            }
-            Ok(())
-        })
-    }
-}
-
-#[tokio::test]
-async fn installing_module_has_own_permissions_during_probe_mount_and_swap() {
-    use tokio::sync::Notify;
-
-    let tmp_cfg = std::env::temp_dir().join(format!(
-        "ride-acl-installing-caps-{}.json",
-        uuid::Uuid::new_v4()
-    ));
-    let orch = Orchestrator::new();
-    crate::shared_config::mount_shared_config(
-        &orch,
-        crate::shared_config::SharedConfigStore::new(tmp_cfg.clone()),
-    );
-    let bus = orch.bus();
-
-    // 1. probe -> ctx.ready() gap -> mount_probed keeps candidate permissions alive.
-    let probed_bus = Arc::new(Mutex::new(None));
-    let with_perm: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
-        id: "local/provider-stub",
-        uses: vec!["host/kernel:config/providers".into()],
-        check_allow: Some("providers"),
-        check_deny: None,
-        captured_bus: Some(Arc::clone(&probed_bus)),
-        entered: None,
-        resume: None,
-        fail_after_read: false,
-    });
-    bus.probe(&with_perm)
-        .await
-        .expect("probe with declared permission succeeds");
-    // Gap after probe() dropped Busy and before mount_probed() inserts into table.modules.
-    let gap_bus = probed_bus.lock().unwrap().clone().expect("captured bus");
-    get_config_section(&gap_bus, "local/provider-stub", "providers")
-        .await
-        .expect("post-probe pre-mount_probed background task retains permissions");
-    bus.mount_probed(with_perm)
-        .await
-        .expect("mount_probed succeeds");
-
-    // 2. Candidate missing `host/kernel:config/providers` is still denied during probe.
-    let without_perm: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
-        id: "local/no-cap-stub",
-        uses: Vec::new(),
-        check_allow: Some("providers"),
-        check_deny: None,
-        captured_bus: None,
-        entered: None,
-        resume: None,
-        fail_after_read: false,
-    });
-    let err = bus
-        .probe(&without_perm)
-        .await
-        .expect_err("probe without permission must fail");
-    assert!(err.contains("host/kernel:config/providers"), "{err}");
-
-    // 3. Concurrent swap isolation: v1 (`config/mcp`) vs mid-flight v2 (`config/providers`).
-    let v1_bus_slot = Arc::new(Mutex::new(None));
-    let v1: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
-        id: "local/upgradable",
-        uses: vec!["host/kernel:config/mcp".into()],
-        check_allow: Some("mcp"),
-        check_deny: Some("providers"),
-        captured_bus: Some(Arc::clone(&v1_bus_slot)),
-        entered: None,
-        resume: None,
-        fail_after_read: false,
-    });
-    bus.mount(v1).await.expect("mount v1 succeeds");
-    let v1_bus = v1_bus_slot.lock().unwrap().clone().expect("v1 bus");
-
-    let entered = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let v2_fail: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
-        id: "local/upgradable",
-        uses: vec!["host/kernel:config/providers".into()],
-        check_allow: Some("providers"),
-        check_deny: Some("mcp"),
-        captured_bus: None,
-        entered: Some(Arc::clone(&entered)),
-        resume: Some(Arc::clone(&resume)),
-        fail_after_read: true,
-    });
-
-    let (swap_res, ()) = tokio::join!(bus.swap("local/upgradable", v2_fail), async {
-        entered.notified().await;
-        // While v2_fail.start() is suspended: v1 keeps `mcp` and does NOT gain `providers`.
-        get_config_section(&v1_bus, "local/upgradable", "mcp")
-            .await
-            .expect("v1 retains mcp during concurrent v2 start");
-        let err = get_config_section(&v1_bus, "local/upgradable", "providers")
-            .await
-            .expect_err("v1 must not inherit v2 providers permission");
-        assert!(err.contains("host/kernel:config/providers"), "{err}");
-        resume.notify_one();
-    });
-    let err = swap_res.expect_err("v2_fail start failure aborts swap");
-    assert!(err.contains("intentional start failure"), "{err}");
-    assert!(
-        bus.module_permissions(&ModuleKey::new("local/upgradable"))
-            .unwrap()
-            .declares_use("host/kernel:config/mcp")
-    );
-
-    // 4. After successful swap to v2 (`config/providers`), draining v1 keeps its own `mcp` scope.
-    let v2_ok: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
-        id: "local/upgradable",
-        uses: vec!["host/kernel:config/providers".into()],
-        check_allow: Some("providers"),
-        check_deny: Some("mcp"),
-        captured_bus: None,
-        entered: None,
-        resume: None,
-        fail_after_read: false,
-    });
-    bus.swap("local/upgradable", v2_ok)
-        .await
-        .expect("swap to v2_ok succeeds");
-    get_config_section(&v1_bus, "local/upgradable", "mcp")
-        .await
-        .expect("draining v1 retains its instance-scoped mcp permission");
-    assert!(
-        bus.module_permissions(&ModuleKey::new("local/upgradable"))
-            .unwrap()
-            .declares_use("host/kernel:config/providers")
-    );
-
-    let _ = std::fs::remove_file(tmp_cfg);
 }

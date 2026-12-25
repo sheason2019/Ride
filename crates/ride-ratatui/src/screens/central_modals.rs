@@ -343,7 +343,7 @@ fn inspect_body(view: &ModuleView, tui_count: usize, w: usize) -> Vec<h::HostVNo
         let defined: Vec<&str> = view
             .defined_permissions
             .iter()
-            .map(|d| d.name.as_str())
+            .map(|d| d.id.as_str())
             .collect();
         rows.push(kv_row("定义", &defined.join(", "), Tone::Muted, w));
     }

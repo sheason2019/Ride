@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
 use tokio::sync::mpsc::UnboundedSender;
 
-pub(crate) const AGENT_EVENTS_CATCHUP: &str = "ghcr.io/sheason2019/ride-std-agent#events/catchup";
-pub(crate) const AGENT_EVENTS_PAGE: &str = "ghcr.io/sheason2019/ride-std-agent#events/page";
+pub(crate) const AGENT_EVENTS_CATCHUP: &str = crate::contract::channels::AGENT_EVENTS_CATCHUP;
+pub(crate) const AGENT_EVENTS_PAGE: &str = crate::contract::channels::AGENT_EVENTS_PAGE;
 pub(crate) const FETCH_PAGE_SIZE: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub(crate) struct LiveAgentFrame {
 }
 
 pub(crate) fn is_visible_row(record: &Record) -> bool {
-    record.prompt.role != crate::ride::std_provider::types::Role::ToolResult
+    record.prompt.role != crate::contract::Role::ToolResult
 }
 
 pub(crate) fn set_persist_sink(sink: Option<UnboundedSender<PersistEvent>>) {

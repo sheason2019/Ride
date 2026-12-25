@@ -7,8 +7,8 @@ mod sub_agents;
 
 use std::collections::BTreeMap;
 
-use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::contract::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::contract::{ToolExecuteRequest, ToolExecuteResponse};
 
 pub(crate) fn specs(subagent: bool) -> Vec<ToolSpec> {
     let mut all = vec![sub_agent::spec(), sub_agents::spec(), audit::spec()];

@@ -5,28 +5,32 @@ mod api;
 mod state;
 mod tools;
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
-use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::api::AgentView;
-use crate::ride::std_agent::events::{AgentEvent, RecordEntry, Status};
-use crate::ride::std_agent::ext::{
+use crate::contract::AgentView;
+use crate::contract::{AgentEvent, RecordEntry, Status};
+use crate::contract::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
     ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_provider::types::{ContentBlock, Prompt};
+use crate::contract::{ContentBlock, Prompt};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext, RequestOptions};
+use crate::ride::kernel::sys::NodeRole;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use state::{SUBAGENT_GROUP, SubagentState, relation_of_view};
 use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
+
 const STATE_PATH: &str = "/module/subagents.json";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
-const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panels";
-const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panel-action";
-const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-std-peer#ext/chrome";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
-const PEER_RPC: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
+const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;
+const CHAT_EXT_PANELS: &str = crate::contract::channels::PEER_EXT_PANELS;
+const CHAT_EXT_PANEL_ACTION: &str = crate::contract::channels::PEER_EXT_PANEL_ACTION;
+const CHAT_EXT_CHROME: &str = crate::contract::channels::PEER_EXT_CHROME;
+const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
+const PEER_RPC: &str = crate::contract::channels::PEER_SESSION_CONTROL;
 const PEER_TARGET: &str = "ghcr.io/sheason2019/ride-std-peer";
 
 wit_bindgen::generate!({
@@ -34,7 +38,6 @@ wit_bindgen::generate!({
     world: "ride:std-ext-subagents/subagents-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
-    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
 pub struct SubagentsComponent;
@@ -102,10 +105,10 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
         }
         state::init_state(STATE_PATH);
         let channels = [
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
-            "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts",
-            "ghcr.io/sheason2019/ride-std-agent#events/live",
+            crate::contract::channels::AGENT_EXT_TOOL_CATALOG,
+            crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF,
+            crate::contract::channels::AGENT_EXT_COMPACTION_FACTS,
+            crate::contract::channels::AGENT_EVENTS_BUS,
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -116,16 +119,16 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                 while let Some(d) = sub.next().await {
                     spawn_local(async move {
                         let out = match ch {
-                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog" => {
+                            crate::contract::channels::AGENT_EXT_TOOL_CATALOG => {
                                 tool_catalog(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self" => {
+                            crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF => {
                                 tool_execute(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#ext/compaction-facts" => {
+                            crate::contract::channels::AGENT_EXT_COMPACTION_FACTS => {
                                 compaction_facts(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#events/live" => {
+                            crate::contract::channels::AGENT_EVENTS_BUS => {
                                 if is_trusted_agent_caller(&d.meta().caller) {
                                     let frame = d.payload();
                                     on_agent_event(&frame).await;
@@ -522,11 +525,11 @@ async fn compaction_facts(d: &Delivery) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{Role, ToolCall};
+    use crate::contract::{Role, ToolCall};
 
     fn mk_view(id: &str, name: &str, group: Option<&str>, extra: Option<Value>) -> AgentView {
-        use crate::ride::std_agent::api::AgentMeta;
-        use crate::ride::std_agent::events::Spent;
+        use crate::contract::AgentMeta;
+        use crate::contract::Spent;
         let zero = Spent {
             input_tokens: Some(0),
             output_tokens: Some(0),

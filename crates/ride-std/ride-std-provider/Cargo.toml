@@ -10,6 +10,7 @@ description = "The ride provider wasm module: wire protocols and the WASI HTTP S
 crate-type = ["cdylib"]
 
 [dependencies]
+ride-contract = { path = "../../ride-contract" }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 async-stream = "0.3"
 futures = "0.3"

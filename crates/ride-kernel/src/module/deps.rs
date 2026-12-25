@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use super::identity::{PackageDependency, storage_key};
 use super::install::{CommitOptions, ExplicitMode, ModuleLoader};
 use super::state::{ModuleSource, ModuleState};
-use super::{ModuleDirs, layout, module_effectively_enabled, module_pending_permissions, oci};
-use crate::permissions::{
-    PermissionDefinitionView, builtin_kernel_definitions, definitions_for_module,
+use super::{
+    ModuleDirs, layout, module_defined_permissions, module_effectively_enabled,
+    module_pending_permissions, oci,
 };
+use crate::asyncapi::{are_payloads_compatible, kernel_spec::is_reserved_namespace};
+use crate::identity::channel_pattern_matches;
+use crate::permissions::{PermissionDefinitionView, builtin_kernel_definitions};
 use crate::wasm::ModuleManifest;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,16 +36,104 @@ pub(super) struct DependencyPlan {
     pub(super) blocked: HashMap<String, DepBlockReason>,
 }
 
+pub(super) fn resolve_channel_providers(
+    consumer: &ModuleManifest,
+    entries: &[(&ModuleState, Option<&ModuleManifest>)],
+) -> (Vec<String>, Option<DepBlockReason>) {
+    let mut deps = Vec::new();
+    let Some(spec) = consumer.compiled_asyncapi() else {
+        return (deps, None);
+    };
+    for op in spec.required_upstream_calls() {
+        if is_reserved_namespace(&op.pattern) {
+            continue;
+        }
+        let mut matched_id: Option<String> = None;
+        let mut schema_err: Option<String> = None;
+        for &(prov_state, prov_manifest) in entries {
+            if prov_state.id == consumer.id {
+                continue;
+            }
+            let Some(pm) = prov_manifest else {
+                continue;
+            };
+            let Some(p_spec) = pm.compiled_asyncapi() else {
+                continue;
+            };
+            let Some((p_op, _)) = p_spec.find_authority(&op.pattern) else {
+                continue;
+            };
+            if p_op.mode != op.mode {
+                schema_err = Some(format!(
+                    "incompatible mode on `{}`: expected {:?}, provider `{}` offers {:?}",
+                    op.pattern, op.mode, pm.id, p_op.mode
+                ));
+                continue;
+            }
+            if let Err(err) =
+                are_payloads_compatible(&op.request_validator, &p_op.request_validator)
+            {
+                schema_err = Some(format!(
+                    "incompatible request schema on `{}` with `{}`: {err}",
+                    op.pattern, pm.id
+                ));
+                continue;
+            }
+            if let Err(err) = are_payloads_compatible(&op.reply_validator, &p_op.reply_validator) {
+                schema_err = Some(format!(
+                    "incompatible reply schema on `{}` with `{}`: {err}",
+                    op.pattern, pm.id
+                ));
+                continue;
+            }
+            matched_id = Some(pm.id.clone());
+            break;
+        }
+        if let Some(id) = matched_id {
+            if !deps.contains(&id) {
+                deps.push(id);
+            }
+        } else if let Some(err) = schema_err {
+            return (deps, Some(DepBlockReason::Hard(err)));
+        } else {
+            return (
+                deps,
+                Some(DepBlockReason::Hard(format!(
+                    "waiting for provider of channel `{}` (not installed)",
+                    op.pattern
+                ))),
+            );
+        }
+    }
+    (deps, None)
+}
+
+pub(super) fn effective_required_dep_ids(
+    manifest: &ModuleManifest,
+    entries: &[(&ModuleState, Option<&ModuleManifest>)],
+) -> Vec<String> {
+    if manifest.is_meta_package() {
+        manifest
+            .packages
+            .iter()
+            .filter(|d| !d.optional && d.package != manifest.id)
+            .map(|d| d.package.clone())
+            .collect()
+    } else {
+        resolve_channel_providers(manifest, entries).0
+    }
+}
+
 /// Computes topological startup order and effective activation state across all
-/// installed modules. Optional dependencies participate in `start_order` when
-/// installed, but never block activation.
+/// installed modules. Meta-packages resolve via `packages`; WASM modules resolve
+/// via required outbound AsyncAPI `request` / `request_stream` operations.
 pub(super) fn compute_dependency_plan(
     entries: &[(&ModuleState, Option<&ModuleManifest>)],
 ) -> DependencyPlan {
     let mut all_defs = builtin_kernel_definitions();
     for &(_, manifest) in entries {
         if let Some(m) = manifest {
-            all_defs.extend(definitions_for_module(&m.id, &m.permissions));
+            all_defs.extend(module_defined_permissions(m));
         }
     }
     let by_id: HashMap<&str, (&ModuleState, Option<&ModuleManifest>)> = entries
@@ -50,24 +141,142 @@ pub(super) fn compute_dependency_plan(
         .map(|&(state, manifest)| (state.id.as_str(), (state, manifest)))
         .collect();
 
-    // 1. Deterministic Kahn topological sort (dep -> dependent).
+    // 1. Precompute effective dependency IDs per module.
+    let mut dep_ids_map: HashMap<String, Vec<String>> = HashMap::with_capacity(entries.len());
+    let mut channel_block_map: HashMap<String, DepBlockReason> = HashMap::new();
+    for &(state, manifest) in entries {
+        if let Some(m) = manifest {
+            if m.is_meta_package() {
+                let ids = m
+                    .packages
+                    .iter()
+                    .filter(|d| !d.optional && d.package != state.id)
+                    .map(|d| d.package.clone())
+                    .collect();
+                dep_ids_map.insert(state.id.clone(), ids);
+            } else {
+                let (ids, block) = resolve_channel_providers(m, entries);
+                dep_ids_map.insert(state.id.clone(), ids);
+                if let Some(reason) = block {
+                    channel_block_map.insert(state.id.clone(), reason);
+                }
+            }
+        }
+    }
+
+    // 2. Deterministic Kahn topological sort (dep -> dependent).
+    let start_order = kahn_start_order(entries, &by_id, &dep_ids_map);
+
+    // 3. Inductive (least fixed-point) effective activation.
+    let mut locally_runnable: HashSet<String> = HashSet::new();
+    for &(state, manifest) in entries {
+        if let Some(m) = manifest
+            && module_effectively_enabled(m, state, &all_defs)
+            && state.last_error.is_none()
+            && !channel_block_map.contains_key(&state.id)
+        {
+            locally_runnable.insert(state.id.clone());
+        }
+    }
+    let mut active_ids: HashSet<String> = HashSet::new();
+    loop {
+        let mut added = false;
+        for id in &start_order {
+            if !locally_runnable.contains(id) || active_ids.contains(id) {
+                continue;
+            }
+            let Some((_, Some(m))) = by_id.get(id.as_str()) else {
+                continue;
+            };
+            let deps_ok = if m.is_meta_package() {
+                m.packages.iter().filter(|d| !d.optional).all(|dep| {
+                    let Some((_, Some(dep_m))) = by_id.get(dep.package.as_str()) else {
+                        return false;
+                    };
+                    dep.matches_version(&dep_m.version) && active_ids.contains(&dep.package)
+                })
+            } else {
+                dep_ids_map
+                    .get(id)
+                    .is_some_and(|ids| ids.iter().all(|dep_id| active_ids.contains(dep_id)))
+            };
+            if deps_ok {
+                active_ids.insert(id.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    // 4. Classify block reasons in topological order.
+    let mut blocked = HashMap::new();
+    for id in &start_order {
+        if active_ids.contains(id) {
+            continue;
+        }
+        if let Some(reason) = channel_block_map.get(id) {
+            if let Some((state, Some(m))) = by_id.get(id.as_str())
+                && module_effectively_enabled(m, state, &all_defs)
+                && state.last_error.is_none()
+            {
+                blocked.insert(id.clone(), reason.clone());
+            }
+            continue;
+        }
+        if !locally_runnable.contains(id) {
+            continue;
+        }
+        if let Some((_, Some(m))) = by_id.get(id.as_str())
+            && let Some(reason) = classify_block_reason(
+                m,
+                dep_ids_map.get(id).map(Vec::as_slice).unwrap_or(&[]),
+                &by_id,
+                &active_ids,
+                &blocked,
+                &all_defs,
+            )
+        {
+            blocked.insert(id.clone(), reason);
+        }
+    }
+
+    DependencyPlan {
+        start_order,
+        active_ids,
+        blocked,
+    }
+}
+
+fn kahn_start_order(
+    entries: &[(&ModuleState, Option<&ModuleManifest>)],
+    by_id: &HashMap<&str, (&ModuleState, Option<&ModuleManifest>)>,
+    dep_ids_map: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
     let mut indegree: HashMap<String, usize> = HashMap::with_capacity(entries.len());
     let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
     for &(state, manifest) in entries {
         indegree.entry(state.id.clone()).or_insert(0);
-        if let Some(m) = manifest {
-            let mut seen_deps = HashSet::new();
-            for dep in &m.dependencies {
-                if dep.package != state.id
-                    && by_id.contains_key(dep.package.as_str())
-                    && seen_deps.insert(dep.package.as_str())
-                {
-                    *indegree.entry(state.id.clone()).or_insert(0) += 1;
-                    dependents
-                        .entry(dep.package.clone())
-                        .or_default()
-                        .push(state.id.clone());
-                }
+        let mut seen_deps = HashSet::new();
+        let dep_iter: Vec<&str> = if let Some(m) = manifest
+            && m.is_meta_package()
+        {
+            m.packages.iter().map(|d| d.package.as_str()).collect()
+        } else {
+            dep_ids_map
+                .get(&state.id)
+                .map(|v| v.iter().map(String::as_str).collect())
+                .unwrap_or_default()
+        };
+        for dep_id in dep_iter {
+            if dep_id != state.id.as_str() && by_id.contains_key(dep_id) && seen_deps.insert(dep_id)
+            {
+                *indegree.entry(state.id.clone()).or_insert(0) += 1;
+                dependents
+                    .entry(dep_id.to_string())
+                    .or_default()
+                    .push(state.id.clone());
             }
         }
     }
@@ -98,137 +307,71 @@ pub(super) fn compute_dependency_plan(
         remaining.sort();
         start_order.extend(remaining);
     }
-
-    // 2. Inductive (least fixed-point) effective activation over required dependencies
-    // so acyclic runnable subgraphs activate while required cycles stay blocked.
-    let mut locally_runnable: HashSet<String> = HashSet::new();
-    for &(state, manifest) in entries {
-        if let Some(m) = manifest
-            && module_effectively_enabled(m, state, &all_defs)
-            && state.last_error.is_none()
-        {
-            locally_runnable.insert(state.id.clone());
-        }
-    }
-    let mut active_ids: HashSet<String> = HashSet::new();
-    loop {
-        let mut added = false;
-        for id in &start_order {
-            if !locally_runnable.contains(id) || active_ids.contains(id) {
-                continue;
-            }
-            let Some((_, Some(m))) = by_id.get(id.as_str()) else {
-                continue;
-            };
-            let deps_ok = m.dependencies.iter().filter(|d| !d.optional).all(|dep| {
-                let Some((_, Some(dep_m))) = by_id.get(dep.package.as_str()) else {
-                    return false;
-                };
-                dep.matches_version(&dep_m.version) && active_ids.contains(&dep.package)
-            });
-            if deps_ok {
-                active_ids.insert(id.clone());
-                added = true;
-            }
-        }
-        if !added {
-            break;
-        }
-    }
-
-    // 3. Classify block reasons in topological order (deps before dependents) so
-    // hard failures and cycles propagate transitively while PendingApproval stays
-    // strictly for modules whose non-active required deps are only awaiting approval.
-    let mut blocked = HashMap::new();
-    for id in &start_order {
-        if !locally_runnable.contains(id) || active_ids.contains(id) {
-            continue;
-        }
-        if let Some((_, Some(m))) = by_id.get(id.as_str())
-            && let Some(reason) = classify_block_reason(m, &by_id, &active_ids, &blocked, &all_defs)
-        {
-            blocked.insert(id.clone(), reason);
-        }
-    }
-
-    DependencyPlan {
-        start_order,
-        active_ids,
-        blocked,
-    }
+    start_order
 }
 
 fn classify_block_reason(
     manifest: &ModuleManifest,
+    resolved_deps: &[String],
     by_id: &HashMap<&str, (&ModuleState, Option<&ModuleManifest>)>,
     active_ids: &HashSet<String>,
     blocked: &HashMap<String, DepBlockReason>,
     all_defs: &[PermissionDefinitionView],
 ) -> Option<DepBlockReason> {
     let mut pending_reason: Option<String> = None;
-    for dep in manifest.dependencies.iter().filter(|d| !d.optional) {
-        match by_id.get(dep.package.as_str()) {
+    let check_ids: Vec<&str> = if manifest.is_meta_package() {
+        manifest
+            .packages
+            .iter()
+            .filter(|d| !d.optional)
+            .map(|d| d.package.as_str())
+            .collect()
+    } else {
+        resolved_deps.iter().map(String::as_str).collect()
+    };
+    for dep_id in check_ids {
+        match by_id.get(dep_id) {
             None => {
                 return Some(DepBlockReason::Hard(format!(
-                    "waiting for dependency `{}` (not installed)",
-                    dep.package
+                    "waiting for dependency `{dep_id}` (not installed)"
                 )));
             }
             Some((_, None)) => {
                 return Some(DepBlockReason::Hard(format!(
-                    "waiting for dependency `{}` (invalid manifest)",
-                    dep.package
+                    "waiting for dependency `{dep_id}` (invalid manifest)"
                 )));
             }
             Some((dep_state, Some(dep_m))) => {
-                if !dep.matches_version(&dep_m.version) {
-                    return Some(DepBlockReason::Hard(format!(
-                        "incompatible dependency `{}`: installed {} does not satisfy `{}`",
-                        dep.package,
-                        dep_m.version,
-                        dep.version.as_deref().unwrap_or("*")
-                    )));
-                }
-                if active_ids.contains(&dep.package) {
+                if active_ids.contains(dep_id) {
                     continue;
                 }
-                match blocked.get(&dep.package) {
+                match blocked.get(dep_id) {
                     Some(DepBlockReason::Hard(reason)) => {
                         return Some(DepBlockReason::Hard(format!(
-                            "waiting for dependency `{}` ({reason})",
-                            dep.package
+                            "waiting for dependency `{dep_id}` ({reason})"
                         )));
                     }
                     Some(DepBlockReason::PendingApproval(_)) => {
                         pending_reason.get_or_insert_with(|| {
-                            format!(
-                                "waiting for dependency `{}` (pending approval)",
-                                dep.package
-                            )
+                            format!("waiting for dependency `{dep_id}` (pending approval)")
                         });
                     }
                     None => {
                         if !module_pending_permissions(dep_m, dep_state, all_defs).is_empty() {
                             pending_reason.get_or_insert_with(|| {
-                                format!(
-                                    "waiting for dependency `{}` (pending approval)",
-                                    dep.package
-                                )
+                                format!("waiting for dependency `{dep_id}` (pending approval)")
                             });
                         } else if dep_state.disabled {
                             return Some(DepBlockReason::Hard(format!(
-                                "waiting for dependency `{}` (disabled)",
-                                dep.package
+                                "waiting for dependency `{dep_id}` (disabled)"
                             )));
                         } else if dep_state.last_error.is_some() {
                             return Some(DepBlockReason::Hard(format!(
-                                "waiting for dependency `{}` (runtime error)",
-                                dep.package
+                                "waiting for dependency `{dep_id}` (runtime error)"
                             )));
                         } else {
                             return Some(DepBlockReason::Hard(format!(
-                                "circular dependency involving `{}`",
-                                dep.package
+                                "circular dependency involving `{dep_id}`"
                             )));
                         }
                     }
@@ -256,36 +399,167 @@ impl ModuleLoader {
         approve: &[String],
         warnings: &mut Vec<String>,
     ) {
-        if root_manifest.dependencies.is_empty() {
-            return;
-        }
         let mut queue = VecDeque::from([root_manifest.clone()]);
         let mut visited = HashSet::from([root_manifest.id.clone()]);
 
         while let Some(manifest) = queue.pop_front() {
             let installed = self.installed_manifests();
-            for dep in &manifest.dependencies {
-                if let Some(existing) = installed.iter().find(|m| m.id == dep.package) {
-                    if !dep.matches_version(&existing.version) && !dep.optional {
+            if manifest.is_meta_package() {
+                for dep in &manifest.packages {
+                    if let Some(existing) = installed.iter().find(|m| m.id == dep.package) {
+                        if !dep.matches_version(&existing.version) && !dep.optional {
+                            warnings.push(format!(
+                                "incompatible dependency `{}`: installed {} does not satisfy `{}`",
+                                dep.package,
+                                existing.version,
+                                dep.version.as_deref().unwrap_or("*")
+                            ));
+                        }
+                        if visited.insert(existing.id.clone()) {
+                            queue.push_back(existing.clone());
+                        }
+                        continue;
+                    }
+                    if !visited.insert(dep.package.clone()) {
+                        continue;
+                    }
+                    self.enqueue_dependency_install(
+                        bus, dep, source_ctx, approve, &mut queue, warnings,
+                    )
+                    .await;
+                }
+            } else if let Some(spec) = manifest.compiled_asyncapi() {
+                for op in spec.required_upstream_calls() {
+                    if is_reserved_namespace(&op.pattern) {
+                        continue;
+                    }
+                    if let Some(existing) = installed.iter().find(|m| {
+                        m.id != manifest.id
+                            && m.compiled_asyncapi()
+                                .is_some_and(|s| s.find_authority(&op.pattern).is_some())
+                    }) {
+                        if visited.insert(existing.id.clone()) {
+                            queue.push_back(existing.clone());
+                        }
+                        continue;
+                    }
+                    let Some(target_id) =
+                        self.find_provider_for_channel(&op.pattern, source_ctx, warnings)
+                    else {
+                        continue;
+                    };
+                    if !visited.insert(target_id.clone()) {
+                        continue;
+                    }
+                    let dep = PackageDependency {
+                        package: target_id,
+                        version: None,
+                        optional: false,
+                    };
+                    self.enqueue_dependency_install(
+                        bus, &dep, source_ctx, approve, &mut queue, warnings,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    fn find_provider_for_channel(
+        &self,
+        channel_pattern: &str,
+        source_ctx: &DepSourceContext,
+        warnings: &mut Vec<String>,
+    ) -> Option<String> {
+        match source_ctx {
+            DepSourceContext::LocalDir(dir) => {
+                let mut matches = Vec::new();
+                if let Ok(read) = std::fs::read_dir(dir) {
+                    for entry in read.filter_map(Result::ok) {
+                        let path = entry.path();
+                        if !layout::is_oci_layout_path(&path) {
+                            continue;
+                        }
+                        if let Ok(pkg) = layout::load_oci_layout(&path)
+                            && pkg
+                                .manifest
+                                .authority_patterns()
+                                .iter()
+                                .any(|p| channel_pattern_matches(p, channel_pattern))
+                            && !matches.contains(&pkg.manifest.id)
+                        {
+                            matches.push(pkg.manifest.id);
+                        }
+                    }
+                }
+                match matches.len() {
+                    1 => matches.into_iter().next(),
+                    0 => {
                         warnings.push(format!(
-                            "incompatible dependency `{}`: installed {} does not satisfy `{}`",
-                            dep.package,
-                            existing.version,
-                            dep.version.as_deref().unwrap_or("*")
+                            "no local sibling package provides channel `{channel_pattern}` in {}",
+                            dir.display()
                         ));
+                        None
                     }
-                    if visited.insert(existing.id.clone()) {
-                        queue.push_back(existing.clone());
+                    _ => {
+                        warnings.push(format!(
+                            "multiple local packages provide channel `{channel_pattern}`: {}",
+                            matches.join(", ")
+                        ));
+                        None
                     }
-                    continue;
                 }
-                if !visited.insert(dep.package.clone()) {
-                    continue;
+            }
+            DepSourceContext::Remote { .. } => {
+                let Ok(snapshot) = self.candidate_snapshot() else {
+                    warnings.push(format!(
+                        "cannot resolve provider for channel `{channel_pattern}`: failed to read candidate catalogs"
+                    ));
+                    return None;
+                };
+                let enabled_sources: HashSet<&str> = snapshot
+                    .sources
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| s.reference.as_str())
+                    .collect();
+                let mut matches = Vec::new();
+                for entry in snapshot
+                    .modules
+                    .iter()
+                    .filter(|m| enabled_sources.contains(m.source_reference.as_str()))
+                {
+                    if entry
+                        .provides_channels
+                        .iter()
+                        .any(|p| channel_pattern_matches(p, channel_pattern))
+                        && !matches.contains(&entry.id)
+                    {
+                        matches.push(entry.id.clone());
+                    }
                 }
-                self.enqueue_dependency_install(
-                    bus, dep, source_ctx, approve, &mut queue, warnings,
-                )
-                .await;
+                match matches.len() {
+                    1 => matches.into_iter().next(),
+                    0 => {
+                        warnings.push(format!(
+                            "no subscribed candidate catalog provides channel `{channel_pattern}`"
+                        ));
+                        None
+                    }
+                    _ => {
+                        warnings.push(format!(
+                            "multiple candidate modules provide channel `{channel_pattern}`: {}",
+                            matches.join(", ")
+                        ));
+                        None
+                    }
+                }
+            }
+            DepSourceContext::ArchiveOnly => {
+                warnings.push(format!(
+                    "cannot auto-fetch provider for channel `{channel_pattern}` when installing from standalone archive bytes"
+                ));
+                None
             }
         }
     }
@@ -435,10 +709,15 @@ impl ModuleLoader {
             }
         }
 
+        let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> = states
+            .iter()
+            .zip(manifests.iter())
+            .map(|(s, m)| (s, m.as_ref()))
+            .collect();
         while let Some(manifest) = queue.pop_front() {
-            for dep in &manifest.dependencies {
+            for dep_id in effective_required_dep_ids(manifest, &plan_refs) {
                 for (state, target_manifest) in states.iter().zip(manifests.iter()) {
-                    if state.id == dep.package
+                    if state.id == dep_id
                         && reachable.insert(state.id.clone())
                         && let Some(m) = target_manifest
                     {
@@ -448,11 +727,6 @@ impl ModuleLoader {
             }
         }
 
-        let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> = states
-            .iter()
-            .zip(manifests.iter())
-            .map(|(s, m)| (s, m.as_ref()))
-            .collect();
         let plan = compute_dependency_plan(&plan_refs);
         let orphan_ids: HashSet<&str> = states
             .iter()
@@ -583,44 +857,104 @@ mod tests {
         (orch, loader)
     }
 
+    fn test_asyncapi(
+        channels: serde_json::Value,
+        operations: serde_json::Value,
+    ) -> crate::wasm::AsyncApiSpec {
+        serde_json::from_value(json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "test", "version": "0.1.0" },
+            "channels": channels,
+            "operations": operations,
+        }))
+        .expect("valid test asyncapi")
+    }
+
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single scenario testing topo order, disable, pending, mismatch, and cycles"
+    )]
     fn compute_dependency_plan_orders_topologically_and_cascades_blocks() {
         let mut s_provider = ModuleState::new("ghcr.io/acme/provider", "0.1.2-dev.4");
         let s_agent = ModuleState::new("ghcr.io/acme/agent", "0.1.2-dev.4");
         let s_peer = ModuleState::new("ghcr.io/acme/peer", "0.1.2-dev.4");
-        let s_ext = ModuleState::new("ghcr.io/acme/ext", "0.1.2-dev.4");
+        let s_meta = ModuleState::new("ghcr.io/acme/meta", "0.1.2-dev.4");
 
-        let m_provider = ModuleManifest::new("ghcr.io/acme/provider").with_version("0.1.2-dev.4");
+        let m_provider = ModuleManifest::new("ghcr.io/acme/provider")
+            .with_version("0.1.2-dev.4")
+            .with_wasm("provider.wasm")
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "models": {
+                        "address": "provider/models/list",
+                        "x-default-permissions": "allow"
+                    }
+                }),
+                json!({
+                    "serveModels": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request"
+                    }
+                }),
+            ))
+            .unwrap();
         let m_agent = ModuleManifest::new("ghcr.io/acme/agent")
             .with_version("0.1.2-dev.4")
-            .with_dependency(PackageDependency {
-                package: "ghcr.io/acme/provider".into(),
-                version: Some("0.1.0".into()),
-                optional: false,
-            });
+            .with_wasm("agent.wasm")
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "models": { "address": "provider/models/list" },
+                    "api": {
+                        "address": "agent/session/api",
+                        "x-default-permissions": "allow"
+                    }
+                }),
+                json!({
+                    "callModels": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request"
+                    },
+                    "serveApi": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/api" },
+                        "x-mode": "request"
+                    }
+                }),
+            ))
+            .unwrap();
         let m_peer = ModuleManifest::new("ghcr.io/acme/peer")
             .with_version("0.1.2-dev.4")
-            .with_dependency(PackageDependency {
-                package: "ghcr.io/acme/agent".into(),
-                version: Some("0.1.0".into()),
-                optional: false,
-            });
-        let m_ext = ModuleManifest::new("ghcr.io/acme/ext")
+            .with_wasm("peer.wasm")
+            .with_asyncapi(test_asyncapi(
+                json!({ "api": { "address": "agent/session/api" } }),
+                json!({
+                    "callApi": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/api" },
+                        "x-mode": "request"
+                    }
+                }),
+            ))
+            .unwrap();
+        let m_meta = ModuleManifest::new("ghcr.io/acme/meta")
             .with_version("0.1.2-dev.4")
-            .with_dependency(PackageDependency {
+            .with_package(PackageDependency {
                 package: "ghcr.io/acme/agent".into(),
                 version: Some("0.1.0".into()),
                 optional: false,
             })
-            .with_dependency(PackageDependency {
+            .with_package(PackageDependency {
                 package: "ghcr.io/acme/peer".into(),
                 version: Some("0.1.0".into()),
                 optional: true,
             });
 
-        // All enabled: dependencies strictly precede dependents.
+        // All enabled: dependencies strictly precede dependents via AsyncAPI channels.
         let plan = compute_dependency_plan(&[
-            (&s_ext, Some(&m_ext)),
+            (&s_meta, Some(&m_meta)),
             (&s_peer, Some(&m_peer)),
             (&s_agent, Some(&m_agent)),
             (&s_provider, Some(&m_provider)),
@@ -628,14 +962,14 @@ mod tests {
         let pos = |id: &str| plan.start_order.iter().position(|x| x == id).unwrap();
         assert!(pos("ghcr.io/acme/provider") < pos("ghcr.io/acme/agent"));
         assert!(pos("ghcr.io/acme/agent") < pos("ghcr.io/acme/peer"));
-        assert!(pos("ghcr.io/acme/peer") < pos("ghcr.io/acme/ext"));
+        assert!(pos("ghcr.io/acme/agent") < pos("ghcr.io/acme/meta"));
         assert_eq!(plan.active_ids.len(), 4);
         assert!(plan.blocked.is_empty());
 
-        // Disabling provider transitively hard-blocks agent, peer, and ext.
+        // Disabling provider transitively hard-blocks agent, peer, and meta.
         s_provider.disabled = true;
         let blocked_plan = compute_dependency_plan(&[
-            (&s_ext, Some(&m_ext)),
+            (&s_meta, Some(&m_meta)),
             (&s_peer, Some(&m_peer)),
             (&s_agent, Some(&m_agent)),
             (&s_provider, Some(&m_provider)),
@@ -644,7 +978,7 @@ mod tests {
         for id in [
             "ghcr.io/acme/agent",
             "ghcr.io/acme/peer",
-            "ghcr.io/acme/ext",
+            "ghcr.io/acme/meta",
         ] {
             assert!(
                 matches!(blocked_plan.blocked.get(id), Some(DepBlockReason::Hard(_))),
@@ -653,13 +987,34 @@ mod tests {
             );
         }
 
-        // Pending approval on provider propagates PendingApproval transitively to agent, peer, and ext.
+        // Pending approval on provider propagates PendingApproval transitively.
         s_provider.disabled = false;
-        let mut m_provider_risky = m_provider.clone();
-        m_provider_risky.permissions =
-            crate::permissions::ModulePermissions::with_uses([crate::permissions::PERM_HOST_FS]);
+        let m_provider_risky = m_provider
+            .clone()
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "models": {
+                        "address": "provider/models/list",
+                        "x-default-permissions": "allow"
+                    },
+                    "fs": { "address": "kernel/host/fs" }
+                }),
+                json!({
+                    "serveModels": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request"
+                    },
+                    "useFs": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/fs" },
+                        "x-mode": "virtual"
+                    }
+                }),
+            ))
+            .unwrap();
         let pending_plan = compute_dependency_plan(&[
-            (&s_ext, Some(&m_ext)),
+            (&s_meta, Some(&m_meta)),
             (&s_peer, Some(&m_peer)),
             (&s_agent, Some(&m_agent)),
             (&s_provider, Some(&m_provider_risky)),
@@ -668,7 +1023,7 @@ mod tests {
         for id in [
             "ghcr.io/acme/agent",
             "ghcr.io/acme/peer",
-            "ghcr.io/acme/ext",
+            "ghcr.io/acme/meta",
         ] {
             assert!(
                 matches!(
@@ -680,19 +1035,69 @@ mod tests {
             );
         }
 
+        // Schema mismatch hard-blocks consumer.
+        let m_bad_agent = ModuleManifest::new("ghcr.io/acme/agent")
+            .with_version("0.1.2-dev.4")
+            .with_wasm("agent.wasm")
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "models": {
+                        "address": "provider/models/list",
+                        "messages": { "req": { "payload": { "type": "string" } } }
+                    }
+                }),
+                json!({
+                    "callModels": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request",
+                        "messages": [{ "$ref": "#/channels/models/messages/req" }]
+                    }
+                }),
+            ))
+            .unwrap();
+        let m_obj_provider = m_provider
+            .clone()
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "models": {
+                        "address": "provider/models/list",
+                        "x-default-permissions": "allow",
+                        "messages": { "req": { "payload": { "type": "object" } } }
+                    }
+                }),
+                json!({
+                    "serveModels": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request",
+                        "messages": [{ "$ref": "#/channels/models/messages/req" }]
+                    }
+                }),
+            ))
+            .unwrap();
+        let mismatch = compute_dependency_plan(&[
+            (&s_agent, Some(&m_bad_agent)),
+            (&s_provider, Some(&m_obj_provider)),
+        ]);
+        assert!(matches!(
+            mismatch.blocked.get("ghcr.io/acme/agent"),
+            Some(DepBlockReason::Hard(msg)) if msg.contains("incompatible")
+        ));
+
         // Required dependency cycle A <-> B hard-blocks both modules.
         let s_a = ModuleState::new("ghcr.io/acme/cyc-a", "0.1.0");
         let s_b = ModuleState::new("ghcr.io/acme/cyc-b", "0.1.0");
         let m_a = ModuleManifest::new("ghcr.io/acme/cyc-a")
             .with_version("0.1.0")
-            .with_dependency(PackageDependency {
+            .with_package(PackageDependency {
                 package: "ghcr.io/acme/cyc-b".into(),
                 version: Some("0.1.0".into()),
                 optional: false,
             });
         let m_b = ModuleManifest::new("ghcr.io/acme/cyc-b")
             .with_version("0.1.0")
-            .with_dependency(PackageDependency {
+            .with_package(PackageDependency {
                 package: "ghcr.io/acme/cyc-a".into(),
                 version: Some("0.1.0".into()),
                 optional: false,
@@ -745,7 +1150,7 @@ mod tests {
                 "id": "ghcr.io/acme/a-base",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
         write_meta_oci_layout(
@@ -754,7 +1159,7 @@ mod tests {
                 "id": "ghcr.io/acme/m-mid",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/a-base", "version": "0.1.0" }]
+                "packages": [{ "package": "ghcr.io/acme/a-base", "version": "0.1.0" }]
             }),
         );
         write_meta_oci_layout(
@@ -763,7 +1168,7 @@ mod tests {
                 "id": "ghcr.io/acme/z-top",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/m-mid", "version": "0.1.0" }]
+                "packages": [{ "package": "ghcr.io/acme/m-mid", "version": "0.1.0" }]
             }),
         );
 
@@ -846,7 +1251,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-c",
                 "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
         write_meta_oci_layout(
@@ -855,7 +1260,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-b",
                 "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/acme/mod-c", "version": "0.1.0" }
                 ]
             }),
@@ -866,7 +1271,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-a",
                 "version": "0.1.2-dev.4",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/acme/mod-b", "version": "0.1.0" }
                 ]
             }),
@@ -910,7 +1315,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-b",
                 "version": "0.2.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
         write_meta_oci_layout(
@@ -919,7 +1324,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-a",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/acme/mod-b", "version": "0.1.0" }
                 ]
             }),
@@ -951,7 +1356,7 @@ mod tests {
                 "id": "ghcr.io/acme/cyc-a",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/cyc-b" }]
+                "packages": [{ "package": "ghcr.io/acme/cyc-b" }]
             }),
         );
         write_meta_oci_layout(
@@ -960,7 +1365,7 @@ mod tests {
                 "id": "ghcr.io/acme/cyc-b",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/cyc-a" }]
+                "packages": [{ "package": "ghcr.io/acme/cyc-a" }]
             }),
         );
         let cyc_report = loader
@@ -998,8 +1403,27 @@ mod tests {
                 "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }],
-                "permissions": { "uses": ["host/kernel:fs", "host/kernel:exec"] }
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }],
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "dispatch", "version": "0.1.2" },
+                    "channels": {
+                        "fs": { "address": "kernel/host/fs" },
+                        "exec": { "address": "kernel/host/exec" }
+                    },
+                    "operations": {
+                        "useFs": {
+                            "action": "send",
+                            "channel": { "$ref": "#/channels/fs" },
+                            "x-mode": "virtual"
+                        },
+                        "useExec": {
+                            "action": "send",
+                            "channel": { "$ref": "#/channels/exec" },
+                            "x-mode": "virtual"
+                        }
+                    }
+                }
             }),
         );
         write_meta_oci_layout(
@@ -1008,10 +1432,9 @@ mod tests {
                 "id": "ghcr.io/sheason2019/ride-std-ext",
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/sheason2019/ride-std-ext-dispatch", "version": "0.1.0" }
-                ],
-                "permissions": {}
+                ]
             }),
         );
 
@@ -1042,8 +1465,8 @@ mod tests {
         assert_eq!(
             dep.pending_permissions,
             vec![
-                crate::permissions::PERM_HOST_FS.to_string(),
-                crate::permissions::PERM_HOST_EXEC.to_string()
+                crate::permissions::VIRTUAL_HOST_EXEC.to_string(),
+                crate::permissions::VIRTUAL_HOST_FS.to_string()
             ]
         );
 
@@ -1054,8 +1477,8 @@ mod tests {
                 "ghcr.io/sheason2019/ride-std-ext-dispatch",
                 true,
                 &[
-                    crate::permissions::PERM_HOST_FS.to_string(),
-                    crate::permissions::PERM_HOST_EXEC.to_string(),
+                    crate::permissions::VIRTUAL_HOST_FS.to_string(),
+                    crate::permissions::VIRTUAL_HOST_EXEC.to_string(),
                 ],
             )
             .await
@@ -1083,7 +1506,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-kept",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
         write_meta_oci_layout(
@@ -1092,7 +1515,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-dropped",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
         write_meta_oci_layout(
@@ -1101,7 +1524,7 @@ mod tests {
                 "id": "ghcr.io/acme/mod-standalone",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
+                "packages": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }]
             }),
         );
         write_meta_oci_layout(
@@ -1110,7 +1533,7 @@ mod tests {
                 "id": "ghcr.io/acme/meta",
                 "version": "0.1.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/acme/mod-kept", "version": "0.1.0" },
                     { "package": "ghcr.io/acme/mod-dropped", "version": "0.1.0" }
                 ]
@@ -1148,7 +1571,7 @@ mod tests {
                 "id": "ghcr.io/acme/meta",
                 "version": "0.2.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/acme/mod-kept", "version": "0.1.0" }
                 ]
             }),
@@ -1175,5 +1598,146 @@ mod tests {
             .expect("remove meta");
         let after_remove = loader.list_views().unwrap();
         assert_eq!(ids(&after_remove), vec!["ghcr.io/acme/mod-standalone"]);
+    }
+
+    #[test]
+    fn all_eleven_real_ride_std_manifests_parse_have_no_authority_conflicts_and_order_topologically()
+     {
+        use crate::asyncapi::OperationMode;
+        use crate::wasm::bus::patterns_overlap;
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let meta_paths = [
+            "crates/ride-std/module.json",
+            "crates/ride-std-ext/module.json",
+        ];
+        let wasm_paths = [
+            "crates/ride-std/ride-std-provider/module.json",
+            "crates/ride-std/ride-std-agent/module.json",
+            "crates/ride-std/ride-std-peer/module.json",
+            "crates/ride-std/ride-std-chat/module.json",
+            "crates/ride-std-ext/ride-std-ext-dispatch/module.json",
+            "crates/ride-std-ext/ride-std-ext-subagents/module.json",
+            "crates/ride-std-ext/ride-std-ext-mcp/module.json",
+            "crates/ride-std-ext/ride-std-ext-time/module.json",
+            "crates/ride-std-ext/ride-std-ext-counter/module.json",
+        ];
+
+        for rel in meta_paths {
+            let raw = std::fs::read_to_string(repo_root.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let m = ModuleManifest::parse(&raw).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
+            assert!(m.is_meta_package(), "{rel} must be a meta-package");
+            assert_eq!(m.packages.len(), 4, "{rel} must list 4 packages");
+        }
+
+        let mut parsed = Vec::with_capacity(wasm_paths.len());
+        let mut states = Vec::with_capacity(wasm_paths.len());
+        for rel in wasm_paths {
+            let raw = std::fs::read_to_string(repo_root.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let m = ModuleManifest::parse(&raw).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
+            assert!(
+                m.compiled_asyncapi().is_some(),
+                "{rel} must have compiled AsyncAPI 3.0 spec"
+            );
+            let st = ModuleState::new(&m.id, &m.version);
+            parsed.push(m);
+            states.push(st);
+        }
+
+        // Verify zero overlapping Request / RequestStream authorities across all 9 WASM modules.
+        for i in 0..parsed.len() {
+            let a_spec = parsed[i].compiled_asyncapi().unwrap();
+            for j in (i + 1)..parsed.len() {
+                let b_spec = parsed[j].compiled_asyncapi().unwrap();
+                for a_op in a_spec.operations.iter().filter(|op| {
+                    op.is_authority()
+                        && matches!(
+                            op.mode,
+                            OperationMode::Request | OperationMode::RequestStream
+                        )
+                }) {
+                    for b_op in b_spec.operations.iter().filter(|op| {
+                        op.is_authority()
+                            && matches!(
+                                op.mode,
+                                OperationMode::Request | OperationMode::RequestStream
+                            )
+                    }) {
+                        assert!(
+                            !patterns_overlap(&a_op.pattern, &b_op.pattern),
+                            "authority conflict on `{}` ({}) vs `{}` ({})",
+                            a_op.pattern,
+                            parsed[i].id,
+                            b_op.pattern,
+                            parsed[j].id
+                        );
+                    }
+                }
+            }
+        }
+
+        let entries: Vec<(&ModuleState, Option<&ModuleManifest>)> = states
+            .iter()
+            .zip(parsed.iter())
+            .map(|(s, m)| (s, Some(m)))
+            .collect();
+        let unapproved_plan = compute_dependency_plan(&entries);
+        for (id, reason) in &unapproved_plan.blocked {
+            assert!(
+                !matches!(reason, DepBlockReason::Hard(_)),
+                "module `{id}` has unexpected hard block: {reason:?}"
+            );
+        }
+
+        let mut all_defs = builtin_kernel_definitions();
+        for m in &parsed {
+            all_defs.extend(module_defined_permissions(m));
+        }
+        for (st, m) in states.iter_mut().zip(parsed.iter()) {
+            for perm in module_pending_permissions(m, st, &all_defs) {
+                st.permission_grants
+                    .insert(perm, crate::permissions::PermissionDecision::Allow);
+            }
+        }
+        let approved_entries: Vec<(&ModuleState, Option<&ModuleManifest>)> = states
+            .iter()
+            .zip(parsed.iter())
+            .map(|(s, m)| (s, Some(m)))
+            .collect();
+        let plan = compute_dependency_plan(&approved_entries);
+        assert!(
+            plan.blocked.is_empty(),
+            "no real ride-std/ride-std-ext module should be blocked after approval: {:?}",
+            plan.blocked
+        );
+        assert_eq!(
+            plan.active_ids.len(),
+            wasm_paths.len(),
+            "all 9 WASM modules should activate after approval: {:?}",
+            plan.active_ids
+        );
+        let pos = |id: &str| {
+            plan.start_order
+                .iter()
+                .position(|x| x == id)
+                .unwrap_or_else(|| panic!("missing {id} in start_order: {:?}", plan.start_order))
+        };
+        assert!(
+            pos("ghcr.io/sheason2019/ride-std-provider")
+                < pos("ghcr.io/sheason2019/ride-std-agent"),
+            "provider must start before agent: {:?}",
+            plan.start_order
+        );
+        assert!(
+            pos("ghcr.io/sheason2019/ride-std-agent") < pos("ghcr.io/sheason2019/ride-std-peer"),
+            "agent must start before peer: {:?}",
+            plan.start_order
+        );
+        assert!(
+            pos("ghcr.io/sheason2019/ride-std-peer") < pos("ghcr.io/sheason2019/ride-std-chat"),
+            "peer must start before chat: {:?}",
+            plan.start_order
+        );
     }
 }

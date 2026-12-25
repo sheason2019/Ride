@@ -13,7 +13,7 @@ use crate::permissions::PermissionGrants;
 
 /// The `format` this module reads and writes. A file with another number is
 /// from a future or legacy central: refused rather than guessed at.
-pub const STATE_FORMAT: u32 = 3;
+pub const STATE_FORMAT: u32 = 4;
 
 /// Where a module package came from, for listings and upgrades.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +122,8 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::{PERM_HOST_FS, PermissionDecision};
+    use crate::foundation::VIRTUAL_HOST_FS;
+    use crate::permissions::PermissionDecision;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -144,7 +145,7 @@ mod tests {
         let mut state = ModuleState::new("local/hello-module", "0.4.0");
         state
             .permission_grants
-            .insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
+            .insert(VIRTUAL_HOST_FS.into(), PermissionDecision::Allow);
         state.save(&path).expect("state saves");
         let read = ModuleState::load(&path)
             .expect("state loads")

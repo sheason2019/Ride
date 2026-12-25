@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
 import type {
-  ApprovalPolicy,
+  DefaultPermission,
   ModuleView,
   PermissionDecision,
   PermissionDefinitionView,
@@ -14,7 +14,7 @@ export interface ApprovalPermissionDetail {
   description?: string;
   reason?: string;
   provider?: string;
-  approval?: ApprovalPolicy;
+  default_permission?: DefaultPermission;
 }
 
 export interface ApprovalRequest {
@@ -54,27 +54,32 @@ export function describeModulePermission(
   description?: string,
 ): string {
   switch (perm) {
-    case 'host/kernel:fs':
+    case 'kernel/host/fs':
       return t('modulePermissionHostFs');
-    case 'host/kernel:exec':
+    case 'kernel/host/exec':
       return t('modulePermissionHostExec');
-    case 'host/kernel:env':
+    case 'kernel/host/env':
       return t('modulePermissionHostEnv');
-    case 'host/kernel:clipboard/read':
+    case 'kernel/clipboard/read':
       return t('modulePermissionClipboardRead');
-    case 'host/kernel:clipboard/write':
+    case 'kernel/clipboard/write':
       return t('modulePermissionClipboardWrite');
-    case 'host/kernel:config/reload':
+    case 'kernel/config/reload':
       return t('modulePermissionConfigReload');
     default:
-      if (perm.startsWith('host/kernel:config/')) {
+      if (perm.startsWith('kernel/config/')) {
         return t('modulePermissionConfigSection', {
-          section: perm.slice('host/kernel:config/'.length),
+          section: perm.slice('kernel/config/'.length),
         });
       }
-      if (perm.startsWith('host/kernel:state/')) {
+      if (perm.startsWith('kernel/state/write/')) {
         return t('modulePermissionStateKey', {
-          key: perm.slice('host/kernel:state/'.length),
+          key: perm.slice('kernel/state/write/'.length),
+        });
+      }
+      if (perm.startsWith('kernel/state/')) {
+        return t('modulePermissionStateKey', {
+          key: perm.slice('kernel/state/'.length),
         });
       }
       if (description && description.trim().length > 0) {
@@ -195,11 +200,6 @@ export function useModuleManager({
         const perms = preview.permissions ?? [];
         if (perms.length > 0) {
           const permissionDetails: Record<string, ApprovalPermissionDetail> = {};
-          for (const use of preview.uses ?? []) {
-            permissionDetails[use.permission] = {
-              reason: use.reason,
-            };
-          }
           openApprovalRequest({
             id: preview.id,
             version: preview.version,
@@ -270,7 +270,7 @@ export function useModuleManager({
         description: grant.description,
         reason: grant.reason,
         provider: grant.provider,
-        approval: grant.approval,
+        default_permission: grant.default_permission,
       };
     }
     return details;

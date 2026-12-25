@@ -70,7 +70,7 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
       request_id: 'req-42',
       caller: 'ghcr.io/sheason2019/ride-std-agent',
       provider: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
-      permission: 'ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec',
+      permission: 'dispatch/tools/exec',
       description: 'Execute host bash commands and file edits via dispatch tools',
       reason: 'Run shell commands requested by the user',
       detail: 'bash: ls -la /tmp',
@@ -78,7 +78,7 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
         'ghcr.io/sheason2019/ride-std-chat',
         'ghcr.io/sheason2019/ride-std-agent',
       ],
-      channel: 'ghcr.io/sheason2019/ride-std-ext-dispatch#tools/exec',
+      channel: 'dispatch/tools/exec',
       created_at_ms: 1_700_000_000_000,
       expires_at_ms: 1_700_000_120_000,
     };
@@ -114,29 +114,28 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
         explicit: true,
         defined_permissions: [
           {
-            id: 'ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec',
-            name: 'tools/exec',
+            id: 'dispatch/tools/exec',
             provider: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
             description: 'Execute host bash commands and file edits',
-            approval: 'prompt',
-            channels: ['#tools/exec'],
+            default_permission: 'approve',
+            mode: 'request',
           },
         ],
         required_permissions: [
           {
-            permission: 'host/kernel:exec',
+            permission: 'kernel/host/exec',
             provider: 'host/kernel',
             description: 'Run host processes',
             reason: 'Spawn bash processes for tool calls',
-            approval: 'install',
+            default_permission: 'approve',
             decision: 'allow',
           },
           {
-            permission: 'ghcr.io/sheason2019/ride-std-ext-mcp:tools/call',
+            permission: 'mcp/tools/call',
             provider: 'ghcr.io/sheason2019/ride-std-ext-mcp',
             description: 'Invoke external MCP tools',
             reason: 'Delegate tool calls to MCP servers',
-            approval: 'prompt',
+            default_permission: 'approve',
             optional: true,
           },
         ],
@@ -160,31 +159,22 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
     });
 
     expect(screen.getByTestId('module-defined-permissions-list')).toHaveTextContent(
-      'ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec',
+      'dispatch/tools/exec',
     );
-    expect(screen.getByTestId('module-defined-permissions-list')).toHaveTextContent('#tools/exec');
 
-    // Install-policy permission exposes only Allow and Deny (no Ask).
-    expect(screen.getByTestId('module-perm-host/kernel:exec-allow')).toBeInTheDocument();
-    expect(screen.getByTestId('module-perm-host/kernel:exec-deny')).toBeInTheDocument();
-    expect(screen.queryByTestId('module-perm-host/kernel:exec-ask')).not.toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-kernel/host/exec-allow')).toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-kernel/host/exec-ask')).toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-kernel/host/exec-deny')).toBeInTheDocument();
 
-    // Prompt-policy permission exposes Allow, Ask, and Deny.
-    expect(
-      screen.getByTestId('module-perm-ghcr.io/sheason2019/ride-std-ext-mcp:tools/call-allow'),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId('module-perm-ghcr.io/sheason2019/ride-std-ext-mcp:tools/call-ask'),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId('module-perm-ghcr.io/sheason2019/ride-std-ext-mcp:tools/call-deny'),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-mcp/tools/call-allow')).toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-mcp/tools/call-ask')).toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-mcp/tools/call-deny')).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('module-perm-host/kernel:exec-deny'));
+    await user.click(screen.getByTestId('module-perm-kernel/host/exec-deny'));
     await waitFor(() => {
       expect(bridge.permissionSetGrant).toHaveBeenCalledWith(
         'ghcr.io/sheason2019/ride-std-ext-dispatch',
-        'host/kernel:exec',
+        'kernel/host/exec',
         'deny',
       );
     });

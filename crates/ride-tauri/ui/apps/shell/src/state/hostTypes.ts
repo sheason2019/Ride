@@ -89,8 +89,6 @@ export type ModuleSourceInfo =
       last_good_digest?: string | null;
     };
 
-export type ApprovalPolicy = 'install' | 'prompt';
-
 export type PermissionDecision = 'allow' | 'ask' | 'deny';
 
 export type RuntimeApprovalDecision =
@@ -99,19 +97,23 @@ export type RuntimeApprovalDecision =
   | 'deny_once'
   | 'deny_always';
 
+export type DefaultPermission = 'allow' | 'approve' | 'reject';
+
+export type OperationMode =
+  | 'request'
+  | 'request_stream'
+  | 'gather'
+  | 'publish'
+  | 'liveliness'
+  | 'virtual';
+
 export interface PermissionDefinitionView {
   id: string;
-  name: string;
   provider: string;
-  description: string;
-  approval: ApprovalPolicy;
-  channels?: string[];
-}
-
-export interface PermissionUse {
-  permission: string;
-  reason?: string;
-  optional?: boolean;
+  description?: string;
+  default_permission: DefaultPermission;
+  allow_list?: string[];
+  mode: OperationMode;
 }
 
 export interface PermissionGrantView {
@@ -119,7 +121,8 @@ export interface PermissionGrantView {
   provider: string;
   description: string;
   reason?: string;
-  approval: ApprovalPolicy;
+  default_permission: DefaultPermission;
+  in_allow_list?: boolean;
   optional?: boolean;
   decision?: PermissionDecision | null;
   pending?: boolean;
@@ -213,6 +216,7 @@ export interface CandidateModuleView {
   category?: string | null;
   tags?: string[];
   permissions?: string[];
+  provides_channels?: string[];
   is_meta?: boolean;
   source_reference: string;
   source_name: string;
@@ -233,7 +237,7 @@ export interface RemoteModulePreview {
   digest: string;
   config_digest: string;
   permissions?: string[];
-  uses?: PermissionUse[];
+  provides_channels?: string[];
   defines?: PermissionDefinitionView[];
   is_meta?: boolean;
   total_layer_bytes: number;

@@ -18,8 +18,10 @@ use crate::ride::ratatui::types::{
     SurfaceTone, TextAlign, TextSpan, TextWrap, Tone,
 };
 
-pub const STATE_CHANNEL: &str = "host/kernel#state";
-pub const STATE_CHANGED_CHANNEL: &str = "host/kernel#state/changed";
+pub const STATE_READ_CHANNEL: &str = crate::contract::channels::KERNEL_STATE_READ;
+pub const STATE_WRITE_ACTIVE_AGENT_CHANNEL: &str =
+    crate::contract::channels::KERNEL_STATE_WRITE_ACTIVE_AGENT;
+pub const STATE_CHANGED_CHANNEL: &str = crate::contract::channels::KERNEL_STATE_CHANGED;
 
 pub fn style(direction: FlexDirection) -> Style {
     Style {
@@ -141,8 +143,9 @@ pub fn modal_list_frame(
 
 pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(req: &Req) -> Result<Resp, String> {
     let payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    let channel = crate::http_server::peer_rpc_channel(&payload)?;
     let out = bus::request(
-        "ghcr.io/sheason2019/ride-std-peer#rpc".to_string(),
+        channel.to_string(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -179,7 +182,7 @@ pub async fn subscribe_state_changed()
 pub async fn state_get_active_agent() -> Option<String> {
     let payload = serde_json::to_vec(&json!({ "op": "get", "key": TOPIC_ACTIVE_AGENT })).ok()?;
     let bytes = bus::request(
-        STATE_CHANNEL.to_string(),
+        STATE_READ_CHANNEL.to_string(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -202,14 +205,11 @@ pub async fn state_set_active_agent(id: Option<&str>) {
         Some(id) => Value::String(id.to_string()),
         None => Value::Null,
     };
-    let Ok(payload) = serde_json::to_vec(&json!({
-        "op": "patch",
-        "entries": { (TOPIC_ACTIVE_AGENT): val },
-    })) else {
+    let Ok(payload) = serde_json::to_vec(&json!({ "value": val })) else {
         return;
     };
     let _ = bus::request(
-        STATE_CHANNEL.to_string(),
+        STATE_WRITE_ACTIVE_AGENT_CHANNEL.to_string(),
         payload,
         RequestOptions {
             node: RequestNode::Local,

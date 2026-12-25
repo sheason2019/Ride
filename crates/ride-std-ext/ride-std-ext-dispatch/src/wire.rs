@@ -1,13 +1,13 @@
 //! Streaming remote execution wire contract (`#execute`).
 
+use crate::contract::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 use crate::ride::kernel::bus::Delivery;
-use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse, ToolOutputEvent};
 use serde::{Deserialize, Serialize};
 
 /// Streaming RPC channel carrying `Central -> Peer` tool executions.
-pub const EXECUTE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#execute";
+pub const EXECUTE_CHANNEL: &str = crate::contract::channels::DISPATCH_REMOTE_EXECUTE;
 /// Unary RPC channel queried by Central to read a live Peer's `machines::Identity`.
-pub const IDENTITY_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#identity";
+pub const IDENTITY_CHANNEL: &str = crate::contract::channels::DISPATCH_MACHINES_IDENTITY;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteExecuteRequest {
@@ -44,16 +44,6 @@ pub async fn serve_execute(d: Delivery) {
             return;
         }
     };
-    if let Err(err) = d
-        .require_permission(
-            "tools/exec".to_string(),
-            Some(req.request.tool_name.clone()),
-        )
-        .await
-    {
-        d.fail(&err);
-        return;
-    }
     let chunk_tx = |event: ToolOutputEvent| -> bool {
         let Ok(bytes) = serde_json::to_vec(&RemoteExecuteChunk::Output { event }) else {
             return false;

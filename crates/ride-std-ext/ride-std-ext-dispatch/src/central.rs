@@ -1,18 +1,18 @@
 //! Central dispatch handlers: tool catalog, direct streaming RPC dispatch to
 //! peer machines via `bus::request_stream`, and compaction facts.
 
-use crate::ride::kernel::bus::{self, Delivery, RequestNode, RequestOptions};
-use crate::ride::std_agent::ext::{
+use crate::contract::ContentBlock;
+use crate::contract::{
     CompactionFactsRequest, CompactionFactsResponse, ToolCatalogRequest, ToolCatalogResponse,
     ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_provider::types::ContentBlock;
+use crate::ride::kernel::bus::{self, Delivery, RequestNode, RequestOptions};
 use crate::tool_types::{CLAIMED, answered, display_for};
 use crate::wire::{self, RemoteExecuteChunk, RemoteExecuteRequest};
 use serde_json::Value;
 
 const DISPATCH_TIMEOUT_MS: u64 = 300_000;
-const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-output";
+const TOOL_OUTPUT_CHANNEL: &str = crate::contract::channels::AGENT_EXT_TOOL_OUTPUT;
 
 /// Dispatches `request` to `peer` using a single Zenoh multi-reply streaming
 /// query (`bus::request_stream`). Live `ToolOutputEvent` chunks arrive in-band
@@ -84,28 +84,6 @@ fn is_trusted_agent_caller(caller: &str) -> bool {
     caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
 }
 
-fn exec_permission_detail(tool_name: &str, input: &Value, machine: Option<&str>) -> String {
-    let summary = match tool_name {
-        "bash" => input
-            .get("command")
-            .and_then(Value::as_str)
-            .map(|c| c.chars().take(160).collect::<String>())
-            .unwrap_or_default(),
-        "write" | "edit" => input
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        _ => String::new(),
-    };
-    match (machine, summary.is_empty()) {
-        (Some(m), false) => format!("{tool_name} ({m}): {summary}"),
-        (Some(m), true) => format!("{tool_name} ({m})"),
-        (None, false) => format!("{tool_name}: {summary}"),
-        (None, true) => tool_name.to_string(),
-    }
-}
-
 pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let caller = d.meta().caller;
     if !is_trusted_agent_caller(&caller) {
@@ -133,16 +111,6 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let target = input
         .as_object_mut()
         .and_then(|input| input.remove(crate::machines::TARGET_FIELD));
-    if matches!(request.tool_name.as_str(), "bash" | "write" | "edit") {
-        let machine_label = target.as_ref().and_then(Value::as_str);
-        let detail = exec_permission_detail(&request.tool_name, &input, machine_label);
-        if let Err(err) = d
-            .require_permission("tools/exec".to_string(), Some(detail))
-            .await
-        {
-            return encode(answered(Err(err)));
-        }
-    }
     let response = match target {
         Some(Value::String(target)) => match crate::machines::parse_machine_url(&target) {
             Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code, &cwd) {
@@ -183,9 +151,7 @@ fn push_recent(list: &mut Vec<String>, value: &str, max: usize) {
     }
 }
 
-fn collect_dispatch_facts(
-    entries: &[crate::ride::std_provider::types::Prompt],
-) -> (Vec<String>, Vec<String>) {
+fn collect_dispatch_facts(entries: &[crate::contract::Prompt]) -> (Vec<String>, Vec<String>) {
     let mut writes = Vec::new();
     let mut machines = Vec::new();
     for prompt in entries {
@@ -250,7 +216,7 @@ mod tests {
 
     #[test]
     fn machine_and_write_facts_are_extracted_and_deduplicated() {
-        use crate::ride::std_provider::types::{Prompt, Role, ToolCall};
+        use crate::contract::{Prompt, Role, ToolCall};
         let entries = vec![
             Prompt {
                 role: Role::User,

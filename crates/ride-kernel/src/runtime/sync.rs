@@ -598,16 +598,21 @@ impl KernelRuntime {
             // Mount in strict topological dependency order (as delivered by Central's peer manifest)
             // so required dependencies are subscribed on the bus before dependents start.
             for (idx, (entry, central_origin_url)) in pending.into_iter().enumerate() {
-                let blocked_by = entry
-                    .manifest
-                    .dependencies
-                    .iter()
-                    .filter(|d| !d.optional)
-                    .find(|d| failed_modules.contains_key(&d.package));
-                if let Some(dep) = blocked_by {
+                let blocked_dep = if entry.manifest.is_meta_package() {
+                    entry
+                        .manifest
+                        .packages
+                        .iter()
+                        .filter(|d| !d.optional)
+                        .map(|d| d.package.as_str())
+                        .find(|id| failed_modules.contains_key(*id))
+                } else {
+                    find_failed_upstream_dep(entry, modules, &failed_modules)
+                };
+                if let Some(dep_id) = blocked_dep {
                     let msg = format!(
-                        "{}: skipped because required dependency `{}` failed to mount",
-                        entry.id, dep.package
+                        "{}: skipped because required dependency `{dep_id}` failed to mount",
+                        entry.id
                     );
                     warnings.push(msg);
                     failed_modules.insert(entry.id.clone(), self.preserved_module(&entry.id));
@@ -677,6 +682,30 @@ impl KernelRuntime {
         }
         inventory
     }
+}
+
+fn find_failed_upstream_dep<'a>(
+    entry: &PeerModuleEntry,
+    modules: &'a [PeerModuleEntry],
+    failed_modules: &HashMap<String, Option<SyncedModule>>,
+) -> Option<&'a str> {
+    let spec = entry.manifest.compiled_asyncapi()?;
+    for op in spec.required_upstream_calls() {
+        if crate::asyncapi::kernel_spec::is_reserved_namespace(&op.pattern) {
+            continue;
+        }
+        if let Some(cand) = modules.iter().find(|cand| {
+            cand.id != entry.id
+                && failed_modules.contains_key(&cand.id)
+                && cand
+                    .manifest
+                    .compiled_asyncapi()
+                    .is_some_and(|s| s.find_authority(&op.pattern).is_some())
+        }) {
+            return Some(cand.id.as_str());
+        }
+    }
+    None
 }
 
 fn diff_changed_modules(prev: &[SyncedModule], next: &[SyncedModule]) -> Vec<String> {

@@ -3,8 +3,8 @@
 
 use super::replica::ReplicaState;
 use super::{PersistStatus, Record, RowMove, State};
-use crate::ride::std_agent::events::AgentEvent;
-use crate::ride::std_provider::types::{
+use crate::contract::AgentEvent;
+use crate::contract::{
     ContentBlock, Prompt, PromptDelta, Role, ToolResult, ToolResultBlock, Usage,
 };
 use serde_json::{Map, Value};
@@ -89,7 +89,7 @@ impl ReplicaState {
         Some(mv)
     }
 
-    fn on_user_prompt(&mut self, ev: &crate::ride::std_agent::events::UserPromptEvent) -> RowMove {
+    fn on_user_prompt(&mut self, ev: &crate::contract::UserPromptEvent) -> RowMove {
         if let Some(inbox_id) = &ev.inbox_id {
             self.meta.inbox.retain(|e| e.id != *inbox_id);
         }
@@ -126,7 +126,7 @@ impl ReplicaState {
 
     fn on_assistant_finished(
         &mut self,
-        ev: &crate::ride::std_agent::events::AssistantFinishedEvent,
+        ev: &crate::contract::AssistantFinishedEvent,
     ) -> Option<RowMove> {
         let at = self.place_of(&ev.id)?;
         let mut rec = self.record_at(at)?;
@@ -149,10 +149,7 @@ impl ReplicaState {
         })
     }
 
-    fn on_tool_started(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ToolStartedEvent,
-    ) -> RowMove {
+    fn on_tool_started(&mut self, ev: &crate::contract::ToolStartedEvent) -> RowMove {
         self.append_row(make_rec(
             ev.id.clone(),
             ev.created_at.clone(),
@@ -190,10 +187,7 @@ impl ReplicaState {
         })
     }
 
-    fn on_tool_finished(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ToolFinishedEvent,
-    ) -> Option<RowMove> {
+    fn on_tool_finished(&mut self, ev: &crate::contract::ToolFinishedEvent) -> Option<RowMove> {
         let at = self.place_of(&ev.id)?;
         let mut rec = self.record_at(at)?;
         rec.prompt.content = vec![ContentBlock::ToolResult(ToolResult {
@@ -210,7 +204,7 @@ impl ReplicaState {
         })
     }
 
-    fn on_compacted(&mut self, ev: &crate::ride::std_agent::events::CompactedEvent) -> RowMove {
+    fn on_compacted(&mut self, ev: &crate::contract::CompactedEvent) -> RowMove {
         let mut extra = Map::new();
         extra.insert("kind".into(), Value::String("compaction".into()));
         if let Some(id) = &ev.kept_from {
@@ -229,7 +223,7 @@ impl ReplicaState {
         ))
     }
 
-    fn on_notice(&mut self, ev: &crate::ride::std_agent::events::NoticeAppendedEvent) -> RowMove {
+    fn on_notice(&mut self, ev: &crate::contract::NoticeAppendedEvent) -> RowMove {
         let extra = serde_json::json!({ "kind": "notice", "notice": ev.kind });
         let content = ev
             .message
@@ -250,10 +244,7 @@ impl ReplicaState {
         ))
     }
 
-    fn on_record_cut(
-        &mut self,
-        ev: &crate::ride::std_agent::events::RecordCutEvent,
-    ) -> Option<RowMove> {
+    fn on_record_cut(&mut self, ev: &crate::contract::RecordCutEvent) -> Option<RowMove> {
         let at = self.place_of(&ev.id)?;
         let mut rec = self.record_at(at)?;
         if let Some(content) = &ev.content {

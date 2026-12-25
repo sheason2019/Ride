@@ -302,6 +302,7 @@ mod tests {
                     category: None,
                     tags: Vec::new(),
                     permissions: Vec::new(),
+                    provides_channels: Vec::new(),
                     is_meta: false,
                 },
                 source_reference: "ghcr.io/org/catalog:protocol-0.1.2".into(),

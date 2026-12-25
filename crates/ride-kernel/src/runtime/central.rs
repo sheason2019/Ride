@@ -59,7 +59,7 @@ pub(crate) async fn init_boot_modules(
                 let scoped = bus_ref.scoped_for_module(
                     &key,
                     Some(instance_id),
-                    &module.manifest().permissions,
+                    module.manifest().compiled_asyncapi(),
                     &module.grants(),
                 );
                 let res = module.start(&scoped).await;

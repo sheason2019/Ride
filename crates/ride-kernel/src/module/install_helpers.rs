@@ -14,8 +14,8 @@ pub(super) fn existing_oci_digest(existing: Option<&ModuleState>) -> Option<Stri
 /// Computes merged persisted `PermissionGrants` for an install/upgrade.
 ///
 /// When `inherit` is `true`, retains existing decisions for permissions still
-/// declared in `manifest.permissions.uses`. Any permission explicitly listed in
-/// `approve` that matches a declared `use` is set to `PermissionDecision::Allow`.
+/// declared in `manifest.asyncapi`. Any permission explicitly listed in
+/// `approve` that matches a declared external channel is set to `PermissionDecision::Allow`.
 pub(super) fn grants_for(
     manifest: &ModuleManifest,
     existing: Option<&ModuleState>,
@@ -30,7 +30,7 @@ pub(super) fn grants_for(
         PermissionGrants::new()
     };
     for perm in approve {
-        if manifest.permissions.declares_use(perm) {
+        if manifest.declares_external_channel(perm) {
             grants.insert(perm.clone(), PermissionDecision::Allow);
         }
     }

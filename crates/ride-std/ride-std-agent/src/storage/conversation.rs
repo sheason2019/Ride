@@ -5,7 +5,7 @@ use super::db::{ConversationMeta, DbConn};
 use super::recovery::{RECOVERY_MAX_ATTEMPTS, RECOVERY_WINDOW_SECS};
 use super::types::{AgentEvent, ContextMessage, Record, State, is_streaming_event};
 use super::wire::{PatchData, SnapshotData};
-use crate::ride::std_provider::types::{ContentBlock, Role, Usage};
+use crate::contract::{ContentBlock, Role, Usage};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -115,7 +115,7 @@ impl ConversationStore {
         self.conn.last_created_at()
     }
 
-    pub fn last_assistant_usage(&mut self) -> Option<crate::ride::std_provider::types::Usage> {
+    pub fn last_assistant_usage(&mut self) -> Option<crate::contract::Usage> {
         self.context_slice().into_iter().rev().find_map(|r| {
             if r.prompt.role != Role::Assistant || r.is_compaction() || r.is_notice() {
                 return None;
@@ -127,7 +127,7 @@ impl ConversationStore {
             {
                 return None;
             }
-            Some(crate::ride::std_provider::types::Usage {
+            Some(crate::contract::Usage {
                 input_tokens: r.input_tokens,
                 output_tokens: r.output_tokens,
                 cache_read_tokens: r.cache_read_tokens,

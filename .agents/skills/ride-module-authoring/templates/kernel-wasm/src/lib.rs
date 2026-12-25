@@ -1,8 +1,8 @@
-//! Minimal central/peer WASM guest: lifecycle hooks plus a relative `#rpc`
-//! semantic channel echoing the caller's stamped identity back as JSON.
+//! Minimal central/peer WASM guest: lifecycle hooks plus an AsyncAPI 3.0
+//! `example/rpc` channel echoing the caller's stamped identity back as JSON.
 //!
 //! The guest's private sandbox is `/module` (`identity` is written there by
-//! the host). No dangerous permission is needed for sandbox + bus access.
+//! the host). No host virtual channel permission is needed for sandbox + own bus access.
 
 #[allow(warnings, clippy::all)]
 mod bindings {
@@ -40,17 +40,17 @@ fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
         if req.is_empty() { "null" } else { &req },
     );
     match channel {
-        "#rpc" => Ok(body.into_bytes()),
+        "example/rpc" => Ok(body.into_bytes()),
         other => Err(format!("unknown channel {other}")),
     }
 }
 
 impl Guest for Module {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
-        let mut sub = ctx.subscribe("#rpc".to_string()).await?;
+        let mut sub = ctx.subscribe("example/rpc".to_string()).await?;
         spawn_local(async move {
             while let Some(d) = sub.next().await {
-                match handle("#rpc", &d) {
+                match handle("example/rpc", &d) {
                     Ok(bytes) => d.reply(&bytes),
                     Err(err) => d.fail(&err),
                 }

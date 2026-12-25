@@ -2,10 +2,10 @@
 //! endpoints, serving both dynamic `tools/call` tools and the `inbox/*` dialect.
 
 use crate::config::{McpServerConfig, McpTransport};
+use crate::contract::{ContentBlock, ToolSpec};
 use crate::http::{self, GetSseOutcome, HttpEndpoint, PostError};
 use crate::protocol::{self, IncomingFrame, LineBuffer, RegisteredTool};
 use crate::ride::kernel::process::{self, ProcessEvent, SpawnRequest};
-use crate::ride::std_provider::types::{ContentBlock, ToolSpec};
 use futures::channel::{mpsc, oneshot};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};

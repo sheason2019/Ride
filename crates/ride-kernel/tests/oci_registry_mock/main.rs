@@ -8,7 +8,7 @@ mod server;
 
 use std::sync::atomic::Ordering;
 
-use ride_kernel::PERM_HOST_FS;
+use ride_kernel::VIRTUAL_HOST_FS;
 use ride_kernel::module::ModuleSource;
 use serde_json::json;
 
@@ -52,7 +52,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     );
 
     // 2. Install remote -> pulls layers via 307 CDN redirect without auth leakage.
-    let approve = vec![PERM_HOST_FS.to_string()];
+    let approve = vec![VIRTUAL_HOST_FS.to_string()];
     let report1 = loader
         .install_remote(&orch.bus(), &spec, &approve)
         .await
@@ -79,7 +79,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
             "name": "Hello OCI",
             "version": "0.1.0",
             "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-            "permissions": [PERM_HOST_FS]
+            "permissions": [VIRTUAL_HOST_FS]
         }]
     });
     server::publish_candidate_catalog(&state, "org/catalog", &default_tag, &catalog_v1);
@@ -124,7 +124,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
             "name": "Hello OCI",
             "version": "0.1.1",
             "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-            "permissions": [PERM_HOST_FS]
+            "permissions": [VIRTUAL_HOST_FS]
         }]
     });
     server::publish_candidate_catalog(&state, "org/catalog", &default_tag, &catalog_v2);
@@ -230,7 +230,7 @@ async fn mock_oci_mirror_pinning_origin_binding_protocol_and_tamper() {
         0
     );
 
-    let approve = vec![PERM_HOST_FS.to_string()];
+    let approve = vec![VIRTUAL_HOST_FS.to_string()];
     let preview = loader
         .inspect_remote("acme/std@v0.1.0")
         .await
@@ -305,7 +305,7 @@ fn seed_mock_candidate_fixture(state: &server::MockState, reg_addr: &str) -> Can
         &risky_id,
         ("0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
         b"export function mount() { return () => {}; }",
-        &[PERM_HOST_FS],
+        &[VIRTUAL_HOST_FS],
     );
 
     let catalog_json = json!({
@@ -334,7 +334,7 @@ fn seed_mock_candidate_fixture(state: &server::MockState, reg_addr: &str) -> Can
                 "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
                 "category": "tools",
                 "tags": ["fs"],
-                "permissions": [PERM_HOST_FS]
+                "permissions": [VIRTUAL_HOST_FS]
             },
             {
                 "id": incompat_id,
@@ -440,7 +440,7 @@ async fn mock_oci_candidate_subscribe_head_refresh_gc_and_batch_install() {
 
     let risky_res = batch.results[1].report.as_ref().expect("risky report");
     assert!(!risky_res.enabled);
-    assert_eq!(risky_res.pending, vec![PERM_HOST_FS.to_string()]);
+    assert_eq!(risky_res.pending, vec![VIRTUAL_HOST_FS.to_string()]);
 
     assert!(batch.results[2].report.is_none());
     assert!(batch.results[2].error.is_some());
@@ -649,29 +649,32 @@ async fn mock_oci_candidate_upgrade_preserves_transitive_dep_explicit_flag() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn inspect_remote_excludes_optional_and_prompt_permissions() {
+async fn inspect_remote_reports_pending_defines_and_provides_channels() {
     let (state, reg_addr, _reg_handle, _cdn_handle) = start_mock_servers().await;
     let id = format!("{reg_addr}/acme/agent-preview");
-    let perm_prompt = format!("{id}:tools/exec");
-    server::publish_module_with_permissions_json(
+    server::publish_module_with_asyncapi_json(
         &state,
         "acme/agent-preview",
         &id,
         ("v0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
         b"export function mount() { return () => {}; }",
         json!({
-            "defines": [
-                {
-                    "name": "tools/exec",
+            "asyncapi": "3.0.0",
+            "info": { "title": "agent-preview", "version": "0.1.0" },
+            "channels": {
+                "fs": { "address": "kernel/host/fs" },
+                "env": { "address": "kernel/host/env" },
+                "tools": {
+                    "address": "acme/tools/exec",
                     "description": "Execute tools",
-                    "approval": "prompt"
+                    "x-default-permissions": "approve"
                 }
-            ],
-            "uses": [
-                PERM_HOST_FS,
-                { "permission": "host/kernel:env", "optional": true, "reason": "optional env" },
-                { "permission": perm_prompt, "reason": "runtime tool execution" }
-            ]
+            },
+            "operations": {
+                "useFs": { "action": "send", "channel": { "$ref": "#/channels/fs" }, "x-mode": "virtual" },
+                "useEnv": { "action": "send", "channel": { "$ref": "#/channels/env" }, "x-mode": "virtual", "x-optional": true },
+                "serveTools": { "action": "receive", "channel": { "$ref": "#/channels/tools" }, "x-mode": "request" }
+            }
         }),
     );
 
@@ -682,7 +685,10 @@ async fn inspect_remote_excludes_optional_and_prompt_permissions() {
         .await
         .expect("inspect_remote");
 
-    assert_eq!(preview.permissions, vec![PERM_HOST_FS.to_string()]);
-    assert_eq!(preview.uses.len(), 3);
+    assert_eq!(preview.permissions, vec![VIRTUAL_HOST_FS.to_string()]);
+    assert_eq!(
+        preview.provides_channels,
+        vec!["acme/tools/exec".to_string()]
+    );
     assert_eq!(preview.defines.len(), 1);
 }

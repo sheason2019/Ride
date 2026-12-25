@@ -5,12 +5,12 @@
 use super::parse_frame;
 use crate::protocol::ProviderError;
 
-use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
-use crate::ride::std_provider::types::{
+use crate::contract::{
     ContentBlock, FinishReason, Prompt, PromptDelta, Role, Thinking, ToolCall, ToolResult,
     ToolResultBlock, ToolSpec as Tool, Usage,
 };
-use crate::ride::std_provider::types::{Effort, ModelConfig};
+use crate::contract::{Effort, ModelConfig};
+use crate::protocol::{StreamEvent, ToolCalls, image_url, text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

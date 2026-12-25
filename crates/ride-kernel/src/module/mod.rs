@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
 use crate::permissions::{
-    PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
-    compute_pending_permissions,
+    DefaultPermission, PermissionDecision, PermissionDefinitionView, PermissionGrantView,
+    PermissionGrants, lookup_grant, resolve_channel_definition,
 };
 use crate::wasm::{ModuleManifest, NodeRole, WasmRuntime};
 
@@ -46,10 +46,9 @@ pub use candidates::{
 };
 pub use channel::{MODULES_CHANNEL, ModuleChangeNotice, ModuleRpcExt};
 pub use identity::{
-    CanonicalId, KERNEL_ORIGIN, PackageDependency, SemVer, canonicalize_channel, channel_origin,
-    channel_pattern_matches, is_ext_channel, is_wildcard_channel, parse_channel,
-    parse_channel_pattern, pattern_specificity_key, resolve_channel, resolve_listen_channel,
-    storage_key, valid_host_module_id, version_satisfies,
+    CanonicalId, KERNEL_ORIGIN, PackageDependency, SemVer, canonicalize_channel,
+    channel_pattern_matches, compile_address_template, is_wildcard_channel, parse_channel_pattern,
+    pattern_specificity_key, storage_key, valid_host_module_id, version_satisfies,
 };
 pub use install::{BatchInstallItem, BatchInstallReport, ModuleLoader, ModuleReport};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};
@@ -189,10 +188,12 @@ pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     }
     std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
     let mut state = ModuleState::new(&manifest.id, &manifest.version);
-    for u in &manifest.permissions.uses {
-        state
-            .permission_grants
-            .insert(u.permission.clone(), PermissionDecision::Allow);
+    if let Some(spec) = manifest.compiled_asyncapi() {
+        for (op, _) in spec.external_access_operations() {
+            state
+                .permission_grants
+                .insert(op.pattern.clone(), PermissionDecision::Allow);
+        }
     }
     state.save(&dirs.state())
 }
@@ -281,8 +282,92 @@ fn link_or_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     }
 }
 
-pub fn module_effective_grants(module: &ModuleManifest, state: &ModuleState) -> PermissionGrants {
-    module.effective_grants(&state.permission_grants)
+pub fn module_effective_grants(_module: &ModuleManifest, state: &ModuleState) -> PermissionGrants {
+    state.permission_grants.clone()
+}
+
+pub fn module_defined_permissions(module: &ModuleManifest) -> Vec<PermissionDefinitionView> {
+    let Some(spec) = module.compiled_asyncapi() else {
+        return Vec::new();
+    };
+    spec.operations
+        .iter()
+        .filter(|op| op.is_authority())
+        .map(|op| {
+            let ch = &spec.channels[op.channel_idx];
+            PermissionDefinitionView {
+                id: op.pattern.clone(),
+                provider: module.id.clone(),
+                description: ch.description.clone(),
+                default_permission: ch.default_permission,
+                allow_list: ch.allow_list.clone(),
+                mode: op.mode,
+            }
+        })
+        .collect()
+}
+
+pub fn module_grant_views(
+    module: &ModuleManifest,
+    state: &ModuleState,
+    all_defs: &[PermissionDefinitionView],
+) -> Vec<PermissionGrantView> {
+    let Some(spec) = module.compiled_asyncapi() else {
+        return Vec::new();
+    };
+    let mut views = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (op, _ch) in spec.external_access_operations() {
+        if !seen.insert(op.pattern.clone()) {
+            continue;
+        }
+        let def = resolve_channel_definition(&op.pattern, all_defs);
+        let (provider, description, default_permission, in_allow_list) = match def {
+            Some(d) => {
+                let allowed_by_list = d.allow_list.iter().any(|id| id == &module.id);
+                (
+                    d.provider,
+                    d.description,
+                    d.default_permission,
+                    allowed_by_list,
+                )
+            }
+            None => (
+                String::new(),
+                String::new(),
+                DefaultPermission::Allow,
+                false,
+            ),
+        };
+        let decision = lookup_grant(&state.permission_grants, &op.pattern);
+        let satisfied = if crate::permissions::requires_wasi_reinstantiate(&op.pattern) {
+            decision == Some(PermissionDecision::Allow)
+        } else {
+            matches!(
+                decision,
+                Some(PermissionDecision::Allow | PermissionDecision::Ask)
+            )
+        };
+        let pending = !op.optional
+            && !in_allow_list
+            && matches!(
+                default_permission,
+                DefaultPermission::Approve | DefaultPermission::Reject
+            )
+            && !satisfied;
+        views.push(PermissionGrantView {
+            permission: op.pattern.clone(),
+            provider,
+            description,
+            reason: op.summary.clone(),
+            default_permission,
+            in_allow_list,
+            optional: op.optional,
+            decision,
+            pending,
+        });
+    }
+    views
 }
 
 pub fn module_pending_permissions(
@@ -290,7 +375,11 @@ pub fn module_pending_permissions(
     state: &ModuleState,
     all_defs: &[PermissionDefinitionView],
 ) -> Vec<String> {
-    compute_pending_permissions(&module.permissions, &state.permission_grants, all_defs)
+    module_grant_views(module, state, all_defs)
+        .into_iter()
+        .filter(|g| g.pending)
+        .map(|g| g.permission)
+        .collect()
 }
 
 /// Whether the module package is effectively active: not disabled and all

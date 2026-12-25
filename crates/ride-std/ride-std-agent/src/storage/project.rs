@@ -3,7 +3,7 @@
 use super::conversation::{ConversationStore, is_visible_row};
 use super::db::SqlVal;
 use super::types::{AgentEvent, NoticeAppendedEvent, Record, RecordCutEvent, State, Status};
-use crate::ride::std_provider::types::{
+use crate::contract::{
     ContentBlock, ImageSource, Prompt as CorePrompt, PromptDelta, Role, ToolResult,
     ToolResultBlock, Usage,
 };
@@ -168,11 +168,7 @@ impl ConversationStore {
         true
     }
 
-    fn apply_user_prompt(
-        &mut self,
-        ev: &crate::ride::std_agent::events::UserPromptEvent,
-        seq: u64,
-    ) -> bool {
+    fn apply_user_prompt(&mut self, ev: &crate::contract::UserPromptEvent, seq: u64) -> bool {
         if let Some(inbox_id) = &ev.inbox_id
             && let Some(pos) = self.meta.inbox.iter().position(|e| e.id == *inbox_id)
         {
@@ -196,7 +192,7 @@ impl ConversationStore {
 
     fn apply_assistant_finished(
         &mut self,
-        ev: &crate::ride::std_agent::events::AssistantFinishedEvent,
+        ev: &crate::contract::AssistantFinishedEvent,
         seq: u64,
     ) -> bool {
         let Some(at) = self.place_of(&ev.id) else {
@@ -225,11 +221,7 @@ impl ConversationStore {
         true
     }
 
-    fn apply_tool_started(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ToolStartedEvent,
-        seq: u64,
-    ) -> bool {
+    fn apply_tool_started(&mut self, ev: &crate::contract::ToolStartedEvent, seq: u64) -> bool {
         self.push_record(
             plain_record(
                 ev.id.clone(),
@@ -251,11 +243,7 @@ impl ConversationStore {
         )
     }
 
-    fn apply_tool_finished(
-        &mut self,
-        ev: &crate::ride::std_agent::events::ToolFinishedEvent,
-        seq: u64,
-    ) -> bool {
+    fn apply_tool_finished(&mut self, ev: &crate::contract::ToolFinishedEvent, seq: u64) -> bool {
         let Some(at) = self.place_of(&ev.id) else {
             return false;
         };
@@ -278,11 +266,7 @@ impl ConversationStore {
         true
     }
 
-    fn apply_compacted(
-        &mut self,
-        ev: &crate::ride::std_agent::events::CompactedEvent,
-        seq: u64,
-    ) -> bool {
+    fn apply_compacted(&mut self, ev: &crate::contract::CompactedEvent, seq: u64) -> bool {
         let mut extra = Map::new();
         extra.insert("kind".into(), Value::String("compaction".into()));
         if let Some(id) = &ev.kept_from {
@@ -357,10 +341,7 @@ impl ConversationStore {
         true
     }
 
-    fn apply_inbox_queued(
-        &mut self,
-        ev: &crate::ride::std_agent::events::InboxQueuedEvent,
-    ) -> bool {
+    fn apply_inbox_queued(&mut self, ev: &crate::contract::InboxQueuedEvent) -> bool {
         let mut entry = ev.entry.clone();
         strip_blocks(&mut entry.content);
         if !entry.notification {

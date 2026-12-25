@@ -429,6 +429,9 @@ function writeJsonVersion(absPath, nextVersion) {
     throw new Error(`Missing string "version" field in ${absPath}`);
   }
   data.version = nextVersion;
+  if (data.asyncapi && typeof data.asyncapi === "object" && data.asyncapi.info && typeof data.asyncapi.info === "object") {
+    data.asyncapi.info.version = nextVersion;
+  }
   const trailingNewline = raw.endsWith("\n") ? "\n" : "";
   fs.writeFileSync(absPath, `${JSON.stringify(data, null, 2)}${trailingNewline}`);
 }

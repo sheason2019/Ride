@@ -10,19 +10,19 @@ async fn a_drain_hears_publishes_and_ignores_default_requests() {
     let visits = Arc::new(Mutex::new(Vec::new()));
     let bus = test_bus(vec![listener(
         "local/core",
-        &["local/test#ext/turn"],
+        &["test/ext/turn"],
         TestBehavior::Reply("core"),
         visits.clone(),
     )]);
     let retired = Arc::new(listener(
         "local/core-old",
-        &["local/test#ext/turn"],
+        &["test/ext/turn"],
         TestBehavior::Reply("retired"),
         visits.clone(),
     ));
     bus.stage_draining(retired);
 
-    bus.publish("local/test#ext/turn", Some("peer"), b"event".to_vec(), None)
+    bus.publish("test/ext/turn", Some("peer"), b"event".to_vec(), None)
         .await
         .unwrap();
     bus.flush_observers().await;
@@ -31,8 +31,8 @@ async fn a_drain_hears_publishes_and_ignores_default_requests() {
     assert_eq!(
         seen,
         vec![
-            "local/core-old:local/test#ext/turn".to_string(),
-            "local/core:local/test#ext/turn".to_string(),
+            "local/core-old:test/ext/turn".to_string(),
+            "local/core:test/ext/turn".to_string(),
         ],
         "publish events still reach draining stream owners"
     );
@@ -40,7 +40,7 @@ async fn a_drain_hears_publishes_and_ignores_default_requests() {
     let call_bus = test_bus(Vec::new());
     call_bus.stage_draining(Arc::new(listener(
         "local/handler-old",
-        &["local/test#ext/work"],
+        &["test/ext/work"],
         TestBehavior::Reply("old"),
         visits.clone(),
     )));
@@ -50,7 +50,7 @@ async fn a_drain_hears_publishes_and_ignores_default_requests() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#ext/work",
+            "test/ext/work",
             Vec::new(),
             RequestOptions::default(),
         )
@@ -66,7 +66,7 @@ async fn allow_draining_request_reaches_the_draining_instance_and_is_answered() 
     let bus = test_bus(Vec::new());
     let retired = Arc::new(listener(
         "local/workspace-old",
-        &["local/test#ext/history"],
+        &["test/ext/history"],
         TestBehavior::Reply("\"kept\""),
         visits.clone(),
     ));
@@ -76,7 +76,7 @@ async fn allow_draining_request_reaches_the_draining_instance_and_is_answered() 
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#ext/history",
+            "test/ext/history",
             Vec::new(),
             RequestOptions::default(),
         )
@@ -88,7 +88,7 @@ async fn allow_draining_request_reaches_the_draining_instance_and_is_answered() 
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#ext/history",
+            "test/ext/history",
             Vec::new(),
             RequestOptions {
                 allow_draining: true,
@@ -100,6 +100,6 @@ async fn allow_draining_request_reaches_the_draining_instance_and_is_answered() 
     assert_eq!(reply, b"\"kept\"");
     assert_eq!(
         visits.lock().unwrap().as_slice(),
-        &["local/workspace-old:local/test#ext/history".to_string()]
+        &["local/workspace-old:test/ext/history".to_string()]
     );
 }

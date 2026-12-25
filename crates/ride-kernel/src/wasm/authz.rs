@@ -1,19 +1,29 @@
-//! Unified Bus permission enforcement: channel-level automatic gating,
-//! owner-scoped WIT permission checks, and Central/Peer `ApprovalBroker` bridging.
+//! Unified Bus AsyncAPI policy enforcement:
+//! 1. Closed-World operation declaration check (caller must declare the exact
+//!    `(action, mode, channel)` in its own `module.json` `asyncapi.operations`).
+//! 2. Authority-side ACL check (`state.json` override > `x-allow-list` > `x-default-permissions`).
+//! 3. Pre-compiled payload schema validation (`PayloadValidator`).
+//! 4. Central/Peer `ApprovalBroker` bridging for `approve` channels.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::asyncapi::kernel_spec::{
+    builtin_provider_name, is_reserved_namespace, lookup_builtin_rule,
+};
+use crate::asyncapi::{
+    ChannelLocality, CompiledAsyncApi, DefaultPermission, OperationAction, OperationMode,
+    PayloadValidator,
+};
 use crate::foundation::KernelError;
-use crate::identity::channel_origin;
+use crate::identity::pattern_specificity_key;
 use crate::permission_broker::{DEFAULT_PROMPT_TIMEOUT, PermissionOp, PromptOutcome};
 use crate::permissions::{
-    ApprovalPolicy, MAX_CALL_CHAIN_DEPTH, PERMISSIONS_CHANNEL, PermissionDecision,
-    PermissionDefinitionView, RuntimeApprovalDecision, lookup_grant, resolve_permission_definition,
+    MAX_CALL_CHAIN_DEPTH, PERMISSIONS_CHANNEL, PermissionDecision, PermissionDefinitionView,
+    RuntimeApprovalDecision, builtin_kernel_definitions, lookup_grant,
 };
 
-use super::{
-    Bus, ModuleKey, ModulePermissions, NodeRole, PermissionGrants, RequestNode, RequestOptions,
-};
+use super::{Bus, ModuleKey, NodeRole, PermissionGrants, RequestNode, RequestOptions};
 
 pub(super) fn check_call_chain_depth(call_chain: &[ModuleKey]) -> Result<(), KernelError> {
     if call_chain.len() > MAX_CALL_CHAIN_DEPTH {
@@ -25,17 +35,24 @@ pub(super) fn check_call_chain_depth(call_chain: &[ModuleKey]) -> Result<(), Ker
     Ok(())
 }
 
+/// Resolved authority metadata for a channel (either a built-in kernel/host rule
+/// or the single mounted guest module claiming authority over the channel).
+pub(crate) struct ChannelAuthority {
+    pub provider: String,
+    pub mode: OperationMode,
+    pub locality: ChannelLocality,
+    pub default_permission: DefaultPermission,
+    pub allow_list: Vec<String>,
+    pub request_validator: PayloadValidator,
+    pub reply_validator: PayloadValidator,
+}
+
 impl Bus {
-    /// Returns the effective `(permissions, grants)` snapshot for `key`.
-    ///
-    /// For instance-scoped buses (`self.1`), if the scoped instance matches the
-    /// live mounted entry (`instance_id`), returns live grants so runtime grant
-    /// updates apply immediately; during probe or draining swaps, preserves the
-    /// instance's own isolated snapshot.
-    pub fn module_permission_snapshot(
+    /// Returns the effective `(compiled_asyncapi, grants)` snapshot for `key`.
+    pub fn module_contract_snapshot(
         &self,
         key: &ModuleKey,
-    ) -> Option<(ModulePermissions, PermissionGrants)> {
+    ) -> Option<(Option<Arc<CompiledAsyncApi>>, PermissionGrants)> {
         if let Some(scoped) = &self.1
             && scoped.key == *key
         {
@@ -46,10 +63,10 @@ impl Bus {
                     .iter()
                     .find(|e| e.key == *key && e.instance_id == inst_id)
                 {
-                    return Some((entry.manifest.permissions.clone(), entry.grants.clone()));
+                    return Some((entry.manifest.compiled_asyncapi(), entry.grants.clone()));
                 }
             }
-            return Some(((*scoped.permissions).clone(), (*scoped.grants).clone()));
+            return Some((scoped.asyncapi.clone(), (*scoped.grants).clone()));
         }
         if let Some(found) = self
             .0
@@ -59,33 +76,42 @@ impl Bus {
             .modules
             .iter()
             .find(|entry| entry.key == *key)
-            .map(|entry| (entry.manifest.permissions.clone(), entry.grants.clone()))
+            .map(|entry| (entry.manifest.compiled_asyncapi(), entry.grants.clone()))
         {
             return Some(found);
         }
-        self.0
+        if let Some(found) = self
+            .0
             .draining
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .find(|e| e.module.manifest().id == key.0)
-            .map(|e| (e.module.manifest().permissions, e.module.grants()))
-    }
-
-    pub fn module_permissions(&self, key: &ModuleKey) -> Option<ModulePermissions> {
-        self.module_permission_snapshot(key).map(|(p, _)| p)
+            .map(|e| (e.module.manifest().compiled_asyncapi(), e.module.grants()))
+        {
+            return Some(found);
+        }
+        if let Some(loader) = crate::module::bus_loader(self) {
+            let dirs = crate::module::ModuleDirs::new(&loader.context().paths, key.as_str());
+            if let Ok(Some(state)) = crate::module::ModuleState::load(&dirs.state())
+                && let Ok(manifest) = loader.installed_manifest(&dirs)
+            {
+                return Some((manifest.compiled_asyncapi(), state.permission_grants));
+            }
+        }
+        None
     }
 
     /// Updates a live mounted module's in-memory grant immediately without restarting.
     pub fn update_module_grant(
         &self,
         key: &ModuleKey,
-        perm_id: &str,
+        channel: &str,
         decision: PermissionDecision,
     ) {
         let mut table = self.0.table.write().expect("orchestrator lock");
         if let Some(entry) = table.modules.iter_mut().find(|e| e.key == *key) {
-            entry.grants.insert(perm_id.to_string(), decision);
+            entry.grants.insert(channel.to_string(), decision);
         }
     }
 
@@ -97,265 +123,505 @@ impl Bus {
         }
     }
 
-    /// Synchronously checks whether `caller` currently holds an `Allow` grant
-    /// for canonical `perm_id` (`<origin>:<name>`) without prompting.
-    pub fn authorize_permission_sync(&self, caller: &ModuleKey, perm_id: &str) -> bool {
+    /// Finds the authoritative policy owner for `channel` (built-in host rule first
+    /// for reserved namespaces, otherwise the most specific mounted module authority).
+    pub(crate) fn find_channel_authority(&self, channel: &str) -> Option<ChannelAuthority> {
+        if is_reserved_namespace(channel) {
+            let rule = lookup_builtin_rule(channel)?;
+            return Some(ChannelAuthority {
+                provider: builtin_provider_name().to_string(),
+                mode: rule.mode,
+                locality: rule.locality,
+                default_permission: rule.default_permission,
+                allow_list: rule.allow_list,
+                request_validator: PayloadValidator::Any,
+                reply_validator: PayloadValidator::Any,
+            });
+        }
+        let table = self.0.table.read().expect("orchestrator lock");
+        let mut best: Option<(String, ChannelAuthority)> = None;
+        for entry in &table.modules {
+            let Some(spec) = entry.manifest.compiled_asyncapi() else {
+                continue;
+            };
+            // Find best matching authority inside this module.
+            let Some((op, ch)) = spec.find_authority(channel) else {
+                continue;
+            };
+            let take = best.as_ref().is_none_or(|(prev_pat, _)| {
+                pattern_specificity_key(&op.pattern) < pattern_specificity_key(prev_pat)
+            });
+            if take {
+                best = Some((
+                    op.pattern.clone(),
+                    ChannelAuthority {
+                        provider: entry.manifest.id.clone(),
+                        mode: op.mode,
+                        locality: op.locality,
+                        default_permission: ch.default_permission,
+                        allow_list: ch.allow_list.clone(),
+                        request_validator: op.request_validator.clone(),
+                        reply_validator: op.reply_validator.clone(),
+                    },
+                ));
+            }
+        }
+        best.map(|(_, auth)| auth)
+    }
+
+    pub(super) fn effective_channel_locality(&self, channel: &str) -> ChannelLocality {
+        if crate::asyncapi::kernel_spec::is_local_only_builtin(channel) {
+            return ChannelLocality::Local;
+        }
+        self.find_channel_authority(channel)
+            .map_or(ChannelLocality::Any, |a| a.locality)
+    }
+
+    /// Synchronously checks whether `caller` currently holds permission for virtual
+    /// host capability channel `channel` (no prompting).
+    pub fn authorize_virtual_sync(&self, caller: &ModuleKey, channel: &str) -> bool {
         if caller.is_host() {
             return true;
         }
-        if perm_id.rsplit_once(':').map(|(o, _)| o) == Some(caller.as_str()) {
-            return true;
-        }
-        let Some((perms, grants)) = self.module_permission_snapshot(caller) else {
+        let Some((Some(spec), grants)) = self.module_contract_snapshot(caller) else {
             return false;
         };
-        perms.declares_use(perm_id)
-            && lookup_grant(&grants, perm_id) == Some(PermissionDecision::Allow)
+        if spec
+            .find_operation(OperationAction::Send, OperationMode::Virtual, channel)
+            .is_none()
+        {
+            return false;
+        }
+        let Some(auth) = self.find_channel_authority(channel) else {
+            return false;
+        };
+        self.eval_authority_sync(caller.as_str(), &auth, &grants, channel)
     }
 
-    /// Authorizes `caller` to exercise canonical `perm_id` (`<origin>:<name>`).
-    ///
-    /// - Enforces strict least privilege: `caller` must declare `perm_id` in
-    ///   `permissions.uses` (otherwise `Forbidden` without prompting).
-    /// - Enforces direct-caller isolation: never inherits upstream permissions
-    ///   from `call_chain`; `call_chain` is carried strictly for prompt display
-    ///   and recursion-depth protection.
-    /// - For `ApprovalPolicy::Prompt` permissions with no persisted `Allow`/`Deny`,
-    ///   suspends and asks the user via Central's `ApprovalBroker`.
-    pub async fn authorize_permission(
+    /// Asynchronously authorizes a virtual host capability channel (e.g. `process.spawn`),
+    /// prompting the user when `x-default-permissions == "approve"` and no grant exists.
+    pub async fn authorize_virtual(
         &self,
         caller: &ModuleKey,
-        perm_id: &str,
-        channel: Option<&str>,
+        channel: &str,
         detail: Option<String>,
         call_chain: &[ModuleKey],
-        timeout: Option<Duration>,
     ) -> Result<(), KernelError> {
         check_call_chain_depth(call_chain)?;
         if caller.is_host() {
             return Ok(());
         }
-        if perm_id.rsplit_once(':').map(|(o, _)| o) == Some(caller.as_str()) {
-            return Ok(());
-        }
-        let Some((perms, grants)) = self.module_permission_snapshot(caller) else {
+        let Some((Some(spec), grants)) = self.module_contract_snapshot(caller) else {
             return Err(KernelError::Forbidden(format!(
-                "module `{caller}` is not active"
+                "module `{caller}` is not active or has no asyncapi contract"
             )));
         };
-        if !perms.declares_use(perm_id) {
+        if spec
+            .find_operation(OperationAction::Send, OperationMode::Virtual, channel)
+            .is_none()
+        {
             return Err(KernelError::Forbidden(format!(
-                "module `{caller}` did not declare permission `{perm_id}`"
+                "module `{caller}` did not declare virtual channel `{channel}` in asyncapi"
             )));
         }
-        match lookup_grant(&grants, perm_id) {
+        let auth = self.find_channel_authority(channel).ok_or_else(|| {
+            KernelError::Forbidden(format!("unknown virtual channel `{channel}`"))
+        })?;
+        self.enforce_authority(caller, &auth, &grants, channel, detail, call_chain, None)
+            .await
+    }
+
+    fn eval_authority_sync(
+        &self,
+        caller_id: &str,
+        auth: &ChannelAuthority,
+        grants: &PermissionGrants,
+        channel: &str,
+    ) -> bool {
+        if auth.provider == caller_id {
+            return true;
+        }
+        if let Some(decision) = lookup_grant(grants, channel) {
+            return decision == PermissionDecision::Allow;
+        }
+        if auth.allow_list.iter().any(|id| id == caller_id) {
+            return true;
+        }
+        auth.default_permission == DefaultPermission::Allow
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "internal kernel policy check")]
+    async fn enforce_authority(
+        &self,
+        caller: &ModuleKey,
+        auth: &ChannelAuthority,
+        grants: &PermissionGrants,
+        channel: &str,
+        detail: Option<String>,
+        call_chain: &[ModuleKey],
+        timeout: Option<Duration>,
+    ) -> Result<(), KernelError> {
+        if auth.provider == caller.as_str() {
+            return Ok(());
+        }
+        match lookup_grant(grants, channel) {
             Some(PermissionDecision::Allow) => return Ok(()),
             Some(PermissionDecision::Deny) => {
                 return Err(KernelError::Forbidden(format!(
-                    "permission `{perm_id}` was denied for module `{caller}`"
+                    "access to channel `{channel}` was denied for module `{caller}`"
                 )));
             }
             Some(PermissionDecision::Ask) | None => {}
         }
-
-        let defs = self.all_permission_definitions();
-        let def = resolve_permission_definition(perm_id, &defs);
-        if def.approval != ApprovalPolicy::Prompt {
-            return Err(KernelError::Forbidden(format!(
-                "module `{caller}` lacks approved permission `{perm_id}`"
-            )));
+        if auth.allow_list.iter().any(|id| id == caller.as_str()) {
+            return Ok(());
         }
-
-        let chain_strings: Vec<String> = if call_chain.is_empty() {
-            vec![caller.0.clone()]
-        } else {
-            call_chain.iter().map(|k| k.0.clone()).collect()
-        };
-        let wait = timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
-        self.prompt_runtime_approval(
-            caller.as_str(),
-            perm_id,
-            channel.map(str::to_string),
-            detail,
-            chain_strings,
-            wait,
-        )
-        .await
-    }
-
-    /// Returns all canonical permission IDs bound to `channel` by its owning module.
-    pub fn channel_required_permissions(&self, channel: &str) -> Vec<String> {
-        let Some(origin) = channel_origin(channel) else {
-            return Vec::new();
-        };
-        let mut required = Vec::new();
-        let table = self.0.table.read().expect("orchestrator lock");
-        for entry in &table.modules {
-            if entry.manifest.id != origin {
-                continue;
-            }
-            for def in &entry.manifest.permissions.defines {
-                if def.matches_channel(origin, channel) {
-                    let full = format!("{origin}:{}", def.name);
-                    if !required.contains(&full) {
-                        required.push(full);
-                    }
-                }
-            }
-        }
-        required
-    }
-
-    /// Enforces all channel-bound permissions declared by `channel`'s owner.
-    pub fn authorize_channel<'a>(
-        &'a self,
-        caller: &'a ModuleKey,
-        channel: &'a str,
-        call_chain: &'a [ModuleKey],
-        timeout: Option<Duration>,
-    ) -> futures::future::BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            check_call_chain_depth(call_chain)?;
-            if caller.is_host() {
-                return Ok(());
-            }
-            let required = self.channel_required_permissions(channel);
-            for perm_id in required {
-                self.authorize_permission(
-                    caller,
-                    &perm_id,
-                    Some(channel),
-                    None,
-                    call_chain,
-                    timeout,
+        match auth.default_permission {
+            DefaultPermission::Allow => Ok(()),
+            DefaultPermission::Reject => Err(KernelError::Forbidden(format!(
+                "channel `{channel}` rejects caller `{caller}`"
+            ))),
+            DefaultPermission::Approve => {
+                let chain_strings: Vec<String> = if call_chain.is_empty() {
+                    vec![caller.0.clone()]
+                } else {
+                    call_chain.iter().map(|k| k.0.clone()).collect()
+                };
+                let wait = timeout.unwrap_or(DEFAULT_PROMPT_TIMEOUT);
+                self.prompt_runtime_approval(
+                    caller.as_str(),
+                    channel,
+                    Some(channel.to_string()),
+                    detail,
+                    chain_strings,
+                    wait,
                 )
-                .await?;
+                .await
             }
-            Ok(())
-        })
+        }
     }
 
-    /// Synchronously checks whether `caller` holds relative permission `relative_perm`
-    /// owned and defined by `owner`.
-    pub fn authorize_owned_permission_sync(
+    /// Validates a local caller's closed-world AsyncAPI operation declaration
+    /// and outbound payload schema before dispatch (so undeclared calls always
+    /// fail with `Forbidden`, even when no listener is mounted).
+    pub(crate) fn validate_local_caller_outbound(
         &self,
-        owner: &ModuleKey,
         caller: &ModuleKey,
-        relative_perm: &str,
-    ) -> bool {
-        let Some((owner_perms, _)) = self.module_permission_snapshot(owner) else {
-            return false;
-        };
-        if owner_perms.find_definition(relative_perm).is_none() {
-            return false;
-        }
-        let full = format!("{}:{relative_perm}", owner.as_str());
-        self.authorize_permission_sync(caller, &full)
-    }
-
-    /// Enforces that `meta.caller` holds relative permission `relative_perm` owned
-    /// and defined by `owner` (triggering a runtime approval prompt if `Prompt`).
-    pub async fn authorize_owned_permission(
-        &self,
-        owner: &ModuleKey,
-        meta: &super::DeliveryMeta,
-        relative_perm: &str,
-        detail: Option<String>,
-        timeout: Option<Duration>,
+        action: OperationAction,
+        mode: OperationMode,
+        channel: &str,
+        payload: &[u8],
     ) -> Result<(), KernelError> {
-        let Some((owner_perms, _)) = self.module_permission_snapshot(owner) else {
-            return Err(KernelError::Invalid(format!(
-                "module `{owner}` is not active"
+        if caller.is_host() {
+            return Ok(());
+        }
+        let Some((spec_opt, _)) = self.module_contract_snapshot(caller) else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` is not active"
             )));
         };
-        if owner_perms.find_definition(relative_perm).is_none() {
-            return Err(KernelError::Invalid(format!(
-                "module `{owner}` does not define permission `{relative_perm}`"
+        let Some(spec) = spec_opt else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` has no `asyncapi` contract declaring `{channel}`"
             )));
+        };
+        let Some((caller_op, _)) = spec.find_operation(action, mode, channel) else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` did not declare {action:?} ({mode:?}) on `{channel}` in asyncapi"
+            )));
+        };
+        if mode != OperationMode::Liveliness {
+            caller_op
+                .request_validator
+                .validate_bytes(payload)
+                .map_err(|err| {
+                    KernelError::invalid(format!(
+                        "payload on `{channel}` violated caller schema: {err}"
+                    ))
+                })?;
         }
-        let full = format!("{}:{relative_perm}", owner.as_str());
-        self.authorize_permission(
-            &meta.caller,
-            &full,
-            Some(&meta.channel),
-            detail,
-            &meta.call_chain,
-            timeout,
-        )
-        .await
+        Ok(())
     }
 
-    /// Collects built-in kernel permission definitions plus every mounted module's
-    /// declared `permissions.defines`.
+    /// Checks closed-world caller declaration, channel mode, locality, authority ACL,
+    /// and validates the outbound payload bytes against the compiled JSON/Binary schema.
+    #[allow(clippy::too_many_arguments, reason = "internal kernel policy check")]
+    pub(crate) async fn authorize_and_validate_outbound(
+        &self,
+        caller: &ModuleKey,
+        action: OperationAction,
+        mode: OperationMode,
+        channel: &str,
+        payload: &[u8],
+        call_chain: &[ModuleKey],
+        timeout: Option<Duration>,
+        from_network: bool,
+    ) -> Result<Option<ChannelAuthority>, KernelError> {
+        check_call_chain_depth(call_chain)?;
+        if from_network && self.effective_channel_locality(channel) == ChannelLocality::Local {
+            return Err(KernelError::Forbidden(format!(
+                "channel `{channel}` is local-only and rejects remote callers"
+            )));
+        }
+        if caller.is_host() {
+            return Ok(self.find_channel_authority(channel));
+        }
+        let snapshot = self.module_contract_snapshot(caller);
+        let grants = match &snapshot {
+            Some((spec_opt, grants)) => {
+                let Some(spec) = spec_opt else {
+                    return Err(KernelError::Forbidden(format!(
+                        "module `{caller}` has no `asyncapi` contract declaring `{channel}`"
+                    )));
+                };
+                let Some((caller_op, _)) = spec.find_operation(action, mode, channel) else {
+                    return Err(KernelError::Forbidden(format!(
+                        "module `{caller}` did not declare {action:?} ({mode:?}) on `{channel}` in asyncapi"
+                    )));
+                };
+                if mode != OperationMode::Liveliness {
+                    caller_op
+                        .request_validator
+                        .validate_bytes(payload)
+                        .map_err(|err| {
+                            KernelError::invalid(format!(
+                                "payload on `{channel}` violated caller schema: {err}"
+                            ))
+                        })?;
+                }
+                grants.clone()
+            }
+            None if from_network => PermissionGrants::new(),
+            None => {
+                return Err(KernelError::Forbidden(format!(
+                    "module `{caller}` is not active"
+                )));
+            }
+        };
+        let auth = self.find_channel_authority(channel);
+        if let Some(a) = &auth {
+            if a.mode != mode {
+                return Err(KernelError::Forbidden(format!(
+                    "channel `{channel}` expects mode {:?}, got {mode:?}",
+                    a.mode
+                )));
+            }
+            if mode != OperationMode::Liveliness && a.provider != caller.as_str() {
+                a.request_validator.validate_bytes(payload).map_err(|err| {
+                    KernelError::invalid(format!(
+                        "payload on `{channel}` violated authority schema: {err}"
+                    ))
+                })?;
+            }
+            if a.provider != caller.as_str() {
+                self.enforce_authority(caller, a, &grants, channel, None, call_chain, timeout)
+                    .await?;
+            }
+        }
+        Ok(auth)
+    }
+
+    /// Validates that `caller` is permitted to subscribe to `pattern` (either as
+    /// an authority receiver, a `gather` responder, a `publish` subscriber, or
+    /// a `liveliness` subscriber).
+    pub(crate) async fn authorize_subscribe(
+        &self,
+        caller: &ModuleKey,
+        pattern: &str,
+    ) -> Result<(), KernelError> {
+        if caller.is_host() {
+            return Ok(());
+        }
+        let Some((spec_opt, grants)) = self.module_contract_snapshot(caller) else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` is not active"
+            )));
+        };
+        let Some(spec) = spec_opt else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` has no `asyncapi` contract declaring subscription `{pattern}`"
+            )));
+        };
+        let matched = spec.operations.iter().find(|op| {
+            op.action == OperationAction::Receive
+                && matches!(
+                    op.mode,
+                    OperationMode::Request
+                        | OperationMode::RequestStream
+                        | OperationMode::Gather
+                        | OperationMode::Publish
+                )
+                && crate::identity::channel_pattern_matches(&op.pattern, pattern)
+        });
+        let Some(op) = matched else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` did not declare receive operation for `{pattern}` in asyncapi"
+            )));
+        };
+        if op.is_authority()
+            && self.role() == NodeRole::Peer
+            && op.locality == ChannelLocality::Central
+        {
+            return Err(KernelError::Forbidden(format!(
+                "channel `{pattern}` has central locality and cannot be served by a peer node"
+            )));
+        }
+        // Non-authority receivers (publish subscribers & gather contributors) must pass authority ACL.
+        if !op.is_authority()
+            && let Some(auth) = self.find_channel_authority(pattern)
+        {
+            self.enforce_authority(
+                caller,
+                &auth,
+                &grants,
+                pattern,
+                None,
+                std::slice::from_ref(caller),
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Validates that `caller` may declare or subscribe to a liveliness token on `channel`.
+    pub(crate) async fn authorize_liveliness(
+        &self,
+        caller: &ModuleKey,
+        action: OperationAction,
+        channel: &str,
+    ) -> Result<(), KernelError> {
+        if caller.is_host() {
+            return Ok(());
+        }
+        if is_reserved_namespace(channel) && action == OperationAction::Send {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` cannot declare liveliness on reserved channel `{channel}`"
+            )));
+        }
+        let Some((spec_opt, grants)) = self.module_contract_snapshot(caller) else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` is not active"
+            )));
+        };
+        let Some(spec) = spec_opt else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` has no `asyncapi` contract for liveliness `{channel}`"
+            )));
+        };
+        if spec
+            .find_operation(action, OperationMode::Liveliness, channel)
+            .is_none()
+        {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` did not declare {action:?} liveliness `{channel}` in asyncapi"
+            )));
+        }
+        if action == OperationAction::Receive
+            && let Some(auth) = self.find_channel_authority(channel)
+        {
+            self.enforce_authority(
+                caller,
+                &auth,
+                &grants,
+                channel,
+                None,
+                std::slice::from_ref(caller),
+                None,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Collects built-in kernel channel definitions plus every mounted module's
+    /// authoritative AsyncAPI channels.
     pub fn all_permission_definitions(&self) -> Vec<PermissionDefinitionView> {
-        let mut defs = crate::permissions::builtin_kernel_definitions();
+        let mut defs = builtin_kernel_definitions();
         let table = self.0.table.read().expect("orchestrator lock");
         for entry in &table.modules {
-            defs.extend(crate::permissions::definitions_for_module(
-                &entry.manifest.id,
-                &entry.manifest.permissions,
-            ));
+            let Some(spec) = entry.manifest.compiled_asyncapi() else {
+                continue;
+            };
+            for op in &spec.operations {
+                if !op.is_authority() {
+                    continue;
+                }
+                let ch = &spec.channels[op.channel_idx];
+                defs.push(PermissionDefinitionView {
+                    id: op.pattern.clone(),
+                    provider: entry.manifest.id.clone(),
+                    description: ch.description.clone(),
+                    default_permission: ch.default_permission,
+                    allow_list: ch.allow_list.clone(),
+                    mode: op.mode,
+                });
+            }
         }
         defs
     }
 
-    async fn prompt_runtime_approval(
-        &self,
-        caller: &str,
-        perm_id: &str,
+    fn prompt_runtime_approval<'a>(
+        &'a self,
+        caller: &'a str,
+        perm_id: &'a str,
         channel: Option<String>,
         detail: Option<String>,
         call_chain: Vec<String>,
         timeout: Duration,
-    ) -> Result<(), KernelError> {
-        let req = crate::permission_broker::PermissionPrompt {
-            caller: caller.to_string(),
-            permission: perm_id.to_string(),
-            channel,
-            detail,
-            call_chain,
-            timeout_ms: u64::try_from(timeout.as_millis()).ok(),
-        };
-        if self.role() == NodeRole::Central {
-            let decision = self.approval_broker().prompt(self, req).await?;
-            match decision {
-                RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::AllowAlways => Ok(()),
-                RuntimeApprovalDecision::DenyOnce | RuntimeApprovalDecision::DenyAlways => Err(
-                    KernelError::Forbidden(format!("permission `{perm_id}` denied by user")),
-                ),
-            }
-        } else {
-            let payload = serde_json::to_vec(&PermissionOp::Prompt(req))
-                .map_err(|err| KernelError::internal(err.to_string()))?;
-            let raw = Box::pin(
-                self.request_typed(
-                    ModuleKey::host("peer"),
-                    None,
-                    PERMISSIONS_CHANNEL,
-                    payload,
-                    RequestOptions {
-                        node: RequestNode::Central,
-                        allow_draining: false,
-                        target: None,
-                        timeout_ms: u64::try_from(
-                            timeout.saturating_add(Duration::from_secs(5)).as_millis(),
-                        )
-                        .ok(),
-                        trace_id: None,
-                    },
-                    false,
-                ),
-            )
-            .await?;
-            let outcome: PromptOutcome = serde_json::from_slice(&raw)
-                .map_err(|err| KernelError::internal(err.to_string()))?;
-            if outcome.allowed {
-                Ok(())
+    ) -> futures::future::BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let req = crate::permission_broker::PermissionPrompt {
+                caller: caller.to_string(),
+                permission: perm_id.to_string(),
+                channel,
+                detail,
+                call_chain,
+                timeout_ms: u64::try_from(timeout.as_millis()).ok(),
+            };
+            if self.role() == NodeRole::Central {
+                let decision = Box::pin(self.approval_broker().prompt(self, req)).await?;
+                match decision {
+                    RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::AllowAlways => {
+                        Ok(())
+                    }
+                    RuntimeApprovalDecision::DenyOnce | RuntimeApprovalDecision::DenyAlways => Err(
+                        KernelError::Forbidden(format!("permission `{perm_id}` denied by user")),
+                    ),
+                }
             } else {
-                Err(KernelError::Forbidden(outcome.reason.unwrap_or_else(
-                    || format!("permission `{perm_id}` denied by user"),
-                )))
+                let payload = serde_json::to_vec(&PermissionOp::Prompt(req))
+                    .map_err(|err| KernelError::internal(err.to_string()))?;
+                let raw = Box::pin(
+                    self.request_typed(
+                        ModuleKey::host("peer"),
+                        None,
+                        PERMISSIONS_CHANNEL,
+                        payload,
+                        RequestOptions {
+                            node: RequestNode::Central,
+                            allow_draining: false,
+                            target: None,
+                            timeout_ms: u64::try_from(
+                                timeout.saturating_add(Duration::from_secs(5)).as_millis(),
+                            )
+                            .ok(),
+                            trace_id: None,
+                        },
+                        false,
+                    ),
+                )
+                .await?;
+                let outcome: PromptOutcome = serde_json::from_slice(&raw)
+                    .map_err(|err| KernelError::internal(err.to_string()))?;
+                if outcome.allowed {
+                    Ok(())
+                } else {
+                    Err(KernelError::Forbidden(outcome.reason.unwrap_or_else(
+                        || format!("permission `{perm_id}` denied by user"),
+                    )))
+                }
             }
-        }
+        })
     }
 }

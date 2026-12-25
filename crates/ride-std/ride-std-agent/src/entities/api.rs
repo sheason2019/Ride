@@ -2,15 +2,15 @@
 
 use super::agents::{self, Agents, CreateAgent};
 use super::store::{AgentRecord, AgentView};
+use crate::contract::Failure;
+use crate::contract::{
+    AgentChange, AgentMeta, AgentView as WireAgentView, ApiReply, ApiRequest, ApiResponse,
+    CreateRequest, FieldPatch, GetRequest, PostRequest, PutRequest,
+};
 use crate::foundation::{AgentError, failure_with_status};
 use crate::media;
 use crate::model_cache;
 use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
-use crate::ride::std_agent::api::{
-    AgentChange, AgentMeta, AgentView as WireAgentView, ApiReply, ApiRequest, ApiResponse,
-    CreateRequest, FieldPatch, GetRequest, PostRequest, PutRequest,
-};
-use crate::ride::std_agent::events::Failure;
 use crate::storage;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#agents/live";
-pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/write";
-pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/read";
+pub(crate) const AGENTS_LIVE_CHANNEL: &str = crate::contract::channels::AGENT_AGENTS_LIVE;
+pub(crate) const MEDIA_WRITE_CHANNEL: &str = crate::contract::channels::AGENT_MEDIA_WRITE;
+pub(crate) const MEDIA_READ_CHANNEL: &str = crate::contract::channels::AGENT_MEDIA_READ;
 const CHANGE_WINDOW: Duration = Duration::from_millis(200);
 
 fn ok_response(reply: ApiReply) -> Vec<u8> {

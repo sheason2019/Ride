@@ -24,9 +24,23 @@ use crate::wasi::clocks::monotonic_clock;
 use crate::wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 use crate::{ChatComponent, config_schema, miniapps, wit_future, wit_stream};
 
-const PEER_RPC_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#rpc";
-const PEER_STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
-const PEER_MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#media";
+const PEER_STREAM_CHANNEL: &str = crate::contract::channels::PEER_SESSION_STREAM;
+const PEER_MEDIA_CHANNEL: &str = crate::contract::channels::PEER_MEDIA_READ;
+
+pub(crate) fn peer_rpc_channel(body: &[u8]) -> Result<&'static str, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|err| format!("invalid peer rpc JSON: {err}"))?;
+    let op = value
+        .as_object()
+        .and_then(|obj| obj.get("op"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "peer rpc payload must be a JSON object with string \"op\"".to_string())?;
+    Ok(match op {
+        "snapshot" | "selected" | "row_count" | "prompt_at" | "live_state" | "resolve_slash"
+        | "get_agent" | "media_size" | "media_ok" => crate::contract::channels::PEER_SESSION_READ,
+        _ => crate::contract::channels::PEER_SESSION_CONTROL,
+    })
+}
 const ASSETS_ROOT: &str = "/assets";
 const RPC_TIMEOUT_MS: u64 = 60_000;
 const SSE_KEEPALIVE_NS: u64 = 15_000_000_000;
@@ -73,8 +87,12 @@ async fn read_request_body(req: Request) -> Result<Vec<u8>, ErrorCode> {
 
 async fn handle_peer_rpc(request: Request) -> Result<Response, ErrorCode> {
     let body = read_request_body(request).await?;
+    let channel = match peer_rpc_channel(&body) {
+        Ok(channel) => channel,
+        Err(err) => return json_error_response(400, &err),
+    };
     match bus::request(
-        PEER_RPC_CHANNEL.to_string(),
+        channel.to_string(),
         body,
         RequestOptions {
             node: RequestNode::Local,

@@ -10,18 +10,18 @@ use tokio::sync::{broadcast, watch};
 use zenoh::pubsub::Subscriber;
 use zenoh::sample::Locality;
 
+use crate::identity::parse_channel_pattern;
 use crate::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateSourceView, GcReport,
     MAX_MODULE_ARTIFACT_BYTES, ModuleReport, ModuleView, PeerModuleManifest, RemoteModulePreview,
 };
-use crate::permissions::canonicalize_permission_id;
 use crate::wasm::{
     Bus, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard, run_zenoh_sync,
 };
 use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
 
-pub const MODULES_CHANNEL: &str = "host/kernel#modules";
-pub const MODULES_INSTALL_CHANNEL: &str = "host/kernel#modules/install";
+pub const MODULES_CHANNEL: &str = "kernel/modules";
+pub const MODULES_INSTALL_CHANNEL: &str = "kernel/modules/install";
 const PEER_RPC_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(super) const NO_LOADER: &str =
@@ -635,7 +635,7 @@ async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
 fn parse_permission_list(raw: &[String]) -> Result<Vec<String>, String> {
     let mut perms = Vec::new();
     for token in raw {
-        let p = canonicalize_permission_id(token)?;
+        let p = parse_channel_pattern(token)?;
         if !perms.contains(&p) {
             perms.push(p);
         }

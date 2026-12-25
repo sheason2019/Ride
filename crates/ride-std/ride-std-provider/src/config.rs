@@ -2,18 +2,19 @@
 //! integration expansion, validation, write-only secret redaction, model
 //! resolution, and `CatalogResponse` projection.
 
-use crate::integrations;
-use crate::ride::kernel::bus::{self, RequestOptions};
-use crate::ride::std_provider::provider::{
+use crate::contract::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
+use crate::contract::{
     CatalogResponse, ProviderInput, ProviderModelSpec, ProviderView, ProvidersResponse, PublicModel,
 };
-use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ModelConfig, ProviderConfig};
+use crate::integrations;
+use crate::ride::kernel::bus::{self, RequestOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
-const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+const KERNEL_CONFIG_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_PROVIDERS;
+const KERNEL_CONFIG_RELOAD_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_RELOAD;
 const SECTION: &str = "providers";
 
 /// The `providers` section inside shared `config.json`.
@@ -608,10 +609,10 @@ fn validate_model_spec(
     }
 }
 
-async fn config_request(body: Value) -> Result<Value, String> {
+async fn config_request(channel: &str, body: Value) -> Result<Value, String> {
     let payload = serde_json::to_vec(&body).map_err(|err| err.to_string())?;
     let raw = bus::request(
-        KERNEL_CONFIG_CHANNEL.to_string(),
+        channel.to_string(),
         payload,
         RequestOptions {
             node: crate::ride::kernel::bus::RequestNode::Local,
@@ -626,7 +627,7 @@ async fn config_request(body: Value) -> Result<Value, String> {
 }
 
 pub(crate) async fn load_config() -> Result<ProvidersConfig, String> {
-    let value = config_request(json!({ "op": "get", "section": SECTION })).await?;
+    let value = config_request(KERNEL_CONFIG_CHANNEL, json!({ "op": "get" })).await?;
     if value.is_null() {
         return Ok(ProvidersConfig::default());
     }
@@ -639,17 +640,19 @@ pub(crate) async fn load_config() -> Result<ProvidersConfig, String> {
 }
 
 pub(crate) async fn save_config(config: &ProvidersConfig) -> Result<(), String> {
-    let _ = config_request(json!({
-        "op": "set",
-        "section": SECTION,
-        "value": &config.providers,
-    }))
+    let _ = config_request(
+        KERNEL_CONFIG_CHANNEL,
+        json!({
+            "op": "set",
+            "value": &config.providers,
+        }),
+    )
     .await?;
     Ok(())
 }
 
 pub(crate) async fn reload_shared_config() -> Result<ProvidersConfig, String> {
-    let _ = config_request(json!({ "op": "reload" })).await?;
+    let _ = config_request(KERNEL_CONFIG_RELOAD_CHANNEL, json!({})).await?;
     load_config().await
 }
 

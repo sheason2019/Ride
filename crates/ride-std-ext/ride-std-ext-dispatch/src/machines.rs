@@ -3,8 +3,8 @@
 //! has not gone offline — and what is said of them: the `machine` parameter
 //! every tool here takes, and the `machines` listing.
 
+use crate::contract::{ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use crate::ride::kernel::sys;
-use crate::ride::std_provider::types::{ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -15,7 +15,7 @@ use std::sync::{LazyLock, Mutex};
 pub const TARGET_FIELD: &str = "machine";
 /// Guest liveliness channel declared by each Peer instance of `ride-std-ext-dispatch`
 /// that holds an active `machine_code` (`host_env` approved).
-pub const PRESENCE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-ext-dispatch#online";
+pub const PRESENCE_CHANNEL: &str = crate::contract::channels::DISPATCH_MACHINES_ONLINE;
 
 /// What a machine says of itself: the frame of `machine::join`, and what
 /// `sys::env` says of this one.

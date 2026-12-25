@@ -1,9 +1,9 @@
 //! Bidirectional MCP inbox dialect (`inbox/submit`, `inbox/reply`, `inbox/send`).
 //! Shares the same MCP server sessions and `subscribers`/`tips` config as tools.
 
-use crate::ride::std_agent::api::PostRequest;
-use crate::ride::std_agent::events::{AgentEvent, Status};
-use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource};
+use crate::contract::PostRequest;
+use crate::contract::{AgentEvent, Status};
+use crate::contract::{Base64Image, ContentBlock, ImageSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};

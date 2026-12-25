@@ -90,9 +90,9 @@ ride module [--url <URL>] [--home <HOME>] dev <SOURCE> [--approve <PERM>...] [--
 
 - **Subcommand ordering rule**: `--url` and `--home` belong to `ride module` (for example `ride module --url tcp/127.0.0.1:17433 dev ./my-module`), **not** before `module` (`ride --url ... module ...` fails).
 - **Custom `--home` central**: pass matching `--home <HOME>` so the CLI signs requests with that central home's peer key.
-- **Dangerous permissions**:
-  - Permissions are declared in `permissions.dangerous` inside `module.json` (default `[]` — omit or keep empty for zero dangerous permissions, installing live without prompts).
-  - Interactive terminal: approves interactively on the first install, or pass explicit `--approve <perm>` (comma-separated allowed, repeatable: `host_fs`, `host_exec`, `host_env`, `host_net`).
+- **Channel permissions**:
+  - Permissions are declared on the AsyncAPI 3.0 channel dimension inside `module.json` (`x-default-permissions: "allow" | "approve" | "reject"`, `x-allow-list: [...]`), with host capabilities exposed as Kernel Virtual Channels (`kernel/host/fs`, `kernel/host/exec`, `kernel/host/env`, `kernel/clipboard/read`, `kernel/clipboard/write`).
+  - Interactive terminal: approves interactively on the first install, or pass explicit `--approve <channel>` (comma-separated allowed, repeatable: e.g. `kernel/host/fs`, `kernel/host/exec`).
   - Non-interactive stdin (CI / scripted wrappers): pass `--yes` with piped stdin (`--yes` is intentionally rejected on an interactive TTY so capabilities are never granted blindly).
 
 ## 4. UI & `settings_tab` Layout Contract

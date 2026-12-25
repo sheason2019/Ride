@@ -6,24 +6,24 @@ use base64::Engine;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::peer::cache::Cache;
-use crate::protocol::wire::{Failure, content_path};
-use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
-use crate::ride::std_agent::api::{
+use crate::contract::{
     ApiReply, ApiRequest, ApiResponse, CreateRequest, FieldPatch, GetRequest, PostRequest,
     PutRequest, SendNowRequest, WithdrawRequest,
 };
-use crate::ride::std_provider::types::{ContentBlock, ImageSource};
+use crate::contract::{ContentBlock, ImageSource};
+use crate::peer::cache::Cache;
+use crate::protocol::wire::{Failure, content_path};
+use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::sync::InboxEntry;
 use crate::view::{AgentInfo, CatalogResponse, PublicModel};
 
-pub(crate) const AGENT_API_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#api";
-pub(crate) const AGENTS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#agents/live";
-pub(crate) const MEDIA_WRITE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/write";
-pub(crate) const MEDIA_READ_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#media/read";
-pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#catalog";
-pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#models/live";
-pub(crate) const PROVIDER_RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#reload";
+pub(crate) const AGENT_API_CHANNEL: &str = crate::contract::channels::AGENT_SESSION_API;
+pub(crate) const AGENTS_LIVE_CHANNEL: &str = crate::contract::channels::AGENT_AGENTS_LIVE;
+pub(crate) const MEDIA_WRITE_CHANNEL: &str = crate::contract::channels::AGENT_MEDIA_WRITE;
+pub(crate) const MEDIA_READ_CHANNEL: &str = crate::contract::channels::AGENT_MEDIA_READ;
+pub(crate) const CATALOG_CHANNEL: &str = crate::contract::channels::PROVIDER_CATALOG_READ;
+pub(crate) const MODELS_LIVE_CHANNEL: &str = crate::contract::channels::PROVIDER_MODELS_LIVE;
+pub(crate) const PROVIDER_RELOAD_CHANNEL: &str = crate::contract::channels::PROVIDER_CATALOG_RELOAD;
 const RPC_TIMEOUT_MS: u64 = 60_000;
 
 async fn request_central_raw(channel: &str, payload: Vec<u8>) -> Result<Vec<u8>, Failure> {

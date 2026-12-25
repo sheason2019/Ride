@@ -20,7 +20,7 @@ Copy a starter from `templates/` next to this file, set its canonical `id` in `m
 | --- | --- | --- | --- |
 | **ESM UI** (`mode: "esm"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `host/tauri#ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Desktop GUI, remote Linux central, **Android embedded central** | None for plain JS/CSS UI assets + tiny guest WASM |
 | **iframe UI** (`mode: "iframe"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `host/tauri#ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
-| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Central (`NodeRole::Central`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
+| **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `asyncapi` (`channels` + `operations`) | Runs on Central (`NodeRole::Central`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over AsyncAPI slash-delimited channels (e.g. `provider/llm/stream`, `agent/events/bus`) | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
 | **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
 Boundary rules:
@@ -41,10 +41,34 @@ Single-module schema (`protocol: "0.1.2"`):
   "essential": false,
   "wasm": "my_module.wasm",
   "assets": "ui",
-  "provides": [],
-  "dependencies": [],
-  "permissions": { "dangerous": [] },
-  "capabilities": []
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": { "title": "My Module", "version": "0.1.0" },
+    "channels": {
+      "rpc": {
+        "address": "my-module/rpc",
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-default-permissions": "approve",
+        "x-allow-list": [],
+        "messages": {
+          "request": { "payload": { "type": "object" } },
+          "reply": { "payload": { "type": "object" } }
+        }
+      }
+    },
+    "operations": {
+      "handle_rpc": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/rpc" },
+        "messages": [{ "$ref": "#/channels/rpc/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/rpc" },
+          "messages": [{ "$ref": "#/channels/rpc/messages/reply" }]
+        }
+      }
+    }
+  }
 }
 ```
 
@@ -52,15 +76,13 @@ Single-module schema (`protocol: "0.1.2"`):
 - `version` — semver of the module (also used as the OCI tag `org.opencontainers.image.ref.name`).
 - `protocol` — must be exactly `"0.1.2"`; the kernel refuses any other protocol at parse time.
 - `essential` — platform modules only. Third-party modules must **not** declare `"essential": true`, and must never overwrite `ride-std` modules.
-- `wasm` — module-relative `.wasm` path.
+- `wasm` — module-relative `.wasm` path (omitted on zero-WASM meta-packages, which declare `"packages": [{ "package": "...", "version": "0.1.0" }]`).
 - `assets` — optional asset directory unpacked to `/assets` in the sandbox.
-- `dependencies` — package dependencies for OCI dependency resolution.
-- `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net`.
-- `capabilities` (optional) — kernel resource capabilities (`config:<section>`, `state:<key>`). Bus `publish` is origin-owned (`<self>#*`); cross-origin `subscribe` is restricted to non-wildcard `#ext/*` hooks, `#.../live` broadcasts, and the `host/kernel#*` allowlist.
-- **Semantic channels (pure Zenoh)**: subscribe to relative `#rpc` / `#<path>` (resolves to `<id>#<path>`) or explicit cross-origin `#ext/*` / `#.../live` channels; `host/kernel#module/rpc` is retired.
-- **Dynamic UI/TUI registration**: Top-level Tauri shell entries are advertised dynamically by subscribing to `host/tauri#ext/entries` over `ride:kernel/bus` and replying with optional `{ "title", "title_i18n", "order" }` JSON; Ratatui routes (`ride:ratatui/host@0.1.2`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` is true.
+- `asyncapi` — AsyncAPI 3.0.0 contract (`channels` + `operations`). All dependencies are derived from outbound `request` / `request_stream` operations (decoupled from concrete package IDs). Zero-external-dep payload schemas and binary `x-max-bytes` limits are pre-compiled at mount time.
+- **Channel-dimension permissions** — enforced solely by the channel's Authority side via `x-default-permissions: "allow" | "approve" | "reject"` (default `"reject"`) and `x-allow-list: ["<canonical-module-id>", ...]`. Non-MQ host capabilities are unified as Kernel Virtual Channels (`kernel/host/fs`, `kernel/host/exec`, `kernel/host/env`, `kernel/clipboard/read`, `kernel/clipboard/write` with `x-mode: "virtual"`).
+- **Dynamic UI/TUI registration**: Top-level Tauri shell entries are advertised dynamically over `tauri/ext/entries` (`ride:kernel/bus`); Ratatui routes (`ride:ratatui/host@0.1.2`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` is true.
 
-A module's `/module` sandbox directory is private and needs no dangerous permission: pure-UI modules and WASM modules that only use their sandbox plus the bus run with `"dangerous": []`.
+A module's `/module` sandbox directory is private and needs no host virtual channel permission: pure-UI modules and WASM modules that only use their sandbox plus their own bus channels need no `kernel/host/*` operations.
 
 ## 3. Form skeletons
 
@@ -126,8 +148,8 @@ The Shell's Central Detail view draws the same per-module switches and approval 
 
 State lives host-side in `<home>/modules/<storage_key>/state.json` (`format: 2`) under `disabled` and `approved_permissions`:
 
-- Upgrades keep prior `approved_permissions` intersected with the new manifest's `permissions.dangerous` and preserve `disabled`.
-- A module is active only when `disabled == false` **and** every permission in its `permissions.dangerous` is in `approved_permissions`.
+- Upgrades keep prior `approved_permissions` intersected with the new manifest's approval-gated AsyncAPI channel operations and preserve `disabled`.
+- A module is active only when `disabled == false` **and** every approval-gated channel operation in its `asyncapi` contract is in `approved_permissions`.
 
 Use module toggles to isolate a broken module instead of uninstalling it.
 

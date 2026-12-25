@@ -71,7 +71,7 @@ fn build_alpha_tar(
                     presentation: Presentation::Modal,
                 },
             ],
-            uses: vec!["host/kernel:state/shared.status"],
+            uses: vec!["kernel/state/write/shared.status"],
         },
     )
 }
@@ -122,8 +122,18 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     let mut host = make_host(peer.clone(), registry);
     let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B");
     let beta_v1 = build_beta_tar("0.1.0", &wasm_v1);
-    peer.modules_install(archive_v1.clone(), &[]).await.unwrap();
-    peer.modules_install(beta_v1, &[]).await.unwrap();
+    let report_alpha = peer.modules_install(archive_v1.clone(), &[]).await.unwrap();
+    if !report_alpha.pending.is_empty() {
+        peer.modules_set_enabled(&report_alpha.id, true, &report_alpha.pending)
+            .await
+            .unwrap();
+    }
+    let report_beta = peer.modules_install(beta_v1, &[]).await.unwrap();
+    if !report_beta.pending.is_empty() {
+        peer.modules_set_enabled(&report_beta.id, true, &report_beta.pending)
+            .await
+            .unwrap();
+    }
     wait_until(Duration::from_secs(30), || {
         host.sync_from_peer();
         peer.current_modules().len() >= 2 && host.router.has_modules()

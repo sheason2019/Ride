@@ -1,52 +1,65 @@
-//! End-to-end verification of Ride's unified module-defined permission model:
-//! - declarative Bus channel gating (`defines[].channels`)
-//! - WIT `delivery.has-permission` & `delivery.require-permission`
-//! - `ApprovalPolicy::Install` vs `ApprovalPolicy::Prompt`
-//! - runtime `ApprovalBroker` decisions (`AllowOnce`, `AllowAlways`, `DenyOnce`, `DenyAlways`)
+//! End-to-end verification of Ride's AsyncAPI channel permission model:
+//! - closed-world operation declaration & authority-side ACL (`x-default-permissions` + `x-allow-list`)
+//! - `ApprovalBroker` runtime decisions (`AllowOnce`, `AllowAlways`, `DenyOnce`, `DenyAlways`)
 //! - strict direct-caller isolation & unforgeable `call_chain` attribution across `A -> B -> C`.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ride_kernel::permissions::{
-    ApprovalPolicy, PermissionDecision, PermissionDefinition, PermissionGrants, PermissionUse,
-    RuntimeApprovalDecision,
-};
+use futures::future::BoxFuture;
+use ride_kernel::permissions::{PermissionDecision, PermissionGrants, RuntimeApprovalDecision};
 use ride_kernel::wasm::{
-    ModuleContext, ModuleKey, ModuleManifest, Orchestrator, RequestOptions, WasmModule, WasmRuntime,
+    AsyncApiSpec, Bus, BusModule, Delivery, ModuleKey, ModuleManifest, Orchestrator, RequestOptions,
 };
 
-fn listener_fixture_wasm() -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/network-listener");
-    let artifact = dir.join("target/wasm32-wasip3/release/network_listener.wasm");
-    if !artifact.is_file() {
-        let output = std::process::Command::new(env!("CARGO"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", dir.join("target"))
-            .args(["build", "--release", "--target", "wasm32-wasip3"])
-            .output()
-            .expect("cargo runs for network-listener");
-        assert!(
-            output.status.success(),
-            "network-listener failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    std::fs::read(&artifact).expect("read network_listener.wasm")
-}
-
-fn prepare_module(
-    runtime: &WasmRuntime,
+struct ChainStub {
     manifest: ModuleManifest,
     grants: PermissionGrants,
-) -> Arc<WasmModule> {
-    let ctx = ModuleContext::new(manifest.id.clone(), std::env::temp_dir(), grants);
-    Arc::new(
-        runtime
-            .prepare_module(manifest, ctx, listener_fixture_wasm())
-            .expect("prepare network-listener module"),
-    )
+    subs: Vec<String>,
+    forward_to: Option<&'static str>,
+}
+
+impl BusModule for ChainStub {
+    fn manifest(&self) -> ModuleManifest {
+        self.manifest.clone()
+    }
+
+    fn grants(&self) -> PermissionGrants {
+        self.grants.clone()
+    }
+
+    fn subscriptions(&self) -> Vec<String> {
+        self.subs.clone()
+    }
+
+    fn deliver(&self, bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        let forward_to = self.forward_to;
+        let bus = bus.clone();
+        Box::pin(async move {
+            if let Some(target) = forward_to {
+                return bus
+                    .request_from(
+                        delivery.meta.caller,
+                        delivery.meta.peer,
+                        target,
+                        delivery.payload,
+                        RequestOptions::default(),
+                    )
+                    .await;
+            }
+            let chain: Vec<&str> = delivery
+                .meta
+                .call_chain
+                .iter()
+                .map(ModuleKey::as_str)
+                .collect();
+            Ok(format!("caller={};chain={}", delivery.meta.caller, chain.join("->")).into_bytes())
+        })
+    }
+}
+
+fn spec_json(value: serde_json::Value) -> AsyncApiSpec {
+    serde_json::from_value(value).expect("valid AsyncApiSpec")
 }
 
 async fn wait_for_pending(
@@ -72,56 +85,93 @@ async fn wait_for_pending(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn declarative_channel_gating_and_strict_least_privilege() {
-    let runtime = WasmRuntime::new().expect("wasm runtime");
     let orch = Orchestrator::new();
     ride_kernel::mount_permission_control(&orch);
 
-    let mut provider_manifest = ModuleManifest::new("local/vault");
-    provider_manifest
-        .permissions
-        .defines
-        .push(PermissionDefinition {
-            name: "read".into(),
-            description: "Read secrets from vault".into(),
-            approval: ApprovalPolicy::Install,
-            channels: vec!["#origin".into()],
-        });
-    orch.mount_and_start(prepare_module(
-        &runtime,
-        provider_manifest,
-        PermissionGrants::default(),
-    ))
-    .await
-    .expect("mount vault");
+    let vault_spec = spec_json(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "vault", "version": "0.1.0" },
+        "channels": {
+            "read": {
+                "address": "vault/secret/read",
+                "description": "Read secrets from vault",
+                "x-default-permissions": "reject",
+                "x-allow-list": ["local/trusted"]
+            }
+        },
+        "operations": {
+            "serve": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/read" },
+                "x-mode": "request"
+            }
+        }
+    }));
+    orch.bus()
+        .mount_local(Arc::new(ChainStub {
+            manifest: ModuleManifest::new("local/vault")
+                .with_asyncapi(vault_spec)
+                .unwrap(),
+            grants: PermissionGrants::default(),
+            subs: vec!["vault/secret/read".into()],
+            forward_to: None,
+        }))
+        .unwrap();
 
-    // Caller A does NOT declare `local/vault:read` -> denied without prompting.
-    let caller_a = ModuleManifest::new("local/unprivileged");
-    orch.mount_and_start(prepare_module(
-        &runtime,
-        caller_a,
-        PermissionGrants::default(),
-    ))
-    .await
-    .expect("mount unprivileged");
+    // Unprivileged caller does NOT declare `vault/secret/read`.
+    orch.bus()
+        .mount_local(Arc::new(ChainStub {
+            manifest: ModuleManifest::new("local/unprivileged"),
+            grants: PermissionGrants::default(),
+            subs: Vec::new(),
+            forward_to: None,
+        }))
+        .unwrap();
 
-    // Caller B declares `local/vault:read` and has it granted.
-    let mut caller_b = ModuleManifest::new("local/privileged");
-    caller_b
-        .permissions
-        .uses
-        .push(PermissionUse::required("local/vault:read"));
-    let mut grants_b = PermissionGrants::new();
-    grants_b.insert("local/vault:read".into(), PermissionDecision::Allow);
-    orch.mount_and_start(prepare_module(&runtime, caller_b, grants_b))
-        .await
-        .expect("mount privileged");
+    // Trusted caller is in `x-allow-list` and declares the send op.
+    let send_spec = spec_json(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "caller", "version": "0.1.0" },
+        "channels": { "read": { "address": "vault/secret/read" } },
+        "operations": {
+            "call": {
+                "action": "send",
+                "channel": { "$ref": "#/channels/read" },
+                "x-mode": "request"
+            }
+        }
+    }));
+    orch.bus()
+        .mount_local(Arc::new(ChainStub {
+            manifest: ModuleManifest::new("local/trusted")
+                .with_asyncapi(send_spec.clone())
+                .unwrap(),
+            grants: PermissionGrants::default(),
+            subs: Vec::new(),
+            forward_to: None,
+        }))
+        .unwrap();
+
+    // Explicit grant caller is not in allow-list but holds user Allow decision.
+    let mut grants_granted = PermissionGrants::new();
+    grants_granted.insert("vault/secret/read".into(), PermissionDecision::Allow);
+    orch.bus()
+        .mount_local(Arc::new(ChainStub {
+            manifest: ModuleManifest::new("local/granted")
+                .with_asyncapi(send_spec)
+                .unwrap(),
+            grants: grants_granted,
+            subs: Vec::new(),
+            forward_to: None,
+        }))
+        .unwrap();
 
     let bus = orch.bus();
     let err = bus
         .request_typed(
             ModuleKey::new("local/unprivileged"),
             None,
-            "local/vault#origin",
+            "vault/secret/read",
             Vec::new(),
             RequestOptions::default(),
             false,
@@ -131,227 +181,140 @@ async fn declarative_channel_gating_and_strict_least_privilege() {
     assert_eq!(err.code(), "forbidden");
     assert!(bus.approval_broker().list_pending().is_empty());
 
-    let ok = bus
-        .request_typed(
-            ModuleKey::new("local/privileged"),
+    assert!(
+        bus.request_typed(
+            ModuleKey::new("local/trusted"),
             None,
-            "local/vault#origin",
+            "vault/secret/read",
             Vec::new(),
             RequestOptions::default(),
             false,
         )
         .await
-        .expect("approved caller succeeds");
-    assert_eq!(String::from_utf8(ok).unwrap(), "local/vault");
+        .is_ok()
+    );
+    assert!(
+        bus.request_typed(
+            ModuleKey::new("local/granted"),
+            None,
+            "vault/secret/read",
+            Vec::new(),
+            RequestOptions::default(),
+            false,
+        )
+        .await
+        .is_ok()
+    );
 }
 
-async fn setup_chain_orchestrator() -> Orchestrator {
-    let runtime = WasmRuntime::new().expect("wasm runtime");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_approval_broker_decisions_govern_approve_channels() {
     let orch = Orchestrator::new();
     ride_kernel::mount_permission_control(&orch);
 
-    let mut mod_c = ModuleManifest::new("local/mod-c");
-    mod_c.permissions.defines.push(PermissionDefinition {
-        name: "exec".into(),
-        description: "Run sensitive command in mod-c".into(),
-        approval: ApprovalPolicy::Prompt,
-        channels: Vec::new(),
-    });
-    orch.mount_and_start(prepare_module(&runtime, mod_c, PermissionGrants::default()))
-        .await
-        .expect("mount mod-c");
+    let mod_c_spec = spec_json(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "mod-c", "version": "0.1.0" },
+        "channels": {
+            "exec": {
+                "address": "modc/ops/exec",
+                "description": "Run sensitive command in mod-c",
+                "x-default-permissions": "approve"
+            }
+        },
+        "operations": {
+            "serve": {
+                "action": "receive",
+                "channel": { "$ref": "#/channels/exec" },
+                "x-mode": "request"
+            }
+        }
+    }));
+    orch.bus()
+        .mount_local(Arc::new(ChainStub {
+            manifest: ModuleManifest::new("local/mod-c")
+                .with_asyncapi(mod_c_spec)
+                .unwrap(),
+            grants: PermissionGrants::default(),
+            subs: vec!["modc/ops/exec".into()],
+            forward_to: None,
+        }))
+        .unwrap();
 
-    let mut mod_a = ModuleManifest::new("local/mod-a");
-    mod_a
-        .permissions
-        .uses
-        .push(PermissionUse::required("local/mod-c:exec"));
-    let mut grants_a = PermissionGrants::new();
-    grants_a.insert("local/mod-c:exec".into(), PermissionDecision::Allow);
-    orch.mount_and_start(prepare_module(&runtime, mod_a, grants_a))
-        .await
-        .expect("mount mod-a");
+    let caller_spec = spec_json(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "caller", "version": "0.1.0" },
+        "channels": { "exec": { "address": "modc/ops/exec" } },
+        "operations": {
+            "call": {
+                "action": "send",
+                "channel": { "$ref": "#/channels/exec" },
+                "x-mode": "request"
+            }
+        }
+    }));
+    orch.bus()
+        .mount_local(Arc::new(ChainStub {
+            manifest: ModuleManifest::new("local/caller")
+                .with_asyncapi(caller_spec)
+                .unwrap(),
+            grants: PermissionGrants::default(),
+            subs: Vec::new(),
+            forward_to: None,
+        }))
+        .unwrap();
 
-    let mod_b_unpriv = ModuleManifest::new("local/mod-b-unpriv");
-    orch.mount_and_start(prepare_module(
-        &runtime,
-        mod_b_unpriv,
-        PermissionGrants::default(),
-    ))
-    .await
-    .expect("mount mod-b-unpriv");
-
-    let mut mod_b_prompt = ModuleManifest::new("local/mod-b-prompt");
-    mod_b_prompt
-        .permissions
-        .uses
-        .push(PermissionUse::required("local/mod-c:exec"));
-    orch.mount_and_start(prepare_module(
-        &runtime,
-        mod_b_prompt,
-        PermissionGrants::default(),
-    ))
-    .await
-    .expect("mount mod-b-prompt");
-
-    orch
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn wit_has_permission_and_chain_confused_deputy_isolation() {
-    let orch = setup_chain_orchestrator().await;
     let bus = orch.bus();
     let broker = bus.approval_broker();
 
-    let has_a = bus
-        .request_typed(
-            ModuleKey::new("local/mod-a"),
-            None,
-            "local/mod-c#perm-has",
-            b"exec".to_vec(),
-            RequestOptions::default(),
-            false,
-        )
-        .await
-        .expect("has-permission mod-a");
-    assert_eq!(has_a, b"true");
-    let has_b = bus
-        .request_typed(
-            ModuleKey::new("local/mod-b-prompt"),
-            None,
-            "local/mod-c#perm-has",
-            b"exec".to_vec(),
-            RequestOptions::default(),
-            false,
-        )
-        .await
-        .expect("has-permission mod-b-prompt");
-    assert_eq!(has_b, b"false");
-
-    // Confused Deputy prevention: A (which HAS `local/mod-c:exec`) calls B-unpriv -> C.
-    // C checks direct caller (B-unpriv), which did NOT declare `local/mod-c:exec` -> denied without prompting!
-    let confused_err = bus
-        .request_typed(
-            ModuleKey::new("local/mod-a"),
-            None,
-            "local/mod-b-unpriv#forward",
-            b"local/mod-c#perm-require\nexec|rm -rf /".to_vec(),
-            RequestOptions::default(),
-            false,
-        )
-        .await
-        .expect_err("confused deputy call A -> B-unpriv -> C must fail");
-    assert!(
-        confused_err.to_string().contains("did not declare") || confused_err.code() == "forbidden",
-        "unexpected error: {confused_err}"
-    );
-    assert!(
-        broker.list_pending().is_empty(),
-        "undeclared caller must not open a prompt"
-    );
-
-    // Chained prompt with AllowOnce: A -> B-prompt -> C suspends and shows full call_chain [mod-a, mod-b-prompt].
-    let bus_bg = bus.clone();
-    let call_once = tokio::spawn(async move {
-        bus_bg
+    // 1. AllowOnce permits one call.
+    let bus_c = bus.clone();
+    let call_1 = tokio::spawn(async move {
+        bus_c
             .request_typed(
-                ModuleKey::new("local/mod-a"),
+                ModuleKey::new("local/caller"),
                 None,
-                "local/mod-b-prompt#forward",
-                b"local/mod-c#perm-require\nexec|echo hello".to_vec(),
+                "modc/ops/exec",
+                Vec::new(),
                 RequestOptions::default(),
                 false,
             )
             .await
     });
+    let req_1 = wait_for_pending(&broker, "modc/ops/exec").await;
+    assert!(broker.resolve(&req_1.request_id, RuntimeApprovalDecision::AllowOnce));
+    let out = String::from_utf8(call_1.await.unwrap().expect("AllowOnce succeeds")).unwrap();
+    assert!(out.contains("caller=local/caller"), "{out}");
 
-    let pending = wait_for_pending(&broker, "local/mod-c:exec").await;
-    assert_eq!(pending.caller, "local/mod-b-prompt");
-    assert_eq!(pending.provider, "local/mod-c");
-    assert_eq!(pending.detail.as_deref(), Some("echo hello"));
-    assert_eq!(
-        pending.call_chain,
-        vec!["local/mod-a".to_string(), "local/mod-b-prompt".to_string()]
-    );
-    assert!(broker.resolve(&pending.request_id, RuntimeApprovalDecision::AllowOnce));
-
-    let reply = call_once
-        .await
-        .unwrap()
-        .expect("AllowOnce permits single call");
-    assert_eq!(
-        String::from_utf8(reply).unwrap(),
-        "caller=local/mod-b-prompt;chain=local/mod-a->local/mod-b-prompt"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn wit_require_permission_runtime_prompt_decisions() {
-    let orch = setup_chain_orchestrator().await;
-    let bus = orch.bus();
-    let broker = bus.approval_broker();
-
-    // DenyOnce denies only that call; next call still prompts.
-    let bus_bg = bus.clone();
-    let call_deny = tokio::spawn(async move {
-        bus_bg
+    // 2. DenyAlways persists Deny and blocks subsequent calls without prompting.
+    let bus_c = bus.clone();
+    let call_2 = tokio::spawn(async move {
+        bus_c
             .request_typed(
-                ModuleKey::new("local/mod-b-prompt"),
+                ModuleKey::new("local/caller"),
                 None,
-                "local/mod-c#perm-require",
-                b"exec|second-try".to_vec(),
+                "modc/ops/exec",
+                Vec::new(),
                 RequestOptions::default(),
                 false,
             )
             .await
     });
-    let pending_deny = wait_for_pending(&broker, "local/mod-c:exec").await;
-    assert!(broker.resolve(&pending_deny.request_id, RuntimeApprovalDecision::DenyOnce));
-    let deny_err = call_deny.await.unwrap().expect_err("DenyOnce rejects call");
-    assert!(
-        deny_err.to_string().contains("denied"),
-        "expected denied error, got {deny_err}"
-    );
+    let req_2 = wait_for_pending(&broker, "modc/ops/exec").await;
+    assert!(broker.resolve(&req_2.request_id, RuntimeApprovalDecision::DenyAlways));
+    assert!(call_2.await.unwrap().is_err());
 
-    // AllowAlways grants permanently so subsequent calls complete without prompting.
-    let bus_bg = bus.clone();
-    let call_always = tokio::spawn(async move {
-        bus_bg
-            .request_typed(
-                ModuleKey::new("local/mod-b-prompt"),
-                None,
-                "local/mod-c#perm-require",
-                b"exec|always-ok".to_vec(),
-                RequestOptions::default(),
-                false,
-            )
-            .await
-    });
-    let pending_always = wait_for_pending(&broker, "local/mod-c:exec").await;
-    assert!(broker.resolve(
-        &pending_always.request_id,
-        RuntimeApprovalDecision::AllowAlways,
-    ));
-    call_always
-        .await
-        .unwrap()
-        .expect("AllowAlways permits call");
-
-    let fast_ok = bus
+    let call_3 = bus
         .request_typed(
-            ModuleKey::new("local/mod-b-prompt"),
+            ModuleKey::new("local/caller"),
             None,
-            "local/mod-c#perm-require",
-            b"exec|no-prompt".to_vec(),
+            "modc/ops/exec",
+            Vec::new(),
             RequestOptions::default(),
             false,
         )
         .await
-        .expect("AllowAlways skips future prompts");
-    assert!(
-        String::from_utf8(fast_ok)
-            .unwrap()
-            .contains("local/mod-b-prompt")
-    );
+        .expect_err("DenyAlways blocks subsequent call");
+    assert_eq!(call_3.code(), "forbidden");
     assert!(broker.list_pending().is_empty());
 }

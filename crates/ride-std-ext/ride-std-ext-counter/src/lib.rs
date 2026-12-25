@@ -20,13 +20,16 @@ wit_bindgen::generate!({
     generate_unused_types: true,
 });
 
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
+
 use exports::ride::kernel::module_guest::Guest as ModuleGuest;
 use exports::wasi::http::handler::Guest as HttpHandler;
 use ride::kernel::bus::{self, ModuleContext};
 use ride::kernel::sys::NodeRole;
 use wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 
-const CHAT_EXT_MINIAPPS: &str = "ghcr.io/sheason2019/ride-std-chat#ext/miniapps";
 const ASSETS_DIR: &str = "/assets";
 
 static COUNTER_VALUE: AtomicI64 = AtomicI64::new(0);
@@ -111,7 +114,8 @@ impl ModuleGuest for CounterComponent {
         if ctx.node_info().role != NodeRole::Central {
             return Ok(());
         }
-        let mut miniapps_rx = bus::subscribe(CHAT_EXT_MINIAPPS.to_string()).await?;
+        let mut miniapps_rx =
+            bus::subscribe(contract::channels::CHAT_EXT_MINIAPPS.to_string()).await?;
         let payload = miniapps_descriptor_bytes();
         spawn_local(async move {
             while let Some(delivery) = miniapps_rx.next().await {

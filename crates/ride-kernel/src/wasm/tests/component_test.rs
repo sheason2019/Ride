@@ -69,9 +69,36 @@ fn build_listener_wasm() -> Option<Vec<u8>> {
 }
 
 pub(super) fn listener_module(runtime: &WasmRuntime, id: &str) -> WasmModule {
+    let spec: AsyncApiSpec = serde_json::from_value(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": id, "version": "0.1.0" },
+        "channels": {
+            "probe": { "address": "test/ext/probe" },
+            "refuse": { "address": "test/ext/refuse" },
+            "selfemit": { "address": "test/ext/selfemit" },
+            "drop": { "address": "test/ext/reply-drop" },
+            "callTarget": { "address": "test/ext/call-target" },
+            "spoof": { "address": "test/ext/spoof" },
+            "origin": { "address": "test/ext/origin" },
+            "forward": { "address": "test/ext/forward" }
+        },
+        "operations": {
+            "rProbe": { "action": "receive", "channel": { "$ref": "#/channels/probe" }, "x-mode": "request" },
+            "sProbe": { "action": "send", "channel": { "$ref": "#/channels/probe" }, "x-mode": "request" },
+            "rRefuse": { "action": "receive", "channel": { "$ref": "#/channels/refuse" }, "x-mode": "request" },
+            "rSelf": { "action": "receive", "channel": { "$ref": "#/channels/selfemit" }, "x-mode": "request" },
+            "sSelf": { "action": "send", "channel": { "$ref": "#/channels/selfemit" }, "x-mode": "request" },
+            "rDrop": { "action": "receive", "channel": { "$ref": "#/channels/drop" }, "x-mode": "request" },
+            "rTarget": { "action": "receive", "channel": { "$ref": "#/channels/callTarget" }, "x-mode": "request" },
+            "rSpoof": { "action": "receive", "channel": { "$ref": "#/channels/spoof" }, "x-mode": "request" },
+            "rOrigin": { "action": "receive", "channel": { "$ref": "#/channels/origin" }, "x-mode": "request" },
+            "rForward": { "action": "receive", "channel": { "$ref": "#/channels/forward" }, "x-mode": "request" }
+        }
+    }))
+    .expect("listener asyncapi");
     runtime
         .prepare_module(
-            ModuleManifest::new(id),
+            ModuleManifest::new(id).with_asyncapi(spec).unwrap(),
             crate::wasm::ModuleContext::new(id, std::env::temp_dir(), PermissionGrants::default()),
             listener_wasm().expect("the listener fixture built"),
         )
@@ -87,7 +114,7 @@ async fn a_real_component_listener_reads_payload_and_replies() {
         .await
         .unwrap();
     let bus = orch.bus();
-    let reply = super::deliver_host(&bus, "local/test#ext/probe", "peer", "from-host")
+    let reply = super::deliver_host(&bus, "test/ext/probe", "peer", "from-host")
         .await
         .expect("the real guest listener ran");
     assert_eq!(
@@ -107,7 +134,7 @@ async fn a_listener_can_reenter_itself_on_the_bus() {
     let bus = orch.bus();
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        super::deliver_host(&bus, "local/test#ext/selfemit", "peer", ":seed"),
+        super::deliver_host(&bus, "test/ext/selfemit", "peer", ":seed"),
     )
     .await
     .expect("the reentrant call completes instead of hanging")
@@ -119,17 +146,17 @@ async fn a_listener_can_reenter_itself_on_the_bus() {
 }
 
 #[tokio::test]
-async fn dropping_delivery_without_reply_resolves_empty_ok() {
+async fn dropping_delivery_without_reply_returns_error() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
     orch.mount_and_start(Arc::new(listener_module(&runtime, "local/drop-probe")))
         .await
         .unwrap();
-    let reply = super::deliver_host(&orch.bus(), "local/test#ext/reply-drop", "peer", Vec::new())
+    let err = super::deliver_host(&orch.bus(), "test/ext/reply-drop", "peer", Vec::new())
         .await
-        .expect("dropping Delivery resolves with empty Ok");
-    assert!(reply.is_empty());
+        .expect_err("dropping unary Delivery without reply must return error");
+    assert!(err.contains("dropped unary delivery"), "{err}");
 }
 
 #[tokio::test]
@@ -142,12 +169,12 @@ async fn runtime_subscription_routing_ignores_unsubscribed_channels() {
         .unwrap();
     let bus = orch.bus();
     assert!(
-        super::deliver_host(&bus, "local/test#ext/probe", "peer", Vec::new())
+        super::deliver_host(&bus, "test/ext/probe", "peer", Vec::new())
             .await
             .is_ok()
     );
     assert!(
-        super::deliver_host(&bus, "local/test#ext/never-subscribed", "peer", Vec::new())
+        super::deliver_host(&bus, "test/ext/never-subscribed", "peer", Vec::new())
             .await
             .is_err()
     );
@@ -161,9 +188,9 @@ async fn real_component_exposes_host_origin_and_resolves_relative_channels() {
     orch.mount_and_start(Arc::new(listener_module(&runtime, "local/origin-probe")))
         .await
         .unwrap();
-    let reply = super::deliver_host(&orch.bus(), "local/origin-probe#origin", "peer", Vec::new())
+    let reply = super::deliver_host(&orch.bus(), "test/ext/origin", "peer", Vec::new())
         .await
-        .expect("relative #origin channel resolved and delivered");
+        .expect("origin channel resolved and delivered");
     assert_eq!(reply, b"local/origin-probe");
 }
 
@@ -201,6 +228,6 @@ async fn runtime_tracks_registered_host_extensions() {
         .unwrap();
     assert!(
         orch.bus()
-            .has_module_listener("local/ext-mod", "local/test#ext/probe")
+            .has_module_listener("local/ext-mod", "test/ext/probe")
     );
 }

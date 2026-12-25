@@ -40,7 +40,7 @@ pub enum RouterCommand {
     HostAction(crate::types::HostAction),
 }
 
-use ride_kernel::{Bus, ModuleKey, PERM_CLIPBOARD_READ, PERM_CLIPBOARD_WRITE};
+use ride_kernel::{Bus, ModuleKey, VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE};
 
 pub struct HostServices {
     pub clipboard: Arc<dyn ClipboardProvider>,
@@ -52,7 +52,7 @@ impl HostServices {
     }
 
     pub fn clipboard_write(&self, bus: &Bus, caller_id: &str, text: &str) -> Result<(), String> {
-        check_clipboard_perm(bus, caller_id, PERM_CLIPBOARD_WRITE)?;
+        check_clipboard_perm(bus, caller_id, VIRTUAL_CLIPBOARD_WRITE)?;
         self.clipboard.write_text(text)
     }
 
@@ -61,7 +61,7 @@ impl HostServices {
         bus: &Bus,
         caller_id: &str,
     ) -> Result<Option<String>, String> {
-        check_clipboard_perm(bus, caller_id, PERM_CLIPBOARD_READ)?;
+        check_clipboard_perm(bus, caller_id, VIRTUAL_CLIPBOARD_READ)?;
         self.clipboard.read_text()
     }
 
@@ -70,13 +70,13 @@ impl HostServices {
         bus: &Bus,
         caller_id: &str,
     ) -> Result<Option<Vec<u8>>, String> {
-        check_clipboard_perm(bus, caller_id, PERM_CLIPBOARD_READ)?;
+        check_clipboard_perm(bus, caller_id, VIRTUAL_CLIPBOARD_READ)?;
         self.clipboard.read_image()
     }
 }
 
 fn check_clipboard_perm(bus: &Bus, caller_id: &str, perm_id: &str) -> Result<(), String> {
-    if bus.authorize_permission_sync(&ModuleKey::new(caller_id), perm_id) {
+    if bus.authorize_virtual_sync(&ModuleKey::new(caller_id), perm_id) {
         return Ok(());
     }
     Err(format!("403 forbidden: missing `{perm_id}` permission"))

@@ -10,6 +10,7 @@ description = "Pluggable multi-agent orchestration tools: sub_agent, sub_agents,
 crate-type = ["cdylib"]
 
 [dependencies]
+ride-contract = { path = "../../ride-contract" }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

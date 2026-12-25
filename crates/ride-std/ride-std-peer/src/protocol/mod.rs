@@ -5,10 +5,10 @@ pub mod status;
 pub mod types_ext;
 pub mod wire;
 
-pub(crate) use crate::ride::std_agent::events::{
+pub(crate) use crate::contract::{
     AgentEvent, InboxEntry, RecordEntry as Record, Spent, State, Status as PersistStatus,
 };
-pub use crate::ride::std_peer::view::{
+pub use crate::contract::{
     AgentState, AgentView, ApiError as PeerApiError, BadgeTone, ChatPart, ChromeSlotItem,
     CommandAction, CommandScope, ContentPart, ConversationMove, ExternalError, FilePart,
     FoldedPart, ImageAttachment, ImageDimension, LiveState, MessageDraft, ModelView, NoticePart,

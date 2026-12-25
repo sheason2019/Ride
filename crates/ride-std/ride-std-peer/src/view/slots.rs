@@ -10,23 +10,23 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::contract::{ContentBlock, ToolResult};
 use crate::protocol::Record;
 use crate::protocol::{
     AgentView, ChatPart, ChromeSlotItem, CommandAction, CommandScope, FoldedPart, PanelSlotRow,
     PromptRole, PromptView, SlashCommand, SlotBadge, ToolSection, ToolStatus,
 };
 use crate::ride::kernel::bus;
-use crate::ride::std_provider::types::{ContentBlock, ToolResult};
 use crate::view::AgentInfo;
 
-pub const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
-pub const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-agents";
-pub const CHAT_EXT_PANELS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panels";
-pub const CHAT_EXT_PANEL_ACTION: &str = "ghcr.io/sheason2019/ride-std-peer#ext/panel-action";
-pub const CHAT_EXT_CHROME: &str = "ghcr.io/sheason2019/ride-std-peer#ext/chrome";
-pub const CHAT_EXT_COMMANDS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/commands";
-pub const CHAT_EXT_COMMAND_RUN: &str = "ghcr.io/sheason2019/ride-std-peer#ext/command-run";
-pub const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
+pub const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;
+pub const CHAT_EXT_DECORATE_AGENTS: &str = crate::contract::channels::PEER_EXT_DECORATE_AGENTS;
+pub const CHAT_EXT_PANELS: &str = crate::contract::channels::PEER_EXT_PANELS;
+pub const CHAT_EXT_PANEL_ACTION: &str = crate::contract::channels::PEER_EXT_PANEL_ACTION;
+pub const CHAT_EXT_CHROME: &str = crate::contract::channels::PEER_EXT_CHROME;
+pub const CHAT_EXT_COMMANDS: &str = crate::contract::channels::PEER_EXT_COMMANDS;
+pub const CHAT_EXT_COMMAND_RUN: &str = crate::contract::channels::PEER_EXT_COMMAND_RUN;
+pub const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
 
 const SLOT_TIMEOUT_MS: u64 = 150;
 
@@ -468,8 +468,8 @@ mod tests {
 
     #[test]
     fn non_main_group_agents_are_hidden_unless_claimed_by_extension() {
-        use crate::ride::std_agent::api::AgentMeta;
-        use crate::ride::std_agent::events::{Spent, Status};
+        use crate::contract::AgentMeta;
+        use crate::contract::{Spent, Status};
         let mk = |id: &str, group: Option<&str>| {
             let zero = Spent {
                 input_tokens: Some(0),

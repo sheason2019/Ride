@@ -2,8 +2,8 @@
 
 use super::display;
 use crate::api;
-use crate::ride::std_agent::events::{RecordEntry, State};
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
+use crate::contract::{ContentBlock, ToolDisplayStyle, ToolResultBlock, ToolSpec};
+use crate::contract::{RecordEntry, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -207,7 +207,7 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{Prompt as CorePrompt, Role};
+    use crate::contract::{Prompt as CorePrompt, Role};
     use serde_json::json;
 
     fn row(prompt: CorePrompt) -> RecordEntry {
@@ -252,14 +252,12 @@ mod tests {
     fn a_tool_result_previews_the_output_it_kept() {
         let entry = row(prompt(
             Role::ToolResult,
-            vec![ContentBlock::ToolResult(
-                crate::ride::std_provider::types::ToolResult {
-                    tool_use_id: "call".into(),
-                    name: "bash".into(),
-                    content: vec![ToolResultBlock::Text("half the output".into())],
-                    is_error: false,
-                },
-            )],
+            vec![ContentBlock::ToolResult(crate::contract::ToolResult {
+                tool_use_id: "call".into(),
+                name: "bash".into(),
+                content: vec![ToolResultBlock::Text("half the output".into())],
+                is_error: false,
+            })],
         ));
         let listed = listed(&entry);
         assert_eq!(listed["preview"], json!("half the output"));

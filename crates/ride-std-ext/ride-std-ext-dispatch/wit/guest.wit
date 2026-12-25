@@ -4,8 +4,6 @@ package ride:std-ext-dispatch@0.1.0;
 /// routes calls across peers over `dispatch`, maintains the machine listing, and
 /// annotates incoming peer prompts with the owning machine identity.
 world dispatch-guest {
-    import ride:std-provider/types@0.1.0;
-    import ride:std-agent/ext@0.1.0;
     import wasi:clocks/monotonic-clock@0.3.0;
     include ride:kernel/ride-module@0.1.2;
 }

@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
-use super::deps::{DepBlockReason, DependencyPlan, compute_dependency_plan};
+use super::deps::{
+    DepBlockReason, DependencyPlan, compute_dependency_plan, effective_required_dep_ids,
+};
 use super::install::{CommitOptions, ExplicitMode, ModuleLoader, ModuleReport};
 use super::layout::stage_from_cas;
 use super::oci_contract::{
@@ -22,9 +24,9 @@ use super::{
 };
 
 type PreparedModuleWithFp = (Arc<dyn crate::wasm::BusModule>, String);
+use crate::identity::parse_channel_pattern;
 use crate::permissions::{
-    PermissionDecision, PermissionDefinitionView, PermissionGrants, build_grant_views,
-    builtin_kernel_definitions, canonicalize_permission_id, definitions_for_module,
+    PermissionDecision, PermissionDefinitionView, PermissionGrants, builtin_kernel_definitions,
 };
 use crate::wasm::{ModuleKey, ModuleManifest};
 
@@ -37,12 +39,12 @@ pub struct GcReport {
 
 impl ModuleLoader {
     /// Collects built-in kernel permission definitions plus every installed
-    /// module's declared `permissions.defines`.
+    /// module's declared AsyncAPI authority channels.
     pub fn list_permission_definitions(&self) -> Result<Vec<PermissionDefinitionView>, String> {
         let mut defs = builtin_kernel_definitions();
         for (_, manifest) in self.scan_module_records() {
             if let Some(m) = manifest {
-                defs.extend(definitions_for_module(&m.id, &m.permissions));
+                defs.extend(super::module_defined_permissions(&m));
             }
         }
         Ok(defs)
@@ -61,12 +63,12 @@ impl ModuleLoader {
         let _serialized = self.lock.lock().await;
         let canonical = CanonicalId::parse(id)?;
         let id = canonical.as_str();
-        let canonical_perm = canonicalize_permission_id(permission)?;
+        let canonical_perm = parse_channel_pattern(permission)?;
         let dirs = ModuleDirs::new(&self.context.paths, id);
         let mut state = ModuleState::load(&dirs.state())?
             .ok_or_else(|| format!("module package `{id}` is not installed"))?;
         let manifest = self.installed_manifest(&dirs)?;
-        if !manifest.permissions.declares_use(&canonical_perm) {
+        if !manifest.declares_external_channel(&canonical_perm) {
             return Err(format!(
                 "module `{id}` does not declare permission `{canonical_perm}`"
             ));
@@ -220,14 +222,20 @@ impl ModuleLoader {
             records.iter().map(|(s, m)| (s, m.as_ref())).collect();
         let plan = compute_dependency_plan(&refs);
         let mut reverse_edges: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (state, manifest) in &records {
-            if let Some(m) = manifest {
-                for dep in m.dependencies.iter().filter(|d| !d.optional) {
-                    reverse_edges
-                        .entry(dep.package.as_str())
-                        .or_default()
-                        .push(state.id.as_str());
-                }
+        let dep_lists: Vec<(String, Vec<String>)> = records
+            .iter()
+            .filter_map(|(state, manifest)| {
+                manifest
+                    .as_ref()
+                    .map(|m| (state.id.clone(), effective_required_dep_ids(m, &refs)))
+            })
+            .collect();
+        for (state_id, deps) in &dep_lists {
+            for dep_id in deps {
+                reverse_edges
+                    .entry(dep_id.as_str())
+                    .or_default()
+                    .push(state_id.as_str());
             }
         }
         let mut affected: HashSet<&str> = HashSet::from([id]);
@@ -259,7 +267,7 @@ impl ModuleLoader {
         Ok(())
     }
 
-    fn scan_module_records(&self) -> Vec<(ModuleState, Option<ModuleManifest>)> {
+    pub(super) fn scan_module_records(&self) -> Vec<(ModuleState, Option<ModuleManifest>)> {
         self.scan_module_entries()
             .into_iter()
             .filter_map(|(_, res)| res.ok())
@@ -291,6 +299,13 @@ impl ModuleLoader {
         let records = self.scan_module_records();
         let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
             records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+        let dep_map: HashMap<String, Vec<String>> = records
+            .iter()
+            .filter_map(|(s, m)| {
+                m.as_ref()
+                    .map(|m| (s.id.clone(), effective_required_dep_ids(m, &refs)))
+            })
+            .collect();
         let plan = compute_dependency_plan(&refs);
         let by_id: HashMap<String, (ModuleState, Option<ModuleManifest>)> = records
             .into_iter()
@@ -314,11 +329,9 @@ impl ModuleLoader {
             let Some((state, Some(manifest))) = by_id.get(id) else {
                 continue;
             };
-            let dep_failed = manifest
-                .dependencies
-                .iter()
-                .filter(|d| !d.optional)
-                .any(|d| failed.contains(&d.package));
+            let dep_failed = dep_map
+                .get(id)
+                .is_some_and(|deps| deps.iter().any(|d| failed.contains(d)));
             if dep_failed {
                 if bus.is_mounted(id) {
                     let _ = unmount_module_id(bus, id).await;
@@ -427,11 +440,14 @@ impl ModuleLoader {
         }
         let plan_refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
             records.iter().map(|(s, m)| (s, m.as_ref())).collect();
-        let plan = compute_dependency_plan(&plan_refs);
-        let manifests_by_id: HashMap<String, ModuleManifest> = records
+        let dep_map: HashMap<String, Vec<String>> = records
             .iter()
-            .filter_map(|(s, m)| m.as_ref().map(|m| (s.id.clone(), m.clone())))
+            .filter_map(|(s, m)| {
+                m.as_ref()
+                    .map(|m| (s.id.clone(), effective_required_dep_ids(m, &plan_refs)))
+            })
             .collect();
+        let plan = compute_dependency_plan(&plan_refs);
         let to_prepare: Vec<ModuleState> = records
             .into_iter()
             .filter_map(|(state, _)| plan.active_ids.contains(&state.id).then_some(state))
@@ -480,12 +496,9 @@ impl ModuleLoader {
             if !plan.active_ids.contains(id) {
                 continue;
             }
-            if let Some(manifest) = manifests_by_id.get(id)
-                && manifest
-                    .dependencies
-                    .iter()
-                    .filter(|d| !d.optional)
-                    .any(|d| failed.contains(&d.package))
+            if dep_map
+                .get(id)
+                .is_some_and(|deps| deps.iter().any(|d| failed.contains(d)))
             {
                 failed.insert(id.clone());
                 continue;
@@ -638,7 +651,7 @@ impl ModuleLoader {
             .collect())
     }
 
-    pub(super) fn installed_manifest(&self, dirs: &ModuleDirs) -> Result<ModuleManifest, String> {
+    pub(crate) fn installed_manifest(&self, dirs: &ModuleDirs) -> Result<ModuleManifest, String> {
         let path = dirs.code().join(archive::MANIFEST);
         let raw =
             std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
@@ -657,7 +670,7 @@ impl ModuleLoader {
                     let manifest_res = self.installed_manifest(&dirs);
                     let manifest_opt = manifest_res.as_ref().ok().cloned();
                     if let Some(m) = &manifest_opt {
-                        all_defs.extend(definitions_for_module(&m.id, &m.permissions));
+                        all_defs.extend(super::module_defined_permissions(m));
                     }
                     valid_records.push((state.clone(), manifest_opt));
                     parsed_entries.push(Ok((state, manifest_res)));
@@ -731,16 +744,9 @@ impl ModuleLoader {
                     disabled: state.disabled,
                     explicit: state.explicit,
                     is_meta: manifest.is_meta_package(),
-                    dependencies: manifest.dependencies.clone(),
-                    defined_permissions: definitions_for_module(
-                        &manifest.id,
-                        &manifest.permissions,
-                    ),
-                    required_permissions: build_grant_views(
-                        &manifest.permissions,
-                        &state.permission_grants,
-                        all_defs,
-                    ),
+                    dependencies: manifest.packages.clone(),
+                    defined_permissions: super::module_defined_permissions(&manifest),
+                    required_permissions: super::module_grant_views(&manifest, &state, all_defs),
                     pending_permissions: module_pending_permissions(&manifest, &state, all_defs),
                     has_wasm: manifest.wasm.is_some(),
                     has_assets: manifest.assets.is_some(),
@@ -930,7 +936,7 @@ pub(super) async fn unmount_module_id(bus: &crate::wasm::Bus, id: &str) -> Resul
 fn grant_permissions(state: &mut ModuleState, module: &ModuleManifest, perms: &[String]) -> bool {
     let mut changed = false;
     for permission in perms {
-        if module.permissions.declares_use(permission)
+        if module.declares_external_channel(permission)
             && state.permission_grants.get(permission) != Some(&PermissionDecision::Allow)
         {
             state
@@ -981,7 +987,7 @@ mod tests {
             "id": id,
             "version": "0.1.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
-            "dependencies": [{ "package": "ghcr.io/acme/optional-dep", "optional": true }]
+            "packages": [{ "package": "ghcr.io/acme/optional-dep", "optional": true }]
         });
         std::fs::write(
             dirs.code().join(archive::MANIFEST),

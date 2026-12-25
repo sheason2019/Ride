@@ -6,14 +6,14 @@ use std::sync::LazyLock;
 use futures::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
+use crate::contract::ProviderStreamRequest;
+use crate::contract::{FinishReason, PromptDelta};
 use crate::http::HttpSseRequest;
 use crate::protocol::{Protocol, ToolCalls};
 use crate::ride::kernel::bus::Delivery;
-use crate::ride::std_provider::provider::ProviderStreamRequest;
-use crate::ride::std_provider::types::{FinishReason, PromptDelta};
 
 /// One provider turn: HTTP SSE translated directly into `reply_chunk` frames.
-pub(crate) const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#stream";
+pub(crate) const STREAM_CHANNEL: &str = crate::contract::channels::PROVIDER_LLM_STREAM;
 
 static SHUTDOWN: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
 

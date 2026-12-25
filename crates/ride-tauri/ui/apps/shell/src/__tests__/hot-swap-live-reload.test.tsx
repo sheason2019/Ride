@@ -245,7 +245,7 @@ describe('UI hot-swap & cache busting', () => {
       storage_key: id,
       version: '0.1.0',
       enabled: false,
-      pending_permissions: ['host/kernel:fs'],
+      pending_permissions: ['kernel/host/fs'],
       essential: false,
       order: 0,
       source: null,
@@ -307,7 +307,7 @@ describe('UI hot-swap & cache busting', () => {
     await user.click(within(riskyCard).getByRole('button', { name: '审批' }));
     await user.click(screen.getByTestId('module-approve-confirm-btn'));
     await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['host/kernel:fs']);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('agent-risky', true, ['kernel/host/fs']);
     });
 
     // Approval lands: open entry again and every pending badge clears.
@@ -370,7 +370,7 @@ describe('UI hot-swap & cache busting', () => {
       storage_key: 'first-risky',
       version: '0.1.0',
       enabled: false,
-      pending_permissions: ['host/kernel:fs'],
+      pending_permissions: ['kernel/host/fs'],
       essential: false,
       order: 0,
       source: null,
@@ -423,7 +423,7 @@ describe('UI hot-swap & cache busting', () => {
       storage_key: id,
       version: '0.1.0',
       enabled: false,
-      pending_permissions: ['host/kernel:fs'],
+      pending_permissions: ['kernel/host/fs'],
       essential: false,
       order: 0,
       source: null,

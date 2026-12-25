@@ -8,26 +8,19 @@ use std::time::Duration;
 use zenoh::query::{ConsolidationMode, QueryTarget};
 use zenoh::sample::Locality;
 
-use crate::foundation::{
-    KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_FLUSH_CHANNEL, KERNEL_STATE_CHANGED_CHANNEL,
-    KERNEL_STATE_CHANNEL,
-};
-use crate::identity::{
-    channel_origin, channel_pattern_matches, is_ext_channel, is_wildcard_channel,
-    pattern_specificity_key,
-};
+use crate::asyncapi::kernel_spec::is_local_only_builtin;
+use crate::asyncapi::{ChannelLocality, OperationAction, OperationMode};
+use crate::identity::{channel_pattern_matches, is_wildcard_channel, pattern_specificity_key};
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
-    bus_pub_key, decode_pub_channel, gather_selector, map_congestion, map_priority, node_pub_key,
-    node_query_key, peer_node_seg, query_remote_stream, query_remote_unary, read_attachment,
-    reply_kernel_err, reply_ok_bytes, sanitize_remote_call_chain, sanitize_remote_caller,
-    serve_delivery_stream,
+    bus_pub_key, gather_selector, map_congestion, map_priority, node_pub_key, node_query_key,
+    peer_node_seg, query_remote_stream, query_remote_unary,
 };
 
 use super::{
     Bus, BusModule, ContributionData, Delivery, DeliveryMeta, DeliveryStream, GatherOptions,
-    GatherScope, KernelError, LINK_UP_CHANNEL, ModuleKey, NodeRole, PublishOptions, PublishTarget,
-    RequestNode, RequestOptions, guard_peer_stream, until_retired,
+    GatherScope, KernelError, ModuleKey, NodeRole, PublishOptions, PublishTarget, RequestNode,
+    RequestOptions, guard_peer_stream, until_retired,
 };
 
 const LINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -51,35 +44,19 @@ enum DispatchTarget {
 }
 
 pub(super) fn is_local_only_channel(channel: &str) -> bool {
-    matches!(
-        channel,
-        KERNEL_FLUSH_CHANNEL
-            | KERNEL_STATE_CHANNEL
-            | KERNEL_STATE_CHANGED_CHANNEL
-            | KERNEL_CONFIG_CHANGED_CHANNEL
-            | LINK_UP_CHANNEL
-    )
+    is_local_only_builtin(channel)
 }
 
 use super::authz::check_call_chain_depth;
 
-fn owns_origin(module: &dyn BusModule, origin: &str) -> bool {
-    let m = module.manifest();
-    m.id == origin || m.id.starts_with("host/")
-}
-
 fn matching_subs(module: &dyn BusModule, channel: &str) -> Vec<String> {
-    let mut subs: Vec<String> = module
+    let mut matched: Vec<String> = module
         .subscriptions()
         .into_iter()
         .filter(|pat| channel_pattern_matches(pat, channel))
         .collect();
-    subs.sort_by(|a, b| {
-        pattern_specificity_key(a)
-            .cmp(&pattern_specificity_key(b))
-            .then_with(|| a.cmp(b))
-    });
-    subs
+    matched.sort_by(|a, b| (pattern_specificity_key(a), a).cmp(&(pattern_specificity_key(b), b)));
+    matched
 }
 
 fn pick_request_handler<'a>(
@@ -94,8 +71,6 @@ fn pick_request_handler<'a>(
     channel: &str,
     target: Option<&ModuleKey>,
 ) -> Option<MatchedHandler> {
-    let origin = channel_origin(channel);
-    let allow_non_owner = is_ext_channel(channel) || channel.starts_with("host/kernel#config/");
     let mut candidates = Vec::new();
     for (instance_id, key, module, retired) in modules {
         if target.is_some_and(|t| t != &key) {
@@ -104,14 +79,15 @@ fn pick_request_handler<'a>(
         let Some(sub) = matching_subs(module.as_ref(), channel).into_iter().next() else {
             continue;
         };
-        let is_owner = origin.is_some_and(|orig| owns_origin(module.as_ref(), orig));
-        if !allow_non_owner && !is_owner {
-            continue;
-        }
+        let is_auth = key.is_host()
+            || module
+                .manifest()
+                .compiled_asyncapi()
+                .is_some_and(|s| s.find_authority(channel).is_some());
         let spec = pattern_specificity_key(&sub);
         candidates.push((
+            !is_auth,
             is_wildcard_channel(&sub),
-            !is_owner,
             spec,
             key,
             instance_id,
@@ -332,6 +308,12 @@ impl Bus {
                         "only central nodes can target a specific peer",
                     ));
                 }
+                let locality = self.effective_channel_locality(channel);
+                if matches!(locality, ChannelLocality::Local | ChannelLocality::Central) {
+                    return Err(KernelError::Forbidden(format!(
+                        "channel `{channel}` cannot be dispatched to a peer node"
+                    )));
+                }
                 let central = self.central_link().ok_or_else(|| {
                     KernelError::Unavailable(format!("peer `{target_peer}` is unreachable"))
                 })?;
@@ -347,8 +329,8 @@ impl Bus {
                 });
             }
             RequestNode::Central if !from_network && self.role() == NodeRole::Peer => {
-                if is_local_only_channel(channel) {
-                    return Err(KernelError::invalid(format!(
+                if self.effective_channel_locality(channel) == ChannelLocality::Local {
+                    return Err(KernelError::Forbidden(format!(
                         "channel `{channel}` is local-only"
                     )));
                 }
@@ -358,7 +340,7 @@ impl Bus {
                 matches!(node, RequestNode::Auto)
                     && self.role() == NodeRole::Peer
                     && !from_network
-                    && !is_local_only_channel(channel)
+                    && self.effective_channel_locality(channel) != ChannelLocality::Local
             }
         };
         match self.pick_local_handler(channel, opts)? {
@@ -438,6 +420,15 @@ impl Bus {
     ) -> Result<Vec<u8>, KernelError> {
         meta.call_chain = normalize_call_chain(&meta.caller, meta.call_chain);
         check_call_chain_depth(&meta.call_chain)?;
+        if !from_network {
+            self.validate_local_caller_outbound(
+                &meta.caller,
+                OperationAction::Send,
+                OperationMode::Request,
+                &meta.channel,
+                &payload,
+            )?;
+        }
         let timeout = opts.timeout_ms.map(Duration::from_millis);
         match self.prepare_dispatch(&meta.channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
@@ -445,6 +436,17 @@ impl Bus {
                 key_expr,
                 opts: inner_opts,
             } => {
+                self.authorize_and_validate_outbound(
+                    &meta.caller,
+                    OperationAction::Send,
+                    OperationMode::Request,
+                    &meta.channel,
+                    &payload,
+                    &meta.call_chain,
+                    timeout,
+                    from_network,
+                )
+                .await?;
                 query_remote_unary(RemoteQuery {
                     session: &central
                         .session()
@@ -459,6 +461,17 @@ impl Bus {
                 .await
             }
             DispatchTarget::RemoteCentral => {
+                self.authorize_and_validate_outbound(
+                    &meta.caller,
+                    OperationAction::Send,
+                    OperationMode::Request,
+                    &meta.channel,
+                    &payload,
+                    &meta.call_chain,
+                    timeout,
+                    from_network,
+                )
+                .await?;
                 self.call_central_unary(
                     &meta.caller,
                     &meta.call_chain,
@@ -469,21 +482,21 @@ impl Bus {
                 .await
             }
             DispatchTarget::Local((instance_id, key, module, subscription, _retired)) => {
-                let (channel, delivery, target_bus) = self
+                let (channel, delivery, target_bus, auth) = self
                     .prepare_local_delivery(
-                        instance_id,
-                        &key,
-                        &module,
+                        (instance_id, &key, &module),
                         Delivery {
                             meta,
                             subscription,
                             payload,
                         },
+                        OperationMode::Request,
                         timeout,
+                        from_network,
                     )
                     .await?;
                 let call = module.deliver_kernel(&target_bus, delivery);
-                match timeout {
+                let reply = match timeout {
                     Some(dur) => tokio::time::timeout(dur, call).await.map_err(|_| {
                         KernelError::Timeout(format!(
                             "request to `{channel}` timed out after {}ms",
@@ -491,26 +504,45 @@ impl Bus {
                         ))
                     })?,
                     None => call.await,
+                }?;
+                if let Some(auth) = auth {
+                    auth.reply_validator.validate_bytes(&reply).map_err(|err| {
+                        KernelError::invalid(format!("invalid reply payload on `{channel}`: {err}"))
+                    })?;
                 }
+                Ok(reply)
             }
         }
     }
 
     async fn prepare_local_delivery(
         &self,
-        instance_id: u64,
-        key: &ModuleKey,
-        module: &Arc<dyn BusModule>,
+        (instance_id, key, module): (u64, &ModuleKey, &Arc<dyn BusModule>),
         delivery: Delivery,
+        mode: OperationMode,
         timeout: Option<Duration>,
-    ) -> Result<(String, Delivery, Bus), KernelError> {
-        self.authorize_channel(
-            &delivery.meta.caller,
-            &delivery.meta.channel,
-            &delivery.meta.call_chain,
-            timeout,
-        )
-        .await?;
+        from_network: bool,
+    ) -> Result<
+        (
+            String,
+            Delivery,
+            Bus,
+            Option<super::authz::ChannelAuthority>,
+        ),
+        KernelError,
+    > {
+        let auth = self
+            .authorize_and_validate_outbound(
+                &delivery.meta.caller,
+                OperationAction::Send,
+                mode,
+                &delivery.meta.channel,
+                &delivery.payload,
+                &delivery.meta.call_chain,
+                timeout,
+                from_network,
+            )
+            .await?;
         let channel = delivery.meta.channel.clone();
         let target_bus = if key.is_host() {
             self.clone()
@@ -518,11 +550,11 @@ impl Bus {
             self.scoped_for_module(
                 key,
                 (instance_id > 0).then_some(instance_id),
-                &module.manifest().permissions,
+                module.manifest().compiled_asyncapi(),
                 &module.grants(),
             )
         };
-        Ok((channel, delivery, target_bus))
+        Ok((channel, delivery, target_bus, auth))
     }
 
     pub async fn request_stream_typed(
@@ -552,6 +584,15 @@ impl Bus {
     ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
         meta.call_chain = normalize_call_chain(&meta.caller, meta.call_chain);
         check_call_chain_depth(&meta.call_chain)?;
+        if !from_network {
+            self.validate_local_caller_outbound(
+                &meta.caller,
+                OperationAction::Send,
+                OperationMode::RequestStream,
+                &meta.channel,
+                &payload,
+            )?;
+        }
         let timeout = opts.timeout_ms.map(Duration::from_millis);
         match self.prepare_dispatch(&meta.channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
@@ -559,6 +600,17 @@ impl Bus {
                 key_expr,
                 opts: inner_opts,
             } => {
+                self.authorize_and_validate_outbound(
+                    &meta.caller,
+                    OperationAction::Send,
+                    OperationMode::RequestStream,
+                    &meta.channel,
+                    &payload,
+                    &meta.call_chain,
+                    timeout,
+                    from_network,
+                )
+                .await?;
                 query_remote_stream(RemoteQuery {
                     session: &central
                         .session()
@@ -573,6 +625,17 @@ impl Bus {
                 .await
             }
             DispatchTarget::RemoteCentral => {
+                self.authorize_and_validate_outbound(
+                    &meta.caller,
+                    OperationAction::Send,
+                    OperationMode::RequestStream,
+                    &meta.channel,
+                    &payload,
+                    &meta.call_chain,
+                    timeout,
+                    from_network,
+                )
+                .await?;
                 self.call_central_stream(
                     &meta.caller,
                     &meta.call_chain,
@@ -583,17 +646,17 @@ impl Bus {
                 .await
             }
             DispatchTarget::Local((instance_id, key, module, subscription, retired)) => {
-                let (channel, delivery, target_bus) = self
+                let (channel, delivery, target_bus, _auth) = self
                     .prepare_local_delivery(
-                        instance_id,
-                        &key,
-                        &module,
+                        (instance_id, &key, &module),
                         Delivery {
                             meta,
                             subscription,
                             payload,
                         },
+                        OperationMode::RequestStream,
                         timeout,
+                        from_network,
                     )
                     .await?;
                 let open = module.deliver_stream(&target_bus, delivery);
@@ -646,38 +709,31 @@ impl Bus {
         payload: Vec<u8>,
         opts: GatherOptions,
     ) -> Result<Vec<ContributionData>, String> {
-        if !caller.is_host() && !super::manifest::is_allowed_guest_gather(caller.as_str(), channel)
-        {
-            return Err(format!(
-                "module `{caller}` is not allowed to gather on `{channel}`"
-            ));
-        }
         let call_chain = normalize_call_chain(&caller, call_chain);
-        check_call_chain_depth(&call_chain).map_err(|err| err.guest_error())?;
+        self.authorize_and_validate_outbound(
+            &caller,
+            OperationAction::Send,
+            OperationMode::Gather,
+            channel,
+            &payload,
+            &call_chain,
+            opts.timeout_ms.map(Duration::from_millis),
+            false,
+        )
+        .await
+        .map_err(|err| err.guest_error())?;
+        let local_only = self.effective_channel_locality(channel) == ChannelLocality::Local;
         let (want_local, want_remote) = match opts.scope {
             GatherScope::Local => (true, false),
             GatherScope::Central if self.role() == NodeRole::Central => (true, false),
             GatherScope::Central => {
-                if is_local_only_channel(channel) {
+                if local_only {
                     return Err(format!("channel `{channel}` is local-only"));
                 }
                 (false, true)
             }
-            GatherScope::All => (
-                true,
-                self.role() == NodeRole::Peer && !is_local_only_channel(channel),
-            ),
+            GatherScope::All => (true, self.role() == NodeRole::Peer && !local_only),
         };
-        if want_local {
-            self.authorize_channel(
-                &caller,
-                channel,
-                &call_chain,
-                opts.timeout_ms.map(Duration::from_millis),
-            )
-            .await
-            .map_err(|err| err.guest_error())?;
-        }
         let call_chain_raw: Vec<String> = call_chain.iter().map(|k| k.0.clone()).collect();
         let (session, node_seg) = self.session_and_node();
         let query_timeout = opts
@@ -808,15 +864,20 @@ impl Bus {
         payload: Vec<u8>,
         opts: PublishOptions,
     ) -> Result<(), String> {
-        if !caller.is_host() && channel_origin(channel) != Some(caller.as_str()) {
-            return Err(format!(
-                "module `{caller}` is not allowed to publish on `{channel}`"
-            ));
-        }
         let call_chain = normalize_call_chain(&caller, call_chain);
-        self.authorize_channel(&caller, channel, &call_chain, None)
-            .await
-            .map_err(|err| err.guest_error())?;
+        self.authorize_and_validate_outbound(
+            &caller,
+            OperationAction::Send,
+            OperationMode::Publish,
+            channel,
+            &payload,
+            &call_chain,
+            None,
+            false,
+        )
+        .await
+        .map_err(|err| err.guest_error())?;
+        let locality_rule = self.effective_channel_locality(channel);
         let (session, node_seg) = self.session_and_node();
         let (key_expr, locality, is_local) = match opts.target {
             PublishTarget::Local => (
@@ -832,7 +893,7 @@ impl Bus {
                         true,
                     )
                 } else {
-                    if is_local_only_channel(channel) {
+                    if locality_rule == ChannelLocality::Local {
                         return Err(format!("channel `{channel}` is local-only"));
                     }
                     if !self.peer_link().is_some_and(|p| p.is_linked()) {
@@ -849,6 +910,12 @@ impl Bus {
                 if self.role() != NodeRole::Central {
                     return Err("only central nodes can publish directly to a peer".into());
                 }
+                if matches!(
+                    locality_rule,
+                    ChannelLocality::Local | ChannelLocality::Central
+                ) {
+                    return Err(format!("channel `{channel}` cannot be published to a peer"));
+                }
                 if self.central_link().is_none() {
                     return Err(format!("peer `{target_peer}` is unreachable"));
                 }
@@ -860,7 +927,7 @@ impl Bus {
             }
             PublishTarget::Broadcast => {
                 let key = bus_pub_key(channel)?;
-                if !is_local_only_channel(channel) {
+                if locality_rule != ChannelLocality::Local {
                     (key, Locality::Any, false)
                 } else {
                     (key, Locality::SessionLocal, true)
@@ -924,75 +991,5 @@ fn missing_handler_error(target: Option<&ModuleKey>, channel: &str) -> KernelErr
             "target module `{target}` does not listen on `{channel}`"
         )),
         None => KernelError::not_found(format!("no listener subscribes to channel `{channel}`")),
-    }
-}
-
-/// Unified inbound handler for every node's `ride/v1/q/<node_seg>/**` queryable.
-pub(super) async fn handle_inbound_node_query(
-    bus: Bus,
-    prefix: String,
-    query: zenoh::query::Query,
-) {
-    let att = read_attachment(&query);
-    let (caller, call_chain, peer_uid, unary_node) = match bus.role() {
-        NodeRole::Central => {
-            let caller = sanitize_remote_caller(att.caller.clone());
-            let chain = sanitize_remote_call_chain(att.call_chain.clone(), &caller);
-            (caller, chain, att.peer_uid.clone(), RequestNode::Auto)
-        }
-        NodeRole::Peer => {
-            let caller = ModuleKey::new(att.caller.clone().unwrap_or_else(|| "host/host".into()));
-            let mut chain: Vec<ModuleKey> =
-                att.call_chain.iter().cloned().map(ModuleKey::new).collect();
-            if chain.last() != Some(&caller) {
-                chain.push(caller.clone());
-            }
-            (caller, chain, None, RequestNode::Local)
-        }
-    };
-    let key_expr = query.key_expr().as_str();
-    let channel = match decode_pub_channel(&prefix, key_expr) {
-        Ok(ch) => ch,
-        Err(err) => {
-            reply_kernel_err(&query, &KernelError::invalid(err)).await;
-            return;
-        }
-    };
-    let payload = query
-        .payload()
-        .map(|p| p.to_bytes().into_owned())
-        .unwrap_or_default();
-    let opts = RequestOptions {
-        node: if att.stream {
-            RequestNode::Local
-        } else {
-            unary_node
-        },
-        allow_draining: att.allow_draining,
-        target: att.target.map(ModuleKey::new),
-        timeout_ms: att.timeout_ms,
-        trace_id: None,
-    };
-    let meta = DeliveryMeta {
-        channel,
-        caller,
-        peer: peer_uid,
-        call_chain,
-    };
-    if att.stream {
-        match bus
-            .request_stream_with_chain(meta, payload, opts, true)
-            .await
-        {
-            Ok((responder, stream)) => {
-                serve_delivery_stream(&query, &responder, stream).await;
-            }
-            Err(err) => reply_kernel_err(&query, &err).await,
-        }
-    } else {
-        match bus.request_with_chain(meta, payload, opts, true).await {
-            Ok(bytes) => reply_ok_bytes(&query, bytes).await,
-            Err(err) => reply_kernel_err(&query, &err).await,
-        }
     }
 }

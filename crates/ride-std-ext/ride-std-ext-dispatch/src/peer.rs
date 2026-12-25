@@ -4,10 +4,10 @@
 //! `central::serve` the kernel table uses — on a peer nothing is ever owed,
 //! so every frame is a call to run.
 
+use crate::contract::ContentBlock;
+use crate::contract::{PromptIngestRequest, PromptIngestResponse};
 use crate::machines;
 use crate::ride::kernel::bus::Delivery;
-use crate::ride::std_agent::ext::{PromptIngestRequest, PromptIngestResponse};
-use crate::ride::std_provider::types::ContentBlock;
 
 fn has_info_prefix(content: &[ContentBlock], prefix: &str) -> bool {
     content

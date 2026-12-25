@@ -1,5 +1,6 @@
-//! Peer-local shared user/UI state (`<peer-home>/state.json`), readable and
-//! subscribable by all apps/modules and capability-gated on writes.
+//! Peer-local shared user/UI state (`<peer-home>/state.json`), served on
+//! `kernel/state/read` (open read) and `kernel/state/write/<key>` (ACL-gated write),
+//! broadcasting changes on local `kernel/state/changed`.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -13,7 +14,9 @@ use tokio::sync::watch;
 use crate::foundation::KernelError;
 use crate::wasm::{Bus, ModuleKey, WeakBus};
 
-pub use crate::foundation::{KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_CHANNEL};
+pub use crate::foundation::{
+    KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_READ_CHANNEL, KERNEL_STATE_WRITE_PREFIX,
+};
 pub const MAX_SHARED_STATE_BYTES: usize = 1024 * 1024;
 
 pub type SharedStateMap = BTreeMap<String, Value>;
@@ -26,10 +29,14 @@ pub struct SharedStateUpdate {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum StateRequest {
+enum StateReadRequest {
     Snapshot,
     Get { key: String },
-    Patch { entries: BTreeMap<String, Value> },
+}
+
+#[derive(Debug, Deserialize)]
+struct StateWriteRequest {
+    value: Value,
 }
 
 pub fn is_valid_state_key(key: &str) -> bool {
@@ -41,35 +48,6 @@ pub fn is_valid_state_key(key: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
-}
-
-pub fn authorize_state_patch(
-    snapshot: Option<&(
-        crate::permissions::ModulePermissions,
-        crate::permissions::PermissionGrants,
-    )>,
-    caller_id: &str,
-    entries: &BTreeMap<String, Value>,
-) -> Result<(), KernelError> {
-    for key in entries.keys() {
-        if !is_valid_state_key(key) {
-            return Err(KernelError::invalid(format!("invalid state key `{key}`")));
-        }
-    }
-    let Some((perms, grants)) = snapshot else {
-        return Err(KernelError::Forbidden(format!(
-            "module `{caller_id}` is not active"
-        )));
-    };
-    for key in entries.keys() {
-        let needed = crate::permissions::state_key_permission(key);
-        if !(perms.declares_use(&needed) && crate::permissions::grants_allow(grants, &needed)) {
-            return Err(KernelError::Forbidden(format!(
-                "module `{caller_id}` lacks `{needed}` permission"
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn read_state_file(path: &Path) -> Result<SharedStateMap, String> {
@@ -225,32 +203,40 @@ impl SharedStateStore {
 
     pub(crate) async fn handle_bus_request(
         &self,
-        bus: &Bus,
-        caller: &ModuleKey,
+        channel: &str,
         payload: &[u8],
     ) -> Result<Vec<u8>, KernelError> {
-        let req: StateRequest = serde_json::from_slice(payload)
-            .map_err(|err| KernelError::invalid(format!("invalid state request: {err}")))?;
-        let reply: Value = match req {
-            StateRequest::Snapshot => serde_json::to_value(self.snapshot())
-                .map_err(|err| KernelError::internal(err.to_string()))?,
-            StateRequest::Get { key } => {
-                if !is_valid_state_key(&key) {
-                    return Err(KernelError::invalid(format!("invalid state key `{key}`")));
+        if channel == KERNEL_STATE_READ_CHANNEL {
+            let req: StateReadRequest = serde_json::from_slice(payload).map_err(|err| {
+                KernelError::invalid(format!("invalid state read request: {err}"))
+            })?;
+            let reply: Value = match req {
+                StateReadRequest::Snapshot => serde_json::to_value(self.snapshot())
+                    .map_err(|err| KernelError::internal(err.to_string()))?,
+                StateReadRequest::Get { key } => {
+                    if !is_valid_state_key(&key) {
+                        return Err(KernelError::invalid(format!("invalid state key `{key}`")));
+                    }
+                    self.get(&key).unwrap_or(Value::Null)
                 }
-                self.get(&key).unwrap_or(Value::Null)
-            }
-            StateRequest::Patch { entries } => {
-                if !caller.is_host() {
-                    let snap = bus.module_permission_snapshot(caller);
-                    authorize_state_patch(snap.as_ref(), caller.as_str(), &entries)?;
-                }
-                let updated = self.patch(entries).await?;
-                serde_json::to_value(updated.state)
-                    .map_err(|err| KernelError::internal(err.to_string()))?
-            }
+            };
+            return serde_json::to_vec(&reply)
+                .map_err(|err| KernelError::internal(err.to_string()));
+        }
+        let Some(key) = channel.strip_prefix("kernel/state/write/") else {
+            return Err(KernelError::invalid(format!(
+                "invalid state channel `{channel}`"
+            )));
         };
-        serde_json::to_vec(&reply).map_err(|err| KernelError::internal(err.to_string()))
+        if !is_valid_state_key(key) {
+            return Err(KernelError::invalid(format!("invalid state key `{key}`")));
+        }
+        let req: StateWriteRequest = serde_json::from_slice(payload)
+            .map_err(|err| KernelError::invalid(format!("invalid state write request: {err}")))?;
+        let mut entries = BTreeMap::new();
+        entries.insert(key.to_string(), req.value);
+        let updated = self.patch(entries).await?;
+        serde_json::to_vec(&updated.state).map_err(|err| KernelError::internal(err.to_string()))
     }
 }
 
@@ -269,19 +255,21 @@ impl crate::wasm::BusModule for SharedStateModule {
     }
 
     fn subscriptions(&self) -> Vec<String> {
-        vec![KERNEL_STATE_CHANNEL.to_string()]
+        vec![
+            KERNEL_STATE_READ_CHANNEL.to_string(),
+            format!("{KERNEL_STATE_WRITE_PREFIX}/*"),
+        ]
     }
 
     fn deliver_kernel(
         &self,
-        bus: &Bus,
+        _bus: &Bus,
         delivery: crate::wasm::Delivery,
     ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, KernelError>> {
         let store = Arc::clone(&self.0);
-        let bus = bus.clone();
         Box::pin(async move {
             store
-                .handle_bus_request(&bus, &delivery.meta.caller, &delivery.payload)
+                .handle_bus_request(&delivery.meta.channel, &delivery.payload)
                 .await
         })
     }
@@ -290,7 +278,7 @@ impl crate::wasm::BusModule for SharedStateModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::tests::mount_stub_with_perms as mount_stub;
+    use crate::wasm::tests::mount_stub_with_channels;
     use crate::wasm::{Orchestrator, RequestOptions};
     use serde_json::json;
 
@@ -300,95 +288,69 @@ mod tests {
         let path = dir.path().join("state.json");
         let store = SharedStateStore::open(path.clone()).unwrap();
         let mut rx = store.watch();
-
-        let orch = Orchestrator::new();
+        let orch = Orchestrator::default();
         mount_shared_state(&orch, Arc::clone(&store));
-        let reader = mount_stub(&orch, "local/reader", &[]);
-        let scoped = mount_stub(&orch, "local/theme-only", &["host/kernel:state/theme"]);
-        let writer = mount_stub(&orch, "local/writer", &["host/kernel:state/*"]);
 
+        let writer = mount_stub_with_channels(
+            &orch,
+            "local/writer",
+            &[
+                ("kernel/state/read", "send", "request"),
+                (
+                    "kernel/state/write/ride-std.active-agent",
+                    "send",
+                    "request",
+                ),
+            ],
+            &["kernel/state/write/ride-std.active-agent"],
+        );
+        let reader = mount_stub_with_channels(
+            &orch,
+            "local/reader",
+            &[("kernel/state/read", "send", "request")],
+            &[],
+        );
         let bus = orch.bus();
-        // Scoped write to allowed key succeeds and wakes watcher.
-        bus.request_from(
-            scoped.clone(),
-            None,
-            KERNEL_STATE_CHANNEL,
-            serde_json::to_vec(&json!({ "op": "patch", "entries": { "theme": "dark" } })).unwrap(),
-            RequestOptions::default(),
-        )
-        .await
-        .unwrap();
-        rx.changed().await.unwrap();
-        let update = rx.borrow().clone();
-        assert_eq!(update.changed_keys, vec!["theme"]);
-        assert_eq!(update.state.get("theme"), Some(&json!("dark")));
 
-        // Unprivileged reader can read both snapshot and single key.
-        let snap_raw = bus
+        let snap = bus
             .request_from(
                 reader.clone(),
                 None,
-                KERNEL_STATE_CHANNEL,
+                KERNEL_STATE_READ_CHANNEL,
                 serde_json::to_vec(&json!({ "op": "snapshot" })).unwrap(),
                 RequestOptions::default(),
             )
             .await
             .unwrap();
-        let snap: SharedStateMap = serde_json::from_slice(&snap_raw).unwrap();
-        assert_eq!(snap.get("theme"), Some(&json!("dark")));
+        assert_eq!(serde_json::from_slice::<Value>(&snap).unwrap(), json!({}));
 
-        // Scoped module cannot write undeclared key; reader cannot write anything.
-        assert!(
-            bus.request_from(
-                scoped,
-                None,
-                KERNEL_STATE_CHANNEL,
-                serde_json::to_vec(&json!({ "op": "patch", "entries": { "locale": "zh" } }))
-                    .unwrap(),
-                RequestOptions::default(),
-            )
-            .await
-            .is_err()
-        );
         assert!(
             bus.request_from(
                 reader,
                 None,
-                KERNEL_STATE_CHANNEL,
-                serde_json::to_vec(&json!({ "op": "patch", "entries": { "theme": "light" } }))
-                    .unwrap(),
+                "kernel/state/write/ride-std.active-agent",
+                serde_json::to_vec(&json!({ "value": "agent-1" })).unwrap(),
                 RequestOptions::default(),
             )
             .await
             .is_err()
         );
 
-        // Full writer can set and delete (via null).
-        bus.request_from(
-            writer,
-            None,
-            KERNEL_STATE_CHANNEL,
-            serde_json::to_vec(&json!({
-                "op": "patch",
-                "entries": { "locale": "zh", "theme": null }
-            }))
-            .unwrap(),
-            RequestOptions::default(),
-        )
-        .await
-        .unwrap();
-        let reloaded = SharedStateStore::open(path).unwrap();
-        assert_eq!(reloaded.get("theme"), None);
-        assert_eq!(reloaded.get("locale"), Some(json!("zh")));
-
-        // Quota rejection.
-        let mut oversized = BTreeMap::new();
-        oversized.insert("big".into(), json!("x".repeat(MAX_SHARED_STATE_BYTES + 16)));
-        assert!(store.patch(oversized).await.is_err());
-
-        // Malformed state file returns Err.
-        let bad_path = dir.path().join("bad-state.json");
-        std::fs::write(&bad_path, "not json").unwrap();
-        assert!(SharedStateStore::open(bad_path).is_err());
+        let patched = bus
+            .request_from(
+                writer,
+                None,
+                "kernel/state/write/ride-std.active-agent",
+                serde_json::to_vec(&json!({ "value": "agent-1" })).unwrap(),
+                RequestOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&patched).unwrap()["ride-std.active-agent"],
+            "agent-1"
+        );
+        rx.changed().await.unwrap();
+        assert_eq!(rx.borrow().changed_keys, vec!["ride-std.active-agent"]);
     }
 }

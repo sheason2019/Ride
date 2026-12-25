@@ -2,21 +2,19 @@
 //! `#reload` / `#catalog` / `#providers` handlers, and `#models/live` broadcast.
 
 use crate::config::{ProvidersConfig, load_config, reload_shared_config, save_config};
+use crate::contract::{CatalogResponse, ProvidersApplyResponse, ProvidersRequest, PublicModel};
+use crate::contract::{Effort, ModelConfig, ProviderConfig};
 use crate::ride::kernel::bus::{
     self, CongestionControl, Delivery, Priority, PublishOptions, PublishTarget,
 };
-use crate::ride::std_provider::provider::{
-    CatalogResponse, ProvidersApplyResponse, ProvidersRequest, PublicModel,
-};
-use crate::ride::std_provider::types::{Effort, ModelConfig, ProviderConfig};
 use serde::Deserialize;
 use std::sync::{Arc, LazyLock, RwLock};
 
-pub(crate) const MODELS_LIVE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#models/live";
-pub(crate) const RELOAD_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#reload";
-pub(crate) const CATALOG_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#catalog";
-pub(crate) const PROVIDERS_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#providers";
-pub(crate) const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
+pub(crate) const MODELS_LIVE_CHANNEL: &str = crate::contract::channels::PROVIDER_MODELS_LIVE;
+pub(crate) const RELOAD_CHANNEL: &str = crate::contract::channels::PROVIDER_CATALOG_RELOAD;
+pub(crate) const CATALOG_CHANNEL: &str = crate::contract::channels::PROVIDER_CATALOG_READ;
+pub(crate) const PROVIDERS_CHANNEL: &str = crate::contract::channels::PROVIDER_CONFIG_RPC;
+pub(crate) const CONFIG_CHANGED_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_CHANGED;
 
 pub(crate) struct ProviderState {
     config: RwLock<Arc<ProvidersConfig>>,

@@ -5,8 +5,8 @@ mod anthropic;
 mod openai;
 mod responses;
 
-use crate::ride::std_provider::types::{ApiType, ModelConfig, ProviderConfig, Role};
-use crate::ride::std_provider::types::{
+use crate::contract::{ApiType, ModelConfig, ProviderConfig, Role};
+use crate::contract::{
     ContentBlock, ImageSource, Prompt, PromptDelta, ToolCall, ToolCallStart, ToolSpec,
 };
 
@@ -318,14 +318,14 @@ impl OpenCall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::FinishReason;
+    use crate::contract::FinishReason;
 
     fn protocol(api_type: ApiType) -> Protocol {
         Protocol::new(&ProviderConfig {
             api_type,
             base_url: String::new(),
             api_key: String::new(),
-            auth_style: crate::ride::std_provider::types::AuthStyle::default(),
+            auth_style: crate::contract::AuthStyle::default(),
         })
     }
 
@@ -334,7 +334,7 @@ mod tests {
     /// reported as free text. Its result goes with it.
     #[test]
     fn a_broken_call_becomes_a_note_naming_its_json_kind() {
-        use crate::ride::std_provider::types::{ToolCall, ToolResult};
+        use crate::contract::{ToolCall, ToolResult};
 
         let prompts = vec![
             Prompt::new(Role::User, vec![ContentBlock::Text("do the thing".into())]),
@@ -466,12 +466,10 @@ mod tests {
             .expect("anthropic thinking start steps");
         assert_eq!(
             start.deltas,
-            vec![PromptDelta::Thinking(
-                crate::ride::std_provider::types::Thinking {
-                    text: String::new(),
-                    signature: None,
-                }
-            )]
+            vec![PromptDelta::Thinking(crate::contract::Thinking {
+                text: String::new(),
+                signature: None,
+            })]
         );
 
         let responses = protocol(ApiType::OpenaiResponses);
@@ -484,12 +482,10 @@ mod tests {
             .expect("responses reasoning item added steps");
         assert_eq!(
             added.deltas,
-            vec![PromptDelta::Thinking(
-                crate::ride::std_provider::types::Thinking {
-                    text: String::new(),
-                    signature: None,
-                }
-            )]
+            vec![PromptDelta::Thinking(crate::contract::Thinking {
+                text: String::new(),
+                signature: None,
+            })]
         );
     }
 }
@@ -497,14 +493,14 @@ mod tests {
 #[cfg(test)]
 mod tool_choice_tests {
     use super::*;
-    use crate::ride::std_provider::types::{Role, ToolSpec};
+    use crate::contract::{Role, ToolSpec};
 
     fn protocol(api_type: ApiType) -> Protocol {
         Protocol::new(&ProviderConfig {
             api_type,
             base_url: String::new(),
             api_key: String::new(),
-            auth_style: crate::ride::std_provider::types::AuthStyle::default(),
+            auth_style: crate::contract::AuthStyle::default(),
         })
     }
 
@@ -576,7 +572,7 @@ mod tool_choice_tests {
 
     #[test]
     fn info_blocks_serialize_with_newline_boundaries_across_all_protocols() {
-        use crate::ride::std_provider::types::{ToolResult, ToolResultBlock};
+        use crate::contract::{ToolResult, ToolResultBlock};
         let prompts = vec![
             Prompt::new(
                 Role::User,

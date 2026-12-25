@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ride_kernel::auth::{load_central_prefs, peer_connect_id};
-use ride_kernel::{KernelConfig, KernelRuntime, SharedStateMap, authorize_state_patch};
+use ride_kernel::{KernelConfig, KernelRuntime, SharedStateMap};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::Channel;
@@ -144,29 +144,20 @@ pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
     state.shared_state().snapshot()
 }
 
-const SHELL_STATE_PERMS: &[&str] = &[
-    "host/kernel:state/theme",
-    "host/kernel:state/locale",
-    "host/kernel:state/glass_tier",
-];
+const SHELL_STATE_KEYS: &[&str] = &["theme", "locale", "glass_tier"];
 
 #[tauri::command]
 pub async fn state_patch(
     state: State<'_, HostState>,
     patch: BTreeMap<String, Value>,
 ) -> Result<SharedStateMap, Failure> {
-    let mut perms = ride_kernel::ModulePermissions::default();
-    let mut grants = ride_kernel::PermissionGrants::new();
-    for id in SHELL_STATE_PERMS {
-        perms.uses.push(ride_kernel::PermissionUse {
-            permission: (*id).to_string(),
-            reason: String::new(),
-            optional: false,
-        });
-        grants.insert((*id).to_string(), ride_kernel::PermissionDecision::Allow);
+    for key in patch.keys() {
+        if !SHELL_STATE_KEYS.contains(&key.as_str()) {
+            return Err(Failure::from(ride_kernel::KernelError::Forbidden(format!(
+                "shell/ui is not permitted to patch state key `{key}`"
+            ))));
+        }
     }
-    let snapshot = (perms, grants);
-    authorize_state_patch(Some(&snapshot), "shell/ui", &patch).map_err(Failure::from)?;
     let updated = state
         .shared_state()
         .patch(patch)

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
+use crate::contract::{ConversationMove, RowsMove};
 use crate::network::sleep;
 use crate::peer::cache::Cache;
 use crate::peer::conversation::{self, Snapshot};
@@ -18,7 +19,6 @@ use crate::peer::domains::{self, AGENTS_LIVE_CHANNEL, MODELS_LIVE_CHANNEL, Media
 use crate::peer::media::MediaCache;
 use crate::protocol::wire::Failure;
 use crate::ride::kernel::bus;
-use crate::ride::std_peer::view::{ConversationMove, RowsMove};
 use crate::sync::{self, MovedEvent, PersistEvent, SyncFailedEvent};
 use crate::view::{AgentChange, AgentInfo, CatalogResponse, PublicModel};
 use wit_bindgen::rt::async_support::{JoinHandle, spawn_local};
@@ -504,7 +504,7 @@ fn read_row<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{ContentBlock, Role};
+    use crate::contract::{ContentBlock, Role};
     use crate::sync::{InboxEntry, PersistStatus};
 
     fn snapshot_of(agent_id: &str, rows: usize) -> Snapshot {

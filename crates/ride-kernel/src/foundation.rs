@@ -26,19 +26,33 @@ pub const DEFAULT_PORT: u16 = 17433;
 pub const KERNEL_ORIGIN: &str = "host/kernel";
 
 /// Generic flush channel broadcast to mounted peer and embedded-central modules.
-pub const KERNEL_FLUSH_CHANNEL: &str = "host/kernel#flush";
+pub const KERNEL_FLUSH_CHANNEL: &str = "kernel/flush";
 
-/// Kernel configuration RPC and invalidation notification channels.
-pub const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
-pub const KERNEL_CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
-pub const KERNEL_CONFIG_APPLY_PREFIX: &str = "host/kernel#config/apply";
+/// Kernel configuration channels.
+pub const KERNEL_CONFIG_PREFIX: &str = "kernel/config";
+pub const KERNEL_CONFIG_RELOAD_CHANNEL: &str = "kernel/config/reload";
+pub const KERNEL_CONFIG_CHANGED_CHANNEL: &str = "kernel/config/changed";
 
-/// Kernel shared-state RPC and invalidation notification channels.
-pub const KERNEL_STATE_CHANNEL: &str = "host/kernel#state";
-pub const KERNEL_STATE_CHANGED_CHANNEL: &str = "host/kernel#state/changed";
+/// Kernel shared-state channels.
+pub const KERNEL_STATE_READ_CHANNEL: &str = "kernel/state/read";
+pub const KERNEL_STATE_WRITE_PREFIX: &str = "kernel/state/write";
+pub const KERNEL_STATE_CHANGED_CHANNEL: &str = "kernel/state/changed";
+
+/// Host-only control plane channels.
+pub const KERNEL_MODULES_CHANNEL: &str = "kernel/modules";
+pub const KERNEL_MODULES_INSTALL_CHANNEL: &str = "kernel/modules/install";
+pub const KERNEL_PERMISSIONS_CHANNEL: &str = "kernel/permissions";
+pub const KERNEL_PERMISSIONS_PENDING_CHANNEL: &str = "kernel/permissions/pending";
+
+/// Virtual kernel capability channels (no bus frames; governed by the same channel ACL table).
+pub const VIRTUAL_HOST_FS: &str = "kernel/host/fs";
+pub const VIRTUAL_HOST_EXEC: &str = "kernel/host/exec";
+pub const VIRTUAL_HOST_ENV: &str = "kernel/host/env";
+pub const VIRTUAL_CLIPBOARD_READ: &str = "kernel/clipboard/read";
+pub const VIRTUAL_CLIPBOARD_WRITE: &str = "kernel/clipboard/write";
 
 /// Local notification published when the Zenoh link transitions to connected.
-pub const LINK_UP_CHANNEL: &str = "host/kernel#link/up";
+pub const LINK_UP_CHANNEL: &str = "kernel/link/up";
 
 pub(crate) fn default_protocol() -> String {
     PROTOCOL_VERSION.to_string()

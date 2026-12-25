@@ -335,18 +335,7 @@ function packageOciRelease(
   const version = manifest.version;
   const refName = normalizeTag(rawTag, version, modName);
   const protocol = manifest.protocol;
-  const uses = [
-    ...new Set(
-      (manifest.permissions?.uses ?? []).map((entry) =>
-        typeof entry === "string" ? entry : entry.permission,
-      ),
-    ),
-  ].sort();
-  const defines = [
-    ...new Set(
-      (manifest.permissions?.defines ?? []).map((entry) => `${id}:${entry.name}`),
-    ),
-  ].sort();
+  const { permissions: uses, provides_channels: providesChannels } = extractAsyncApiSummary(manifest);
 
   const layoutDir = path.join(distDir, `${modName}.oci`);
   fs.rmSync(layoutDir, { recursive: true, force: true });
@@ -427,7 +416,9 @@ function packageOciRelease(
     "dev.ride.module.essential": String(Boolean(manifest.essential)),
     "dev.ride.protocol": protocol,
     "dev.ride.permissions.uses": uses.join(","),
-    ...(defines.length > 0 ? { "dev.ride.permissions.defines": defines.join(",") } : {}),
+    ...(providesChannels.length > 0
+      ? { "dev.ride.channels.provides": providesChannels.join(",") }
+      : {}),
   };
   if (repoUrl) {
     manifestAnnotations["org.opencontainers.image.source"] = repoUrl;
@@ -502,6 +493,42 @@ function packageOciRelease(
   return metadata;
 }
 
+function extractAsyncApiSummary(manifest) {
+  const api = manifest.asyncapi;
+  if (!api || typeof api !== "object") {
+    return { permissions: [], provides_channels: [] };
+  }
+  const channels = api.channels ?? {};
+  const operations = Object.values(api.operations ?? {});
+  const provides = new Set();
+  const external = new Set();
+  for (const op of operations) {
+    const ref = op?.channel?.$ref ?? "";
+    const chKey = ref.startsWith("#/channels/") ? ref.slice("#/channels/".length) : null;
+    const ch = chKey ? channels[chKey] : null;
+    const addr = typeof ch?.address === "string" ? ch.address.replace(/\{[^}]+\}/g, "*") : null;
+    if (!addr) continue;
+    const mode = op["x-mode"] ?? "request";
+    const action = op.action;
+    const isAuth =
+      (mode === "request" || mode === "request_stream")
+        ? action === "receive"
+        : (mode === "publish" || mode === "gather" || mode === "liveliness")
+          ? action === "send"
+          : false;
+    if (isAuth) {
+      provides.add(addr);
+    } else if (!op["x-optional"]) {
+      external.add(addr);
+    }
+  }
+  for (const addr of provides) external.delete(addr);
+  return {
+    permissions: [...external].sort(),
+    provides_channels: [...provides].sort(),
+  };
+}
+
 export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, catalogName, catalogDescription }) {
   const ordered = [
     ...moduleNames.filter((name) => MODULE_CONFIGS[name].meta),
@@ -515,13 +542,7 @@ export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, cata
     const refName = normalizeTag(rawTag, manifest.version, modName);
     protocol ??= manifest.protocol;
     version ??= manifest.version;
-    const uses = [
-      ...new Set(
-        (manifest.permissions?.uses ?? []).map((entry) =>
-          typeof entry === "string" ? entry : entry.permission,
-        ),
-      ),
-    ].sort();
+    const { permissions, provides_channels } = extractAsyncApiSummary(manifest);
     return {
       id: manifest.id,
       reference: `${manifest.id}:${refName}`,
@@ -531,7 +552,8 @@ export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, cata
       protocol: manifest.protocol,
       category: modCfg.category,
       tags: modCfg.tags ?? [],
-      permissions: uses,
+      permissions,
+      provides_channels,
       is_meta: Boolean(modCfg.meta),
     };
   });

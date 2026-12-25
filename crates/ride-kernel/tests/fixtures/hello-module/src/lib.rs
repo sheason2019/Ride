@@ -38,7 +38,7 @@ fn esc(s: &str) -> String {
 async fn prove(key: &str, value: &str) {
     let payload = format!(r#"{{"{}":"{}"}}"#, esc(key), esc(value)).into_bytes();
     let _ = bus::request(
-        "local/hello-module#ext/proof".to_string(),
+        "hello/ext/proof".to_string(),
         payload,
         req_opts(),
     )
@@ -55,12 +55,11 @@ impl Guest for Component {
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         for ch in [
-            "local/hello-module#ext/proof",
-            "local/hello-module#hello",
-            "host/kernel#flush",
-            "#rpc",
-            "ghcr.io/ride/ifaces/greeter#rpc",
-            "#updates",
+            "hello/ext/proof",
+            "hello/greet/hello",
+            "kernel/flush",
+            "greeter/api/rpc",
+            "greeter/api/updates",
         ] {
             if let Ok(mut stream) = ctx.subscribe(ch.to_string()).await {
                 let tx = tx.clone();
@@ -86,7 +85,7 @@ impl Guest for Component {
             let Some((channel, delivery)) = next_item else {
                 break;
             };
-            if channel == "#updates" {
+            if channel == "greeter/api/updates" {
                 let id = identity();
                 spawn_local(async move {
                     let payload = format!(r#"{{"identity":"{}","kind":"initial"}}"#, esc(&id));
@@ -109,15 +108,15 @@ impl Guest for Component {
 async fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
     let id = identity();
     match channel {
-        "local/hello-module#ext/proof" => Ok(br#"{"proof-seen":"yes"}"#.to_vec()),
-        "local/hello-module#hello" => Ok(
+        "hello/ext/proof" => Ok(br#"{"proof-seen":"yes"}"#.to_vec()),
+        "hello/greet/hello" => Ok(
             format!(r#"{{"who":"{}","done:{}":"yes"}}"#, esc(&id), esc(&id)).into_bytes(),
         ),
-        "host/kernel#flush" => {
+        "kernel/flush" => {
             let _ = std::fs::write("/module/flushed", id.as_bytes());
             Ok(id.into_bytes())
         }
-        "#rpc" | "ghcr.io/ride/ifaces/greeter#rpc" => {
+        "greeter/api/rpc" => {
             let meta = d.meta();
             let req = String::from_utf8(d.payload()).unwrap_or_default();
             let resp = format!(

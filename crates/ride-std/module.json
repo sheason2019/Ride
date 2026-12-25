@@ -2,7 +2,7 @@
   "id": "ghcr.io/sheason2019/ride-std",
   "version": "0.1.2-dev.5",
   "protocol": "0.1.2",
-  "dependencies": [
+  "packages": [
     {
       "package": "ghcr.io/sheason2019/ride-std-chat",
       "version": "0.1.0"
@@ -19,6 +19,5 @@
       "package": "ghcr.io/sheason2019/ride-std-provider",
       "version": "0.1.0"
     }
-  ],
-  "permissions": {}
+  ]
 }

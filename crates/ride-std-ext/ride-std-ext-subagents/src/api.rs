@@ -1,18 +1,18 @@
 //! Bus peer for `ride-std::agent::api`.
 
-use crate::ride::kernel::bus::{self, RequestOptions};
-use crate::ride::std_agent::api::{
+use crate::contract::ContentBlock;
+use crate::contract::{
     AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PageRead, PostRequest,
     RecordByIdRead, SearchRead,
 };
-use crate::ride::std_agent::events::{RecordEntry, Status as WireStatus};
-use crate::ride::std_provider::types::ContentBlock;
+use crate::contract::{RecordEntry, Status as WireStatus};
+use crate::ride::kernel::bus::{self, RequestOptions};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
-const AGENT_API: &str = "ghcr.io/sheason2019/ride-std-agent#api";
+const AGENT_API: &str = crate::contract::channels::AGENT_SESSION_API;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]

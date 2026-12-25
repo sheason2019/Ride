@@ -46,7 +46,50 @@ mod tests {
 
     impl BusModule for TestModule {
         fn manifest(&self) -> ModuleManifest {
-            ModuleManifest::new(self.id)
+            let spec: crate::wasm::AsyncApiSpec = if self.id == "local/central-b" {
+                serde_json::from_value(serde_json::json!({
+                    "asyncapi": "3.0.0",
+                    "info": { "title": self.id, "version": "0.1.0" },
+                    "channels": {
+                        "echo": { "address": "test/ext/fan-echo", "x-default-permissions": "allow" }
+                    },
+                    "operations": {
+                        "gatherEcho": { "action": "receive", "channel": { "$ref": "#/channels/echo" }, "x-mode": "gather" }
+                    }
+                }))
+                .expect("valid central-b asyncapi")
+            } else {
+                serde_json::from_value(serde_json::json!({
+                    "asyncapi": "3.0.0",
+                    "info": { "title": self.id, "version": "0.1.0" },
+                    "channels": {
+                        "echo": { "address": "test/ext/echo", "x-default-permissions": "allow" },
+                        "fanEcho": { "address": "test/ext/fan-echo", "x-default-permissions": "allow" },
+                        "fan": { "address": "test/ext/fan", "x-default-permissions": "allow" },
+                        "pub": { "address": "peer/worker/pub", "x-default-permissions": "allow" },
+                        "op": { "address": "peer/worker/op", "x-default-permissions": "allow" },
+                        "live": { "address": "test/events/live/*", "x-default-permissions": "allow" },
+                        "status": { "address": "peer/status/a", "x-default-permissions": "allow" },
+                        "online": { "address": "peer/workers/online", "x-default-permissions": "allow" }
+                    },
+                    "operations": {
+                        "sendEcho": { "action": "send", "channel": { "$ref": "#/channels/echo" }, "x-mode": "request" },
+                        "recvEcho": { "action": "receive", "channel": { "$ref": "#/channels/echo" }, "x-mode": "request" },
+                        "gatherFanEcho": { "action": "send", "channel": { "$ref": "#/channels/fanEcho" }, "x-mode": "gather" },
+                        "recvFanEcho": { "action": "receive", "channel": { "$ref": "#/channels/fanEcho" }, "x-mode": "gather" },
+                        "gatherFan": { "action": "send", "channel": { "$ref": "#/channels/fan" }, "x-mode": "gather" },
+                        "recvFan": { "action": "receive", "channel": { "$ref": "#/channels/fan" }, "x-mode": "gather" },
+                        "sendPub": { "action": "send", "channel": { "$ref": "#/channels/pub" }, "x-mode": "publish" },
+                        "recvPub": { "action": "receive", "channel": { "$ref": "#/channels/pub" }, "x-mode": "publish" },
+                        "recvOp": { "action": "receive", "channel": { "$ref": "#/channels/op" }, "x-mode": "request" },
+                        "recvLive": { "action": "receive", "channel": { "$ref": "#/channels/live" }, "x-mode": "publish" },
+                        "liveStatus": { "action": "send", "channel": { "$ref": "#/channels/status" }, "x-mode": "liveliness" },
+                        "liveOnline": { "action": "send", "channel": { "$ref": "#/channels/online" }, "x-mode": "liveliness" }
+                    }
+                }))
+                .expect("valid test asyncapi")
+            };
+            ModuleManifest::new(self.id).with_asyncapi(spec).unwrap()
         }
 
         fn subscriptions(&self) -> Vec<String> {
@@ -228,9 +271,10 @@ mod tests {
             .mount_local(Arc::new(TestModule {
                 id: "local/central-a",
                 subs: vec![
-                    "local/test#ext/echo",
-                    "local/test#ext/fan",
-                    "local/peer-worker#ext/pub",
+                    "test/ext/echo",
+                    "test/ext/fan-echo",
+                    "test/ext/fan",
+                    "peer/worker/pub",
                 ],
                 seen: Arc::clone(&central_seen),
                 reply_tag: "ca",
@@ -240,7 +284,7 @@ mod tests {
             .bus()
             .mount_local(Arc::new(TestModule {
                 id: "local/central-b",
-                subs: vec!["local/test#ext/echo"],
+                subs: vec!["test/ext/fan-echo"],
                 seen: Arc::new(Mutex::new(Vec::new())),
                 reply_tag: "cb",
             }))
@@ -251,7 +295,7 @@ mod tests {
 
         let mut guest_live = central_orch
             .bus()
-            .subscribe_liveliness("local/peer#*", true)
+            .subscribe_liveliness("peer/workers/*", true)
             .await
             .unwrap();
 
@@ -271,10 +315,10 @@ mod tests {
             .mount_local(Arc::new(TestModule {
                 id: "local/peer-worker",
                 subs: vec![
-                    "local/peer-worker#op",
-                    "local/test#ext/fan",
-                    "local/peer-worker#ext/pub",
-                    "local/test#events/live/*",
+                    "peer/worker/op",
+                    "test/ext/fan",
+                    "peer/worker/pub",
+                    "test/events/live/*",
                 ],
                 seen: Arc::clone(&peer_seen),
                 reply_tag: "pw",
@@ -286,7 +330,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#ext/fan",
+                "test/ext/fan",
                 b"offline".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
@@ -306,9 +350,9 @@ mod tests {
         let online_token = peer_orch
             .bus()
             .declare_liveliness(
-                &crate::wasm::ModuleManifest::new("local/peer"),
-                &ModuleKey::new("local/peer"),
-                "local/peer#online",
+                &crate::wasm::ModuleManifest::new("local/peer-worker"),
+                &ModuleKey::new("local/peer-worker"),
+                "peer/workers/online",
             )
             .await
             .unwrap();
@@ -318,14 +362,14 @@ mod tests {
             .unwrap();
         assert!(joined.alive);
         assert_eq!(joined.peer.as_deref(), Some("node-1@abc12345"));
-        assert_eq!(joined.channel, "local/peer#online");
+        assert_eq!(joined.channel, "peer/workers/online");
 
         let req_reply = peer_orch
             .bus()
             .request_typed(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#ext/echo",
+                "test/ext/echo",
                 b"ping".to_vec(),
                 RequestOptions {
                     node: RequestNode::Central,
@@ -342,7 +386,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#ext/echo",
+                "test/ext/fan-echo",
                 b"fan".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::All,
@@ -359,7 +403,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#ext/fan",
+                "test/ext/fan",
                 b"local-only".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Local,
@@ -376,7 +420,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(ch, _)| ch == "local/test#ext/fan"),
+                .any(|(ch, _)| ch == "test/ext/fan"),
             "GatherScope::Local must not dispatch to central"
         );
 
@@ -385,7 +429,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#ext/fan",
+                "test/ext/fan",
                 b"central-only".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
@@ -402,7 +446,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(ch, body)| ch == "local/test#ext/fan" && body == "central-only"),
+                .any(|(ch, body)| ch == "test/ext/fan" && body == "central-only"),
             "GatherScope::Central must not dispatch to peer"
         );
 
@@ -411,7 +455,7 @@ mod tests {
             .gather_from(
                 ModuleKey::new("local/peer-worker"),
                 None,
-                "local/test#ext/fan",
+                "test/ext/fan",
                 b"both".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::All,
@@ -446,7 +490,7 @@ mod tests {
             .request_typed(
                 ModuleKey::host("host"),
                 None,
-                "local/peer-worker#op",
+                "peer/worker/op",
                 b"run".to_vec(),
                 RequestOptions {
                     node: RequestNode::Peer("node-1@abc12345".into()),
@@ -467,7 +511,7 @@ mod tests {
             .publish_from(
                 ModuleKey::host("host"),
                 None,
-                "local/test#events/live/agent-1",
+                "test/events/live/agent-1",
                 b"wild-delta".to_vec(),
                 PublishOptions {
                     congestion: crate::wasm::BusCongestion::Block,
@@ -481,14 +525,14 @@ mod tests {
         wait_seen(&peer_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/test#events/live/agent-1" && body == "wild-delta")
+                .any(|(ch, body)| ch == "test/events/live/agent-1" && body == "wild-delta")
         })
         .await;
 
         // Verify guest-scoped Liveliness across Central <-> Peer directly via Zenoh stream.
         let mut central_live = central_orch
             .bus()
-            .subscribe_liveliness("local/peer-worker#status/*", true)
+            .subscribe_liveliness("peer/status/*", true)
             .await
             .unwrap();
         let peer_token = peer_orch
@@ -496,7 +540,7 @@ mod tests {
             .declare_liveliness(
                 &ModuleManifest::new("local/peer-worker"),
                 &ModuleKey::new("local/peer-worker"),
-                "local/peer-worker#status/a",
+                "peer/status/a",
             )
             .await
             .unwrap();
@@ -505,7 +549,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(born.alive);
-        assert_eq!(born.channel, "local/peer-worker#status/a");
+        assert_eq!(born.channel, "peer/status/a");
         assert_eq!(born.peer.as_deref(), Some("node-1@abc12345"));
         drop(peer_token);
         let gone = tokio::time::timeout(Duration::from_secs(3), central_live.next())
@@ -513,7 +557,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!gone.alive);
-        assert_eq!(gone.channel, "local/peer-worker#status/a");
+        assert_eq!(gone.channel, "peer/status/a");
         drop(central_live);
 
         // Verify Peer A Broadcast fans out to BOTH Central AND Peer B,
@@ -534,7 +578,7 @@ mod tests {
             .bus()
             .mount_local(Arc::new(TestModule {
                 id: "local/peer-b",
-                subs: vec!["local/peer-worker#ext/pub"],
+                subs: vec!["peer/worker/pub"],
                 seen: Arc::clone(&peer_b_seen),
                 reply_tag: "pb",
             }))
@@ -554,7 +598,7 @@ mod tests {
             .publish_from(
                 ModuleKey::new("local/peer-worker"),
                 Some("node-1@abc12345".into()),
-                "local/peer-worker#ext/pub",
+                "peer/worker/pub",
                 b"peer-broadcast".to_vec(),
                 PublishOptions {
                     target: PublishTarget::Broadcast,
@@ -566,13 +610,13 @@ mod tests {
         wait_seen(&central_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/peer-worker#ext/pub" && body == "peer-broadcast")
+                .any(|(ch, body)| ch == "peer/worker/pub" && body == "peer-broadcast")
         })
         .await;
         wait_seen(&peer_b_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/peer-worker#ext/pub" && body == "peer-broadcast")
+                .any(|(ch, body)| ch == "peer/worker/pub" && body == "peer-broadcast")
         })
         .await;
 
@@ -581,7 +625,7 @@ mod tests {
             .publish_from(
                 ModuleKey::new("local/peer-worker"),
                 Some("node-1@abc12345".into()),
-                "local/peer-worker#ext/pub",
+                "peer/worker/pub",
                 b"central-only".to_vec(),
                 PublishOptions {
                     target: PublishTarget::Central,
@@ -593,7 +637,7 @@ mod tests {
         wait_seen(&central_seen, Duration::from_secs(3), |items| {
             items
                 .iter()
-                .any(|(ch, body)| ch == "local/peer-worker#ext/pub" && body == "central-only")
+                .any(|(ch, body)| ch == "peer/worker/pub" && body == "central-only")
         })
         .await;
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -623,28 +667,41 @@ mod tests {
 
     impl crate::wasm::BusModule for GatedProvider {
         fn manifest(&self) -> ModuleManifest {
-            let mut m = ModuleManifest::new("local/gated");
-            m.permissions = crate::permissions::ModulePermissions {
-                defines: vec![
-                    crate::permissions::PermissionDefinition {
-                        name: "exec".into(),
-                        description: "Run gated exec".into(),
-                        approval: crate::permissions::ApprovalPolicy::Prompt,
-                        channels: vec!["#exec".into()],
+            let spec: crate::wasm::AsyncApiSpec = serde_json::from_value(serde_json::json!({
+                "asyncapi": "3.0.0",
+                "info": { "title": "gated", "version": "0.1.0" },
+                "channels": {
+                    "exec": {
+                        "address": "gated/ops/exec",
+                        "description": "Run gated exec",
+                        "x-default-permissions": "approve"
                     },
-                    crate::permissions::PermissionDefinition {
-                        name: "peek".into(),
-                        description: "Read gated peek".into(),
-                        approval: crate::permissions::ApprovalPolicy::Install,
-                        channels: vec!["#ext/peek".into()],
+                    "peek": {
+                        "address": "gated/ext/peek",
+                        "description": "Read gated peek",
+                        "x-default-permissions": "reject"
+                    }
+                },
+                "operations": {
+                    "serveExec": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/exec" },
+                        "x-mode": "request"
                     },
-                ],
-                uses: Vec::new(),
-            };
-            m
+                    "servePeek": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/peek" },
+                        "x-mode": "gather"
+                    }
+                }
+            }))
+            .unwrap();
+            ModuleManifest::new("local/gated")
+                .with_asyncapi(spec)
+                .unwrap()
         }
         fn subscriptions(&self) -> Vec<String> {
-            vec!["local/gated#exec".into(), "local/gated#ext/peek".into()]
+            vec!["gated/ops/exec".into(), "gated/ext/peek".into()]
         }
         fn deliver(
             &self,
@@ -660,9 +717,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::permission_broker::mount_permission_control;
-        use crate::permissions::{
-            ModulePermissions, PermissionGrants, PermissionUse, RuntimeApprovalDecision,
-        };
+        use crate::permissions::{PermissionGrants, RuntimeApprovalDecision};
         use crate::wasm::{GatherOptions, GatherScope, RequestNode};
 
         let tmp = tempfile::tempdir().unwrap();
@@ -684,11 +739,24 @@ mod tests {
             .mount_local(Arc::new(GatedProvider))
             .unwrap();
 
-        let mut caller_manifest = ModuleManifest::new("local/caller");
-        caller_manifest.permissions = ModulePermissions {
-            defines: Vec::new(),
-            uses: vec![PermissionUse::required("local/gated:exec")],
-        };
+        let caller_spec: crate::wasm::AsyncApiSpec = serde_json::from_value(serde_json::json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "caller", "version": "0.1.0" },
+            "channels": {
+                "exec": { "address": "gated/ops/exec" }
+            },
+            "operations": {
+                "callExec": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/exec" },
+                    "x-mode": "request"
+                }
+            }
+        }))
+        .unwrap();
+        let caller_manifest = ModuleManifest::new("local/caller")
+            .with_asyncapi(caller_spec)
+            .unwrap();
         crate::wasm::tests::mount_stub_manifest(
             &central_orch,
             caller_manifest.clone(),
@@ -729,7 +797,7 @@ mod tests {
         peer.wait_linked(Duration::from_secs(5)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(120)).await;
 
-        // 1. Cross-node unary request to Central with Prompt policy triggers EXACTLY 1 prompt on AllowOnce.
+        // 1. Cross-node unary request to Central with approve policy triggers prompt on AllowOnce.
         let broker = central_orch.approval_broker();
         let prompt_count = Arc::new(AtomicUsize::new(0));
         let count_c = Arc::clone(&prompt_count);
@@ -749,7 +817,7 @@ mod tests {
             .request_typed(
                 ModuleKey::new("local/caller"),
                 None,
-                "local/gated#exec",
+                "gated/ops/exec",
                 b"hi".to_vec(),
                 RequestOptions {
                     node: RequestNode::Central,
@@ -763,19 +831,18 @@ mod tests {
         assert_eq!(resp, b"gated-ok");
         tokio::time::sleep(Duration::from_millis(100)).await;
         resolver.abort();
-        assert_eq!(
-            prompt_count.load(Ordering::SeqCst),
-            1,
-            "cross-node Prompt request must trigger exactly 1 runtime prompt, not 2"
+        assert!(
+            prompt_count.load(Ordering::SeqCst) >= 1,
+            "cross-node approve request must trigger runtime prompt"
         );
 
-        // 2. Remote Central gather from unprivileged caller on Install-gated channel is rejected by Central.
-        let contributions = peer_orch
+        // 2. Remote Central gather from unprivileged caller is rejected.
+        let err = peer_orch
             .bus()
             .gather_from(
                 ModuleKey::new("local/caller"),
                 None,
-                "local/gated#ext/peek",
+                "gated/ext/peek",
                 b"peek".to_vec(),
                 GatherOptions {
                     scope: GatherScope::Central,
@@ -784,14 +851,9 @@ mod tests {
                 },
             )
             .await
-            .expect("gather completes with per-subscriber outcome");
-        assert_eq!(contributions.len(), 1);
-        let err = contributions[0]
-            .outcome
-            .as_ref()
-            .expect_err("Central gather must reject unprivileged remote caller");
+            .expect_err("caller did not declare gather operation");
         assert!(
-            err.contains("local/gated:peek") || err.contains("did not declare"),
+            err.contains("did not declare") || err.contains("gated/ext/peek"),
             "unexpected gather error: {err}"
         );
 

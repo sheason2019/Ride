@@ -97,13 +97,13 @@ describe('Single-module OCI package toggles and approvals', () => {
         makeModule({
           id: 'local/mod-b',
           enabled: false,
-          pending_permissions: ['host/kernel:fs'],
+          pending_permissions: ['kernel/host/fs'],
           required_permissions: [
             {
-              permission: 'host/kernel:fs',
+              permission: 'kernel/host/fs',
               provider: 'host/kernel',
               description: 'Read and write host filesystem',
-              approval: 'install',
+              default_permission: 'approve',
               pending: true,
             },
           ],
@@ -122,7 +122,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await user.click(screen.getByTestId('module-approve-confirm-btn'));
     await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-b', true, ['host/kernel:fs']);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-b', true, ['kernel/host/fs']);
     });
   });
 
@@ -281,21 +281,21 @@ describe('Single-module OCI package toggles and approvals', () => {
       explicit: false,
       required_permissions: [
         {
-          permission: 'host/kernel:fs',
+          permission: 'kernel/host/fs',
           provider: 'host/kernel',
           description: 'Read and write host filesystem',
-          approval: 'install',
+          default_permission: 'approve',
           pending: true,
         },
         {
-          permission: 'host/kernel:exec',
+          permission: 'kernel/host/exec',
           provider: 'host/kernel',
           description: 'Run host processes',
-          approval: 'install',
+          default_permission: 'approve',
           pending: true,
         },
       ],
-      pending_permissions: ['host/kernel:fs', 'host/kernel:exec'],
+      pending_permissions: ['kernel/host/fs', 'kernel/host/exec'],
     });
     const modules = [meta, hiddenDep];
 
@@ -314,7 +314,7 @@ describe('Single-module OCI package toggles and approvals', () => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith(
         'ghcr.io/sheason2019/ride-std-ext-dispatch',
         true,
-        ['host/kernel:fs', 'host/kernel:exec'],
+        ['kernel/host/fs', 'kernel/host/exec'],
       );
     });
 
@@ -360,15 +360,15 @@ describe('Single-module OCI package toggles and approvals', () => {
     const readJson = (p: string) => JSON.parse(fs.readFileSync(p, 'utf8')) as {
       id: string;
       essential?: boolean;
-      permissions?: {
-        defines?: Array<{ name: string; approval?: string }>;
-        uses?: Array<string | { permission: string; optional?: boolean }>;
+      packages?: Array<{ package?: string; version?: string }>;
+      asyncapi?: {
+        channels?: Record<string, { address?: string }>;
+        operations?: Record<string, { action?: string; channel?: { $ref?: string } }>;
       };
-      dependencies?: Array<{ package?: string; version?: string }>;
     };
-    const usedPerms = (m: ReturnType<typeof readJson>) =>
-      (m.permissions?.uses ?? []).map((u) => (typeof u === 'string' ? u : u.permission));
-    const hostPrivileged = new Set(['host/kernel:fs', 'host/kernel:exec', 'host/kernel:env']);
+    const channelAddresses = (m: ReturnType<typeof readJson>) =>
+      Object.values(m.asyncapi?.channels ?? {}).map((c) => c.address ?? '');
+    const hostPrivileged = new Set(['kernel/host/fs', 'kernel/host/exec', 'kernel/host/env']);
 
     const stdMeta = readJson(path.join(stdDir, 'module.json'));
     const stdManifests = [
@@ -381,16 +381,16 @@ describe('Single-module OCI package toggles and approvals', () => {
 
     for (const manifest of stdManifests) {
       expect(
-        usedPerms(manifest).filter((p) => hostPrivileged.has(p)),
+        channelAddresses(manifest).filter((p) => hostPrivileged.has(p)),
         manifest.id,
       ).toEqual([]);
-      for (const dep of manifest.dependencies ?? []) {
+      for (const dep of manifest.packages ?? []) {
         expect(dep.package ?? '', manifest.id).not.toContain('ride-std-ext-');
       }
     }
 
     const extMeta = readJson(path.join(extDir, 'module.json'));
-    expect(extMeta.dependencies).toContainEqual(
+    expect(extMeta.packages).toContainEqual(
       expect.objectContaining({
         package: 'ghcr.io/sheason2019/ride-std-ext-dispatch',
       }),
@@ -398,15 +398,9 @@ describe('Single-module OCI package toggles and approvals', () => {
 
     const extDispatch = readJson(path.join(extDir, 'ride-std-ext-dispatch/module.json'));
     expect(extDispatch.essential).toBeFalsy();
-    expect(usedPerms(extDispatch)).toEqual([
-      'host/kernel:fs',
-      'host/kernel:exec',
-      'host/kernel:env',
-    ]);
-    expect((extDispatch.permissions?.defines ?? []).map((d) => d.name)).toEqual([
-      'tools/exec',
-      'machines/read',
-    ]);
+    expect(channelAddresses(extDispatch).filter((p) => hostPrivileged.has(p))).toEqual(
+      expect.arrayContaining(['kernel/host/fs', 'kernel/host/exec', 'kernel/host/env']),
+    );
   });
 
   it('allows disabling dependency-blocked modules and surfaces warnings instead of disabled toast on blocked enable', async () => {

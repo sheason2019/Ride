@@ -10,13 +10,17 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
+pub use crate::asyncapi::{
+    AsyncApiSpec, ChannelLocality, CompiledAsyncApi, DefaultPermission, OperationAction,
+    OperationMode, PayloadValidator,
+};
 pub use crate::foundation::{
     KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE, ModuleKey, NodeRole, PROTOCOL_VERSION,
     WIT_DEFINITION,
 };
 pub use crate::permissions::{
-    ApprovalPolicy, ModulePermissions, PermissionDecision, PermissionDefinition, PermissionGrants,
-    PermissionId, PermissionUse,
+    PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
+    RuntimeApprovalDecision,
 };
 pub use crate::zenoh_proto::wasm_executor;
 pub use crate::zenoh_proto::{
@@ -195,6 +199,7 @@ mod authz;
 pub(crate) mod bus;
 pub(crate) mod dispatch;
 mod host;
+mod inbound;
 pub(crate) mod lifecycle;
 pub mod manifest;
 

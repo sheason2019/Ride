@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::contract::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
+use crate::contract::{ToolExecuteResponse, ToolOutputEvent};
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
-use crate::ride::std_agent::ext::{ToolExecuteResponse, ToolOutputEvent};
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle};
 
 /// The tools that take a machine URL, by name.
 pub const CLAIMED: [&str; 7] = [

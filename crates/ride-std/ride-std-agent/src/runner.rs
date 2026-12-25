@@ -2,13 +2,11 @@
 
 use super::cancel::CancelReason;
 use super::compact::{self, CompactRequest, Fold};
-use crate::ride::std_agent::events::{
+use crate::contract::{
     AgentEvent, AssistantFinishedEvent, AssistantStartedEvent, CompactedEvent, DraftDeltaEvent,
     ThinkingMarkedEvent, ToolFinishedEvent, ToolStartedEvent,
 };
-use crate::ride::std_provider::types::{
-    ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolSpec, Usage,
-};
+use crate::contract::{ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolSpec, Usage};
 use futures::FutureExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -390,9 +388,7 @@ fn thinking_change(delta: &PromptDelta, started: &mut bool, ended: &mut bool) ->
 #[cfg(test)]
 mod tests {
     use super::{ThinkingChange, is_context_overflow, thinking_change};
-    use crate::ride::std_provider::types::{
-        FinishReason, PromptDelta, Thinking, ToolCall, ToolCallStart, Usage,
-    };
+    use crate::contract::{FinishReason, PromptDelta, Thinking, ToolCall, ToolCallStart, Usage};
 
     fn thinking_delta() -> PromptDelta {
         PromptDelta::Thinking(Thinking {

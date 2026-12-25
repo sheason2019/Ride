@@ -6,7 +6,7 @@ use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
-const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+const KERNEL_CONFIG_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_MCP;
 pub(crate) const SECTION: &str = "mcp";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,19 +227,6 @@ pub(crate) fn validate(servers: &BTreeMap<String, McpServerConfig>) -> Result<()
     Ok(())
 }
 
-#[derive(Serialize)]
-struct GetSectionReq<'a> {
-    op: &'a str,
-    section: &'a str,
-}
-
-#[derive(Serialize)]
-struct SetSectionReq<'a> {
-    op: &'a str,
-    section: &'a str,
-    value: &'a BTreeMap<String, McpServerConfig>,
-}
-
 fn local_opts() -> RequestOptions {
     RequestOptions {
         node: RequestNode::Local,
@@ -251,11 +238,8 @@ fn local_opts() -> RequestOptions {
 }
 
 pub(crate) async fn load() -> Result<BTreeMap<String, McpServerConfig>, String> {
-    let payload = serde_json::to_vec(&GetSectionReq {
-        op: "get",
-        section: SECTION,
-    })
-    .map_err(|err| err.to_string())?;
+    let payload =
+        serde_json::to_vec(&serde_json::json!({ "op": "get" })).map_err(|err| err.to_string())?;
     let raw = bus::request(KERNEL_CONFIG_CHANNEL.to_string(), payload, local_opts()).await?;
     let servers: Option<BTreeMap<String, McpServerConfig>> =
         serde_json::from_slice(&raw).map_err(|err| format!("invalid mcp config: {err}"))?;
@@ -266,12 +250,8 @@ pub(crate) async fn load() -> Result<BTreeMap<String, McpServerConfig>, String> 
 
 pub(crate) async fn save(servers: &BTreeMap<String, McpServerConfig>) -> Result<(), String> {
     validate(servers)?;
-    let payload = serde_json::to_vec(&SetSectionReq {
-        op: "set",
-        section: SECTION,
-        value: servers,
-    })
-    .map_err(|err| err.to_string())?;
+    let payload = serde_json::to_vec(&serde_json::json!({ "op": "set", "value": servers }))
+        .map_err(|err| err.to_string())?;
     let _ = bus::request(KERNEL_CONFIG_CHANNEL.to_string(), payload, local_opts()).await?;
     Ok(())
 }

@@ -10,6 +10,7 @@ description = "The ride peer wasm module: the central peer a screen drives, loca
 crate-type = ["cdylib"]
 
 [dependencies]
+ride-contract = { path = "../../ride-contract" }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }

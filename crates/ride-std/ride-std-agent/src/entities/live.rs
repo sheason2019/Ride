@@ -7,8 +7,8 @@
 use super::agents::Agents;
 use super::store::AGENT;
 use super::store::AgentRecord;
-use crate::ride::std_agent::events::{AgentEvent, Spent};
-use crate::ride::std_provider::types::{PromptDelta, Usage};
+use crate::contract::{AgentEvent, Spent};
+use crate::contract::{PromptDelta, Usage};
 use crate::storage::types::{event_agent_id, status_is_busy};
 use std::sync::Arc;
 

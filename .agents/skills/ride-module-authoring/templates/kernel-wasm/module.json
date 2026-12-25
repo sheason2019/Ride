@@ -3,5 +3,39 @@
   "version": "0.1.0",
   "protocol": "0.1.2",
   "wasm": "example_kernel.wasm",
-  "permissions": {}
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "Example Kernel WASM",
+      "version": "0.1.0"
+    },
+    "channels": {
+      "rpc": {
+        "address": "example/rpc",
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-default-permissions": "approve",
+        "x-allow-list": [],
+        "messages": {
+          "request": {
+            "payload": { "type": "object" }
+          },
+          "reply": {
+            "payload": { "type": "object" }
+          }
+        }
+      }
+    },
+    "operations": {
+      "handle_rpc": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/rpc" },
+        "messages": [{ "$ref": "#/channels/rpc/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/rpc" },
+          "messages": [{ "$ref": "#/channels/rpc/messages/reply" }]
+        }
+      }
+    }
+  }
 }

@@ -12,7 +12,8 @@ use zenoh::query::Queryable;
 use zenoh::sample::Locality;
 
 use super::bus::{
-    DrainingEntry, ModuleEntry, PatternDecl, module_key_of, next_instance_id, spawn_observer_queue,
+    DrainingEntry, ModuleEntry, PatternDecl, check_authority_conflict, module_key_of,
+    next_instance_id, spawn_observer_queue,
 };
 use super::dispatch::is_local_only_channel;
 use super::{
@@ -68,7 +69,12 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
     let instance_id = next_instance_id();
     let grants = module.grants();
-    let scoped = bus.scoped_for_module(&key, Some(instance_id), &manifest.permissions, &grants);
+    let scoped = bus.scoped_for_module(
+        &key,
+        Some(instance_id),
+        manifest.compiled_asyncapi(),
+        &grants,
+    );
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
@@ -94,6 +100,7 @@ async fn insert_entry(
     if table.modules.iter().any(|entry| entry.key == key) {
         return Err(format!("module `{key}` is already mounted"));
     }
+    check_authority_conflict(&table, &key, &manifest)?;
     table.modules.push(ModuleEntry {
         instance_id,
         key: key.clone(),
@@ -110,8 +117,12 @@ async fn insert_entry(
 pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
     let key = module_key_of(module.as_ref());
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let scoped =
-        bus.scoped_for_module(&key, None, &module.manifest().permissions, &module.grants());
+    let scoped = bus.scoped_for_module(
+        &key,
+        None,
+        module.manifest().compiled_asyncapi(),
+        &module.grants(),
+    );
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
@@ -225,7 +236,7 @@ pub(super) async fn swap(
     let scoped = bus.scoped_for_module(
         key,
         Some(instance_id),
-        &module.manifest().permissions,
+        module.manifest().compiled_asyncapi(),
         &module.grants(),
     );
     if let Err(err) = module.start(&scoped).await {
@@ -334,6 +345,75 @@ async fn declare_module_sub(
         .map_err(|err| err.to_string())
 }
 
+async fn handle_gather_query(
+    bus: Bus,
+    key: ModuleKey,
+    module: Arc<dyn BusModule>,
+    pattern: String,
+    query: zenoh::query::Query,
+) {
+    let Some(g) = bus.decode_gather_query(&query) else {
+        return;
+    };
+    if !g.local
+        && let Err(err) = bus
+            .authorize_and_validate_outbound(
+                &g.caller,
+                crate::asyncapi::OperationAction::Send,
+                crate::asyncapi::OperationMode::Gather,
+                &g.channel,
+                &g.payload,
+                &g.call_chain,
+                g.timeout_ms.map(Duration::from_millis),
+                true,
+            )
+            .await
+    {
+        let _ = query
+            .reply(query.key_expr().clone(), err.guest_error().into_bytes())
+            .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
+            .attachment(key.as_str().as_bytes())
+            .await;
+        return;
+    }
+    let delivery = Delivery {
+        meta: DeliveryMeta {
+            channel: g.channel,
+            caller: g.caller,
+            peer: g.peer,
+            call_chain: g.call_chain,
+        },
+        subscription: pattern,
+        payload: g.payload,
+    };
+    let outcome = match g.timeout_ms.map(Duration::from_millis) {
+        Some(dur) => match tokio::time::timeout(dur, module.deliver(&bus, delivery)).await {
+            Ok(res) => res,
+            Err(_) => Err(format!(
+                "gather subscriber `{key}` timed out after {}ms",
+                dur.as_millis()
+            )),
+        },
+        None => module.deliver(&bus, delivery).await,
+    };
+    match outcome {
+        Ok(bytes) => {
+            let _ = query
+                .reply(query.key_expr().clone(), bytes)
+                .encoding(zenoh::bytes::Encoding::ZENOH_BYTES)
+                .attachment(key.as_str().as_bytes())
+                .await;
+        }
+        Err(err) => {
+            let _ = query
+                .reply(query.key_expr().clone(), err.into_bytes())
+                .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
+                .attachment(key.as_str().as_bytes())
+                .await;
+        }
+    }
+}
+
 async fn declare_one_pattern(
     bus: Bus,
     key: ModuleKey,
@@ -374,7 +454,17 @@ async fn declare_one_pattern(
         pat.clone(),
     );
     let gather_fut = async {
-        if !include_gather || super::manifest::is_pub_only_channel(&pat) {
+        if !include_gather {
+            return None;
+        }
+        let is_gather = key.is_host()
+            || module.manifest().compiled_asyncapi().is_none_or(|spec| {
+                spec.operations.iter().any(|op| {
+                    op.mode == crate::asyncapi::OperationMode::Gather
+                        && crate::identity::channel_pattern_matches(&op.pattern, &pat)
+                })
+            });
+        if !is_gather {
             return None;
         }
         let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) else {
@@ -391,7 +481,7 @@ async fn declare_one_pattern(
             bus.scoped_for_module(
                 &key,
                 instance_id,
-                &module.manifest().permissions,
+                module.manifest().compiled_asyncapi(),
                 &module.grants(),
             )
         };
@@ -402,70 +492,13 @@ async fn declare_one_pattern(
             .declare_queryable(&gk)
             .allowed_origin(gather_origin)
             .callback(move |query| {
-                let bus = bus_g.clone();
-                let key = key_g.clone();
-                let module = Arc::clone(&mod_g);
-                let pattern = pat_g.clone();
-                wasm_executor().spawn(async move {
-                    let Some(g) = bus.decode_gather_query(&query) else {
-                        return;
-                    };
-                    if !g.local
-                        && let Err(err) = bus
-                            .authorize_channel(
-                                &g.caller,
-                                &g.channel,
-                                &g.call_chain,
-                                g.timeout_ms.map(Duration::from_millis),
-                            )
-                            .await
-                    {
-                        let _ = query
-                            .reply(query.key_expr().clone(), err.guest_error().into_bytes())
-                            .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
-                            .attachment(key.as_str().as_bytes())
-                            .await;
-                        return;
-                    }
-                    let delivery = Delivery {
-                        meta: DeliveryMeta {
-                            channel: g.channel,
-                            caller: g.caller,
-                            peer: g.peer,
-                            call_chain: g.call_chain,
-                        },
-                        subscription: pattern,
-                        payload: g.payload,
-                    };
-                    let outcome = match g.timeout_ms.map(Duration::from_millis) {
-                        Some(dur) => {
-                            match tokio::time::timeout(dur, module.deliver(&bus, delivery)).await {
-                                Ok(res) => res,
-                                Err(_) => Err(format!(
-                                    "gather subscriber `{key}` timed out after {}ms",
-                                    dur.as_millis()
-                                )),
-                            }
-                        }
-                        None => module.deliver(&bus, delivery).await,
-                    };
-                    match outcome {
-                        Ok(bytes) => {
-                            let _ = query
-                                .reply(query.key_expr().clone(), bytes)
-                                .encoding(zenoh::bytes::Encoding::ZENOH_BYTES)
-                                .attachment(key.as_str().as_bytes())
-                                .await;
-                        }
-                        Err(err) => {
-                            let _ = query
-                                .reply(query.key_expr().clone(), err.into_bytes())
-                                .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
-                                .attachment(key.as_str().as_bytes())
-                                .await;
-                        }
-                    }
-                });
+                wasm_executor().spawn(handle_gather_query(
+                    bus_g.clone(),
+                    key_g.clone(),
+                    Arc::clone(&mod_g),
+                    pat_g.clone(),
+                    query,
+                ));
             })
             .await
             .ok()
@@ -562,7 +595,7 @@ pub(super) fn declare_node_queryable(bus: &Bus) -> Option<ZenohGuard<Queryable<(
                 let bus = bus_c.clone();
                 let prefix = prefix.clone();
                 wasm_executor().spawn(async move {
-                    super::dispatch::handle_inbound_node_query(bus, prefix, query).await;
+                    super::inbound::handle_inbound_node_query(bus, prefix, query).await;
                 });
             })
             .await

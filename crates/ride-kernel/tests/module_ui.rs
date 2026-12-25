@@ -39,13 +39,32 @@ fn assets_manifest_validation_enforces_relative_confinement() {
         "protocol": PROTOCOL_VERSION,
         "wasm": "notes.wasm",
         "assets": "assets/notes",
-        "permissions": { "uses": ["host/kernel:config/notes", "host/kernel:state/notes"] }
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": "notes", "version": "0.2.0" },
+            "channels": {
+                "cfg": { "address": "kernel/config/notes" },
+                "st": { "address": "kernel/state/read" }
+            },
+            "operations": {
+                "readCfg": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/cfg" },
+                    "x-mode": "request"
+                },
+                "readSt": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/st" },
+                    "x-mode": "request"
+                }
+            }
+        }
     })
     .to_string();
     let parsed = ModuleManifest::parse(&valid).expect("valid assets manifest");
     assert_eq!(parsed.assets.as_deref(), Some("assets/notes"));
-    assert!(parsed.permissions.declares_use("host/kernel:config/notes"));
-    assert!(parsed.permissions.declares_use("host/kernel:state/notes"));
+    assert!(parsed.declares_external_channel("kernel/config/notes"));
+    assert!(parsed.declares_external_channel("kernel/state/read"));
 
     for bad in [
         // parent traversal

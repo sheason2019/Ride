@@ -961,8 +961,8 @@ mod tests {
 
     #[test]
     fn switching_provider_between_integration_and_custom_toggles_protocol_fields() {
+        use crate::contract::IntegrationDescriptor;
         use crate::provider_config::providers_config_entry;
-        use crate::ride::std_provider::provider::IntegrationDescriptor;
 
         let entry = providers_config_entry(
             &[IntegrationDescriptor {

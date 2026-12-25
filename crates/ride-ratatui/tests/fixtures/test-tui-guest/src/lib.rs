@@ -145,7 +145,9 @@ struct Component;
 impl Guest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let info = ctx.node_info();
-        let config_channel = format!("{}#test-config", ctx.origin());
+        let slug = ctx.origin();
+        let slug = slug.rsplit('/').next().unwrap_or("guest");
+        let config_channel = format!("test-tui/{slug}/config");
         if info.role == NodeRole::Central {
             let mut sub = ctx.subscribe(config_channel).await?;
             spawn_local(async move {
@@ -313,7 +315,7 @@ fn format_state_val(v: &Value) -> String {
 async fn state_get_status() -> Option<String> {
     let payload = serde_json::to_vec(&json!({ "op": "get", "key": "shared.status" })).ok()?;
     let bytes = bus::request(
-        "host/kernel#state".into(),
+        "kernel/state/read".into(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -330,13 +332,9 @@ async fn state_get_status() -> Option<String> {
 }
 
 async fn state_set_status(val: &str) -> Result<(), String> {
-    let payload = serde_json::to_vec(&json!({
-        "op": "patch",
-        "entries": { "shared.status": val },
-    }))
-    .map_err(|e| e.to_string())?;
+    let payload = serde_json::to_vec(&json!({ "value": val })).map_err(|e| e.to_string())?;
     bus::request(
-        "host/kernel#state".into(),
+        "kernel/state/write/shared.status".into(),
         payload,
         RequestOptions {
             node: RequestNode::Local,
@@ -353,7 +351,7 @@ async fn state_set_status(val: &str) -> Result<(), String> {
 async fn run_surface(surface: Surface) {
     let mut view = TestGuestView::default();
     let state_q = Rc::new(RefCell::new(StateQueue::default()));
-    if let Ok(mut rx) = bus::subscribe("host/kernel#state/changed".into()).await {
+    if let Ok(mut rx) = bus::subscribe("kernel/state/changed".into()).await {
         let weak = Rc::downgrade(&state_q);
         spawn_local(async move {
             while let Some(delivery) = rx.next().await {
@@ -415,12 +413,12 @@ async fn run_surface(surface: Surface) {
 impl TestGuestView {
     async fn run_forbid_probe(&mut self) {
         let r_rpc = bus::request(
-            "local/other-svc#rpc".into(),
+            "other/svc/rpc".into(),
             b"{}".to_vec(),
             RequestOptions {
                 node: RequestNode::Local,
                 allow_draining: false,
-                target: Some("local/other-svc".into()),
+                target: None,
                 timeout_ms: None,
                 trace_id: None,
             },

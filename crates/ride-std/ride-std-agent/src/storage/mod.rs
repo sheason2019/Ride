@@ -9,9 +9,7 @@ pub mod stream;
 pub mod types;
 pub mod wire;
 
-use crate::ride::std_agent::api::{
-    ExtStateKey, ExtStateWrite, PageRead, RecordByIdRead, SearchRead,
-};
+use crate::contract::{ExtStateKey, ExtStateWrite, PageRead, RecordByIdRead, SearchRead};
 use persist::PersistPolicy;
 use recovery::BootstrapReply;
 use std::path::PathBuf;
@@ -21,8 +19,8 @@ use types::{AgentEvent, ContextMessage, Failure, Record, event_agent_id, is_stre
 
 pub(crate) mod store;
 
-pub(crate) const EVENTS_CATCHUP_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#events/catchup";
-pub(crate) const EVENTS_PAGE_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#events/page";
+pub(crate) const EVENTS_CATCHUP_CHANNEL: &str = crate::contract::channels::AGENT_EVENTS_CATCHUP;
+pub(crate) const EVENTS_PAGE_CHANNEL: &str = crate::contract::channels::AGENT_EVENTS_PAGE;
 
 static DOCS: LazyLock<DocTable> = LazyLock::new(DocTable::new);
 

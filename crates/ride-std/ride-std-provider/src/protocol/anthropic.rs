@@ -3,15 +3,15 @@
 //! conversion that makes or reads it.
 
 use super::parse_frame;
+use crate::contract::{AuthStyle, ProviderConfig};
 use crate::protocol::ProviderError;
-use crate::ride::std_provider::types::{AuthStyle, ProviderConfig};
 
-use crate::protocol::{StreamEvent, ToolCalls};
-use crate::ride::std_provider::types::ModelConfig;
-use crate::ride::std_provider::types::{
+use crate::contract::ModelConfig;
+use crate::contract::{
     ContentBlock, FinishReason, ImageSource, Prompt, PromptDelta, Role, Thinking, ToolCall,
     ToolResult, ToolResultBlock, ToolSpec as Tool, Usage,
 };
+use crate::protocol::{StreamEvent, ToolCalls};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

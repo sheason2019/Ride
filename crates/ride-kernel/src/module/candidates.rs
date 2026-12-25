@@ -49,6 +49,9 @@ pub struct CandidateModuleEntry {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
+    /// Channel patterns this module serves as an authority (used for dependency discovery).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides_channels: Vec<String>,
     #[serde(default)]
     pub is_meta: bool,
 }
@@ -148,12 +151,20 @@ impl CandidateCatalog {
             entry.tags = dedup_tags;
             let mut dedup_perms = Vec::with_capacity(entry.permissions.len());
             for perm in entry.permissions.drain(..) {
-                let canonical = crate::permissions::canonicalize_permission_id(&perm)?;
+                let canonical = crate::identity::parse_channel_pattern(&perm)?;
                 if !dedup_perms.contains(&canonical) {
                     dedup_perms.push(canonical);
                 }
             }
             entry.permissions = dedup_perms;
+            let mut dedup_provides = Vec::with_capacity(entry.provides_channels.len());
+            for ch in entry.provides_channels.drain(..) {
+                let canonical = crate::identity::parse_channel_pattern(&ch)?;
+                if !dedup_provides.contains(&canonical) {
+                    dedup_provides.push(canonical);
+                }
+            }
+            entry.provides_channels = dedup_provides;
         }
         Ok(catalog)
     }
@@ -1085,6 +1096,7 @@ mod tests {
             category: None,
             tags: Vec::new(),
             permissions: Vec::new(),
+            provides_channels: Vec::new(),
             is_meta: false,
         };
         let make_installed = |version: &str| ModuleView {
@@ -1168,25 +1180,33 @@ mod tests {
         let cas = BlobCas::new(paths.blob_cache());
 
         // Install provider (disabled) and dependent app (enabled, healthy on disk).
-        for (id, disabled, deps) in [
-            ("ghcr.io/acme/provider", true, json!([])),
+        for (id, disabled, manifest_json) in [
+            (
+                "ghcr.io/acme/provider",
+                true,
+                json!({
+                    "id": "ghcr.io/acme/provider",
+                    "version": "0.2.0",
+                    "protocol": PROTOCOL_VERSION,
+                    "wasm": "provider.wasm",
+                }),
+            ),
             (
                 "ghcr.io/acme/app",
                 false,
-                json!([{ "package": "ghcr.io/acme/provider", "version": "0.1.0" }]),
+                json!({
+                    "id": "ghcr.io/acme/app",
+                    "version": "0.2.0",
+                    "protocol": PROTOCOL_VERSION,
+                    "packages": [{ "package": "ghcr.io/acme/provider", "version": "0.1.0" }],
+                }),
             ),
         ] {
             let dirs = super::super::ModuleDirs::new(&paths, id);
             std::fs::create_dir_all(dirs.code()).unwrap();
             std::fs::write(
                 dirs.code().join(super::super::archive::MANIFEST),
-                serde_json::to_vec(&json!({
-                    "id": id,
-                    "version": "0.2.0",
-                    "protocol": PROTOCOL_VERSION,
-                    "dependencies": deps,
-                }))
-                .unwrap(),
+                serde_json::to_vec(&manifest_json).unwrap(),
             )
             .unwrap();
             let mut state = super::super::state::ModuleState::new(id, "0.2.0");

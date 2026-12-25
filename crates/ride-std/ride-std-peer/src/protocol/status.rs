@@ -1,10 +1,10 @@
 //! Direct projections and extensions over the generated WIT agent/model
 //! types (`ride:std-agent/{events,api}`) onto `ride:std-peer/view`.
 
-pub use crate::ride::std_agent::api::{AgentChange, AgentView as AgentInfo};
-pub use crate::ride::std_agent::events::{Spent, Status};
-pub use crate::ride::std_provider::provider::{CatalogResponse, PublicModel};
-use crate::ride::std_provider::types::Usage;
+use crate::contract::Usage;
+pub use crate::contract::{AgentChange, AgentInfo};
+pub use crate::contract::{CatalogResponse, PublicModel};
+pub use crate::contract::{Spent, Status};
 use chrono::{DateTime, Utc};
 
 impl Eq for Spent {}
@@ -231,7 +231,7 @@ fn format_context_label(usage: &super::TokenMeter) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::Effort;
+    use crate::contract::Effort;
 
     #[test]
     fn model_view_and_summary_project_public_model() {

@@ -10,13 +10,13 @@ mod protocol;
 mod schema;
 mod supervisor;
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
-use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::ext::{
+use crate::contract::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::contract::{
     InstructionRequest, InstructionResponse, InstructionSection, ToolCatalogRequest,
     ToolCatalogResponse, ToolExecuteRequest, ToolExecuteResponse,
 };
-use crate::ride::std_provider::types::{ContentBlock, ToolDisplayMeta, ToolDisplayStyle, ToolSpec};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use config::{McpServerConfig, McpTransport};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -25,20 +25,23 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use wit_bindgen::rt::async_support::spawn_local;
 
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
+
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-mcp/mcp-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
-    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
 pub struct McpComponent;
 
 const MCP_TOOL: &str = "mcp";
-const CONFIG_CHANGED_CHANNEL: &str = "host/kernel#config/changed";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
+const CONFIG_CHANGED_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_CHANGED;
+const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;
+const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
 
 impl exports::ride::kernel::module_guest::Guest for McpComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
@@ -67,10 +70,10 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
             return Ok(());
         }
         let channels = [
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog",
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
-            "ghcr.io/sheason2019/ride-std-agent#ext/instruction",
-            "ghcr.io/sheason2019/ride-std-agent#events/live",
+            crate::contract::channels::AGENT_EXT_TOOL_CATALOG,
+            crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF,
+            crate::contract::channels::AGENT_EXT_INSTRUCTION,
+            crate::contract::channels::AGENT_EVENTS_BUS,
             schema::SCHEMA_CHANNEL,
             schema::APPLY_SELF_CHANNEL,
             CONFIG_CHANGED_CHANNEL,
@@ -94,16 +97,14 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                 while let Some(d) = sub.next().await {
                     spawn_local(async move {
                         let res = match ch {
-                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-catalog" => {
-                                catalog(&d).await
-                            }
-                            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self" => {
+                            crate::contract::channels::AGENT_EXT_TOOL_CATALOG => catalog(&d).await,
+                            crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF => {
                                 execute(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#ext/instruction" => {
+                            crate::contract::channels::AGENT_EXT_INSTRUCTION => {
                                 instruction(&d).await
                             }
-                            "ghcr.io/sheason2019/ride-std-agent#events/live" => {
+                            crate::contract::channels::AGENT_EVENTS_BUS => {
                                 if !is_trusted_agent_caller(&d.meta().caller) {
                                     Ok(Vec::new())
                                 } else {
@@ -140,7 +141,7 @@ export!(McpComponent);
 fn decorate_row_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
     #[derive(Deserialize)]
     struct RowDecorateReq {
-        record: crate::ride::std_agent::events::RecordEntry,
+        record: crate::contract::RecordEntry,
     }
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -274,17 +275,6 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     }
     let request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    if let Err(err) = d
-        .require_permission("tools/call".to_string(), Some(request.tool_name.clone()))
-        .await
-    {
-        let response = ToolExecuteResponse {
-            content_json: serde_json::to_string(&vec![ContentBlock::Text(err)])
-                .map_err(|e| e.to_string())?,
-            is_error: true,
-        };
-        return serde_json::to_vec(&response).map_err(|e| e.to_string());
-    }
     let (blocks, is_error) = if request.tool_name == MCP_TOOL {
         if request.group.is_some() {
             (
@@ -506,8 +496,8 @@ async fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_agent::events::{RecordEntry, State};
-    use crate::ride::std_provider::types::{Prompt, Role};
+    use crate::contract::{Prompt, Role};
+    use crate::contract::{RecordEntry, State};
 
     fn make_record(extra_json: Option<&str>) -> Vec<u8> {
         serde_json::to_vec(&json!({

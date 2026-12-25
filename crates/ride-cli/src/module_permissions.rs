@@ -96,14 +96,14 @@ pub(super) async fn run_permissions(
         if !module.defined_permissions.is_empty() {
             println!("  defines:");
             for def in &module.defined_permissions {
-                let ch = if def.channels.is_empty() {
+                let allow = if def.allow_list.is_empty() {
                     String::new()
                 } else {
-                    format!(" [channels: {}]", def.channels.join(", "))
+                    format!(" [allow-list: {}]", def.allow_list.join(", "))
                 };
                 println!(
-                    "    {} ({:?}){ch} — {}",
-                    def.id, def.approval, def.description
+                    "    {} ({:?}, default={:?}){allow} — {}",
+                    def.id, def.mode, def.default_permission, def.description
                 );
             }
         }
@@ -115,14 +115,19 @@ pub(super) async fn run_permissions(
                     .map(|d| format!("{d:?}").to_lowercase())
                     .unwrap_or_else(|| "unset".to_string());
                 let opt = if grant.optional { " (optional)" } else { "" };
+                let wl = if grant.in_allow_list {
+                    ", allow-listed"
+                } else {
+                    ""
+                };
                 let desc = if !grant.reason.is_empty() {
                     &grant.reason
                 } else {
                     &grant.description
                 };
                 println!(
-                    "    {} [{decision}, {:?}]{opt} — {desc}",
-                    grant.permission, grant.approval
+                    "    {} [{decision}, default={:?}{wl}]{opt} — {desc}",
+                    grant.permission, grant.default_permission
                 );
             }
         }

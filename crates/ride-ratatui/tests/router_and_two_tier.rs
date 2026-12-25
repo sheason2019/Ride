@@ -144,7 +144,13 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_central() {
     // 4. Install real OCI-tarred TUI packages on central and sync -> default Page A mounts.
     for archive_bytes in build_module_tars(&wasm_bytes) {
         let report = peer.modules_install(archive_bytes, &[]).await.unwrap();
-        assert!(report.enabled, "module should be enabled: {report:?}");
+        if !report.pending.is_empty() {
+            peer.modules_set_enabled(&report.id, true, &report.pending)
+                .await
+                .unwrap();
+        } else {
+            assert!(report.enabled, "module should be enabled: {report:?}");
+        }
     }
     peer.sync_modules().await.unwrap();
 
@@ -341,7 +347,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
                 modal_route("/modal", "Modal Box", 3),
             ],
             commands: Vec::<CommandSpec>::new(),
-            uses: vec!["host/kernel:clipboard/read", "host/kernel:clipboard/write"],
+            uses: vec!["kernel/clipboard/read", "kernel/clipboard/write"],
         },
     );
     install_and_sync_routes(&peer, &mut host, vec![archive]).await;

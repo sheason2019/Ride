@@ -10,6 +10,7 @@ description = "Dispatch: the six machine tools and the road a call takes to one,
 crate-type = ["cdylib"]
 
 [dependencies]
+ride-contract = { path = "../../ride-contract" }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 base64 = "0.23"
 futures = "0.3"

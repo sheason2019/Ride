@@ -12,14 +12,14 @@ pub mod media;
 pub mod rpc_bridge;
 pub mod session;
 
+use crate::contract::{
+    CommandAction, ConversationSnapshot, MessageDraft, PromptView, SlashAnswer, StartAgentRequest,
+};
+use crate::contract::{ContentBlock, ImageSource};
 use crate::peer::conversation::Snapshot;
 use crate::peer::session::PeerSession;
 use crate::protocol::wire::Failure;
 use crate::protocol::{ExternalError, PeerApiError, PeerError};
-use crate::ride::std_peer::view::{
-    CommandAction, ConversationSnapshot, MessageDraft, PromptView, SlashAnswer, StartAgentRequest,
-};
-use crate::ride::std_provider::types::{ContentBlock, ImageSource};
 use crate::view::slash::{self, catalog};
 use std::sync::{LazyLock, RwLock};
 
@@ -197,7 +197,7 @@ async fn run_slash(agent_id: String, line: String) -> Result<(), Failure> {
 pub(crate) async fn start_agent(
     peer: &PeerSession,
     req: StartAgentRequest,
-) -> Result<crate::ride::std_peer::view::AgentView, Failure> {
+) -> Result<crate::contract::AgentView, Failure> {
     let info =
         domains::create_agent(&req.name, req.model.as_deref(), req.effort.as_deref()).await?;
     let agent = crate::view::agent_view(&info);
@@ -247,7 +247,7 @@ async fn chat(
 /// Offers the outgoing peer turn to `ride-std::ext::prompt-ingest` so peer
 /// extensions can attach `info` blocks before sending.
 async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
-    let request = crate::ride::std_agent::ext::PromptIngestRequest {
+    let request = crate::contract::PromptIngestRequest {
         agent_id: agent_id.to_string(),
         content: content.clone(),
         extra_json: None,
@@ -257,7 +257,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
         return content;
     };
     let Ok(contributions) = crate::ride::kernel::bus::gather(
-        "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest".to_string(),
+        crate::contract::channels::AGENT_EXT_PROMPT_INGEST.to_string(),
         request_bytes,
         crate::ride::kernel::bus::GatherOptions {
             scope: crate::ride::kernel::bus::GatherScope::Local,
@@ -275,9 +275,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
         if raw.is_empty() {
             continue;
         }
-        let Ok(resp) =
-            serde_json::from_slice::<crate::ride::std_agent::ext::PromptIngestResponse>(&raw)
-        else {
+        let Ok(resp) = serde_json::from_slice::<crate::contract::PromptIngestResponse>(&raw) else {
             continue;
         };
         for block in resp.content {

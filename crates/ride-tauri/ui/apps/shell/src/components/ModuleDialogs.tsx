@@ -105,11 +105,9 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
                     <Badge variant="glass" className="rounded-md font-mono text-[11px]">
                       {perm}
                     </Badge>
-                    {meta?.approval && (
-                      <Badge variant="secondary" className="text-[10.5px]">
-                        {meta.approval === 'prompt'
-                          ? t('modulePermissionPolicyPrompt')
-                          : t('modulePermissionPolicyInstall')}
+                    {meta?.default_permission && (
+                      <Badge variant="secondary" className="font-mono text-[10.5px]">
+                        {meta.default_permission}
                       </Badge>
                     )}
                   </div>

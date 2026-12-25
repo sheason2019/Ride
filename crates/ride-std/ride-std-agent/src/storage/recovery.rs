@@ -6,7 +6,7 @@ use super::types::{
     AgentEvent, NoticeAppendedEvent, OwedToolResultsEvent, Record, RecordCutEvent,
     RecoveryPromptEvent, State, Status, StatusChangedEvent, status_is_busy,
 };
-use crate::ride::std_provider::types::{ContentBlock, Role, ToolResult, ToolResultBlock};
+use crate::contract::{ContentBlock, Role, ToolResult, ToolResultBlock};
 use std::collections::HashSet;
 use std::path::Path;
 use uuid::Uuid;
@@ -31,7 +31,7 @@ pub(crate) enum RecoveryAction {
 #[derive(Debug, Clone)]
 pub(crate) struct BootstrapReply {
     pub action: RecoveryAction,
-    pub context: Option<crate::ride::std_provider::types::Usage>,
+    pub context: Option<crate::contract::Usage>,
     pub events: Vec<AgentEvent>,
 }
 
@@ -436,7 +436,7 @@ pub(crate) async fn interrupt(held: &HeldDoc, agent_id: &str, at: &str) -> Vec<A
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{Prompt as CorePrompt, ToolCall};
+    use crate::contract::{Prompt as CorePrompt, ToolCall};
     use crate::storage::conversation::Conversation;
 
     fn record(id: &str, role: Role, state: State, content: Vec<ContentBlock>) -> Record {

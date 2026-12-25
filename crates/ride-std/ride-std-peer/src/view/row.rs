@@ -10,11 +10,11 @@ use serde_json::Value;
 pub use super::markdown::MediaStat;
 use super::markdown::{file_name, media_kind, media_path, place_markdown};
 
-use crate::protocol::{InboxEntry, Record, State};
-use crate::ride::std_provider::types::{
+use crate::contract::{
     ContentBlock, ImageSource, Role as CoreRole, ToolDisplayStyle as CoreDisplayStyle, ToolResult,
     ToolResultBlock,
 };
+use crate::protocol::{InboxEntry, Record, State};
 
 pub use crate::protocol::{
     BadgeTone, ChatPart, ContentPart, FilePart, FoldedPart, ImageAttachment, ImageDimension,
@@ -306,7 +306,7 @@ fn field(input: &Value, key: &str) -> Option<String> {
 }
 
 fn tool_arguments(
-    display: Option<&crate::ride::std_provider::types::ToolDisplayMeta>,
+    display: Option<&crate::contract::ToolDisplayMeta>,
     input: &Value,
 ) -> Option<String> {
     if let Some(meta) = display
@@ -423,7 +423,7 @@ fn result_text_of(blocks: &[ToolResultBlock]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{Prompt as CorePrompt, ToolDisplayMeta};
+    use crate::contract::{Prompt as CorePrompt, ToolDisplayMeta};
     use chrono::Utc;
 
     #[test]
@@ -462,7 +462,7 @@ mod tests {
                 role: CoreRole::Assistant,
                 content: vec![
                     ContentBlock::Info("internal".into()),
-                    ContentBlock::ToolCall(crate::ride::std_provider::types::ToolCall {
+                    ContentBlock::ToolCall(crate::contract::ToolCall {
                         id: "c1".into(),
                         name: "bash".into(),
                         input_json: r#"{"command":"echo ok"}"#.into(),
@@ -551,12 +551,10 @@ mod tests {
             created_at: Utc::now().to_rfc3339(),
             prompt: CorePrompt {
                 role: CoreRole::Assistant,
-                content: vec![ContentBlock::Thinking(
-                    crate::ride::std_provider::types::Thinking {
-                        text: "reasoning".into(),
-                        signature: None,
-                    },
-                )],
+                content: vec![ContentBlock::Thinking(crate::contract::Thinking {
+                    text: "reasoning".into(),
+                    signature: None,
+                })],
                 extra_json: None,
             },
             input_tokens: None,

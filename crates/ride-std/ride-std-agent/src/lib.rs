@@ -15,26 +15,26 @@ mod runtime;
 mod schema;
 mod storage;
 
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
+
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-agent/agent-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
-    additional_derives: [
-        PartialEq,
-        serde::Serialize,
-        serde::Deserialize,
-    ],
 });
 
+use crate::contract::{
+    AgentEvent, ExtToolOutputEvent as ExtToolOutput, ToolOutputDelta, ToolOutputEvent,
+};
 use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::events::{AgentEvent, ToolOutputEvent};
-use crate::ride::std_agent::ext::{ToolOutputDelta, ToolOutputEvent as ExtToolOutput};
 use wit_bindgen::rt::async_support::spawn_local;
 
-const API_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#api";
-const TOOL_OUTPUT_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-output";
+const API_CHANNEL: &str = crate::contract::channels::AGENT_SESSION_API;
+const TOOL_OUTPUT_CHANNEL: &str = crate::contract::channels::AGENT_EXT_TOOL_OUTPUT;
 
 pub struct AgentComponent;
 

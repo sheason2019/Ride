@@ -1,6 +1,6 @@
 //! Peer-side helpers on the generated `ride:std-provider/types` records.
 
-use crate::ride::std_provider::types::{Effort, Prompt, ToolCall, Usage};
+use crate::contract::{Effort, Prompt, ToolCall, Usage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -48,8 +48,8 @@ impl ToolCall {
 #[cfg(test)]
 impl Prompt {
     pub fn with_extra(
-        role: crate::ride::std_provider::types::Role,
-        content: Vec<crate::ride::std_provider::types::ContentBlock>,
+        role: crate::contract::Role,
+        content: Vec<crate::contract::ContentBlock>,
         extra: Extra,
     ) -> Self {
         Self {

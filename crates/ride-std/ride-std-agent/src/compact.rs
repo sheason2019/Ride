@@ -14,7 +14,7 @@ use super::compact_policy::{
     is_context_overflow, pack, prune_tool_results, split_tail, strip_heavy, total_tokens,
     wrap_summary,
 };
-use crate::ride::std_provider::types::{
+use crate::contract::{
     ContentBlock, Effort, FinishReason, Prompt, PromptDelta, Role, ToolSpec, Usage,
 };
 use futures::FutureExt;
@@ -470,7 +470,7 @@ fn stopped(reason: CancelReason) -> Stopped {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::Thinking;
+    use crate::contract::Thinking;
 
     fn text(role: Role, body: &str) -> Prompt {
         Prompt::new(role, vec![ContentBlock::Text(body.into())])

@@ -7,12 +7,12 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub const CONFIG_SCHEMA_GATHER: &str = "host/kernel#config/schema";
-pub const CONFIG_APPLY_PREFIX: &str = "host/kernel#config/apply";
-pub const AGENT_CONFIG_SCHEMA_GATHER: &str = "ghcr.io/sheason2019/ride-std-agent#ext/config-schema";
-pub const AGENT_CONFIG_APPLY_PREFIX: &str = "ghcr.io/sheason2019/ride-std-agent#ext/config-apply";
-pub const CHAT_CONFIG_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-chat#config";
-const KERNEL_CONFIG_CHANNEL: &str = "host/kernel#config";
+pub const CONFIG_SCHEMA_GATHER: &str = crate::contract::channels::CHAT_CONFIG_SCHEMA;
+pub const CONFIG_APPLY_PREFIX: &str = "chat/config/apply";
+pub const AGENT_CONFIG_SCHEMA_GATHER: &str = crate::contract::channels::AGENT_EXT_CONFIG_SCHEMA;
+pub const AGENT_CONFIG_APPLY_PREFIX: &str = "agent/ext/config-apply";
+pub const CHAT_CONFIG_CHANNEL: &str = crate::contract::channels::CHAT_CONFIG_RPC;
+const KERNEL_CONFIG_RELOAD_CHANNEL: &str = crate::contract::channels::KERNEL_CONFIG_RELOAD;
 const GATHER_TIMEOUT_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -443,8 +443,8 @@ pub(crate) async fn handle_central_payload(payload: &[u8]) -> Result<Vec<u8>, St
         } => forward_apply(&module_id, "save", value, agent_id.as_deref()).await?,
         ChatConfigRpc::ReloadConfigs => {
             let reload_raw = bus::request(
-                KERNEL_CONFIG_CHANNEL.to_string(),
-                serde_json::to_vec(&json!({ "op": "reload" })).map_err(|e| e.to_string())?,
+                KERNEL_CONFIG_RELOAD_CHANNEL.to_string(),
+                b"{}".to_vec(),
                 RequestOptions {
                     node: RequestNode::Local,
                     allow_draining: false,
@@ -643,7 +643,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             ws_apply_ch,
-            "host/kernel#config/apply/ghcr.io/sheason2019/ride-std-provider"
+            "chat/config/apply/ghcr.io/sheason2019/ride-std-provider"
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&ws_apply_payload).unwrap(),
@@ -659,7 +659,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             ag_apply_ch,
-            "ghcr.io/sheason2019/ride-std-agent#ext/config-apply/ghcr.io/sheason2019/ride-std-agent"
+            "agent/ext/config-apply/ghcr.io/sheason2019/ride-std-agent"
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&ag_apply_payload).unwrap(),

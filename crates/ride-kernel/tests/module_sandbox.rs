@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use ride_kernel::{
-    BusModule, ModuleContext, ModuleManifest, NodeRole, Orchestrator, PERM_HOST_ENV,
-    PERM_HOST_EXEC, PERM_HOST_FS, PermissionDecision, PermissionGrants, RidePaths, WasmRuntime,
+    BusModule, ModuleContext, ModuleManifest, NodeRole, Orchestrator, PermissionDecision,
+    PermissionGrants, RidePaths, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, WasmRuntime,
     grants_allow, wasm::PROTOCOL_VERSION,
 };
 
@@ -24,18 +24,35 @@ fn hello_fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).unwrap_or_else(|err| panic!("{}: {err}", artifact.display()))
 }
 
-fn write_module(dir: &Path, id: &str, permissions: &str) {
+fn write_module(dir: &Path, id: &str, virtual_channels: &[&str]) {
     std::fs::create_dir_all(dir).unwrap();
-    let manifest = format!(
-        r#"{{
-  "id": "{id}",
-  "version": "0.4.0",
-  "protocol": "{PROTOCOL_VERSION}",
-  "wasm": "hello_module.wasm",
-  "permissions": {{ "uses": [{permissions}] }}
-}}"#
-    );
-    std::fs::write(dir.join("module.json"), manifest).unwrap();
+    let mut ch_map = serde_json::Map::new();
+    let mut op_map = serde_json::Map::new();
+    for (i, &ch) in virtual_channels.iter().enumerate() {
+        let key = format!("c{i}");
+        ch_map.insert(key.clone(), serde_json::json!({ "address": ch }));
+        op_map.insert(
+            format!("o{i}"),
+            serde_json::json!({
+                "action": "send",
+                "channel": { "$ref": format!("#/channels/{key}") },
+                "x-mode": "virtual",
+            }),
+        );
+    }
+    let manifest = serde_json::json!({
+        "id": id,
+        "version": "0.4.0",
+        "protocol": PROTOCOL_VERSION,
+        "wasm": "hello_module.wasm",
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": id, "version": "0.4.0" },
+            "channels": ch_map,
+            "operations": op_map,
+        }
+    });
+    std::fs::write(dir.join("module.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join("hello_module.wasm"), hello_fixture_wasm()).unwrap();
 }
 
@@ -47,11 +64,14 @@ fn load_module(
     let raw = std::fs::read_to_string(dir.join("module.json")).expect("module.json reads");
     let manifest = ModuleManifest::parse(&raw).expect("module.json parses");
     let grants: PermissionGrants = manifest
-        .permissions
-        .uses
-        .iter()
-        .map(|u| (u.permission.clone(), PermissionDecision::Allow))
-        .collect();
+        .compiled_asyncapi()
+        .map(|spec| {
+            spec.external_access_operations()
+                .into_iter()
+                .map(|(op, _)| (op.pattern.clone(), PermissionDecision::Allow))
+                .collect()
+        })
+        .unwrap_or_default();
     let context = ModuleContext::new(manifest.id.clone(), sandbox_dir.to_path_buf(), grants);
     let wasm = manifest.wasm.as_deref().expect("module names a wasm file");
     let bytes = std::fs::read(dir.join(wasm)).expect("module wasm reads");
@@ -67,11 +87,11 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     let paths = RidePaths::new(home.path());
     let dir_a = home.path().join("src/sandbox-a");
     let dir_b = home.path().join("src/sandbox-b");
-    write_module(&dir_a, "local/sandbox-a", "");
+    write_module(&dir_a, "local/sandbox-a", &[]);
     write_module(
         &dir_b,
         "local/sandbox-b",
-        r#""host/kernel:fs", "host/kernel:exec", "host/kernel:env""#,
+        &[VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_ENV],
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");
@@ -81,7 +101,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     assert_eq!(context_a.sandbox_dir, sandbox_a);
     assert!(context_a.grants.is_empty());
     assert!(module_a.grants().is_empty(), "{id_a}");
-    for permission in [PERM_HOST_FS, PERM_HOST_EXEC, PERM_HOST_ENV] {
+    for permission in [VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_ENV] {
         assert!(!grants_allow(&module_a.grants(), permission), "{id_a}");
     }
     let orch_a = Orchestrator::new();
@@ -102,7 +122,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     assert_eq!(context_b.sandbox_dir, sandbox_b);
     assert_eq!(context_b.grants.len(), 3);
     assert_eq!(id_b, "local/sandbox-b");
-    for permission in [PERM_HOST_FS, PERM_HOST_EXEC, PERM_HOST_ENV] {
+    for permission in [VIRTUAL_HOST_FS, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_ENV] {
         assert!(grants_allow(&module_b.grants(), permission), "{id_b}");
     }
     let orch_b = Orchestrator::new();

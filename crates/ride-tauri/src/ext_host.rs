@@ -8,7 +8,7 @@ use ride_kernel::zenoh_proto::{GatherOptions, GatherScope};
 use ride_kernel::{KernelRuntime, NodeRole, SyncedModule};
 use serde::{Deserialize, Serialize};
 
-pub const TAURI_EXT_ENTRIES: &str = "host/tauri#ext/entries";
+pub const TAURI_EXT_ENTRIES: &str = "tauri/ext/entries";
 const ENTRY_GATHER_TIMEOUT_MS: u64 = 1_500;
 
 #[derive(Debug, Clone, Default, Deserialize)]

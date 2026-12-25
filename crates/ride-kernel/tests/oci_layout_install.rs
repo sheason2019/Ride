@@ -12,7 +12,7 @@ use ride_kernel::module::{
     RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE,
     WASM_CONFIG_MEDIA_TYPE, WasmOciConfig, inspect_wasm_component_meta, sha256_hex, storage_key,
 };
-use ride_kernel::{NodeRole, Orchestrator, PERM_HOST_FS, RidePaths, WasmRuntime};
+use ride_kernel::{NodeRole, Orchestrator, RidePaths, VIRTUAL_HOST_FS, WasmRuntime};
 use serde_json::json;
 
 fn fixture_wasm() -> Vec<u8> {
@@ -63,7 +63,20 @@ fn write_oci_layout(
         "id": "local/hello-oci",
         "version": "0.2.0",
         "protocol": protocol,
-        "permissions": { "uses": ["host/kernel:fs"] },
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": "hello-oci", "version": "0.2.0" },
+            "channels": {
+                "fs": { "address": "kernel/host/fs" }
+            },
+            "operations": {
+                "useFs": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/fs" },
+                    "x-mode": "virtual"
+                }
+            }
+        },
         "wasm": "hello.wasm",
         "assets": "ui/hello"
     });
@@ -194,7 +207,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
         NodeRole::Central,
     )));
     let orch1 = Orchestrator::new();
-    let approve = vec![PERM_HOST_FS.to_string()];
+    let approve = vec![VIRTUAL_HOST_FS.to_string()];
     let report = loader1
         .install_oci_layout(&orch1.bus(), &layout_dir, &approve)
         .await
@@ -222,7 +235,7 @@ async fn installs_from_oci_layout_dir_and_oci_tar() {
         NodeRole::Central,
     )));
     let orch2 = Orchestrator::new();
-    let approve2 = vec![PERM_HOST_FS.to_string()];
+    let approve2 = vec![VIRTUAL_HOST_FS.to_string()];
     let report2 = loader2
         .install_path(&orch2.bus(), &tar_path, &approve2)
         .await
@@ -314,7 +327,7 @@ async fn installs_from_oci_tar_and_tar_gz_bytes() {
             NodeRole::Central,
         )));
         let orch = Orchestrator::new();
-        let approve = vec![PERM_HOST_FS.to_string()];
+        let approve = vec![VIRTUAL_HOST_FS.to_string()];
         let report = loader
             .install(&orch.bus(), bytes, &approve)
             .await

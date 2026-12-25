@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ride::kernel::bus;
 
-pub const CHAT_EXT_MINIAPPS: &str = "ghcr.io/sheason2019/ride-std-chat#ext/miniapps";
+pub const CHAT_EXT_MINIAPPS: &str = crate::contract::channels::CHAT_EXT_MINIAPPS;
 const MINIAPPS_GATHER_TIMEOUT_MS: u64 = 2_000;
 
 fn default_miniapp_path() -> String {

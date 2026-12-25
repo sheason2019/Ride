@@ -4,8 +4,8 @@
 mod tools_bash;
 mod tools_files;
 
-use crate::ride::std_agent::ext::{ToolExecuteRequest, ToolExecuteResponse};
-use crate::ride::std_provider::types::{Base64Image, ContentBlock, ImageSource, ToolSpec};
+use crate::contract::{Base64Image, ContentBlock, ImageSource, ToolSpec};
+use crate::contract::{ToolExecuteRequest, ToolExecuteResponse};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
@@ -116,7 +116,7 @@ fn resolve_host(cwd: Option<&Path>, raw: &str) -> Result<PathBuf, String> {
 pub async fn execute(
     request: ToolExecuteRequest,
     cwd: Option<PathBuf>,
-    on_output: Option<&dyn Fn(crate::ride::std_agent::ext::ToolOutputEvent) -> bool>,
+    on_output: Option<&dyn Fn(crate::contract::ToolOutputEvent) -> bool>,
     cancel_delivery: Option<&crate::ride::kernel::bus::Delivery>,
 ) -> ToolExecuteResponse {
     let answer = match request.tool_name.as_str() {

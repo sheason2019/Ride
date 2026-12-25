@@ -24,16 +24,15 @@ mod view;
 mod view_actions;
 mod virtual_list;
 
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
+
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-chat/chat-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
-    additional_derives: [
-        PartialEq,
-        serde::Serialize,
-        serde::Deserialize,
-    ],
 });
 
 use exports::ride::kernel::module_guest::Guest;
@@ -43,7 +42,7 @@ use ride::ratatui::host as ratatui_host;
 use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
 use wit_bindgen::rt::async_support::spawn_local;
 
-const TAURI_EXT_ENTRIES: &str = "host/tauri#ext/entries";
+const TAURI_EXT_ENTRIES: &str = crate::contract::channels::TAURI_EXT_ENTRIES;
 
 pub struct ChatComponent;
 

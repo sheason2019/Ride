@@ -5,10 +5,10 @@ use super::{
     MovedEvent, PatchData, PersistEvent, PersistStatus, Record, RowMove, SnapshotData, State,
     db_file_for, is_visible_row,
 };
+use crate::contract::AgentEvent;
+use crate::contract::ContentBlock;
 use crate::network::sleep;
 use crate::protocol::wire::Failure;
-use crate::ride::std_agent::events::AgentEvent;
-use crate::ride::std_provider::types::ContentBlock;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};

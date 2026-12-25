@@ -5,8 +5,8 @@
 //! protocol, endpoint URL, and curated model catalog are resolved at runtime from
 //! this module, and read/save responses never emit plaintext secrets.
 
-use crate::ride::std_provider::provider::IntegrationDescriptor;
-use crate::ride::std_provider::types::{ApiType, AuthStyle, Effort, ProviderConfig};
+use crate::contract::IntegrationDescriptor;
+use crate::contract::{ApiType, AuthStyle, Effort, ProviderConfig};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy)]

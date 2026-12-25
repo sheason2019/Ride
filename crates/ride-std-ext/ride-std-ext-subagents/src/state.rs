@@ -1,8 +1,8 @@
 //! Persistent Central-side relationship graph and finish-watch registry stored
 //! under `/module/subagents.json`.
 
-use crate::ride::std_agent::api::AgentView;
-use crate::ride::std_agent::events::Status;
+use crate::contract::AgentView;
+use crate::contract::Status;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -7,17 +7,17 @@
 //! all secret fields projected here are strictly write-only with redacted hints.
 
 use crate::config_schema::{ConfigNode, ModuleConfigContribution, ModuleConfigEntry};
-use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
-use crate::ride::std_provider::provider::{
+use crate::contract::{
     IntegrationDescriptor, ProviderInput, ProviderModelSpec, ProviderView, ProvidersApplyResponse,
     ProvidersRequest, ProvidersResponse,
 };
+use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 pub const PROVIDER_MODULE_ID: &str = "ghcr.io/sheason2019/ride-std-provider";
-const PROVIDER_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-provider#providers";
+const PROVIDER_CHANNEL: &str = crate::contract::channels::PROVIDER_CONFIG_RPC;
 const REQUEST_TIMEOUT_MS: u64 = 15_000;
 const CUSTOM_PROVIDER_OPTION: &str = "custom";
 

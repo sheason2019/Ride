@@ -4,13 +4,13 @@
 use super::live::LiveAgent;
 use super::live::add_usage;
 use super::store::{AGENT, AgentRecord, AgentView, Store, new_record, record_at};
+use crate::contract::{
+    AgentEvent, InboxEntry, InboxQueuedEvent, InboxRemovedEvent, Status, StatusChangedEvent,
+};
+use crate::contract::{ContentBlock, Prompt, Role};
 use crate::foundation::{AgentError, is_retiring, now_rfc3339, sleep, unknown_agent};
 use crate::media;
 use crate::model_cache::{self, RunConfig};
-use crate::ride::std_agent::events::{
-    AgentEvent, InboxEntry, InboxQueuedEvent, InboxRemovedEvent, Status, StatusChangedEvent,
-};
-use crate::ride::std_provider::types::{ContentBlock, Prompt, Role};
 use crate::runtime::{self, CompactCmd, EnqueueCmd, ResumeCmd};
 use crate::storage::recovery::RecoveryAction;
 use crate::storage::types::status_is_busy;

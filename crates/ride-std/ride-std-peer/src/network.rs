@@ -4,7 +4,7 @@
 use std::sync::{Arc, LazyLock};
 use tokio::sync::Notify;
 
-pub(crate) const LINK_UP_CH: &str = "host/kernel#link/up";
+pub(crate) const LINK_UP_CH: &str = crate::contract::channels::KERNEL_LINK_UP;
 
 static LINK_UP: LazyLock<Arc<Notify>> = LazyLock::new(|| Arc::new(Notify::new()));
 

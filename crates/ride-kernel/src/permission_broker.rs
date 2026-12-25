@@ -12,11 +12,11 @@ use zenoh::pubsub::Subscriber;
 use zenoh::sample::Locality;
 
 use crate::foundation::KernelError;
+use crate::identity::parse_channel_pattern;
 use crate::module::{ModuleReport, bus_loader};
 use crate::permissions::{
     PERMISSIONS_CHANNEL, PERMISSIONS_PENDING_CHANNEL, PendingApprovalRequest, PermissionDecision,
-    PermissionDefinitionView, RuntimeApprovalDecision, canonicalize_permission_id,
-    resolve_permission_definition,
+    PermissionDefinitionView, RuntimeApprovalDecision, resolve_channel_definition,
 };
 use crate::wasm::{
     Bus, BusCongestion, BusModule, BusPriority, Delivery, ModuleKey, ModuleManifest, NodeRole,
@@ -145,10 +145,21 @@ impl ApprovalBroker {
             .unwrap_or(DEFAULT_PROMPT_TIMEOUT)
             .min(DEFAULT_PROMPT_TIMEOUT);
         let defs = collect_all_definitions(bus);
-        let def = resolve_permission_definition(&permission, &defs);
+        let def = resolve_channel_definition(&permission, &defs);
+        let provider = def.as_ref().map(|d| d.provider.clone()).unwrap_or_default();
+        let description = def
+            .as_ref()
+            .map(|d| d.description.clone())
+            .unwrap_or_default();
         let reason = bus
-            .module_permissions(&ModuleKey::new(&caller))
-            .and_then(|p| p.find_use(&permission).map(|u| u.reason.clone()))
+            .module_contract_snapshot(&ModuleKey::new(&caller))
+            .and_then(|(spec, _)| spec)
+            .and_then(|spec| {
+                spec.operations
+                    .iter()
+                    .find(|op| crate::identity::channel_pattern_matches(&op.pattern, &permission))
+                    .map(|op| op.summary.clone())
+            })
             .unwrap_or_default();
 
         let now_ms = now_unix_ms();
@@ -159,9 +170,9 @@ impl ApprovalBroker {
         let request = PendingApprovalRequest {
             request_id: request_id.clone(),
             caller: caller.clone(),
-            provider: def.provider,
+            provider,
             permission: permission.clone(),
-            description: def.description,
+            description,
             reason,
             detail,
             call_chain,
@@ -354,7 +365,7 @@ async fn handle_permission_op(bus: &Bus, op: PermissionOp) -> Result<Value, Kern
             decision,
         } => {
             let canonical_perm =
-                canonicalize_permission_id(&permission).map_err(KernelError::invalid)?;
+                parse_channel_pattern(&permission).map_err(KernelError::invalid)?;
             let Some(loader) = bus_loader(bus) else {
                 return Err(KernelError::Refused(
                     "this bus cannot modify module grants: no loader attached".into(),
@@ -369,7 +380,7 @@ async fn handle_permission_op(bus: &Bus, op: PermissionOp) -> Result<Value, Kern
         }
         PermissionOp::Prompt(mut req) => {
             let canonical_perm =
-                canonicalize_permission_id(&req.permission).map_err(KernelError::invalid)?;
+                parse_channel_pattern(&req.permission).map_err(KernelError::invalid)?;
             req.permission = canonical_perm.clone();
             match broker.prompt(bus, req).await {
                 Ok(RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::AllowAlways) => {
@@ -591,8 +602,8 @@ mod tests {
     use super::*;
     use crate::host::RidePaths;
     use crate::module::{LoaderContext, ModuleLoader, mount_module_loader};
-    use crate::permissions::PermissionUse;
-    use crate::wasm::{ModulePermissions, Orchestrator, WasmRuntime};
+    use crate::permissions::PermissionGrants;
+    use crate::wasm::{AsyncApiSpec, Orchestrator, WasmRuntime};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn permission_channel_state_drops_non_host_pending_publication() {
@@ -666,23 +677,37 @@ mod tests {
         // 1. Bus without attached loader: AllowAlways updates live Bus grants directly.
         let orch = Orchestrator::default();
         let caller_key = ModuleKey::new("local/mem-caller");
-        let mut perms = ModulePermissions::default();
-        perms.uses.push(PermissionUse::required("local/prov:exec"));
-        let mut manifest = ModuleManifest::new("local/mem-caller");
-        manifest.permissions = perms.clone();
-        crate::wasm::tests::mount_stub_manifest(&orch, manifest, Default::default());
+        let spec: AsyncApiSpec = serde_json::from_value(serde_json::json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "caller", "version": "0.1.0" },
+            "channels": {
+                "exec": { "address": "prov/exec/run" }
+            },
+            "operations": {
+                "callExec": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/exec" },
+                    "x-mode": "request"
+                }
+            }
+        }))
+        .unwrap();
+        let manifest = ModuleManifest::new("local/mem-caller")
+            .with_asyncapi(spec.clone())
+            .unwrap();
+        crate::wasm::tests::mount_stub_manifest(&orch, manifest, PermissionGrants::default());
         persist_runtime_decision(
             &orch.bus(),
             "local/mem-caller",
-            "local/prov:exec",
+            "prov/exec/run",
             PermissionDecision::Allow,
         )
         .await
         .expect("without loader, live grant update succeeds");
         assert_eq!(
             orch.bus()
-                .module_permission_snapshot(&caller_key)
-                .and_then(|(_, g)| g.get("local/prov:exec").copied()),
+                .module_contract_snapshot(&caller_key)
+                .and_then(|(_, g)| g.get("prov/exec/run").copied()),
             Some(PermissionDecision::Allow)
         );
 
@@ -696,17 +721,18 @@ mod tests {
         }));
         let orch_with_loader = Orchestrator::default();
         mount_module_loader(&orch_with_loader, Arc::clone(&loader));
-        let mut ghost_manifest = ModuleManifest::new("local/ghost");
-        ghost_manifest.permissions = perms;
+        let ghost_manifest = ModuleManifest::new("local/ghost")
+            .with_asyncapi(spec)
+            .unwrap();
         crate::wasm::tests::mount_stub_manifest(
             &orch_with_loader,
             ghost_manifest,
-            Default::default(),
+            PermissionGrants::default(),
         );
         let err = persist_runtime_decision(
             &orch_with_loader.bus(),
             "local/ghost",
-            "local/prov:exec",
+            "prov/exec/run",
             PermissionDecision::Allow,
         )
         .await
@@ -715,7 +741,7 @@ mod tests {
         assert!(
             orch_with_loader
                 .bus()
-                .module_permission_snapshot(&ModuleKey::new("local/ghost"))
+                .module_contract_snapshot(&ModuleKey::new("local/ghost"))
                 .unwrap()
                 .1
                 .is_empty(),

@@ -1,11 +1,11 @@
 //! Central storage domain types: conversation records and status helpers.
 
-pub use crate::ride::std_agent::events::{
+pub use crate::contract::{
     AgentEvent, ContextMessage, Failure, InboxEntry, NoticeAppendedEvent, OwedToolResultsEvent,
     RecordCutEvent, RecordEntry as Record, RecoveryPromptEvent, Spent, State, Status,
     StatusChangedEvent,
 };
-use crate::ride::std_provider::types::{ContentBlock, Usage};
+use crate::contract::{ContentBlock, Usage};
 use serde_json::Value;
 
 impl Record {
@@ -113,8 +113,8 @@ impl Default for Spent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_agent::events::{DraftDeltaEvent, ThinkingMarkedEvent, ToolOutputEvent};
-    use crate::ride::std_provider::types::PromptDelta;
+    use crate::contract::PromptDelta;
+    use crate::contract::{DraftDeltaEvent, ThinkingMarkedEvent, ToolOutputEvent};
 
     #[test]
     fn thinking_marked_is_coarse_while_deltas_stay_streaming() {

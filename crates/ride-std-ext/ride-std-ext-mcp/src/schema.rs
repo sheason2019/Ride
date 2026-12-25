@@ -6,8 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(crate) const SCHEMA_CHANNEL: &str = "host/kernel#config/schema";
-pub(crate) const APPLY_SELF_CHANNEL: &str = "host/kernel#config/apply/@self";
+pub(crate) const SCHEMA_CHANNEL: &str = crate::contract::channels::CHAT_CONFIG_SCHEMA;
+pub(crate) const APPLY_SELF_CHANNEL: &str = crate::contract::channels::CHAT_CONFIG_APPLY_SELF;
 
 pub(crate) fn mcp_schema_json(current: &Value) -> Value {
     json!({

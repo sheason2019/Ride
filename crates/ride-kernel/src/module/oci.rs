@@ -22,7 +22,7 @@ use super::oci_contract::{
 };
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::permissions::{PermissionDefinitionView, PermissionUse};
+use crate::permissions::PermissionDefinitionView;
 use crate::wasm::ModuleManifest;
 
 const LAYER_CONCURRENCY: usize = 4;
@@ -39,7 +39,7 @@ pub struct RemoteModulePreview {
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub uses: Vec<PermissionUse>,
+    pub provides_channels: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defines: Vec<PermissionDefinitionView>,
     pub is_meta: bool,
@@ -308,17 +308,13 @@ pub async fn inspect_remote(
             missing_layer_count += 1;
         }
     }
-    let defines = crate::permissions::definitions_for_module(
-        &fetched.manifest.id,
-        &fetched.manifest.permissions,
-    );
+    let defines = super::module_defined_permissions(&fetched.manifest);
     let mut all_defs = known_defs.to_vec();
     all_defs.extend(defines.iter().cloned());
-    let permissions = crate::permissions::compute_pending_permissions(
-        &fetched.manifest.permissions,
-        &crate::permissions::PermissionGrants::new(),
-        &all_defs,
-    );
+    let blank_state =
+        super::state::ModuleState::new(&fetched.manifest.id, &fetched.manifest.version);
+    let permissions = super::module_pending_permissions(&fetched.manifest, &blank_state, &all_defs);
+    let provides_channels = fetched.manifest.provides_channels();
     Ok(RemoteModulePreview {
         id: fetched.manifest.id.clone(),
         version: fetched.manifest.version.clone(),
@@ -327,7 +323,7 @@ pub async fn inspect_remote(
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
         permissions,
-        uses: fetched.manifest.permissions.uses.clone(),
+        provides_channels,
         defines,
         is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,

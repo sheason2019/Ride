@@ -51,17 +51,17 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-ok",
-        &["local/test#ext/tools"],
+        &["test/ext/tools"],
         |_bus, _d| Box::pin(async move { Ok(br#"["bash"]"#.to_vec()) }),
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-err",
-        &["local/test#ext/tools"],
+        &["test/ext/tools"],
         |_bus, _d| Box::pin(async { Err("bad contributor".to_string()) }),
     )));
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/b-slow",
-        &["local/test#ext/tools"],
+        &["test/ext/tools"],
         |_bus, _d| {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -75,7 +75,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts() {
         .gather_from(
             ModuleKey::host("host"),
             None,
-            "local/test#ext/tools",
+            "test/ext/tools",
             b"{}".to_vec(),
             GatherOptions {
                 scope: GatherScope::Local,
@@ -111,7 +111,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     let log_a = Arc::clone(&log);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/observer",
-        &["local/test#ext/fifo/a", "local/test#ext/fifo/b"],
+        &["test/ext/fifo/a", "test/ext/fifo/b"],
         move |_bus, d| {
             let log = Arc::clone(&log_a);
             Box::pin(async move {
@@ -129,7 +129,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
 
     let bus = orch.bus();
     bus.publish(
-        "local/test#ext/fifo/a",
+        "test/ext/fifo/a",
         Some("peer-1"),
         b"first".to_vec(),
         Some("peer-1"),
@@ -137,7 +137,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     .await
     .unwrap();
     bus.publish(
-        "local/test#ext/fifo/b",
+        "test/ext/fifo/b",
         Some("peer-1"),
         b"second".to_vec(),
         Some("peer-1"),
@@ -149,8 +149,8 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     assert_eq!(
         log.lock().unwrap().as_slice(),
         &[
-            "local/test#ext/fifo/a:first".to_string(),
-            "local/test#ext/fifo/b:second".to_string(),
+            "test/ext/fifo/a:first".to_string(),
+            "test/ext/fifo/b:second".to_string(),
         ],
         "same ordering_key across distinct channels must serialize FIFO"
     );
@@ -164,7 +164,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
     let v_wild = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/other",
-        &["ghcr.io/other/worker#ext/*"],
+        &["worker/ext/*"],
         move |_bus, _d| {
             let v = Arc::clone(&v_wild);
             Box::pin(async move {
@@ -176,7 +176,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
     let v_owner = Arc::clone(&visits);
     orch.mount_module(Arc::new(CustomFnModule::new(
         "ghcr.io/other/worker",
-        &["ghcr.io/other/worker#ext/work"],
+        &["worker/ext/work"],
         move |_bus, _d| {
             let v = Arc::clone(&v_owner);
             Box::pin(async move {
@@ -191,7 +191,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "ghcr.io/other/worker#ext/work",
+            "worker/ext/work",
             Vec::new(),
             RequestOptions::default(),
         )
@@ -204,7 +204,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "ghcr.io/other/worker#ext/work",
+            "worker/ext/work",
             Vec::new(),
             RequestOptions {
                 target: Some(ModuleKey::new("local/other")),
@@ -219,7 +219,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "ghcr.io/other/worker#ext/work",
+            "worker/ext/work",
             Vec::new(),
             RequestOptions {
                 target: Some(ModuleKey::new("local/missing")),
@@ -236,7 +236,7 @@ async fn request_timeout_triggers_clean_error() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(CustomFnModule::new(
         "local/slow",
-        &["local/test#ext/slow"],
+        &["test/ext/slow"],
         |_bus, _d| {
             Box::pin(async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -249,7 +249,7 @@ async fn request_timeout_triggers_clean_error() {
         .request_from(
             ModuleKey::host("host"),
             None,
-            "local/test#ext/slow",
+            "test/ext/slow",
             Vec::new(),
             RequestOptions {
                 timeout_ms: Some(25),
@@ -300,7 +300,11 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
     let orch = Orchestrator::new();
     orch.mount_module(Arc::new(StreamingFnModule {
         id: "local/streamer",
-        subscriptions: vec!["local/streamer#**".into()],
+        subscriptions: vec![
+            "streamer/a/b/c".into(),
+            "streamer/open".into(),
+            "streamer/mid".into(),
+        ],
     }));
     let bus = orch.bus();
 
@@ -309,7 +313,7 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
             ModuleKey::host("host"),
             vec![ModuleKey::host("host")],
             None,
-            "local/streamer#a/b/c",
+            "streamer/a/b/c",
             Vec::new(),
             RequestOptions::default(),
         )
@@ -326,7 +330,7 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
             ModuleKey::host("host"),
             vec![ModuleKey::host("host")],
             None,
-            "local/streamer#open",
+            "streamer/open",
             b"fail-open".to_vec(),
             RequestOptions::default(),
         )
@@ -338,7 +342,7 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
             ModuleKey::host("host"),
             vec![ModuleKey::host("host")],
             None,
-            "local/streamer#mid",
+            "streamer/mid",
             b"fail-mid".to_vec(),
             RequestOptions::default(),
         )
@@ -349,48 +353,66 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn liveliness_enforces_origin_acl_and_history_on_local_bus() {
+async fn liveliness_enforces_asyncapi_acl_and_history_on_local_bus() {
     let orch = Orchestrator::new();
     let bus = orch.bus();
-    let owner_manifest = ModuleManifest::new("local/svc");
+    let spec: AsyncApiSpec = serde_json::from_value(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "svc", "version": "0.1.0" },
+        "channels": {
+            "w1": { "address": "svc/workers/w1" }
+        },
+        "operations": {
+            "announce": {
+                "action": "send",
+                "channel": { "$ref": "#/channels/w1" },
+                "x-mode": "liveliness"
+            }
+        }
+    }))
+    .unwrap();
+    let owner_manifest = ModuleManifest::new("local/svc")
+        .with_asyncapi(spec)
+        .unwrap();
     let other_manifest = ModuleManifest::new("local/intruder");
+    crate::wasm::tests::mount_stub_manifest(&orch, owner_manifest.clone(), PermissionGrants::new());
+    crate::wasm::tests::mount_stub_manifest(&orch, other_manifest.clone(), PermissionGrants::new());
 
     assert!(
-        Bus::validate_liveliness_channel(
+        bus.declare_liveliness(
             &other_manifest,
             &ModuleKey::new("local/intruder"),
-            "local/svc#ready",
+            "svc/workers/w1",
         )
+        .await
         .is_err()
     );
     assert!(
-        Bus::validate_liveliness_channel(
+        bus.declare_liveliness(
             &owner_manifest,
             &ModuleKey::new("local/svc"),
-            "host/kernel#link/up",
+            "kernel/link/up",
         )
+        .await
         .is_err()
     );
     assert!(
-        Bus::validate_liveliness_channel(
-            &owner_manifest,
-            &ModuleKey::new("local/svc"),
-            "local/svc#*",
-        )
-        .is_err()
+        bus.declare_liveliness(&owner_manifest, &ModuleKey::new("local/svc"), "svc/*")
+            .await
+            .is_err()
     );
 
     let token = bus
         .declare_liveliness(
             &owner_manifest,
             &ModuleKey::new("local/svc"),
-            "local/svc#workers/w1",
+            "svc/workers/w1",
         )
         .await
         .expect("owner declares liveliness");
 
     let mut rx = bus
-        .subscribe_liveliness("local/svc#workers/*", true)
+        .subscribe_liveliness("svc/workers/*", true)
         .await
         .expect("subscribe liveliness");
     let first = tokio::time::timeout(std::time::Duration::from_secs(3), rx.next())
@@ -398,7 +420,7 @@ async fn liveliness_enforces_origin_acl_and_history_on_local_bus() {
         .expect("history event within timeout")
         .expect("history replays live token");
     assert!(first.alive);
-    assert_eq!(first.channel, "local/svc#workers/w1");
+    assert_eq!(first.channel, "svc/workers/w1");
 
     drop(token);
     let second = tokio::time::timeout(std::time::Duration::from_secs(3), rx.next())
@@ -406,6 +428,6 @@ async fn liveliness_enforces_origin_acl_and_history_on_local_bus() {
         .expect("delete event within timeout")
         .expect("undeclare emits alive=false");
     assert!(!second.alive);
-    assert_eq!(second.channel, "local/svc#workers/w1");
+    assert_eq!(second.channel, "svc/workers/w1");
     drop(rx);
 }

@@ -1,7 +1,7 @@
 //! Pure compaction policy: token budgeting, turn grouping, tail selection,
 //! heavy-block stripping, tool-output pruning, and piece packing.
 
-use crate::ride::std_provider::types::{ContentBlock, Prompt, Role, ToolResultBlock, ToolSpec};
+use crate::contract::{ContentBlock, Prompt, Role, ToolResultBlock, ToolSpec};
 use serde_json::Value;
 
 /// The window both the summariser and the tail splitter assume when the
@@ -518,7 +518,7 @@ pub(crate) fn is_context_overflow(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_provider::types::{ImageSource, Thinking, ToolCall, ToolResult};
+    use crate::contract::{ImageSource, Thinking, ToolCall, ToolResult};
 
     fn text(role: Role, body: &str) -> Prompt {
         Prompt::new(role, vec![ContentBlock::Text(body.into())])

@@ -1,7 +1,7 @@
 //! MCP JSON-RPC 2.0 frame shaping, tool catalog mapping, and `tools/call`
 //! result conversion onto `ride:std-provider/types`.
 
-use crate::ride::std_provider::types::{
+use crate::contract::{
     Base64Image, ContentBlock, ImageSource, ToolDisplayMeta, ToolDisplayStyle, ToolSpec,
 };
 use serde_json::{Map, Value, json};

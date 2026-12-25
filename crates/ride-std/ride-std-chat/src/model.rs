@@ -7,18 +7,18 @@
 use serde::Deserialize;
 
 #[cfg(test)]
-pub use crate::ride::std_peer::view::{
+pub use crate::contract::{
     AgentState, ContentPart, PanelKeyBinding, ToolDisplayStyle, ToolSection,
 };
-pub use crate::ride::std_peer::view::{
+pub use crate::contract::{
     AgentView, BadgeTone, ChatPart, ChromeSlotItem, CommandAction, CommandScope, ConversationMove,
     FoldedPart, LiveState, MessageDraft, ModelView, NoticePart, PanelSlotRow, PeerSnapshot,
     PromptRole, PromptStatus, PromptView, SlashAnswer, SlashCommand, SlotBadge, ThinkingPart,
     ToolPart, ToolStatus,
 };
 
-pub const PEER_STREAM: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
-pub const CHAT_EXT_PASTE: &str = "ghcr.io/sheason2019/ride-std-peer#ext/paste";
+pub const PEER_STREAM: &str = crate::contract::channels::PEER_SESSION_STREAM;
+pub const CHAT_EXT_PASTE: &str = crate::contract::channels::PEER_EXT_PASTE;
 
 pub const TOPIC_ACTIVE_AGENT: &str = "ride-std.active-agent";
 
@@ -204,7 +204,7 @@ pub fn route_slash_answer(ans: Option<&SlashAnswer>, has_agent: bool) -> SlashRo
 
 #[cfg(test)]
 pub fn sample_agent(id: &str, name: &str, state_label: &str) -> AgentView {
-    use crate::ride::std_peer::view::TokenMeter;
+    use crate::contract::TokenMeter;
     AgentView {
         id: id.into(),
         name: name.into(),

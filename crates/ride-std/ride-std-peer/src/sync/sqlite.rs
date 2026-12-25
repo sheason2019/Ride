@@ -2,8 +2,8 @@
 //! Keeps only cached viewport records and metadata; search, recovery,
 //! and extension state stay solely on the Central agent microservice.
 
-use crate::ride::std_agent::events::{InboxEntry, RecordEntry, Spent, Status};
-use crate::ride::std_provider::types::Role;
+use crate::contract::Role;
+use crate::contract::{InboxEntry, RecordEntry, Spent, Status};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

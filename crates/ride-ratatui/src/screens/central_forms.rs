@@ -2,11 +2,11 @@
 
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ride_kernel::foundation::KERNEL_CONFIG_RELOAD_CHANNEL;
 use ride_kernel::module::ModuleView;
-use ride_kernel::permissions::resolve_permission_definition;
-use ride_kernel::{
-    PERM_CLIPBOARD_READ, PERM_CLIPBOARD_WRITE, PERM_CONFIG_RELOAD, PERM_HOST_ENV, PERM_HOST_EXEC,
-    PERM_HOST_FS,
+use ride_kernel::permissions::{
+    VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC,
+    VIRTUAL_HOST_FS, builtin_kernel_definitions, resolve_channel_definition,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,20 +18,17 @@ pub struct PendingApprovalItem {
 
 pub(super) fn describe_permission_zh(perm_id: &str) -> String {
     match perm_id {
-        PERM_HOST_FS => "读写宿主机 (/host)".to_string(),
-        PERM_HOST_EXEC => "执行宿主机命令".to_string(),
-        PERM_HOST_ENV => "读取宿主机环境变量".to_string(),
-        PERM_CLIPBOARD_READ => "读取系统剪贴板".to_string(),
-        PERM_CLIPBOARD_WRITE => "写入系统剪贴板".to_string(),
-        PERM_CONFIG_RELOAD => "重载共享配置".to_string(),
-        other => {
-            let def = resolve_permission_definition(other, &[]);
-            if !def.description.is_empty() {
-                def.description
-            } else {
-                format!("由 {} 定义", def.provider)
-            }
-        }
+        VIRTUAL_HOST_FS => "读写宿主机 (/host)".to_string(),
+        VIRTUAL_HOST_EXEC => "执行宿主机命令".to_string(),
+        VIRTUAL_HOST_ENV => "读取宿主机环境变量".to_string(),
+        VIRTUAL_CLIPBOARD_READ => "读取系统剪贴板".to_string(),
+        VIRTUAL_CLIPBOARD_WRITE => "写入系统剪贴板".to_string(),
+        KERNEL_CONFIG_RELOAD_CHANNEL => "重载共享配置".to_string(),
+        other => match resolve_channel_definition(other, &builtin_kernel_definitions()) {
+            Some(def) if !def.description.is_empty() => def.description,
+            Some(def) if !def.provider.is_empty() => format!("由 {} 定义", def.provider),
+            _ => "访问外部消息通道".to_string(),
+        },
     }
 }
 

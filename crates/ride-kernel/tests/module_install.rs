@@ -30,12 +30,12 @@ use futures::future::BoxFuture;
 use ride_kernel::module::{ModuleLoader, ModuleReport};
 use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
-    ModuleManifest, NodeRole, Orchestrator, PERM_HOST_ENV, PERM_HOST_EXEC, PERM_HOST_FS,
-    PermissionDecision, RidePaths, WasmRuntime, storage_key,
+    ModuleManifest, NodeRole, Orchestrator, PermissionDecision, RidePaths, VIRTUAL_HOST_ENV,
+    VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, WasmRuntime, storage_key,
 };
 
-const HELLO: &str = "local/hello-module#hello";
-const PROOF: &str = "local/hello-module#ext/proof";
+const HELLO: &str = "hello/greet/hello";
+const PROOF: &str = "hello/ext/proof";
 const HELLO_ID: &str = "local/hello-module";
 
 /// The fixture's built artifact, compiled on first use when stale or missing.
@@ -77,13 +77,32 @@ fn fixture_wasm() -> Vec<u8> {
     std::fs::read(&artifact).expect("the hello-module fixture wasm reads")
 }
 
-/// A manifest for the fixture, with `extra_permissions` declared.
+/// A manifest for the fixture, with `extra_permissions` declared as virtual channels.
 fn manifest(version: &str, extra_permissions: &[&str]) -> String {
+    let mut ch_map = serde_json::Map::new();
+    let mut op_map = serde_json::Map::new();
+    for (i, &ch) in extra_permissions.iter().enumerate() {
+        let key = format!("v{i}");
+        ch_map.insert(key.clone(), serde_json::json!({ "address": ch }));
+        op_map.insert(
+            format!("o{i}"),
+            serde_json::json!({
+                "action": "send",
+                "channel": { "$ref": format!("#/channels/{key}") },
+                "x-mode": "virtual",
+            }),
+        );
+    }
     serde_json::json!({
         "id": HELLO_ID,
         "version": version,
         "protocol": "0.1.2",
-        "permissions": { "uses": extra_permissions },
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": "hello-module", "version": version },
+            "channels": ch_map,
+            "operations": op_map,
+        },
         "wasm": "hello_module.wasm",
     })
     .to_string()
@@ -237,7 +256,7 @@ async fn hello(bus: &Bus) -> Result<Vec<u8>, String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
     let harness = Harness::new();
-    let archive = module_tar("0.1.0", &[PERM_HOST_FS]);
+    let archive = module_tar("0.1.0", &[VIRTUAL_HOST_FS]);
     let report = harness
         .install(&archive, &[])
         .await
@@ -245,7 +264,7 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
 
     assert!(report.installed);
     assert!(!report.enabled, "an unapproved module is not mounted");
-    assert_eq!(report.pending, vec![PERM_HOST_FS.to_string()]);
+    assert_eq!(report.pending, vec![VIRTUAL_HOST_FS.to_string()]);
     // Nothing on the table: the channel has no listener.
     let err = hello(&harness.bus).await.expect_err("nothing listens yet");
     assert!(err.contains("no listener subscribes to channel"), "{err}");
@@ -263,9 +282,9 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn installing_with_approval_mounts_and_answers_its_channel() {
     let harness = Harness::new();
-    let archive = module_tar("0.1.0", &[PERM_HOST_FS]);
+    let archive = module_tar("0.1.0", &[VIRTUAL_HOST_FS]);
     let report = harness
-        .install(&archive, &[PERM_HOST_FS])
+        .install(&archive, &[VIRTUAL_HOST_FS])
         .await
         .expect("install succeeds");
 
@@ -280,7 +299,7 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
     let state = harness.state(HELLO_ID);
     assert!(harness.bus.is_mounted(HELLO_ID));
     assert_eq!(
-        state.permission_grants.get(PERM_HOST_FS),
+        state.permission_grants.get(VIRTUAL_HOST_FS),
         Some(&PermissionDecision::Allow)
     );
 }
@@ -442,23 +461,29 @@ async fn installing_the_same_name_again_upgrades_it() {
 async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
     let harness = Harness::new();
     harness
-        .install(&module_tar("0.1.0", &[PERM_HOST_ENV]), &[PERM_HOST_ENV])
+        .install(
+            &module_tar("0.1.0", &[VIRTUAL_HOST_ENV]),
+            &[VIRTUAL_HOST_ENV],
+        )
         .await
         .expect("install with approval");
     // The new version adds a permission nobody approved: it must not run.
     let report = harness
-        .install(&module_tar("0.2.0", &[PERM_HOST_ENV, PERM_HOST_EXEC]), &[])
+        .install(
+            &module_tar("0.2.0", &[VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC]),
+            &[],
+        )
         .await
         .expect("upgrade succeeds");
     assert!(!report.enabled);
-    assert_eq!(report.pending, vec![PERM_HOST_EXEC.to_string()]);
+    assert_eq!(report.pending, vec![VIRTUAL_HOST_EXEC.to_string()]);
     let state = harness.state(HELLO_ID);
     assert_eq!(
-        state.permission_grants.get(PERM_HOST_ENV),
+        state.permission_grants.get(VIRTUAL_HOST_ENV),
         Some(&PermissionDecision::Allow),
         "old approval is kept"
     );
-    assert!(!state.permission_grants.contains_key(PERM_HOST_EXEC));
+    assert!(!state.permission_grants.contains_key(VIRTUAL_HOST_EXEC));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -643,7 +668,7 @@ async fn any_module_may_be_switched_off_and_removed() {
 async fn enabling_a_module_whose_permissions_were_never_approved_is_refused() {
     let harness = Harness::new();
     harness
-        .install(&module_tar("0.1.0", &[PERM_HOST_FS]), &[])
+        .install(&module_tar("0.1.0", &[VIRTUAL_HOST_FS]), &[])
         .await
         .expect("install succeeds without approval");
     let err = harness
@@ -703,7 +728,7 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
 async fn a_restart_does_not_mount_a_module_nobody_approved() {
     let harness = Harness::new();
     harness
-        .install(&module_tar("0.1.0", &[PERM_HOST_FS]), &[])
+        .install(&module_tar("0.1.0", &[VIRTUAL_HOST_FS]), &[])
         .await
         .expect("install succeeds without approval");
     // Even if `disabled` is false, a restart must not run a module

@@ -1,8 +1,8 @@
 //! Agent metadata rows stored flat under `/module/agents/<id>/agent.json`.
 
+use crate::contract::Usage;
+use crate::contract::{Spent, Status};
 use crate::foundation::{AgentError, unknown_agent};
-use crate::ride::std_agent::events::{Spent, Status};
-use crate::ride::std_provider::types::Usage;
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

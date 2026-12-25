@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use wit_bindgen::rt::async_support::spawn_local;
 
+use crate::contract::{
+    ConversationMove, LiveState, MessageDraft, ModelView, PeerSnapshot, RowsMove, StartAgentRequest,
+};
 use crate::peer::conversation::Snapshot;
 use crate::peer::domains;
 use crate::peer::session::PeerSession;
@@ -18,14 +21,11 @@ use crate::peer::{
 };
 use crate::protocol::wire::{Failure, decode_bytes};
 use crate::ride::kernel::bus::Delivery;
-use crate::ride::std_peer::view::{
-    ConversationMove, LiveState, MessageDraft, ModelView, PeerSnapshot, RowsMove, StartAgentRequest,
-};
 use crate::view::slash::catalog;
 use crate::view::{PublicModel, models_summary};
 
-pub const STREAM_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#stream";
-pub const MEDIA_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-peer#media";
+pub const STREAM_CHANNEL: &str = crate::contract::channels::PEER_SESSION_STREAM;
+pub const MEDIA_CHANNEL: &str = crate::contract::channels::PEER_MEDIA_READ;
 const BATCH_WINDOW: Duration = Duration::from_millis(20);
 
 pub fn ensure_peer() -> PeerSession {
@@ -427,42 +427,27 @@ pub(crate) async fn handle_media(d: &Delivery) -> Result<Vec<u8>, String> {
 }
 
 impl PeerRpc {
-    fn required_permission(&self) -> (&'static str, Option<&'static str>) {
-        match self {
+    fn is_read_only(&self) -> bool {
+        matches!(
+            self,
             PeerRpc::Snapshot
-            | PeerRpc::Selected
-            | PeerRpc::RowCount { .. }
-            | PeerRpc::PromptAt { .. }
-            | PeerRpc::LiveState
-            | PeerRpc::ResolveSlash { .. }
-            | PeerRpc::GetAgent { .. }
-            | PeerRpc::MediaSize { .. }
-            | PeerRpc::MediaOk { .. } => ("session/read", None),
-            PeerRpc::Select { .. } => ("session/control", Some("select")),
-            PeerRpc::Unselect => ("session/control", Some("unselect")),
-            PeerRpc::PanelAction { .. } => ("session/control", Some("panel_action")),
-            PeerRpc::SendChat { .. } => ("session/control", Some("send_chat")),
-            PeerRpc::Interrupt { .. } => ("session/control", Some("interrupt")),
-            PeerRpc::Compact { .. } => ("session/control", Some("compact")),
-            PeerRpc::Withdraw { .. } => ("session/control", Some("withdraw")),
-            PeerRpc::SendInboxNow { .. } => ("session/control", Some("send_inbox_now")),
-            PeerRpc::RunSlash { .. } => ("session/control", Some("run_slash")),
-            PeerRpc::StartAgent { .. } => ("session/control", Some("start_agent")),
-            PeerRpc::CreateAgent { .. } => ("session/control", Some("create_agent")),
-            PeerRpc::DeleteAgent { .. } => ("session/control", Some("delete_agent")),
-            PeerRpc::SetModel { .. } => ("session/control", Some("set_model")),
-            PeerRpc::SetEffort { .. } => ("session/control", Some("set_effort")),
-            PeerRpc::ReloadConfig => ("session/control", Some("reload_config")),
-            PeerRpc::UploadMediaBytes { .. } => ("session/control", Some("upload_media_bytes")),
-        }
+                | PeerRpc::Selected
+                | PeerRpc::RowCount { .. }
+                | PeerRpc::PromptAt { .. }
+                | PeerRpc::LiveState
+                | PeerRpc::ResolveSlash { .. }
+                | PeerRpc::GetAgent { .. }
+                | PeerRpc::MediaSize { .. }
+                | PeerRpc::MediaOk { .. }
+        )
     }
 }
 
-pub(crate) async fn handle_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
+pub(crate) async fn handle_rpc(allow_control: bool, d: &Delivery) -> Result<Vec<u8>, String> {
     let req: PeerRpc = serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    let (perm, detail) = req.required_permission();
-    d.require_permission(perm.to_string(), detail.map(str::to_string))
-        .await?;
+    if !allow_control && !req.is_read_only() {
+        return Err("forbidden: control operation requires peer/session/control".to_string());
+    }
     let val = run_rpc(req).await?;
     serde_json::to_vec(&val).map_err(|err| err.to_string())
 }
@@ -712,7 +697,7 @@ mod tests {
 
     #[test]
     fn prompt_view_json_contract_uses_pascal_variants_and_snake_fields() {
-        use crate::ride::std_peer::view::{
+        use crate::contract::{
             BadgeTone, ChatPart, ContentPart, FilePart, ImageAttachment, ImageDimension,
             NoticePart, PromptRole, PromptStatus, PromptView, SlotBadge, ThinkingPart,
             ToolDisplayStyle, ToolPart, ToolSection, ToolStatus, VideoPart,

@@ -13,7 +13,7 @@ fn prepare_bus_call(
         let state = access.get();
         let caller = state.caller_key();
         let call_chain = state.resolve_call_chain(trace_id, &caller);
-        let resolved = crate::identity::resolve_channel(channel, &caller.0);
+        let resolved = crate::identity::canonicalize_channel(channel);
         (state.bus.clone(), caller, call_chain, resolved)
     });
     Ok((bus, caller, call_chain, resolved?))
@@ -191,15 +191,17 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         let (bus, caller, resolved) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
-            let resolved = crate::identity::resolve_listen_channel(&pattern, &caller.0);
+            let resolved = crate::identity::parse_channel_pattern(&pattern);
             (state.bus.clone(), caller, resolved)
         });
         let resolved = resolved?;
-        if !super::manifest::is_allowed_guest_subscribe(&caller.0, &resolved) {
-            return Err(format!(
-                "module is not allowed to subscribe to liveliness `{resolved}`"
-            ));
-        }
+        bus.authorize_liveliness(
+            &caller,
+            crate::asyncapi::OperationAction::Receive,
+            &resolved,
+        )
+        .await
+        .map_err(|err| err.guest_error())?;
         let stream = bus
             .subscribe_liveliness(&resolved, history)
             .await?

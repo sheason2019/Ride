@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "protocol": "0.1.2",
   "assets": "ui",
-  "capabilities": ["storage:self", "ui.toast"],
-  "permissions": { "dangerous": [] }
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "Example Iframe UI",
+      "version": "0.1.0"
+    },
+    "channels": {},
+    "operations": {}
+  }
 }

@@ -400,7 +400,7 @@ mod tests {
                 "id": "ghcr.io/sheason2019/ride-coding-agent",
                 "version": "0.4.0",
                 "protocol": PROTOCOL_VERSION,
-                "dependencies": [
+                "packages": [
                     { "package": "ghcr.io/sheason2019/ride-std-agent", "version": "^0.1" }
                 ]
             }),

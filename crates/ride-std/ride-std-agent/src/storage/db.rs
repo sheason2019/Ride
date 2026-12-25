@@ -262,8 +262,8 @@ mod backend {
     }
 }
 
-pub fn role_to_i64(role: crate::ride::std_provider::types::Role) -> i64 {
-    use crate::ride::std_provider::types::Role;
+pub fn role_to_i64(role: crate::contract::Role) -> i64 {
+    use crate::contract::Role;
     match role {
         Role::User => 0,
         Role::Assistant => 1,
@@ -281,7 +281,7 @@ pub fn state_to_i64(state: State) -> i64 {
 }
 
 pub fn extract_searchable_text(record: &Record) -> String {
-    use crate::ride::std_provider::types::{ContentBlock, ToolResultBlock};
+    use crate::contract::{ContentBlock, ToolResultBlock};
     let mut parts = Vec::new();
     for block in &record.prompt.content {
         match block {

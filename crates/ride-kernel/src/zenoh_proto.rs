@@ -206,15 +206,13 @@ pub fn decode_guest_liveliness_key(key_expr: &str) -> Result<(String, String, St
     let rest = key_expr
         .strip_prefix(KEY_LIVELINESS_PREFIX)
         .ok_or_else(|| format!("invalid liveliness key `{key_expr}`"))?;
-    let mut parts = rest.splitn(4, '/');
+    let mut parts = rest.splitn(3, '/');
     let node_seg = parts.next().ok_or("missing node segment")?;
     let caller_seg = parts.next().ok_or("missing caller segment")?;
-    let origin_seg = parts.next().ok_or("missing origin segment")?;
     let path = parts.next().ok_or("missing channel path")?;
     let node_id = decode_seg(node_seg)?;
     let caller = decode_seg(caller_seg)?;
-    let origin = decode_seg(origin_seg)?;
-    let channel = crate::identity::canonicalize_channel(&format!("{origin}#{path}"))?;
+    let channel = crate::identity::canonicalize_channel(path)?;
     Ok((node_id, caller, channel))
 }
 

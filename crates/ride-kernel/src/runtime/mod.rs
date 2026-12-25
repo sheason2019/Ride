@@ -729,8 +729,8 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::{ApprovalPolicy, PermissionDefinition, PermissionGrants};
-    use crate::wasm::{ModuleContext, ModuleManifest, WasmModule, WasmRuntime};
+    use crate::permissions::PermissionGrants;
+    use crate::wasm::{AsyncApiSpec, ModuleContext, ModuleManifest, WasmModule, WasmRuntime};
     use std::path::Path;
 
     fn hello_fixture_wasm() -> Vec<u8> {
@@ -754,13 +754,38 @@ mod tests {
 
     fn prepare_central_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
-        let mut manifest = ModuleManifest::new("local/notes-central");
-        manifest.permissions.defines.push(PermissionDefinition {
-            name: "rpc".into(),
-            description: "Call notes-central RPC and updates".into(),
-            approval: ApprovalPolicy::Install,
-            channels: vec!["#rpc".into(), "#updates".into()],
-        });
+        let spec: AsyncApiSpec = serde_json::from_value(serde_json::json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "notes-central", "version": "0.1.0" },
+            "channels": {
+                "rpc": {
+                    "address": "notes/central/rpc",
+                    "description": "Call notes-central RPC",
+                    "x-default-permissions": "approve"
+                },
+                "updates": {
+                    "address": "notes/central/updates",
+                    "description": "Subscribe to notes-central updates",
+                    "x-default-permissions": "approve"
+                }
+            },
+            "operations": {
+                "serveRpc": {
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/rpc" },
+                    "x-mode": "request"
+                },
+                "publishUpdates": {
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/updates" },
+                    "x-mode": "publish"
+                }
+            }
+        }))
+        .expect("notes asyncapi");
+        let manifest = ModuleManifest::new("local/notes-central")
+            .with_asyncapi(spec)
+            .expect("compile notes asyncapi");
         let ctx = ModuleContext::new(
             "local/notes-central",
             sandbox.to_path_buf(),

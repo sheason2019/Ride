@@ -314,71 +314,135 @@ fn validate_channel_segment(seg: &str) -> bool {
         && !seg.starts_with(':')
         && !seg.ends_with(':')
         && !seg.contains("::")
-        && seg.chars().all(|c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | ':')
-        })
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
 }
 
-fn validate_channel_path(path: &str, raw: &str) -> Result<(), String> {
-    if path.is_empty()
-        || path.len() > MAX_CHANNEL_PATH_LEN
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+fn validate_channel_namespace(ns: &str, raw: &str) -> Result<(), String> {
+    if ns.is_empty()
+        || ns == "."
+        || ns == ".."
+        || !ns
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
     {
         return Err(format!(
-            "invalid channel path `{path}` in `{raw}` (must be 1..={MAX_CHANNEL_PATH_LEN} chars without leading/trailing `/`)"
+            "invalid channel namespace `{ns}` in `{raw}` (allowed: `[a-z0-9._-]`)"
         ));
-    }
-    for seg in path.split('/') {
-        if !validate_channel_segment(seg) {
-            return Err(format!(
-                "invalid channel path segment `{seg}` in `{raw}` (allowed: `[a-z0-9._:-]`)"
-            ));
-        }
     }
     Ok(())
 }
 
-fn expand_self_segments(
-    path: &str,
-    self_origin: Option<&str>,
-    raw: &str,
-) -> Result<String, String> {
-    if !path.split('/').any(|seg| seg == "@self") {
-        return Ok(path.to_string());
-    }
-    let Some(origin) = self_origin else {
-        return Err(format!(
-            "`@self` segment in `{raw}` requires a concrete module origin"
-        ));
-    };
-    let parts: Vec<&str> = path
-        .split('/')
-        .map(|seg| if seg == "@self" { origin } else { seg })
-        .collect();
-    Ok(parts.join("/"))
-}
-
-fn format_listen_pattern(
-    origin: String,
-    pat: &str,
-    self_origin: Option<&str>,
-    raw: &str,
-) -> Result<String, String> {
-    if pat.is_empty()
-        || pat.len() > MAX_CHANNEL_PATH_LEN
-        || pat.starts_with('/')
-        || pat.ends_with('/')
-        || pat.chars().any(|c| c.is_whitespace() || c.is_control())
+/// Validates and canonicalizes a concrete `<namespace>/<path>` channel address
+/// (at least two `/`-separated segments, no wildcards, no `#`, no `?`).
+pub fn canonicalize_channel(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CHANNEL_PATH_LEN
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.contains('#')
+        || trimmed.contains('?')
+        || trimmed.contains('*')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err(format!(
-            "invalid channel pattern `{pat}` in `{raw}` (must be 1..={MAX_CHANNEL_PATH_LEN} chars without leading/trailing `/`)"
+            "invalid channel `{raw}` (expected `<namespace>/<path>`, 2+ segments, no wildcards)"
         ));
     }
-    let expanded = expand_self_segments(pat, self_origin, raw)?;
+    let Some((ns, rest)) = trimmed.split_once('/') else {
+        return Err(format!(
+            "channel `{raw}` must contain at least one `/` (`<namespace>/<path>`)"
+        ));
+    };
+    validate_channel_namespace(ns, raw)?;
+    for seg in rest.split('/') {
+        if !validate_channel_segment(seg) {
+            return Err(format!(
+                "invalid channel segment `{seg}` in `{raw}` (allowed: `[a-zA-Z0-9._:-]`)"
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Parses an AsyncAPI channel `address` template (allowing `{param}` single-segment
+/// placeholders) and compiles it to a Zenoh segment wildcard pattern (`*`).
+pub fn compile_address_template(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CHANNEL_PATH_LEN
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.contains('#')
+        || trimmed.contains('?')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "invalid AsyncAPI channel address `{raw}` (expected `<namespace>/<path>`)"
+        ));
+    }
+    let Some((ns, rest)) = trimmed.split_once('/') else {
+        return Err(format!(
+            "channel address `{raw}` must contain at least one `/` (`<namespace>/<path>`)"
+        ));
+    };
+    validate_channel_namespace(ns, raw)?;
+    let mut out = Vec::new();
+    out.push(ns);
+    for seg in rest.split('/') {
+        if seg.starts_with('{') && seg.ends_with('}') && seg.len() > 2 {
+            let inner = &seg[1..seg.len() - 1];
+            if !inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                return Err(format!(
+                    "invalid template parameter `{seg}` in channel address `{raw}`"
+                ));
+            }
+            out.push("*");
+            continue;
+        }
+        if seg == "*" || seg == "**" {
+            out.push(seg);
+            continue;
+        }
+        if !validate_channel_segment(seg) {
+            return Err(format!(
+                "invalid channel address segment `{seg}` in `{raw}`"
+            ));
+        }
+        out.push(seg);
+    }
+    Ok(out.join("/"))
+}
+
+/// Canonicalizes a channel or segment-boundary wildcard pattern (`<namespace>/<path>`,
+/// `<namespace>/<prefix>/*`, `<namespace>/**`).
+pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CHANNEL_PATH_LEN
+        || trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.contains('#')
+        || trimmed.contains('?')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "invalid channel pattern `{raw}` (expected `<namespace>/<path>`)"
+        ));
+    }
+    let Some((ns, rest)) = trimmed.split_once('/') else {
+        return Err(format!(
+            "channel pattern `{raw}` must contain at least one `/` (`<namespace>/<path>`)"
+        ));
+    };
+    validate_channel_namespace(ns, raw)?;
     let mut prev_globstar = false;
-    for seg in expanded.split('/') {
+    for seg in rest.split('/') {
         if seg == "**" {
             if prev_globstar {
                 return Err(format!(
@@ -394,87 +458,19 @@ fn format_listen_pattern(
         }
         if seg.contains('*') || !validate_channel_segment(seg) {
             return Err(format!(
-                "invalid channel wildcard segment `{seg}` in `{raw}` (use exact `[a-z0-9._:-]`, `*`, or `**`)"
+                "invalid channel wildcard segment `{seg}` in `{raw}`"
             ));
         }
     }
-    Ok(format!("{origin}#{expanded}"))
-}
-
-/// Parses an absolute `<origin>#<path>` channel address and returns canonical `(origin, path)`.
-pub fn parse_channel(raw: &str) -> Result<(String, String), String> {
-    let trimmed = raw.trim();
-    let Some((origin_raw, path_raw)) = trimmed.split_once('#') else {
-        return Err(format!(
-            "channel `{raw}` must be `<origin>#<path>` (missing `#`)"
-        ));
-    };
-    let origin = canonicalize_origin(origin_raw)?;
-    validate_channel_path(path_raw, raw)?;
-    Ok((origin, path_raw.to_string()))
-}
-
-/// Validates and canonicalizes an absolute `<origin>#<path>` channel address.
-pub fn canonicalize_channel(raw: &str) -> Result<String, String> {
-    let (origin, path) = parse_channel(raw)?;
-    Ok(format!("{origin}#{path}"))
-}
-
-/// Resolves an absolute `<origin>#<path>` or relative `#<path>` channel against `module_origin`.
-pub fn resolve_channel(raw: &str, module_origin: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if let Some(path) = trimmed.strip_prefix('#') {
-        let origin = canonicalize_origin(module_origin)?;
-        validate_channel_path(path, raw)?;
-        return Ok(format!("{origin}#{path}"));
-    }
-    canonicalize_channel(trimmed)
-}
-
-/// Resolves a `listens` pattern (`<origin>#<path>`, `#<path>`, `#*`, `#<prefix>/*`, `<origin>#*`, `<origin>#<prefix>/*`)
-/// and expands `@self` segments into canonical `module_origin`.
-pub fn resolve_listen_channel(raw: &str, module_origin: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if let Some(pat) = trimmed.strip_prefix('#') {
-        let self_origin = canonicalize_origin(module_origin)?;
-        return format_listen_pattern(self_origin.clone(), pat, Some(&self_origin), raw);
-    }
-    let Some((orig, pat)) = trimmed.split_once('#') else {
-        return Err(format!(
-            "listen channel `{raw}` must be `<origin>#<path>`, `#<path>`, or a segment wildcard `#<prefix>/*`"
-        ));
-    };
-    let origin = canonicalize_origin(orig)?;
-    let self_origin = if pat.split('/').any(|seg| seg == "@self") {
-        Some(canonicalize_origin(module_origin)?)
-    } else {
-        None
-    };
-    format_listen_pattern(origin, pat, self_origin.as_deref(), raw)
-}
-
-/// Canonicalizes an absolute channel or segment-boundary wildcard pattern (`<origin>#<path>`, `<origin>#*`, `<origin>#<prefix>/*`).
-pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let Some((orig, pat)) = trimmed.split_once('#') else {
-        return Err(format!(
-            "channel pattern `{raw}` must be `<origin>#<path>` or `<origin>#<prefix>/*`"
-        ));
-    };
-    let origin = canonicalize_origin(orig)?;
-    format_listen_pattern(origin, pat, None, raw)
+    Ok(trimmed.to_string())
 }
 
 /// Returns `true` when `pattern` matches `channel` using Zenoh segment-level wildcards
 /// (`*` matches one segment; `**` matches zero or more segments).
 pub fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
-    let (Ok(pat_tail), Ok(ch_tail)) = (encode_channel_tail(pattern), encode_channel_tail(channel))
-    else {
-        return false;
-    };
     let (Ok(pat_ke), Ok(ch_ke)) = (
-        zenoh::key_expr::keyexpr::new(&pat_tail),
-        zenoh::key_expr::keyexpr::new(&ch_tail),
+        zenoh::key_expr::keyexpr::new(pattern),
+        zenoh::key_expr::keyexpr::new(channel),
     ) else {
         return false;
     };
@@ -483,9 +479,7 @@ pub fn channel_pattern_matches(pattern: &str, channel: &str) -> bool {
 
 /// Returns `true` when `pattern` contains any segment wildcard (`*` or `**`).
 pub fn is_wildcard_channel(pattern: &str) -> bool {
-    pattern
-        .split_once('#')
-        .is_some_and(|(_, path)| path.split('/').any(|seg| seg == "*" || seg == "**"))
+    pattern.split('/').any(|seg| seg == "*" || seg == "**")
 }
 
 /// Specificity ranking tuple for sorting matching channel patterns:
@@ -494,13 +488,10 @@ pub fn is_wildcard_channel(pattern: &str) -> bool {
 pub fn pattern_specificity_key(
     pattern: &str,
 ) -> (u8, std::cmp::Reverse<usize>, std::cmp::Reverse<usize>) {
-    let Some((_, path)) = pattern.split_once('#') else {
-        return (0, std::cmp::Reverse(0), std::cmp::Reverse(pattern.len()));
-    };
     let mut has_single = false;
     let mut has_double = false;
     let mut literals = 0usize;
-    for seg in path.split('/') {
+    for seg in pattern.split('/') {
         match seg {
             "**" => has_double = true,
             "*" => has_single = true,
@@ -521,18 +512,6 @@ pub fn pattern_specificity_key(
     )
 }
 
-/// Returns `true` when `channel` addresses an extension seam (`<origin>#ext/...`).
-pub fn is_ext_channel(channel: &str) -> bool {
-    channel
-        .split_once('#')
-        .is_some_and(|(_, path)| path.starts_with("ext/"))
-}
-
-/// Returns the `<origin>` portion of `<origin>#<path>`, if `#` is present.
-pub fn channel_origin(channel: &str) -> Option<&str> {
-    channel.split_once('#').map(|(origin, _)| origin)
-}
-
 pub fn encode_seg(raw: &str) -> String {
     URL_SAFE_NO_PAD.encode(raw.as_bytes())
 }
@@ -544,28 +523,17 @@ pub fn decode_seg(seg: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|err| format!("non-utf8 key segment `{seg}`: {err}"))
 }
 
-/// Encodes `<origin>#<path>` as `<base64(origin)>/<path>` so Zenoh KeyExpr
-/// natively evaluates segment-level `*` and `**` wildcards across `<path>`.
+/// Encodes a validated `<namespace>/<path>` channel directly as a Zenoh KeyExpr tail.
 pub fn encode_channel_tail(channel: &str) -> Result<String, String> {
-    let (origin, path) = channel
-        .split_once('#')
-        .ok_or_else(|| format!("channel `{channel}` missing `#`"))?;
-    if origin.is_empty() || path.is_empty() {
-        return Err(format!("channel `{channel}` has empty origin or path"));
-    }
-    Ok(format!("{}/{path}", encode_seg(origin)))
+    parse_channel_pattern(channel)
 }
 
-/// Decodes `<prefix><base64(origin)>/<path>` back into canonical `<origin>#<path>`.
+/// Decodes `<prefix><namespace>/<path>` back into a canonical `<namespace>/<path>` channel.
 pub fn decode_channel_tail(prefix: &str, key_expr: &str) -> Result<String, String> {
     let rest = key_expr
         .strip_prefix(prefix)
         .ok_or_else(|| format!("key `{key_expr}` does not start with `{prefix}`"))?;
-    let (origin_seg, path) = rest
-        .split_once('/')
-        .ok_or_else(|| format!("key `{key_expr}` missing channel path"))?;
-    let origin = decode_seg(origin_seg)?;
-    canonicalize_channel(&format!("{origin}#{path}"))
+    canonicalize_channel(rest)
 }
 
 #[cfg(test)]
@@ -672,147 +640,72 @@ mod tests {
     }
 
     #[test]
-    fn channel_parsing_canonicalizes_origins_and_resolves_relative_paths() {
+    fn channel_parsing_validates_slash_delimited_addresses_and_patterns() {
         assert_eq!(
-            parse_channel("GHCR.IO/sheason2019/ride-std-agent#events").unwrap(),
-            (
-                "ghcr.io/sheason2019/ride-std-agent".to_string(),
-                "events".to_string()
-            )
+            canonicalize_channel("peer/session/control").unwrap(),
+            "peer/session/control"
         );
         assert_eq!(
-            canonicalize_channel("127.0.0.1:5000/org/mod#ext/tool-execute").unwrap(),
-            "127.0.0.1:5000/org/mod#ext/tool-execute"
+            canonicalize_channel("kernel/host/fs").unwrap(),
+            "kernel/host/fs"
         );
         assert_eq!(
-            canonicalize_channel("host/kernel#link/up").unwrap(),
-            "host/kernel#link/up"
-        );
-        assert_eq!(
-            resolve_channel("#wire", "GHCR.IO/sheason2019/ride-std-ext-dispatch").unwrap(),
-            "ghcr.io/sheason2019/ride-std-ext-dispatch#wire"
-        );
-        assert_eq!(
-            resolve_channel("local/other#ping", "local/self").unwrap(),
-            "local/other#ping"
-        );
-        assert_eq!(
-            resolve_listen_channel("#*", "local/self").unwrap(),
-            "local/self#*"
-        );
-        assert_eq!(
-            resolve_listen_channel("ghcr.io/sheason2019/ride-std-agent#ext/*", "local/self")
-                .unwrap(),
-            "ghcr.io/sheason2019/ride-std-agent#ext/*"
-        );
-        assert_eq!(
-            resolve_listen_channel(
-                "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/@self",
-                "GHCR.IO/sheason2019/ride-std-ext-dispatch",
-            )
-            .unwrap(),
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch"
-        );
-        assert_eq!(
-            resolve_listen_channel("#ext/sub/@self/hook", "127.0.0.1:5000/org/mod").unwrap(),
-            "127.0.0.1:5000/org/mod#ext/sub/127.0.0.1:5000/org/mod/hook"
+            canonicalize_channel("agent/events/live/agent-1").unwrap(),
+            "agent/events/live/agent-1"
         );
         assert!(channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/*",
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/tool"
+            "agent/ext/*",
+            "agent/ext/prompt-ingest"
         ));
         assert!(!channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/*",
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/local/tool"
+            "agent/ext/*",
+            "agent/ext/nested/item"
         ));
         assert!(channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/**",
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/local/tool"
+            "agent/events/live/*",
+            "agent/events/live/agent-1"
+        ));
+        assert!(channel_pattern_matches(
+            "agents/*/status",
+            "agents/a1/status"
         ));
         assert!(!channel_pattern_matches(
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute/*",
-            "ghcr.io/sheason2019/ride-std-agent#ext/tool-execute2/local/tool"
+            "agents/*/status",
+            "agents/a1/b2/status"
         ));
-        assert!(channel_pattern_matches(
-            "local/self#events/live/*",
-            "local/self#events/live/agent-1"
-        ));
-        assert!(channel_pattern_matches(
-            "local/self#agents/*/status",
-            "local/self#agents/a1/status"
-        ));
-        assert!(!channel_pattern_matches(
-            "local/self#agents/*/status",
-            "local/self#agents/a1/b2/status"
-        ));
-        assert!(channel_pattern_matches(
-            "local/self#agents/**/status",
-            "local/self#agents/status"
-        ));
-        assert!(channel_pattern_matches(
-            "local/self#agents/**/status",
-            "local/self#agents/a1/b2/status"
-        ));
-        assert!(channel_pattern_matches("local/self#**", "local/self#a/b/c"));
-        assert!(!channel_pattern_matches("local/self#*", "local/self#"));
-        assert!(!channel_pattern_matches("local/self#**", "local/self#"));
         assert!(
-            pattern_specificity_key("local/self#a/b") < pattern_specificity_key("local/self#a/*")
+            pattern_specificity_key("agent/events/live/a1")
+                < pattern_specificity_key("agent/events/live/*")
         );
-        assert!(
-            pattern_specificity_key("local/self#a/*") < pattern_specificity_key("local/self#a/**")
-        );
-        assert!(is_wildcard_channel("local/self#ext/*"));
-        assert!(is_wildcard_channel("local/self#a/*/b"));
-        assert!(is_wildcard_channel("local/self#**"));
-        assert!(!is_wildcard_channel("local/self#ext/a"));
-        assert!(is_ext_channel(
-            "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest"
-        ));
-        assert!(!is_ext_channel("ghcr.io/sheason2019/ride-std-agent#api"));
-        assert_eq!(channel_origin("host/kernel#egress"), Some("host/kernel"));
+        assert!(is_wildcard_channel("agent/ext/*"));
+        assert!(is_wildcard_channel("agents/*/status"));
+        assert!(!is_wildcard_channel("agent/ext/a"));
 
         for bad in [
             "",
             "egress",
             "ride-std::agent::api",
-            "host/kernel#",
-            "host/kernel#/leading",
-            "host/kernel#trailing/",
-            "host/kernel#a//b",
-            "host/kernel#../escape",
-            "host/kernel#UpperCase",
-            "host/kernel#bad*name",
-            "host/kernel#a#b",
-            "#",
-            "#bad/Upper",
+            "host/kernel#link/up",
+            "/leading",
+            "trailing/",
+            "a//b",
+            "../escape",
+            "a/bad*name",
         ] {
             assert!(
-                resolve_channel(bad, "local/self").is_err(),
+                canonicalize_channel(bad).is_err(),
                 "expected channel error for `{bad}`"
             );
         }
-        for bad_pat in [
-            "*",
-            "local/self#a*b",
-            "local/self#ext*",
-            "local/self#**/**",
-            "bad#*",
-            "local/self#../x/*",
-            "local/self#a/*/",
-        ] {
+        for bad_pat in ["*", "a/b*c", "a/ext*", "a/../x/*", "a/*/"] {
             assert!(
-                resolve_listen_channel(bad_pat, "local/self").is_err(),
-                "expected listen pattern error for `{bad_pat}`"
+                parse_channel_pattern(bad_pat).is_err(),
+                "expected channel pattern error for `{bad_pat}`"
             );
         }
         assert_eq!(
-            resolve_listen_channel("local/self#a/*/b", "local/self").unwrap(),
-            "local/self#a/*/b"
-        );
-        assert_eq!(
-            resolve_listen_channel("#**", "local/self").unwrap(),
-            "local/self#**"
+            parse_channel_pattern("agents/*/status").unwrap(),
+            "agents/*/status"
         );
     }
 }

@@ -92,7 +92,7 @@ fn sample_modules() -> Vec<ModuleView> {
             dependencies: vec![],
             defined_permissions: vec![],
             required_permissions: vec![],
-            pending_permissions: vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()],
+            pending_permissions: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
             has_wasm: true,
             has_assets: false,
             essential: false,
@@ -105,7 +105,7 @@ fn sample_modules() -> Vec<ModuleView> {
                 last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
-            last_error: Some("wasm init trapped: missing host/kernel:exec permission".to_string()),
+            last_error: Some("wasm init trapped: missing kernel/host/exec permission".to_string()),
         },
         ModuleView {
             id: "local/中文扩展包".to_string(),
@@ -276,11 +276,11 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("待审：host/kernel:fs · host/kernel:exec"),
+        zone2_text.contains("待审：kernel/host/fs · kernel/host/exec"),
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("missing host/kernel:exec permission"),
+        zone2_text.contains("missing kernel/host/exec permission"),
         "{zone2_text}"
     );
     assert!(zone2_text.contains("[p] 审批启用"), "{zone2_text}");
@@ -293,7 +293,7 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         "{approve_view}"
     );
     assert!(
-        approve_view.contains("[✓] host/kernel:fs"),
+        approve_view.contains("[✓] kernel/host/fs"),
         "{approve_view}"
     );
     screen.handle_key(ch('a'), true);
@@ -305,7 +305,7 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         screen.handle_key(key(KeyCode::Enter), true),
         CentralAction::Enable {
             module: "ghcr.io/acme/tool-runner".to_string(),
-            approve: vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()],
+            approve: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
         }
     );
 
@@ -559,7 +559,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         dependencies: vec![],
         defined_permissions: vec![],
         required_permissions: vec![],
-        pending_permissions: vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()],
+        pending_permissions: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
         has_wasm: true,
         has_assets: false,
         essential: false,
@@ -571,7 +571,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     screen.sub_view = super::central::CentralSubView::Detail;
     screen.detail_zone = super::central::DetailZone::Modules;
 
-    // Press `p` -> open approval modal and uncheck `host/kernel:exec` (2nd item).
+    // Press `p` -> open approval modal and uncheck `kernel/host/exec` (2nd item).
     assert!(matches!(
         screen.handle_key(ch('p'), true),
         super::central::CentralAction::None
@@ -588,7 +588,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     match action {
         super::central::CentralAction::Enable { module, approve } => {
             assert_eq!(module, "local/risky-mod");
-            assert_eq!(approve, vec!["host/kernel:fs".to_string()]);
+            assert_eq!(approve, vec!["kernel/host/fs".to_string()]);
         }
         other => panic!("expected selective Enable action, got {other:?}"),
     }
@@ -609,7 +609,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
             assert_eq!(module, "local/risky-mod");
             assert_eq!(
                 approve,
-                vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()]
+                vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()]
             );
         }
         other => panic!("expected inline Enable action, got {other:?}"),

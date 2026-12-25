@@ -13,36 +13,39 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
-use crate::ride::kernel::sys::NodeRole;
-use crate::ride::std_agent::api::AgentView;
-use crate::ride::std_agent::events::{AgentEvent, RecordEntry, State, Status};
-use crate::ride::std_agent::ext::{
+use crate::contract::AgentView;
+use crate::contract::{AgentEvent, RecordEntry, State, Status};
+use crate::contract::{
     AssistantAnnotateRequest, AssistantAnnotateResponse, InstructionResponse, InstructionSection,
     PromptIngestRequest, PromptIngestResponse, ToolAnnotateRequest, ToolAnnotateResponse,
 };
-use crate::ride::std_provider::types::{ContentBlock, Role, ToolResult, ToolResultBlock};
+use crate::contract::{ContentBlock, Role, ToolResult, ToolResultBlock};
+use crate::ride::kernel::bus::{self, Delivery, ModuleContext};
+use crate::ride::kernel::sys::NodeRole;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use wit_bindgen::rt::async_support::spawn_local;
+
+pub mod contract {
+    ride_contract::generate!("module.json");
+}
 
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-time/time-guest@0.1.0",
     generate_all,
     generate_unused_types: true,
-    additional_derives: [PartialEq, serde::Serialize, serde::Deserialize],
 });
 
-const AGENT_EVENT: &str = "ghcr.io/sheason2019/ride-std-agent#events/live";
-const INSTRUCTION: &str = "ghcr.io/sheason2019/ride-std-agent#ext/instruction";
-const PROMPT_INGEST: &str = "ghcr.io/sheason2019/ride-std-agent#ext/prompt-ingest";
-const TOOL_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/tool-annotate";
-const ASSISTANT_ANNOTATE: &str = "ghcr.io/sheason2019/ride-std-agent#ext/assistant-annotate";
-const CHAT_EXT_DECORATE_ROW: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-row";
-const CHAT_EXT_DECORATE_AGENTS: &str = "ghcr.io/sheason2019/ride-std-peer#ext/decorate-agents";
-const CHAT_EXT_CHANGED: &str = "ghcr.io/sheason2019/ride-std-peer#ext/changed";
+const AGENT_EVENT: &str = crate::contract::channels::AGENT_EVENTS_BUS;
+const INSTRUCTION: &str = crate::contract::channels::AGENT_EXT_INSTRUCTION;
+const PROMPT_INGEST: &str = crate::contract::channels::AGENT_EXT_PROMPT_INGEST;
+const TOOL_ANNOTATE: &str = crate::contract::channels::AGENT_EXT_TOOL_ANNOTATE;
+const ASSISTANT_ANNOTATE: &str = crate::contract::channels::AGENT_EXT_ASSISTANT_ANNOTATE;
+const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;
+const CHAT_EXT_DECORATE_AGENTS: &str = crate::contract::channels::PEER_EXT_DECORATE_AGENTS;
+const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
 
 const THINKING_ELAPSED_KEY: &str = "thinking_elapsed_ms";
 const TIME_INSTRUCTION: &str = "消息与工具结果开头可能带有 `[time: ...]` 运行时元数据：用户消息为 UTC 发送时间（附 `prev=<耗时>` 表示上一轮总耗时，非紧接发送时带 `@<结束时间>`）；工具结果为结束时间与执行耗时（同日省略日期）。据此可还原完整工作时间线，勿在回复中模仿输出。";
@@ -783,9 +786,9 @@ export!(TimeComponent);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ride::std_agent::api::AgentMeta;
-    use crate::ride::std_agent::events::{Spent, Status};
-    use crate::ride::std_provider::types::{Prompt, Thinking};
+    use crate::contract::AgentMeta;
+    use crate::contract::{Prompt, Thinking};
+    use crate::contract::{Spent, Status};
 
     fn base_record(
         id: &str,
@@ -1055,9 +1058,7 @@ mod tests {
 
     #[test]
     fn full_timeline_tracks_tools_turn_duration_and_midnight() {
-        use crate::ride::std_agent::events::{
-            StatusChangedEvent, ToolStartedEvent, UserPromptEvent,
-        };
+        use crate::contract::{StatusChangedEvent, ToolStartedEvent, UserPromptEvent};
 
         let agent = "timeline-full";
         let t0 = utc("2026-12-23T23:59:40Z");
@@ -1168,7 +1169,7 @@ mod tests {
 
     #[test]
     fn mid_turn_compaction_reanchors_tool_date_and_prev_end() {
-        use crate::ride::std_agent::events::{
+        use crate::contract::{
             CompactedEvent, StatusChangedEvent, ToolStartedEvent, UserPromptEvent,
         };
 
@@ -1243,7 +1244,7 @@ mod tests {
 
     #[test]
     fn queued_ingest_across_midnight_does_not_corrupt_active_turn_date_anchor() {
-        use crate::ride::std_agent::events::{ToolStartedEvent, UserPromptEvent};
+        use crate::contract::{ToolStartedEvent, UserPromptEvent};
 
         let agent = "timeline-midnight-queue";
         let t0 = utc("2026-12-23T23:59:30Z");
@@ -1299,7 +1300,7 @@ mod tests {
 
     #[test]
     fn queued_interrupted_and_resumed_turns_preserve_prev_and_static_instruction() {
-        use crate::ride::std_agent::events::{
+        use crate::contract::{
             AssistantStartedEvent, RecordCutEvent, StatusChangedEvent, UserPromptEvent,
         };
 

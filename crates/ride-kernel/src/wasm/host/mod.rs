@@ -348,7 +348,7 @@ fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
         .allow_blocking_current_thread(true)
         .stdout(std::io::stderr())
         .inherit_stderr();
-    if module_ctx.allows(crate::permissions::PERM_HOST_ENV) {
+    if module_ctx.allows(crate::foundation::VIRTUAL_HOST_ENV) {
         for (k, v) in std::env::vars() {
             if k != "PWD" {
                 builder.env(&k, &v);
@@ -382,7 +382,7 @@ fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
             builder.env("RIDE_ASSETS_DIR", "/assets");
         }
     }
-    if module_ctx.allows(crate::permissions::PERM_HOST_FS) {
+    if module_ctx.allows(crate::foundation::VIRTUAL_HOST_FS) {
         let ride_root = sys_env::canonical_dir(module_ctx.paths.root());
         let plan = mount_host_preopen(&mut builder, &ride_root);
         builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
@@ -495,16 +495,6 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
             .unwrap_or(0)
     }
 
-    fn has_permission(&mut self, self_: Resource<HostDelivery>, perm: String) -> bool {
-        let owner = self.caller_key();
-        let Ok(entry) = self.table.get(&self_) else {
-            return false;
-        };
-        let caller = entry.meta.caller.clone();
-        self.bus
-            .authorize_owned_permission_sync(&owner, &caller, &perm)
-    }
-
     fn reply_chunk(&mut self, self_: Resource<HostDelivery>, data: Vec<u8>) -> Result<(), String> {
         let entry = self
             .table
@@ -538,7 +528,10 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
             self.active_traces.remove(&entry.trace_id);
             if let Some(responder) = entry.responder.take() {
                 if let DeliveryResponder::Unary(tx) = responder {
-                    let _ = tx.send(Ok(Vec::new()));
+                    let _ = tx.send(Err(format!(
+                        "module dropped unary delivery on `{}` without replying",
+                        entry.meta.channel
+                    )));
                 }
                 entry._active = None;
             }
@@ -548,41 +541,6 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
 }
 
 impl bindings::ride::kernel::bus::HostDeliveryWithStore<HostState> for HasSelf<HostState> {
-    async fn require_permission(
-        accessor: &Accessor<HostState, Self>,
-        self_: Resource<HostDelivery>,
-        perm: String,
-        detail: Option<String>,
-    ) -> Result<(), String> {
-        let (bus, owner, meta, cancel_tx) = accessor.with(|mut access| {
-            let state = access.get();
-            let owner = state.caller_key();
-            let bus = state.bus.clone();
-            let entry = state.table.get(&self_).ok();
-            let info = entry.map(|e| {
-                let cancel_tx = match &e.responder {
-                    Some(DeliveryResponder::Stream(tx)) => Some(tx.clone()),
-                    _ => None,
-                };
-                (e.meta.clone(), cancel_tx)
-            });
-            match info {
-                Some((meta, cancel_tx)) => Ok((bus, owner, meta, cancel_tx)),
-                None => Err("delivery is no longer valid".to_string()),
-            }
-        })?;
-        let auth_fut = bus.authorize_owned_permission(&owner, &meta, &perm, detail, None);
-        let outcome = if let Some(tx) = cancel_tx {
-            tokio::select! {
-                res = auth_fut => res,
-                _ = tx.closed() => Err(KernelError::Cancelled("caller cancelled request".into())),
-            }
-        } else {
-            auth_fut.await
-        };
-        outcome.map_err(|err| err.guest_error())
-    }
-
     async fn wait_cancelled(
         accessor: &Accessor<HostState, Self>,
         self_: Resource<HostDelivery>,
@@ -681,10 +639,7 @@ async fn subscribe_channel(
         let state = access.get();
         let caller = state.caller_key();
         let bus = state.bus.clone();
-        let resolved = crate::identity::resolve_listen_channel(&channel, &caller.0);
-        let allowed = resolved
-            .as_ref()
-            .is_ok_and(|ch| super::manifest::is_allowed_guest_subscribe(&caller.0, ch));
+        let resolved = crate::identity::parse_channel_pattern(&channel);
         let channels = match ctx_res {
             Some(ref res) => state
                 .table
@@ -696,16 +651,11 @@ async fn subscribe_channel(
                 .clone()
                 .ok_or_else(|| "module-context is no longer valid".to_string()),
         };
-        (bus, caller, channels, resolved.map(|ch| (ch, allowed)))
+        (bus, caller, channels, resolved)
     });
     let channels = channels?;
-    let (pattern, allowed) = resolved?;
-    if !allowed {
-        return Err(format!(
-            "module is not allowed to subscribe to reserved channel `{pattern}`"
-        ));
-    }
-    bus.authorize_channel(&caller, &pattern, std::slice::from_ref(&caller), None)
+    let pattern = resolved?;
+    bus.authorize_subscribe(&caller, &pattern)
         .await
         .map_err(|err| err.guest_error())?;
     let (tx, rx) = mpsc::unbounded_channel();
@@ -792,23 +742,21 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         req: process::SpawnRequest,
         stdin: Option<StreamReader<String>>,
     ) -> Result<StreamReader<process::ProcessEvent>, process::SpawnError> {
-        let allowed = accessor.with(|mut access| {
+        let (bus, caller, call_chain) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
-            if state.bus.module_permission_snapshot(&caller).is_some() {
-                state
-                    .bus
-                    .authorize_permission_sync(&caller, crate::permissions::PERM_HOST_EXEC)
-            } else {
-                state.module_ctx.allows(crate::permissions::PERM_HOST_EXEC)
-            }
+            let call_chain = state.resolve_call_chain(None, &caller);
+            (state.bus.clone(), caller, call_chain)
         });
-        if !allowed {
-            return Err(process::SpawnError::Forbidden(format!(
-                "module lacks permission `{}`",
-                crate::permissions::PERM_HOST_EXEC
-            )));
-        }
+        let detail = format!("{} {}", req.command, req.args.join(" "));
+        bus.authorize_virtual(
+            &caller,
+            crate::foundation::VIRTUAL_HOST_EXEC,
+            Some(detail),
+            &call_chain,
+        )
+        .await
+        .map_err(|err| process::SpawnError::Forbidden(err.guest_error()))?;
         let stdin = match stdin {
             None => None,
             Some(reader) => Some(

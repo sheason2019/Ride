@@ -10,6 +10,7 @@ description = "Standard ride-std-ext extension module: Model Context Protocol (s
 crate-type = ["cdylib"]
 
 [dependencies]
+ride-contract = { path = "../../ride-contract" }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 futures = "0.3"
 schemars = "1"

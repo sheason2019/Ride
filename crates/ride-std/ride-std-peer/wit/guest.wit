@@ -2,12 +2,6 @@ package ride:std-peer@0.1.0;
 
 /// The peer module's own mount, and what a shell binds to drive it.
 world peer-guest {
-    import ride:std-provider/types@0.1.0;
-    import ride:std-provider/provider@0.1.0;
-    import ride:std-agent/events@0.1.0;
-    import ride:std-agent/ext@0.1.0;
-    import ride:std-agent/api@0.1.0;
-      import wasi:clocks/monotonic-clock@0.3.0;
+    import wasi:clocks/monotonic-clock@0.3.0;
     include ride:kernel/ride-module@0.1.2;
-    import view;
 }

@@ -21,10 +21,10 @@ use ride_kernel::module::{
     LocalModulePayload, ModuleReport, ModuleSource, ModuleView, RemoteModulePreview, is_oci_spec,
     oci_auth, pack_module_dir_to_oci_tar_with_digest, prepare_local_install,
 };
-use ride_kernel::permissions::resolve_permission_definition;
+use ride_kernel::permissions::resolve_channel_definition;
 use ride_kernel::{
     ModuleManifest, ModuleRpcExt, PackageDependency, PermissionDecision, PermissionDefinitionView,
-    PermissionRpcExt, RidePaths, ZenohRpc, canonicalize_permission_id, storage_key,
+    PermissionRpcExt, RidePaths, ZenohRpc, storage_key,
 };
 use serde_json::Value;
 
@@ -181,7 +181,7 @@ enum MirrorCommand {
 }
 
 fn parse_approval_token(raw: &str) -> Result<String, String> {
-    canonicalize_permission_id(raw)
+    ride_kernel::identity::canonicalize_channel(raw)
 }
 
 fn parse_approve_specs(spec: &str) -> Result<Vec<String>, String> {
@@ -563,11 +563,13 @@ fn print_pending(pending: &[String], defs: &[PermissionDefinitionView]) {
     if !pending.is_empty() {
         println!("    permissions: {}", pending.join(", "));
         for permission in pending {
-            let def = resolve_permission_definition(permission, defs);
-            if def.description.is_empty() {
-                println!("      {permission}");
-            } else {
-                println!("      {permission:<36} {}", def.description);
+            match resolve_channel_definition(permission, defs) {
+                Some(def) if !def.description.is_empty() => {
+                    println!("      {permission:<36} {}", def.description);
+                }
+                _ => {
+                    println!("      {permission}");
+                }
             }
         }
     }
@@ -727,26 +729,19 @@ fn print_preview(preview: &RemoteModulePreview, defs: &[PermissionDefinitionView
         preview.missing_layer_bytes
     );
     if !preview.defines.is_empty() {
-        println!("  defines permissions:");
+        println!("  defines channels:");
         for def in &preview.defines {
             println!(
-                "    {}:{} ({:?}) — {}",
-                preview.id, def.name, def.approval, def.description
+                "    {} ({:?}, default={:?}) — {}",
+                def.id, def.mode, def.default_permission, def.description
             );
         }
     }
-    if !preview.uses.is_empty() {
-        println!("  declared permissions:");
-        for u in &preview.uses {
-            let def = ride_kernel::permissions::resolve_permission_definition(&u.permission, defs);
-            let opt = if u.optional { ", optional" } else { "" };
-            let desc = if !u.reason.is_empty() {
-                u.reason.as_str()
-            } else {
-                def.description.as_str()
-            };
-            println!("    {} ({:?}{opt}) — {desc}", u.permission, def.approval);
-        }
+    if !preview.provides_channels.is_empty() {
+        println!(
+            "  provides channels: {}",
+            preview.provides_channels.join(", ")
+        );
     }
     if !preview.permissions.is_empty() {
         println!("  install-time approvals required:");
@@ -822,7 +817,7 @@ fn print_modules(modules: &[ModuleView]) {
             let names: Vec<&str> = module
                 .defined_permissions
                 .iter()
-                .map(|d| d.name.as_str())
+                .map(|d| d.id.as_str())
                 .collect();
             println!("  defines: {}", names.join(", "));
         }
@@ -887,10 +882,10 @@ mod tests {
     #[test]
     fn a_permission_a_manifest_could_declare_is_accepted() {
         for name in [
-            "host/kernel:fs",
-            "host/kernel:exec",
-            "host/kernel:env",
-            "ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec",
+            "kernel/host/fs",
+            "kernel/host/exec",
+            "kernel/host/env",
+            "dispatch/tools/exec",
         ] {
             let perms = parse_approve_specs(name).expect("approve parses");
             assert_eq!(perms, vec![name]);
@@ -899,8 +894,8 @@ mod tests {
         assert!(parse_approve_specs("host_disk").is_err());
         assert!(parse_approve_specs("ghcr.io/sheason2019/ride-api/provider#stream").is_err());
         assert_eq!(
-            parse_approve_specs("host/kernel:fs,host/kernel:exec").expect("multi"),
-            vec!["host/kernel:fs", "host/kernel:exec"]
+            parse_approve_specs("kernel/host/fs,kernel/host/exec").expect("multi"),
+            vec!["kernel/host/fs", "kernel/host/exec"]
         );
     }
 

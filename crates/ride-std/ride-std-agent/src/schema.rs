@@ -1,16 +1,15 @@
 //! Built-in agent-scoped configuration schema (`agent#ext/config-schema`) and
 //! apply handler (`agent#ext/config-apply/@self`) for `ride-std-agent`.
 
+use crate::contract::{ExtStateKey, ExtStateWrite};
 use crate::entities::agents;
 use crate::foundation::AgentError;
-use crate::ride::std_agent::api::{ExtStateKey, ExtStateWrite};
 use crate::storage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) const SCHEMA_CHANNEL: &str = "ghcr.io/sheason2019/ride-std-agent#ext/config-schema";
-pub(crate) const APPLY_SELF_CHANNEL: &str =
-    "ghcr.io/sheason2019/ride-std-agent#ext/config-apply/@self";
+pub(crate) const SCHEMA_CHANNEL: &str = crate::contract::channels::AGENT_EXT_CONFIG_SCHEMA;
+pub(crate) const APPLY_SELF_CHANNEL: &str = crate::contract::channels::AGENT_EXT_CONFIG_APPLY_SELF;
 
 const SELF_CALLER: &str = "ghcr.io/sheason2019/ride-std-agent";
 const SYSTEM_PROMPT_NAMESPACE: &str = "system_prompt";

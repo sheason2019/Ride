@@ -4946,6 +4946,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-contract"
+version = "0.1.2-dev.5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.118",
+]
+
+[[package]]
 name = "ride-kernel"
 version = "0.1.2-dev.5"
 dependencies = [
@@ -5019,6 +5029,7 @@ dependencies = [
  "chrono",
  "futures",
  "infer",
+ "ride-contract",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5035,6 +5046,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "ride-contract",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5044,6 +5056,7 @@ dependencies = [
 name = "ride-std-ext-counter"
 version = "0.1.2-dev.5"
 dependencies = [
+ "ride-contract",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5058,6 +5071,7 @@ dependencies = [
  "glob",
  "infer",
  "regex",
+ "ride-contract",
  "schemars 1.2.3",
  "serde",
  "serde-saphyr",
@@ -5073,6 +5087,7 @@ name = "ride-std-ext-mcp"
 version = "0.1.2-dev.5"
 dependencies = [
  "futures",
+ "ride-contract",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5083,6 +5098,7 @@ dependencies = [
 name = "ride-std-ext-subagents"
 version = "0.1.2-dev.5"
 dependencies = [
+ "ride-contract",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5095,6 +5111,7 @@ name = "ride-std-ext-time"
 version = "0.1.2-dev.5"
 dependencies = [
  "chrono",
+ "ride-contract",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5109,6 +5126,7 @@ dependencies = [
  "futures",
  "image",
  "infer",
+ "ride-contract",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5124,6 +5142,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "async-stream",
  "futures",
+ "ride-contract",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

@@ -3,11 +3,11 @@
 use crate::bus;
 use crate::cancel;
 use crate::compact::{self, CompactRequest, Fold};
-use crate::model_cache::RunConfig;
-use crate::ride::std_agent::events::{
+use crate::contract::Prompt;
+use crate::contract::{
     AgentEvent, CompactedEvent, NoticeAppendedEvent, Status, StatusChangedEvent, UserPromptEvent,
 };
-use crate::ride::std_provider::types::Prompt;
+use crate::model_cache::RunConfig;
 use crate::runner::{self, RunOutcome, RunRequest};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};

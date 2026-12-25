@@ -5,9 +5,9 @@
 //! side asks it for the record a row draws, tells it what a screen wrote, and
 //! hears what moved through the event channel it announces on.
 
+use crate::contract::Role;
 use crate::peer::media::MediaCache;
 use crate::protocol::wire::Failure;
-use crate::ride::std_provider::types::Role;
 use crate::sync::{self, InboxEntry, PersistStatus, RowsReply};
 use crate::view::row::{PromptView, media_paths};
 
