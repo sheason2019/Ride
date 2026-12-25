@@ -4,9 +4,6 @@
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_provider.wasm",
-  "roles": [
-    "central"
-  ],
   "permissions": {
     "dangerous": []
   },

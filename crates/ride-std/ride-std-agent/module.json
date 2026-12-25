@@ -4,9 +4,6 @@
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_agent.wasm",
-  "roles": [
-    "central"
-  ],
   "dependencies": [
     {
       "package": "ghcr.io/sheason2019/ride-std-provider",

@@ -69,7 +69,7 @@ impl PeerState {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .values()
-                    .find(|m| m.storage_key == sk)
+                    .find(|m| m.storage_key == sk && m.peer_origin_url.is_some())
                     .and_then(|m| m.assets_root.clone()))
             }),
             Arc::new(move |sk| http_bus.http_handler_by_storage_key(sk)),
@@ -109,7 +109,6 @@ impl PeerState {
         &self,
         paths: &RidePaths,
         entry: &PeerModuleEntry,
-        peer_origin_url: Option<&str>,
         central_origin_url: Option<&str>,
     ) -> bool {
         let mut guard = self.mounted.lock().unwrap_or_else(|e| e.into_inner());
@@ -126,7 +125,6 @@ impl PeerState {
         let unchanged = mounted.wasm_sha256 == entry.wasm_sha256
             && mounted.assets_sha256 == entry.assets_sha256
             && assets_present
-            && mounted.peer_origin_url.as_deref() == peer_origin_url
             && mounted.central_origin_url.as_deref() == central_origin_url
             && mounted.approved == entry.approved
             && mounted.capabilities == entry.manifest.capabilities
@@ -159,7 +157,6 @@ impl PeerState {
         prefetched_bytes: Option<Vec<u8>>,
     ) -> Result<PathBuf, KernelError> {
         let sk = storage_key(&entry.id);
-        let peer_origin_url = crate::locator::module_origin_url(&self.http_base_url, &sk);
         let sandbox_dir = paths.module_sandbox(&entry.id);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
@@ -213,6 +210,10 @@ impl PeerState {
         } else {
             bus.mount(prepared).await.map_err(KernelError::Transport)?;
         }
+        let peer_origin_url = bus
+            .is_active(&entry.id)
+            .then(|| crate::locator::module_origin_url(&self.http_base_url, &sk))
+            .flatten();
         let resolved_sandbox = bus
             .module_sandbox_for(&entry.id)
             .unwrap_or_else(|| sandbox_dir.clone());
@@ -344,4 +345,71 @@ pub(crate) async fn start_peer(
         let _ = peer.sync_abort.set(spawn_sync_loop(Arc::downgrade(&inner)));
     }
     Ok(KernelRuntime { inner })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasm::ModuleManifest;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn matches_entry_is_idempotent_for_dormant_module_without_peer_origin() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let paths = RidePaths::new(tmp.path());
+        let orch = crate::wasm::Orchestrator::for_role(NodeRole::Peer);
+        let (listeners, addr) = crate::zenoh_net::http_server::bind_http_listeners(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        )
+        .await
+        .expect("bind");
+        let peer_state = PeerState::new(
+            &orch.bus(),
+            listeners,
+            crate::locator::local_locator(addr.port()),
+        );
+
+        let id = "local/dormant-entry";
+        let sk = storage_key(id);
+        let central_origin = format!("http://{sk}.localhost:17433");
+        let entry = PeerModuleEntry {
+            id: id.to_string(),
+            storage_key: sk.clone(),
+            version: "0.1.0".to_string(),
+            wasm_sha256: "deadbeef".to_string(),
+            wasm_size: 0,
+            assets_sha256: None,
+            assets_size: 0,
+            approved: Vec::new(),
+            central_web_enabled: false,
+            manifest: ModuleManifest::new(id).with_wasm("mod.wasm"),
+        };
+
+        peer_state.mounted.lock().unwrap().insert(
+            id.to_string(),
+            MountedModule {
+                id: id.to_string(),
+                storage_key: sk,
+                version: entry.version.clone(),
+                wasm_sha256: entry.wasm_sha256.clone(),
+                assets_sha256: None,
+                assets_root: None,
+                approved: Vec::new(),
+                capabilities: Vec::new(),
+                sandbox_dir: paths.module_sandbox(id),
+                peer_origin_url: None,
+                central_origin_url: Some(central_origin.clone()),
+                central_web_enabled: false,
+                peer_entry: entry.clone(),
+            },
+        );
+
+        assert!(
+            peer_state.matches_entry(&paths, &entry, Some(&central_origin)),
+            "dormant module with peer_origin_url=None must match unchanged entry on resync"
+        );
+        assert!(
+            !peer_state.matches_entry(&paths, &entry, Some("http://other.localhost:17433")),
+            "changed central_origin_url must trigger remount"
+        );
+    }
 }

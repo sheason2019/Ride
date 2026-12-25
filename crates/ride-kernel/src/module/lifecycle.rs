@@ -267,7 +267,7 @@ impl ModuleLoader {
                 failed.insert(id.clone());
                 continue;
             }
-            if manifest.wasm.is_none() || !manifest.supports_role(self.context.role) {
+            if manifest.wasm.is_none() {
                 continue;
             }
             let dirs = ModuleDirs::new(&self.context.paths, id);
@@ -472,10 +472,7 @@ impl ModuleLoader {
             return Ok(None);
         }
         let manifest = self.installed_manifest(&dirs)?;
-        if manifest.wasm.is_none()
-            || !module_effectively_enabled(&manifest, state)
-            || !manifest.supports_role(self.context.role)
-        {
+        if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, state) {
             return Ok(None);
         }
         let approved = module_approved_permissions(&manifest, state);

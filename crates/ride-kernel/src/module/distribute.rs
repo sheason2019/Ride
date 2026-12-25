@@ -21,7 +21,7 @@ use super::{
     ModuleDirs, PeerModuleEntry, PeerModuleManifest, is_valid_sha256_hex,
     module_approved_permissions, sha256_hex,
 };
-use crate::wasm::{DangerousPermission, ModuleManifest, NodeRole};
+use crate::wasm::{DangerousPermission, ModuleManifest};
 
 pub(super) struct PeerManifestCache {
     generation: u64,
@@ -116,8 +116,7 @@ impl ModuleLoader {
                 continue;
             };
             let central_web_enabled = self.is_central_web_enabled(&manifest.id);
-            let is_peer = manifest.wasm.is_some() && manifest.supports_role(NodeRole::Peer);
-            if !is_peer && !central_web_enabled && manifest.normalized_assets().is_none() {
+            if manifest.wasm.is_none() && manifest.normalized_assets().is_none() {
                 continue;
             }
             out.push(PeerModuleSource {
@@ -255,37 +254,27 @@ fn build_peer_module_entry(
         state.assets_roots.insert(sk.clone(), assets_root.clone());
     }
 
-    let peer_wasm = module
-        .wasm
-        .as_deref()
-        .filter(|_| module.supports_role(NodeRole::Peer));
-    if peer_wasm.is_none() && !src.central_web_enabled {
+    let Some(wasm) = module.wasm.as_deref() else {
         return Ok(None);
-    }
-
-    let (wasm_sha256, wasm_size) = if let Some(wasm) = peer_wasm {
-        let wasm_rel = archive::safe_relative(wasm)?;
-        if let Some(blob_ref) = oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
-            && state.cas.has_blob(&blob_ref.sha256, Some(blob_ref.size))
-        {
-            state.cas_digests.insert(blob_ref.sha256.clone());
-            (blob_ref.sha256.clone(), blob_ref.size)
-        } else {
-            let path = src.code_dir.join(&wasm_rel);
-            let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-            let digest = sha256_hex(&bytes);
-            state.blob_paths.entry(digest.clone()).or_insert(path);
-            (digest, bytes.len() as u64)
-        }
-    } else {
-        (String::new(), 0)
     };
 
-    let (assets_sha256, assets_size) = if peer_wasm.is_some() {
-        resolve_peer_assets_blob(src, oci_index, resolved_assets.as_ref(), state)?
+    let wasm_rel = archive::safe_relative(wasm)?;
+    let (wasm_sha256, wasm_size) = if let Some(blob_ref) =
+        oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
+        && state.cas.has_blob(&blob_ref.sha256, Some(blob_ref.size))
+    {
+        state.cas_digests.insert(blob_ref.sha256.clone());
+        (blob_ref.sha256.clone(), blob_ref.size)
     } else {
-        (resolved_assets.map(|(_, sha)| sha), 0)
+        let path = src.code_dir.join(&wasm_rel);
+        let bytes = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        let digest = sha256_hex(&bytes);
+        state.blob_paths.entry(digest.clone()).or_insert(path);
+        (digest, bytes.len() as u64)
     };
+
+    let (assets_sha256, assets_size) =
+        resolve_peer_assets_blob(src, oci_index, resolved_assets.as_ref(), state)?;
 
     let approved = module_approved_permissions(module, &src.state);
     Ok(Some(PeerModuleEntry {
@@ -589,58 +578,6 @@ mod tests {
 
         assert_eq!(ids(loader.peer_manifest().unwrap()), vec!["local/mod-b"]);
         assert!(loader.peer_assets_root(&sk_a).unwrap().is_none());
-    }
-
-    #[test]
-    fn peer_manifest_skips_central_only_modules_and_central_skips_peer_only_mount() {
-        let home = tempfile::tempdir().expect("temp home");
-        let paths = RidePaths::new(home.path());
-        for (id, roles) in [
-            ("local/central-only", Some(vec!["central"])),
-            ("local/peer-only", Some(vec!["peer"])),
-            ("local/iso", None),
-        ] {
-            let dirs = ModuleDirs::new(&paths, id);
-            std::fs::create_dir_all(dirs.code()).unwrap();
-            std::fs::write(dirs.code().join("mod.wasm"), b"invalid-wasm-not-compiled").unwrap();
-            let mut manifest = serde_json::json!({
-                "id": id,
-                "version": "0.2.0",
-                "protocol": crate::wasm::PROTOCOL_VERSION,
-                "wasm": "mod.wasm",
-            });
-            if let Some(r) = roles {
-                manifest["roles"] = serde_json::json!(r);
-            }
-            std::fs::write(dirs.code().join("module.json"), manifest.to_string()).unwrap();
-            ModuleState::new(id, "0.2.0").save(&dirs.state()).unwrap();
-        }
-        let runtime = WasmRuntime::with_cache_dir(paths.cwasm_cache()).expect("runtime");
-        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
-            runtime,
-            paths.clone(),
-            NodeRole::Central,
-        )));
-        let mut peer_ids: Vec<String> = loader
-            .peer_manifest()
-            .unwrap()
-            .modules
-            .into_iter()
-            .map(|e| e.id)
-            .collect();
-        peer_ids.sort();
-        assert_eq!(peer_ids, vec!["local/iso", "local/peer-only"]);
-
-        let orch = crate::wasm::Orchestrator::for_role(NodeRole::Central);
-        let err = loader
-            .mount_installed(&orch)
-            .expect_err("invalid central/iso wasm fails");
-        assert!(!err.contains("local/peer-only"), "peer-only skipped: {err}");
-        assert!(
-            err.contains("local/central-only"),
-            "central-only tried: {err}"
-        );
-        assert!(err.contains("local/iso"), "isomorphic tried: {err}");
     }
 
     #[test]

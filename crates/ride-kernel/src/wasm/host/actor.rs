@@ -464,8 +464,18 @@ impl BusModule for WasmModule {
             .any(|exported| wit_interface_matches(exported, iface))
     }
 
+    fn is_active(&self) -> bool {
+        !self.finished.load(Ordering::Acquire)
+            && !self.draining.load(Ordering::Acquire)
+            && self
+                .start_result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+    }
+
     fn handles_http(&self) -> bool {
-        self.handles_http
+        self.handles_http && self.is_active()
     }
 
     fn handle_http(

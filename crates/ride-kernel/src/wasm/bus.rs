@@ -513,6 +513,17 @@ impl Bus {
             .map(|e| e.module.manifest().capabilities)
     }
 
+    pub fn is_active(&self, id: &str) -> bool {
+        let key = ModuleKey::new(id);
+        self.0
+            .table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .any(|entry| entry.key == key && entry.module.is_active())
+    }
+
     pub fn has_module_listener(&self, id: &str, channel: &str) -> bool {
         let key = ModuleKey::new(id);
         self.0
@@ -1013,5 +1024,63 @@ mod tests {
                 "re-subscribed pattern must not be dropped from zenoh_subs"
             );
         }
+    }
+
+    struct HttpStateModule {
+        id: &'static str,
+        active: std::sync::atomic::AtomicBool,
+    }
+
+    impl BusModule for HttpStateModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest::new(self.id)
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.load(std::sync::atomic::Ordering::Acquire)
+        }
+
+        fn handles_http(&self) -> bool {
+            self.is_active()
+        }
+    }
+
+    #[test]
+    fn is_active_and_http_handler_lookup_reflect_dormant_modules() {
+        let orch = Orchestrator::for_role(NodeRole::Peer);
+        let bus = orch.bus();
+        let active_mod = Arc::new(HttpStateModule {
+            id: "local/active-http",
+            active: std::sync::atomic::AtomicBool::new(true),
+        });
+        let dormant_mod = Arc::new(HttpStateModule {
+            id: "local/dormant-http",
+            active: std::sync::atomic::AtomicBool::new(false),
+        });
+        bus.mount_local(active_mod.clone()).expect("mount active");
+        bus.mount_local(dormant_mod).expect("mount dormant");
+
+        assert!(bus.is_mounted("local/active-http"));
+        assert!(bus.is_active("local/active-http"));
+        assert!(
+            bus.http_handler_by_storage_key(&crate::identity::storage_key("local/active-http"))
+                .is_some()
+        );
+
+        assert!(bus.is_mounted("local/dormant-http"));
+        assert!(!bus.is_active("local/dormant-http"));
+        assert!(
+            bus.http_handler_by_storage_key(&crate::identity::storage_key("local/dormant-http"))
+                .is_none()
+        );
+
+        active_mod
+            .active
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert!(!bus.is_active("local/active-http"));
+        assert!(
+            bus.http_handler_by_storage_key(&crate::identity::storage_key("local/active-http"))
+                .is_none()
+        );
     }
 }

@@ -23,6 +23,7 @@ wit_bindgen::generate!({
 use exports::ride::kernel::module_guest::Guest as ModuleGuest;
 use exports::wasi::http::handler::Guest as HttpHandler;
 use ride::kernel::bus::{self, ModuleContext};
+use ride::kernel::sys::NodeRole;
 use wasi::http::types::{ErrorCode, Fields, Method, Request, Response};
 
 const CHAT_EXT_MINIAPPS: &str = "ghcr.io/sheason2019/ride-std-chat#ext/miniapps";
@@ -107,6 +108,9 @@ pub struct CounterComponent;
 
 impl ModuleGuest for CounterComponent {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if ctx.node_info().role != NodeRole::Central {
+            return Ok(());
+        }
         let mut miniapps_rx = bus::subscribe(CHAT_EXT_MINIAPPS.to_string()).await?;
         let payload = miniapps_descriptor_bytes();
         spawn_local(async move {

@@ -4,7 +4,6 @@
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_counter.wasm",
   "assets": "ui/counter",
-  "roles": ["central"],
   "permissions": {
     "dangerous": []
   }

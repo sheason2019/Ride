@@ -30,6 +30,11 @@ struct Component;
 
 impl ModuleGuest for Component {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
+        if std::path::Path::new("/assets/central-only").is_file()
+            && ctx.node_info().role != bindings::ride::kernel::sys::NodeRole::Central
+        {
+            return Ok(());
+        }
         STARTED.fetch_add(1, Ordering::AcqRel);
         ctx.ready();
         ctx.wait_teardown().await;

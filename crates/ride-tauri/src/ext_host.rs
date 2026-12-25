@@ -214,12 +214,20 @@ mod tests {
     #[test]
     fn resolves_non_entry_peer_and_central_miniapp_origins() {
         let peer_reg = TauriWebRegistry::new();
-        let synced = vec![synced_mod(
-            "local/mini-peer",
-            Some("http://local-mini-peer.localhost:41000"),
-            Some("http://local-mini-peer.localhost:17433"),
-            false,
-        )];
+        let synced = vec![
+            synced_mod(
+                "local/mini-peer",
+                Some("http://local-mini-peer.localhost:41000"),
+                Some("http://local-mini-peer.localhost:17433"),
+                false,
+            ),
+            synced_mod(
+                "local/mini-dormant",
+                None,
+                Some("http://local-mini-dormant.localhost:17433"),
+                false,
+            ),
+        ];
         let installed = vec![
             installed_view("local/mini-central", true, false),
             installed_view("local/disabled-mini", false, false),
@@ -238,6 +246,20 @@ mod tests {
         assert_eq!(
             peer_target.origin_url,
             "http://local-mini-peer.localhost:41000"
+        );
+
+        let dormant_target = resolve_tauri_web_module(
+            Some(&peer_reg),
+            &synced,
+            &installed,
+            "http://127.0.0.1:17433",
+            "local/mini-dormant",
+        )
+        .expect("dormant-on-peer miniapp resolves to central");
+        assert_eq!(dormant_target.host_role, NodeRole::Central);
+        assert_eq!(
+            dormant_target.origin_url,
+            "http://local-mini-dormant.localhost:17433"
         );
 
         let central_target = resolve_tauri_web_module(

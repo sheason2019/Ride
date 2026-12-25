@@ -28,10 +28,6 @@ pub struct ModuleManifest {
     /// Optional relative directory inside the package unpacked to `/assets` in the sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<String>,
-    /// Node roles where this module runs (`["central"]`, `["peer"]`, or both).
-    /// Empty means isomorphic (runs on both Central and Peer).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<NodeRole>,
     /// Package dependencies declared by this module or meta-package.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<PackageDependency>,
@@ -52,7 +48,6 @@ impl ModuleManifest {
             essential: false,
             wasm: None,
             assets: None,
-            roles: Vec::new(),
             dependencies: Vec::new(),
             permissions: ModulePermissions::default(),
             capabilities: Vec::new(),
@@ -76,17 +71,6 @@ impl ModuleManifest {
     pub fn with_assets(mut self, assets: impl Into<String>) -> Self {
         self.assets = Some(assets.into());
         self
-    }
-
-    pub fn with_roles(mut self, roles: impl IntoIterator<Item = NodeRole>) -> Self {
-        self.roles = roles.into_iter().collect();
-        self
-    }
-
-    /// Whether this module should be compiled and started on a node with `role`.
-    /// An empty `roles` list means the module is isomorphic and runs on all roles.
-    pub fn supports_role(&self, role: NodeRole) -> bool {
-        self.roles.is_empty() || self.roles.contains(&role)
     }
 
     pub fn with_dependency(mut self, dep: PackageDependency) -> Self {
@@ -167,13 +151,6 @@ impl ModuleManifest {
                 ));
             }
         }
-        let mut seen_roles = Vec::with_capacity(manifest.roles.len());
-        for role in manifest.roles.drain(..) {
-            if !seen_roles.contains(&role) {
-                seen_roles.push(role);
-            }
-        }
-        manifest.roles = seen_roles;
         for dep in &manifest.dependencies {
             dep.validate()?;
         }
@@ -373,27 +350,5 @@ mod tests {
                 "expected denied: {denied}"
             );
         }
-    }
-
-    #[test]
-    fn manifest_roles_default_isomorphic_dedup_and_reject_invalid() {
-        let iso = ModuleManifest::parse(
-            r#"{"id":"local/iso","version":"0.1.0","protocol":"0.1.2","wasm":"a.wasm"}"#,
-        )
-        .expect("isomorphic");
-        assert!(iso.roles.is_empty());
-        assert!(iso.supports_role(NodeRole::Central));
-        assert!(iso.supports_role(NodeRole::Peer));
-
-        let central = ModuleManifest::parse(
-            r#"{"id":"local/c","version":"0.1.0","protocol":"0.1.2","wasm":"a.wasm","roles":["central","central"]}"#,
-        )
-        .expect("central only");
-        assert_eq!(central.roles, vec![NodeRole::Central]);
-        assert!(central.supports_role(NodeRole::Central));
-        assert!(!central.supports_role(NodeRole::Peer));
-
-        let bad = r#"{"id":"local/bad","version":"0.1.0","protocol":"0.1.2","wasm":"a.wasm","roles":["worker"]}"#;
-        assert!(ModuleManifest::parse(bad).is_err());
     }
 }

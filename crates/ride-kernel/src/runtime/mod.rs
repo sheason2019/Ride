@@ -1196,14 +1196,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn central_only_web_enabled_module_syncs_origin_without_peer_wasm_mount() {
+    async fn central_web_enabled_isomorphic_module_syncs_both_origins() {
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_module(
             serde_json::json!({
-                "id": "local/central-only-web",
+                "id": "local/central-web",
                 "version": "0.1.0",
                 "protocol": "0.1.2",
-                "roles": ["central"],
                 "wasm": "mod.wasm",
                 "assets": "ui"
             }),
@@ -1216,7 +1215,7 @@ mod tests {
         .await;
         let loader = crate::module::bus_loader(env.server.bus()).expect("central loader");
         let reg = Arc::new(crate::TauriWebRegistry::new());
-        let inst = reg.alloc_instance("local/central-only-web".into());
+        let inst = reg.alloc_instance("local/central-web".into());
         reg.enable_instance(inst).expect("enable central web");
         loader.set_central_web_registry(reg);
 
@@ -1231,18 +1230,18 @@ mod tests {
         let synced = peer.current_modules();
         assert_eq!(synced.len(), 1);
         let entry = &synced[0];
-        assert_eq!(entry.id, "local/central-only-web");
+        assert_eq!(entry.id, "local/central-web");
         assert!(entry.central_web_enabled);
-        assert!(entry.peer_origin_url.is_none());
-        assert!(entry.wasm_sha256.is_empty());
-        assert!(!peer.bus().is_mounted("local/central-only-web"));
+        assert!(entry.peer_origin_url.is_some());
+        assert!(!entry.wasm_sha256.is_empty());
+        assert!(peer.bus().is_mounted("local/central-web"));
         let central_origin = entry
             .central_origin_url
             .as_deref()
             .expect("central_origin_url populated");
         let resp = reqwest::get(format!("{central_origin}/index.html"))
             .await
-            .expect("GET central-only origin");
+            .expect("GET central origin");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(resp.text().await.unwrap(), "<html>central</html>");
     }

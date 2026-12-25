@@ -41,8 +41,6 @@ impl exports::ride::kernel::module_guest::Guest for PeerComponent {
     /// refresh events on Peer (serving both Web/HTTP and TUI).
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         if ctx.node_info().role != NodeRole::Peer {
-            ctx.ready();
-            ctx.wait_teardown().await;
             return Ok(());
         }
         let channels = [

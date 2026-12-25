@@ -362,28 +362,12 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
 
     let mod_id = "local/http-echo-assets";
     let wasm = http_echo_fixture_wasm();
-    let pack = |asset_text: &str| {
-        let dir = TempDir::new().expect("stage dir");
-        std::fs::write(dir.path().join("http_echo.wasm"), &wasm).unwrap();
-        std::fs::create_dir_all(dir.path().join("ui")).unwrap();
-        std::fs::write(dir.path().join("ui/index.txt"), asset_text).unwrap();
-        let manifest = serde_json::json!({
-            "id": mod_id,
-            "version": "0.1.0",
-            "protocol": ride_kernel::PROTOCOL_VERSION,
-            "wasm": "http_echo.wasm",
-            "assets": "ui"
-        });
-        std::fs::write(
-            dir.path().join("module.json"),
-            serde_json::to_vec_pretty(&manifest).unwrap(),
-        )
-        .unwrap();
-        ride_kernel::module::pack_module_dir_to_oci_tar(dir.path()).expect("pack OCI tar")
-    };
 
     let rep1 = peer
-        .modules_install(pack("asset-v1"), &[])
+        .modules_install(
+            pack_http_echo_module(mod_id, &wasm, &[("index.txt", b"asset-v1")]),
+            &[],
+        )
         .await
         .expect("install v1");
     assert!(rep1.enabled, "v1 enabled: {rep1:?}");
@@ -404,7 +388,10 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
     // Re-install with identical WASM bytes and updated assets only -> must swap Central WASM instance
     // so /assets preopen serves the new asset content.
     let rep2 = peer
-        .modules_install(pack("asset-v2"), &[])
+        .modules_install(
+            pack_http_echo_module(mod_id, &wasm, &[("index.txt", b"asset-v2")]),
+            &[],
+        )
         .await
         .expect("install v2");
     assert!(rep2.enabled, "v2 enabled: {rep2:?}");
@@ -418,6 +405,167 @@ async fn asset_only_bundle_update_swaps_http_handler_module_and_serves_fresh_ass
         .await
         .unwrap();
     assert_eq!(body2, "asset-v2");
+
+    peer.shutdown();
+    server.shutdown();
+}
+
+fn pack_http_echo_module(mod_id: &str, wasm: &[u8], assets: &[(&str, &[u8])]) -> Vec<u8> {
+    let dir = TempDir::new().expect("stage dir");
+    std::fs::write(dir.path().join("http_echo.wasm"), wasm).unwrap();
+    std::fs::create_dir_all(dir.path().join("ui")).unwrap();
+    for (rel, bytes) in assets {
+        let target = dir.path().join("ui").join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(target, bytes).unwrap();
+    }
+    let manifest = serde_json::json!({
+        "id": mod_id,
+        "version": "0.1.0",
+        "protocol": ride_kernel::PROTOCOL_VERSION,
+        "wasm": "http_echo.wasm",
+        "assets": "ui"
+    });
+    std::fs::write(
+        dir.path().join("module.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    ride_kernel::module::pack_module_dir_to_oci_tar(dir.path()).expect("pack OCI tar")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dormant_peer_http_module_omits_peer_origin_returns_404_on_peer_and_resyncs_cleanly() {
+    ride_kernel::ensure_rustls_provider();
+    let central_home = TempDir::new().expect("central home");
+    let peer_home = TempDir::new().expect("peer home");
+    let central_paths = ride_kernel::RidePaths::new(central_home.path());
+    let peer_paths = ride_kernel::RidePaths::new(peer_home.path());
+
+    let server = KernelRuntime::start(
+        KernelConfig::central(central_home.path())
+            .with_bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+    )
+    .await
+    .expect("central boots");
+    central_paths
+        .copy_local_auth_to(&peer_paths)
+        .expect("copy local auth");
+    let central_port = server.port().expect("central port");
+    let central_base = format!("http://127.0.0.1:{central_port}");
+    let peer = KernelRuntime::start(KernelConfig::peer(&central_base).with_paths(peer_paths))
+        .await
+        .expect("peer boots");
+
+    let wasm = http_echo_fixture_wasm();
+    let probe_id = "local/active-peer-probe";
+    let dormant_id = "local/dormant-central-miniapp";
+    assert!(
+        peer.modules_install(
+            pack_http_echo_module(probe_id, &wasm, &[("index.txt", b"peer-active")]),
+            &[],
+        )
+        .await
+        .expect("install active probe")
+        .enabled
+    );
+    assert!(
+        peer.modules_install(
+            pack_http_echo_module(
+                dormant_id,
+                &wasm,
+                &[("central-only", b"1"), ("index.txt", b"central-only-asset")],
+            ),
+            &[],
+        )
+        .await
+        .expect("install dormant miniapp")
+        .enabled
+    );
+
+    peer.sync_modules().await.expect("first peer sync");
+    let synced = peer.current_modules();
+    let probe = synced
+        .iter()
+        .find(|m| m.id == probe_id)
+        .expect("probe synced");
+    let dormant = synced
+        .iter()
+        .find(|m| m.id == dormant_id)
+        .expect("dormant synced");
+
+    let probe_peer_origin = probe
+        .peer_origin_url
+        .as_deref()
+        .expect("active probe exposes peer_origin_url");
+    let peer_port = reqwest::Url::parse(probe_peer_origin)
+        .expect("parse probe peer origin")
+        .port()
+        .expect("peer port");
+
+    let dormant_sk = storage_key(dormant_id);
+    assert!(peer.bus().is_mounted(dormant_id));
+    assert!(!peer.bus().is_active(dormant_id));
+    assert!(
+        peer.bus()
+            .http_handler_by_storage_key(&dormant_sk)
+            .is_none()
+    );
+    assert!(dormant.peer_origin_url.is_none());
+    let dormant_central_origin = dormant
+        .central_origin_url
+        .as_deref()
+        .expect("dormant keeps central_origin_url");
+    assert_eq!(
+        dormant_central_origin,
+        format!("http://{dormant_sk}.localhost:{central_port}")
+    );
+
+    let client = reqwest::Client::new();
+    let central_resp = client
+        .get(format!("{dormant_central_origin}/asset-text"))
+        .send()
+        .await
+        .expect("GET dormant central origin");
+    assert_eq!(central_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(central_resp.text().await.unwrap(), "central-only-asset");
+
+    // Neither WASM HTTP handler nor Peer static asset fallback should serve a dormant module on Peer.
+    let dormant_peer_origin = format!("http://{dormant_sk}.localhost:{peer_port}");
+    let peer_api_resp = client
+        .get(format!("{dormant_peer_origin}/asset-text"))
+        .send()
+        .await
+        .expect("GET dormant peer api");
+    assert_eq!(peer_api_resp.status(), reqwest::StatusCode::NOT_FOUND);
+    let peer_static_resp = client
+        .get(format!("{dormant_peer_origin}/index.txt"))
+        .send()
+        .await
+        .expect("GET dormant peer static");
+    assert_eq!(peer_static_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // Resync must remain idempotent and keep peer_origin_url = None.
+    peer.sync_modules().await.expect("second peer sync");
+    let resynced = peer.current_modules();
+    let dormant_after = resynced
+        .iter()
+        .find(|m| m.id == dormant_id)
+        .expect("dormant still synced");
+    assert!(dormant_after.peer_origin_url.is_none());
+    assert!(!peer.bus().is_active(dormant_id));
+
+    // Disabling and resyncing must drain and unmount the dormant module cleanly without stalling.
+    use ride_kernel::module::ModuleRpcExt;
+    peer.module_channel()
+        .expect("module channel")
+        .set_enabled(dormant_id, false, &[])
+        .await
+        .expect("disable dormant");
+    peer.sync_modules().await.expect("sync after disable");
+    assert!(!peer.bus().is_mounted(dormant_id));
 
     peer.shutdown();
     server.shutdown();

@@ -635,8 +635,7 @@ impl ModuleLoader {
         };
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
-        let run_on_this_role = manifest.supports_role(self.context.role);
-        if active && manifest.wasm.is_some() && run_on_this_role {
+        if active && manifest.wasm.is_some() {
             let approved = module_approved_permissions(manifest, &provisional);
             let fp = match self.module_fingerprint_full(staging, manifest, &approved) {
                 Ok(fp) => fp,
@@ -687,7 +686,7 @@ impl ModuleLoader {
             },
         )?;
 
-        if !active || !deps_ready_now || manifest.wasm.is_none() || !run_on_this_role {
+        if !active || !deps_ready_now || manifest.wasm.is_none() {
             let _ = unmount_module_id(bus, &manifest.id).await;
             self.clear_module_fingerprint(&manifest.id);
         }

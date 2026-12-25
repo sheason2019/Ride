@@ -284,14 +284,7 @@ impl KernelRuntime {
                 return Err(err);
             }
         };
-        let active_module_count = manifest
-            .modules
-            .iter()
-            .filter(|entry| {
-                entry.manifest.supports_role(crate::wasm::NodeRole::Peer)
-                    || entry.central_web_enabled
-            })
-            .count();
+        let active_module_count = manifest.modules.len();
         if was_ready
             && manifest.generation > 0
             && manifest.generation == self.applied_generation()
@@ -368,9 +361,6 @@ impl KernelRuntime {
         let mut seen_assets = HashSet::new();
         let mut missing = Vec::new();
         for entry in modules {
-            if !entry.manifest.supports_role(crate::wasm::NodeRole::Peer) {
-                continue;
-            }
             if !entry.wasm_sha256.is_empty()
                 && seen_wasm.insert(entry.wasm_sha256.clone())
                 && !peer_cas.has_blob(&entry.wasm_sha256, Some(entry.wasm_size))
@@ -553,14 +543,7 @@ impl KernelRuntime {
                 "peer orchestrator has no module loader".into(),
             ));
         };
-        let active_peer_modules: Vec<&PeerModuleEntry> = modules
-            .iter()
-            .filter(|entry| entry.manifest.supports_role(crate::wasm::NodeRole::Peer))
-            .collect();
-        let desired_keys: HashSet<&str> = active_peer_modules
-            .iter()
-            .map(|entry| entry.id.as_str())
-            .collect();
+        let desired_keys: HashSet<&str> = modules.iter().map(|entry| entry.id.as_str()).collect();
         let stale: Vec<String> = peer
             .mounted_entries()
             .into_iter()
@@ -585,21 +568,13 @@ impl KernelRuntime {
         }
         let central_url = self.url();
         let peer_http_base = &peer.http_base_url;
-        let pending: Vec<(&PeerModuleEntry, Option<String>)> = active_peer_modules
+        let pending: Vec<(&PeerModuleEntry, Option<String>)> = modules
             .iter()
-            .copied()
             .filter_map(|entry| {
-                let peer_origin =
-                    crate::locator::module_origin_url(peer_http_base, &entry.storage_key);
                 let central_origin =
                     crate::locator::module_origin_url(central_url, &entry.storage_key);
-                (!peer.matches_entry(
-                    &self.inner.paths,
-                    entry,
-                    peer_origin.as_deref(),
-                    central_origin.as_deref(),
-                ))
-                .then_some((entry, central_origin))
+                (!peer.matches_entry(&self.inner.paths, entry, central_origin.as_deref()))
+                    .then_some((entry, central_origin))
             })
             .collect();
         let total = pending.len();
@@ -670,25 +645,19 @@ impl KernelRuntime {
     ) -> Vec<SyncedModule> {
         let mut inventory = Vec::with_capacity(modules.len());
         for entry in modules {
-            let is_peer = entry.manifest.supports_role(crate::wasm::NodeRole::Peer);
-            if !is_peer && !entry.central_web_enabled {
-                continue;
-            }
-            if is_peer && let Some(preserved) = failed_modules.remove(&entry.id) {
+            if let Some(preserved) = failed_modules.remove(&entry.id) {
                 if let Some(existing) = preserved {
                     inventory.push(existing);
                 }
                 continue;
             }
             let sk = storage_key(&entry.id);
-            let sandbox_dir = if is_peer {
-                mounted_sandboxes
-                    .remove(&entry.id)
-                    .unwrap_or_else(|| self.module_sandbox_for(&entry.id))
-            } else {
-                PathBuf::new()
-            };
-            let peer_origin_url = is_peer
+            let sandbox_dir = mounted_sandboxes
+                .remove(&entry.id)
+                .unwrap_or_else(|| self.module_sandbox_for(&entry.id));
+            let peer_origin_url = self
+                .bus()
+                .is_active(&entry.id)
                 .then(|| crate::locator::module_origin_url(peer_http_base, &sk))
                 .flatten();
             let central_origin_url = crate::locator::module_origin_url(central_url, &sk);

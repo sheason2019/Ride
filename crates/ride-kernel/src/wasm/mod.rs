@@ -102,6 +102,10 @@ pub trait BusModule: Send + Sync + 'static {
         false
     }
 
+    fn is_active(&self) -> bool {
+        true
+    }
+
     fn handles_http(&self) -> bool {
         false
     }
