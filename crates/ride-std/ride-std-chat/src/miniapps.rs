@@ -170,6 +170,7 @@ pub async fn gather_miniapps() -> Result<Vec<MiniAppEntry>, String> {
         bus::GatherOptions {
             scope: bus::GatherScope::All,
             timeout_ms: Some(MINIAPPS_GATHER_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await?;

@@ -1,19 +1,22 @@
 //! Host implementation of `ride:kernel/bus` (`request`, `request-stream`,
-//! `gather`, `publish`, `subscribe`, and direct Zenoh liveliness streams).
+//! `gather`, `publish`, `subscribe`, and direct Zenoh liveliness streams),
+//! including unforgeable call-chain propagation via `trace-id`.
 
 use super::*;
 
 fn prepare_bus_call(
     accessor: &Accessor<HostState, HasSelf<HostState>>,
     channel: &str,
-) -> Result<(Bus, ModuleKey, String), String> {
-    let (bus, caller, resolved) = accessor.with(|mut access| {
+    trace_id: Option<u64>,
+) -> Result<(Bus, ModuleKey, Vec<ModuleKey>, String), String> {
+    let (bus, caller, call_chain, resolved) = accessor.with(|mut access| {
         let state = access.get();
         let caller = state.caller_key();
+        let call_chain = state.resolve_call_chain(trace_id, &caller);
         let resolved = crate::identity::resolve_channel(channel, &caller.0);
-        (state.bus.clone(), caller, resolved)
+        (state.bus.clone(), caller, call_chain, resolved)
     });
-    Ok((bus, caller, resolved?))
+    Ok((bus, caller, call_chain, resolved?))
 }
 
 fn convert_req_opts(opts: bindings::ride::kernel::bus::RequestOptions) -> RequestOptions {
@@ -29,6 +32,7 @@ fn convert_req_opts(opts: bindings::ride::kernel::bus::RequestOptions) -> Reques
         allow_draining: opts.allow_draining,
         target: opts.target.map(ModuleKey::new),
         timeout_ms: opts.timeout_ms,
+        trace_id: opts.trace_id,
     }
 }
 
@@ -61,6 +65,7 @@ fn convert_pub_opts(opts: bindings::ride::kernel::bus::PublishOptions) -> Publis
         congestion,
         priority,
         express: opts.express,
+        trace_id: opts.trace_id,
     }
 }
 
@@ -74,6 +79,7 @@ fn convert_gather_opts(opts: bindings::ride::kernel::bus::GatherOptions) -> Gath
     GatherOptions {
         scope,
         timeout_ms: opts.timeout_ms,
+        trace_id: opts.trace_id,
     }
 }
 
@@ -84,8 +90,10 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         payload: Vec<u8>,
         opts: bindings::ride::kernel::bus::RequestOptions,
     ) -> Result<Vec<u8>, String> {
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
-        bus.request_from(caller, None, &channel, payload, convert_req_opts(opts))
+        let converted = convert_req_opts(opts);
+        let (bus, caller, call_chain, channel) =
+            prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        bus.request_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await
     }
 
@@ -96,9 +104,11 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         opts: bindings::ride::kernel::bus::RequestOptions,
     ) -> Result<StreamReader<Result<Vec<u8>, String>>, String> {
         use futures::StreamExt;
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
+        let converted = convert_req_opts(opts);
+        let (bus, caller, call_chain, channel) =
+            prepare_bus_call(accessor, &channel, converted.trace_id)?;
         let inner = bus
-            .request_stream_from(caller, None, &channel, payload, convert_req_opts(opts))
+            .request_stream_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await?;
         let wrapped = inner.map(Ok).boxed();
         accessor
@@ -120,9 +130,11 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         payload: Vec<u8>,
         opts: bindings::ride::kernel::bus::GatherOptions,
     ) -> Result<Vec<bindings::ride::kernel::bus::Contribution>, String> {
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
+        let converted = convert_gather_opts(opts);
+        let (bus, caller, call_chain, channel) =
+            prepare_bus_call(accessor, &channel, converted.trace_id)?;
         let items = bus
-            .gather_from(caller, None, &channel, payload, convert_gather_opts(opts))
+            .gather_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await?;
         Ok(to_wit_contributions(items))
     }
@@ -133,8 +145,10 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         payload: Vec<u8>,
         opts: bindings::ride::kernel::bus::PublishOptions,
     ) -> Result<(), String> {
-        let (bus, caller, channel) = prepare_bus_call(accessor, &channel)?;
-        bus.publish_from(caller, None, &channel, payload, convert_pub_opts(opts))
+        let converted = convert_pub_opts(opts);
+        let (bus, caller, call_chain, channel) =
+            prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        bus.publish_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await
     }
 

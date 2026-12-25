@@ -350,6 +350,7 @@ async fn gather_modules(agent_id: Option<&str>) -> Result<Vec<ModuleConfigEntry>
         bus::GatherOptions {
             scope,
             timeout_ms: Some(GATHER_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await?;
@@ -416,6 +417,7 @@ async fn forward_apply(
             allow_draining: false,
             target: None,
             timeout_ms: Some(15_000),
+            trace_id: None,
         },
     )
     .await?;
@@ -448,6 +450,7 @@ pub(crate) async fn handle_central_payload(payload: &[u8]) -> Result<Vec<u8>, St
                     allow_draining: false,
                     target: None,
                     timeout_ms: Some(15_000),
+                    trace_id: None,
                 },
             )
             .await?;
@@ -508,6 +511,7 @@ pub async fn call_central_config(req: &ChatConfigRpc) -> Result<Value, String> {
             allow_draining: false,
             target: None,
             timeout_ms: Some(15_000),
+            trace_id: None,
         },
     )
     .await?;

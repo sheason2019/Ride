@@ -9,6 +9,8 @@ import type {
   CentralEntry,
   HostEventFrame,
   HostFailure,
+  PendingApprovalRequest,
+  RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
 } from './hostTypes';
@@ -22,6 +24,7 @@ import {
 } from './moduleRoutes';
 
 const EMPTY_MODULES: ModuleView[] = [];
+const EMPTY_PENDING_PERMISSIONS: PendingApprovalRequest[] = [];
 
 export interface HostShellState {
   booting: boolean;
@@ -33,6 +36,7 @@ export interface HostShellState {
   centrals: CentralEntry[];
   modules: ModuleView[];
   modulesLoaded: boolean;
+  pendingPermissions: PendingApprovalRequest[];
   uiModules: SyncedUiModule[];
   moduleSync: ModuleSyncState;
   lastModulesUpdate: (ModulesUpdatedEvent & { seq: number }) | null;
@@ -88,6 +92,9 @@ export function useHostShell(customBridge?: HostBridge) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [centrals, setCentrals] = useState<CentralEntry[]>([]);
   const [rawModules, setRawModules] = useState<ModuleView[] | null>(null);
+  const [pendingPermissions, setPendingPermissions] = useState<PendingApprovalRequest[]>(
+    EMPTY_PENDING_PERMISSIONS,
+  );
   const [uiModules, setUiModules] = useState<SyncedUiModule[]>([]);
   const [moduleSync, setModuleSync] = useState<ModuleSyncState>({ phase: 'connecting' });
   const [lastModulesUpdate, setLastModulesUpdate] = useState<
@@ -156,6 +163,9 @@ export function useHostShell(customBridge?: HostBridge) {
           setRawModules(frame.data);
         }
         break;
+      case 'pending_permissions':
+        setPendingPermissions(Array.isArray(frame.data) ? frame.data : EMPTY_PENDING_PERMISSIONS);
+        break;
       case 'ui_modules':
         uiModulesRevisionRef.current += 1;
         setUiModules(frame.data ?? []);
@@ -201,15 +211,19 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const syncUiAndModules = useCallback(async () => {
     const revBefore = uiModulesRevisionRef.current;
-    const [list, uiMods] = await Promise.all([
+    const [list, uiMods, pending] = await Promise.all([
       bridge.modulesList().catch(() => null),
       bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
+      bridge.permissionsPending?.().catch(() => null) ?? Promise.resolve(null),
     ]);
     if (list) {
       setRawModules(list);
     }
     if (uiMods && uiModulesRevisionRef.current === revBefore) {
       setUiModules(uiMods);
+    }
+    if (Array.isArray(pending)) {
+      setPendingPermissions(pending);
     }
   }, [bridge]);
 
@@ -237,6 +251,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setModuleSync(status.module_sync);
         setError(status.error ?? null);
         setRawModules(null);
+        setPendingPermissions(EMPTY_PENDING_PERMISSIONS);
         setUiModules([]);
         return;
       }
@@ -272,6 +287,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setReady(false);
         setConnectionReady(false);
         setRawModules(null);
+        setPendingPermissions(EMPTY_PENDING_PERMISSIONS);
         setUiModules([]);
       } finally {
         setBooting(false);
@@ -340,6 +356,18 @@ export function useHostShell(customBridge?: HostBridge) {
     await syncUiAndModules();
   }, [ready, syncUiAndModules]);
 
+  const resolvePermission = useCallback(
+    async (requestId: string, decision: RuntimeApprovalDecision) => {
+      if (!bridge.permissionResolve) return;
+      await bridge.permissionResolve(requestId, decision);
+      setPendingPermissions((prev) => prev.filter((item) => item.request_id !== requestId));
+      if (decision === 'allow_always' || decision === 'deny_always') {
+        await syncUiAndModules();
+      }
+    },
+    [bridge, syncUiAndModules],
+  );
+
   const retrySync = useCallback(async () => {
     if (!ready) {
       await retryBoot();
@@ -395,6 +423,7 @@ export function useHostShell(customBridge?: HostBridge) {
         setError(null);
         uiModulesRevisionRef.current += 1;
         setRawModules(null);
+        setPendingPermissions(EMPTY_PENDING_PERMISSIONS);
         setUiModules([]);
         if (locationRef.current.pathname.startsWith('/m/')) {
           navigateRef.current('/central', { replace: true });
@@ -428,6 +457,7 @@ export function useHostShell(customBridge?: HostBridge) {
     centrals,
     modules,
     modulesLoaded,
+    pendingPermissions,
     uiModules,
     moduleSync,
     lastModulesUpdate,
@@ -446,6 +476,7 @@ export function useHostShell(customBridge?: HostBridge) {
     switchCentral,
     forgetCentral,
     refreshModules,
+    resolvePermission,
     setModuleSync,
   };
 }

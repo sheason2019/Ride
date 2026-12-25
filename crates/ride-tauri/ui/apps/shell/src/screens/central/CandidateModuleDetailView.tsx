@@ -231,9 +231,17 @@ export function CandidateModuleDetailView({
             </div>
             {permissions.length > 0 ? (
               <ul className="m-0 flex list-disc flex-col gap-1 pl-4 leading-relaxed text-foreground/90 marker:text-muted-foreground">
-                {permissions.map((perm) => (
-                  <li key={perm}>{describeModulePermission(t, perm)}</li>
-                ))}
+                {permissions.map((perm) => {
+                  const desc = describeModulePermission(t, perm);
+                  return (
+                    <li key={perm}>
+                      <span className="font-mono text-[11.5px]">{perm}</span>
+                      {desc !== perm && (
+                        <span className="ml-1.5 text-muted-foreground">{desc}</span>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <div className="text-muted-foreground">{t('moduleNoPermissions')}</div>

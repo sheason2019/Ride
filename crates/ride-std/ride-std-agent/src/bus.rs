@@ -75,6 +75,7 @@ impl ProviderStream {
                     allow_draining: false,
                     target: None,
                     timeout_ms: None,
+                    trace_id: None,
                 },
             )
             .await
@@ -131,6 +132,7 @@ fn req_opts() -> RequestOptions {
         allow_draining: false,
         target: None,
         timeout_ms: None,
+        trace_id: None,
     }
 }
 
@@ -182,6 +184,7 @@ pub(crate) async fn notify_event_projected(event: &AgentEvent) {
             congestion: CongestionControl::Block,
             priority: Priority::DataHigh,
             express: false,
+            trace_id: None,
         },
     )
     .await;
@@ -281,6 +284,7 @@ async fn gather_typed<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
         bus::GatherOptions {
             scope: bus::GatherScope::Local,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await

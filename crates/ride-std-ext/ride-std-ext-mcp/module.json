@@ -19,11 +19,22 @@
     }
   ],
   "permissions": {
-    "dangerous": [
-      "host_exec"
+    "defines": [
+      {
+        "name": "tools/call",
+        "description": "Invoke external MCP server tools",
+        "approval": "prompt"
+      }
+    ],
+    "uses": [
+      {
+        "permission": "host/kernel:exec",
+        "reason": "Spawn configured local stdio MCP servers"
+      },
+      {
+        "permission": "host/kernel:config/mcp",
+        "reason": "Read and update MCP server configurations"
+      }
     ]
-  },
-  "capabilities": [
-    "config:mcp"
-  ]
+  }
 }

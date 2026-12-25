@@ -11,8 +11,12 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use crate::foundation::{
-    DangerousPermission, KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE, ModuleKey,
-    ModulePermissions, NodeRole, PROTOCOL_VERSION, WIT_DEFINITION,
+    KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE, ModuleKey, NodeRole, PROTOCOL_VERSION,
+    WIT_DEFINITION,
+};
+pub use crate::permissions::{
+    ApprovalPolicy, ModulePermissions, PermissionDecision, PermissionDefinition, PermissionGrants,
+    PermissionId, PermissionUse,
 };
 pub use crate::zenoh_proto::wasm_executor;
 pub use crate::zenoh_proto::{
@@ -48,6 +52,7 @@ pub struct DeliveryMeta {
     pub channel: String,
     pub caller: ModuleKey,
     pub peer: Option<String>,
+    pub call_chain: Vec<ModuleKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +76,7 @@ pub struct PublishOptions {
     pub congestion: BusCongestion,
     pub priority: BusPriority,
     pub express: bool,
+    pub trace_id: Option<u64>,
 }
 
 pub type HttpRequest = http::Request<axum::body::Body>;
@@ -86,8 +92,8 @@ pub enum HttpDispatchError {
 pub trait BusModule: Send + Sync + 'static {
     fn manifest(&self) -> ModuleManifest;
 
-    fn permissions(&self) -> ModulePermissions {
-        ModulePermissions::default()
+    fn grants(&self) -> PermissionGrants {
+        PermissionGrants::new()
     }
 
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {
@@ -185,6 +191,7 @@ pub trait BusModule: Send + Sync + 'static {
     }
 }
 
+mod authz;
 pub(crate) mod bus;
 pub(crate) mod dispatch;
 mod host;
@@ -195,5 +202,56 @@ pub(crate) use bus::Lifecycle;
 pub use bus::{Bus, Orchestrator, WeakBus};
 pub use manifest::{ModuleContext, ModuleManifest, wit_interface_matches};
 
+pub(crate) fn until_retired(
+    stream: DeliveryStream,
+    retired: Option<tokio::sync::watch::Receiver<bool>>,
+) -> DeliveryStream {
+    let Some(retired) = retired else {
+        return stream;
+    };
+    futures::stream::unfold(
+        (Some(stream), retired),
+        |(mut stream_opt, mut retired)| async move {
+            if *retired.borrow() {
+                return None;
+            }
+            let stream = stream_opt.as_mut()?;
+            tokio::select! {
+                _ = retired.changed() => None,
+                item = stream.next() => item.map(|chunk| (chunk, (stream_opt, retired))),
+            }
+        },
+    )
+    .boxed()
+}
+
+pub(crate) fn guard_peer_stream(
+    inner: DeliveryStream,
+    linked: tokio::sync::watch::Receiver<bool>,
+) -> DeliveryStream {
+    futures::stream::unfold(Some(inner), move |mut stream_opt| {
+        let mut linked = linked.clone();
+        async move {
+            loop {
+                if !*linked.borrow() {
+                    return None;
+                }
+                let stream = stream_opt.as_mut()?;
+                tokio::select! {
+                    res = linked.changed() => {
+                        if res.is_err() || !*linked.borrow() {
+                            return None;
+                        }
+                    }
+                    item = stream.next() => {
+                        return item.map(|chunk| (chunk, stream_opt));
+                    }
+                }
+            }
+        }
+    })
+    .boxed()
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

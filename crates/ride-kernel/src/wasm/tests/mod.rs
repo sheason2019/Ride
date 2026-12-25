@@ -10,6 +10,33 @@ mod v3_bus_test;
 use super::*;
 use std::sync::Mutex;
 
+struct StubPermModule {
+    manifest: ModuleManifest,
+    grants: PermissionGrants,
+}
+
+impl BusModule for StubPermModule {
+    fn manifest(&self) -> ModuleManifest {
+        self.manifest.clone()
+    }
+
+    fn grants(&self) -> PermissionGrants {
+        self.grants.clone()
+    }
+}
+
+pub(crate) fn mount_stub_with_perms(orch: &Orchestrator, id: &str, perms: &[&str]) -> ModuleKey {
+    let mut manifest = ModuleManifest::new(id);
+    manifest.permissions = ModulePermissions::with_uses(perms.iter().copied());
+    let mut grants = PermissionGrants::new();
+    for &p in perms {
+        grants.insert(p.to_string(), PermissionDecision::Allow);
+    }
+    orch.bus()
+        .mount_local(Arc::new(StubPermModule { manifest, grants }))
+        .unwrap()
+}
+
 #[test]
 fn wit_protocol_is_purely_typed_without_shell_bloat() {
     assert_eq!(PROTOCOL_VERSION, "0.1.2");

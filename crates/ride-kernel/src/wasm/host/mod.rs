@@ -33,6 +33,7 @@ use stream::{DeliveryResponder, DeliveryStreamProducer, PendingDelivery, SubClea
 
 pub(super) type SubMap = HashMap<String, Vec<(u64, mpsc::UnboundedSender<PendingDelivery>)>>;
 static NEXT_SUB_ID: AtomicU64 = AtomicU64::new(1);
+pub(super) static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -85,6 +86,7 @@ impl Drop for ActiveDeliveryGuard {
 
 /// Backing host resource for `ride:kernel/bus.delivery`.
 pub struct HostDelivery {
+    pub(super) trace_id: u64,
     meta: DeliveryMeta,
     payload: Vec<u8>,
     responder: Option<DeliveryResponder>,
@@ -156,6 +158,7 @@ pub struct HostState {
     extension_names: Vec<String>,
     channels: Option<Arc<ActorChannels>>,
     ext_state: HashMap<TypeId, Box<dyn Any + Send>>,
+    pub(super) active_traces: HashMap<u64, Vec<ModuleKey>>,
     limits: wasmtime::StoreLimits,
     table: ResourceTable,
 }
@@ -203,6 +206,30 @@ impl HostState {
         } else {
             ModuleKey::new(&self.module_manifest.id)
         }
+    }
+
+    /// Resolves the unforgeable call chain for an outbound Bus call from this
+    /// module instance: uses explicit `trace_id` when valid, falls back to the
+    /// sole active inbound delivery when unambiguous, and always appends `caller`.
+    pub(super) fn resolve_call_chain(
+        &self,
+        trace_id: Option<u64>,
+        caller: &ModuleKey,
+    ) -> Vec<ModuleKey> {
+        let mut chain = match trace_id {
+            Some(id) => self.active_traces.get(&id).cloned().unwrap_or_default(),
+            None if self.active_traces.len() == 1 => self
+                .active_traces
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        if chain.last() != Some(caller) {
+            chain.push(caller.clone());
+        }
+        chain
     }
 }
 
@@ -308,6 +335,7 @@ impl HostState {
             extension_names,
             channels,
             ext_state: HashMap::new(),
+            active_traces: HashMap::new(),
             limits,
             table: ResourceTable::new(),
         }
@@ -320,7 +348,7 @@ fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
         .allow_blocking_current_thread(true)
         .stdout(std::io::stderr())
         .inherit_stderr();
-    if module_ctx.allows(DangerousPermission::HostEnv) {
+    if module_ctx.allows(crate::permissions::PERM_HOST_ENV) {
         for (k, v) in std::env::vars() {
             if k != "PWD" {
                 builder.env(&k, &v);
@@ -354,7 +382,7 @@ fn build_wasi_ctx(module_ctx: &ModuleContext) -> WasiCtxBuilder {
             builder.env("RIDE_ASSETS_DIR", "/assets");
         }
     }
-    if module_ctx.allows(DangerousPermission::HostFs) {
+    if module_ctx.allows(crate::permissions::PERM_HOST_FS) {
         let ride_root = sys_env::canonical_dir(module_ctx.paths.root());
         let plan = mount_host_preopen(&mut builder, &ride_root);
         builder.env("RIDE_HOME", sys_env::guest_ride_home(&plan, &ride_root));
@@ -442,11 +470,13 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
                 channel: entry.meta.channel.clone(),
                 caller: entry.meta.caller.0.clone(),
                 peer: entry.meta.peer.clone(),
+                call_chain: entry.meta.call_chain.iter().map(|k| k.0.clone()).collect(),
             },
             Err(_) => bindings::ride::kernel::bus::DeliveryMeta {
                 channel: String::new(),
-                caller: default_caller.0,
+                caller: default_caller.0.clone(),
                 peer: None,
+                call_chain: vec![default_caller.0],
             },
         }
     }
@@ -456,6 +486,23 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
             .get(&self_)
             .map(|entry| entry.payload.clone())
             .unwrap_or_default()
+    }
+
+    fn trace_id(&mut self, self_: Resource<HostDelivery>) -> u64 {
+        self.table
+            .get(&self_)
+            .map(|entry| entry.trace_id)
+            .unwrap_or(0)
+    }
+
+    fn has_permission(&mut self, self_: Resource<HostDelivery>, perm: String) -> bool {
+        let owner = self.caller_key();
+        let Ok(entry) = self.table.get(&self_) else {
+            return false;
+        };
+        let caller = entry.meta.caller.clone();
+        self.bus
+            .authorize_owned_permission_sync(&owner, &caller, &perm)
     }
 
     fn reply_chunk(&mut self, self_: Resource<HostDelivery>, data: Vec<u8>) -> Result<(), String> {
@@ -487,19 +534,55 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
     }
 
     fn drop(&mut self, rep: Resource<HostDelivery>) -> wasmtime::Result<()> {
-        if let Ok(mut entry) = self.table.delete(rep)
-            && let Some(responder) = entry.responder.take()
-        {
-            if let DeliveryResponder::Unary(tx) = responder {
-                let _ = tx.send(Ok(Vec::new()));
+        if let Ok(mut entry) = self.table.delete(rep) {
+            self.active_traces.remove(&entry.trace_id);
+            if let Some(responder) = entry.responder.take() {
+                if let DeliveryResponder::Unary(tx) = responder {
+                    let _ = tx.send(Ok(Vec::new()));
+                }
+                entry._active = None;
             }
-            entry._active = None;
         }
         Ok(())
     }
 }
 
 impl bindings::ride::kernel::bus::HostDeliveryWithStore<HostState> for HasSelf<HostState> {
+    async fn require_permission(
+        accessor: &Accessor<HostState, Self>,
+        self_: Resource<HostDelivery>,
+        perm: String,
+        detail: Option<String>,
+    ) -> Result<(), String> {
+        let (bus, owner, meta, cancel_tx) = accessor.with(|mut access| {
+            let state = access.get();
+            let owner = state.caller_key();
+            let bus = state.bus.clone();
+            let entry = state.table.get(&self_).ok();
+            let info = entry.map(|e| {
+                let cancel_tx = match &e.responder {
+                    Some(DeliveryResponder::Stream(tx)) => Some(tx.clone()),
+                    _ => None,
+                };
+                (e.meta.clone(), cancel_tx)
+            });
+            match info {
+                Some((meta, cancel_tx)) => Ok((bus, owner, meta, cancel_tx)),
+                None => Err("delivery is no longer valid".to_string()),
+            }
+        })?;
+        let auth_fut = bus.authorize_owned_permission(&owner, &meta, &perm, detail, None);
+        let outcome = if let Some(tx) = cancel_tx {
+            tokio::select! {
+                res = auth_fut => res,
+                _ = tx.closed() => Err(KernelError::Cancelled("caller cancelled request".into())),
+            }
+        } else {
+            auth_fut.await
+        };
+        outcome.map_err(|err| err.guest_error())
+    }
+
     async fn wait_cancelled(
         accessor: &Accessor<HostState, Self>,
         self_: Resource<HostDelivery>,
@@ -622,6 +705,9 @@ async fn subscribe_channel(
             "module is not allowed to subscribe to reserved channel `{pattern}`"
         ));
     }
+    bus.authorize_channel(&caller, &pattern, std::slice::from_ref(&caller), None)
+        .await
+        .map_err(|err| err.guest_error())?;
     let (tx, rx) = mpsc::unbounded_channel();
     let sub_id = NEXT_SUB_ID.fetch_add(1, Ordering::Relaxed);
     if channels.ready_done.load(Ordering::Acquire) {
@@ -707,15 +793,21 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         stdin: Option<StreamReader<String>>,
     ) -> Result<StreamReader<process::ProcessEvent>, process::SpawnError> {
         let allowed = accessor.with(|mut access| {
-            access
-                .get()
-                .module_ctx
-                .allows(DangerousPermission::HostExec)
+            let state = access.get();
+            let caller = state.caller_key();
+            if state.bus.module_permission_snapshot(&caller).is_some() {
+                state
+                    .bus
+                    .authorize_permission_sync(&caller, crate::permissions::PERM_HOST_EXEC)
+            } else {
+                state.module_ctx.allows(crate::permissions::PERM_HOST_EXEC)
+            }
         });
         if !allowed {
-            return Err(process::SpawnError::Forbidden(
-                "module lacks dangerous permission `host_exec`".into(),
-            ));
+            return Err(process::SpawnError::Forbidden(format!(
+                "module lacks permission `{}`",
+                crate::permissions::PERM_HOST_EXEC
+            )));
         }
         let stdin = match stdin {
             None => None,

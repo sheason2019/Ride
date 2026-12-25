@@ -494,8 +494,11 @@ mod tests {
         assert_ne!(sha256_hex(&wat_a), sha256_hex(&wat_b));
 
         for (id, bytes) in [("local/a", wat_a.clone()), ("local/b", wat_b.clone())] {
-            let ctx =
-                ModuleContext::new(id, dir.path().to_path_buf(), ModulePermissions::default());
+            let ctx = ModuleContext::new(
+                id,
+                dir.path().to_path_buf(),
+                crate::permissions::PermissionGrants::default(),
+            );
             // Expect missing `start` export error *after* compiling/caching under content SHA-256.
             let err = runtime
                 .prepare_module_cached(ModuleManifest::new(id), ctx, "", move || Ok(bytes))

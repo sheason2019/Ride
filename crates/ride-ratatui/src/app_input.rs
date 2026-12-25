@@ -57,6 +57,34 @@ impl TuiAppHost {
         if let Some(l0) = match_l0(&key) {
             return self.handle_l0(l0, key, content_size).await;
         }
+        if let Some(req) = self.pending_permissions.first().cloned() {
+            use crossterm::event::KeyCode;
+            use ride_kernel::RuntimeApprovalDecision;
+            let decision = match key.code {
+                KeyCode::Char('1') | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    Some(RuntimeApprovalDecision::AllowOnce)
+                }
+                KeyCode::Char('2') | KeyCode::Char('a') | KeyCode::Char('A') => {
+                    Some(RuntimeApprovalDecision::AllowAlways)
+                }
+                KeyCode::Char('3') | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    Some(RuntimeApprovalDecision::DenyOnce)
+                }
+                KeyCode::Char('4') | KeyCode::Char('d') | KeyCode::Char('D') => {
+                    Some(RuntimeApprovalDecision::DenyAlways)
+                }
+                _ => None,
+            };
+            if let Some(decision) = decision {
+                let peer = self.peer.clone();
+                let req_id = req.request_id.clone();
+                self.pending_permissions.retain(|r| r.request_id != req_id);
+                tokio::spawn(async move {
+                    let _ = peer.resolve_permission(&req_id, decision).await;
+                });
+            }
+            return false;
+        }
         if self.palette.is_open() {
             if let Some(action) = self.palette.handle_key(key) {
                 self.run_palette_action(action, rects, content_size).await;

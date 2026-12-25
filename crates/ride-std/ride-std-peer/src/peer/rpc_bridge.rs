@@ -426,8 +426,43 @@ pub(crate) async fn handle_media(d: &Delivery) -> Result<Vec<u8>, String> {
     std::fs::read(&kept).map_err(|err| format!("failed to read media `{}`: {err}", query.path))
 }
 
+impl PeerRpc {
+    fn required_permission(&self) -> (&'static str, Option<&'static str>) {
+        match self {
+            PeerRpc::Snapshot
+            | PeerRpc::Selected
+            | PeerRpc::RowCount { .. }
+            | PeerRpc::PromptAt { .. }
+            | PeerRpc::LiveState
+            | PeerRpc::ResolveSlash { .. }
+            | PeerRpc::GetAgent { .. }
+            | PeerRpc::MediaSize { .. }
+            | PeerRpc::MediaOk { .. } => ("session/read", None),
+            PeerRpc::Select { .. } => ("session/control", Some("select")),
+            PeerRpc::Unselect => ("session/control", Some("unselect")),
+            PeerRpc::PanelAction { .. } => ("session/control", Some("panel_action")),
+            PeerRpc::SendChat { .. } => ("session/control", Some("send_chat")),
+            PeerRpc::Interrupt { .. } => ("session/control", Some("interrupt")),
+            PeerRpc::Compact { .. } => ("session/control", Some("compact")),
+            PeerRpc::Withdraw { .. } => ("session/control", Some("withdraw")),
+            PeerRpc::SendInboxNow { .. } => ("session/control", Some("send_inbox_now")),
+            PeerRpc::RunSlash { .. } => ("session/control", Some("run_slash")),
+            PeerRpc::StartAgent { .. } => ("session/control", Some("start_agent")),
+            PeerRpc::CreateAgent { .. } => ("session/control", Some("create_agent")),
+            PeerRpc::DeleteAgent { .. } => ("session/control", Some("delete_agent")),
+            PeerRpc::SetModel { .. } => ("session/control", Some("set_model")),
+            PeerRpc::SetEffort { .. } => ("session/control", Some("set_effort")),
+            PeerRpc::ReloadConfig => ("session/control", Some("reload_config")),
+            PeerRpc::UploadMediaBytes { .. } => ("session/control", Some("upload_media_bytes")),
+        }
+    }
+}
+
 pub(crate) async fn handle_rpc(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: PeerRpc = serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
+    let (perm, detail) = req.required_permission();
+    d.require_permission(perm.to_string(), detail.map(str::to_string))
+        .await?;
     let val = run_rpc(req).await?;
     serde_json::to_vec(&val).map_err(|err| err.to_string())
 }

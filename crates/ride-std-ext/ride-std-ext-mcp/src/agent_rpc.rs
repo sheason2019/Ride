@@ -15,6 +15,7 @@ async fn call_agent(req: &ApiRequest) -> Result<ApiReply, String> {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await?;

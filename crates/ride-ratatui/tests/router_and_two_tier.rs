@@ -341,7 +341,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
                 modal_route("/modal", "Modal Box", 3),
             ],
             commands: Vec::<CommandSpec>::new(),
-            capabilities: vec!["ui.clipboard"],
+            uses: vec!["host/kernel:clipboard/read", "host/kernel:clipboard/write"],
         },
     );
     install_and_sync_routes(&peer, &mut host, vec![archive]).await;

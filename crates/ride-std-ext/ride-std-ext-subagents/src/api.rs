@@ -58,6 +58,7 @@ async fn call_raw<Req: Serialize, Resp: DeserializeOwned>(
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await?;

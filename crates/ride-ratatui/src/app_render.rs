@@ -29,6 +29,7 @@ impl TuiAppHost {
         if self.is_layer1_active() {
             self.central_screen.render(frame, area, &self.theme);
             self.toast.render(frame, area, &self.theme);
+            render_pending_permission_modal(frame, area, &self.pending_permissions, &self.theme);
             return;
         }
         if !self.router.has_modules() {
@@ -39,6 +40,7 @@ impl TuiAppHost {
             self.empty_screen
                 .render(frame, area, self.peer.url(), count, &self.theme);
             self.toast.render(frame, area, &self.theme);
+            render_pending_permission_modal(frame, area, &self.pending_permissions, &self.theme);
             return;
         }
 
@@ -139,13 +141,87 @@ impl TuiAppHost {
 
         self.toast.render(frame, area, &self.theme);
         self.palette.render(frame, area, &self.theme);
+        render_pending_permission_modal(frame, area, &self.pending_permissions, &self.theme);
 
         if !self.palette.is_open()
+            && self.pending_permissions.is_empty()
             && let Some((cx, cy)) = cursor_target
         {
             frame.set_cursor_position(Position::new(cx, cy));
         }
     }
+}
+
+fn render_pending_permission_modal(
+    frame: &mut Frame,
+    area: Rect,
+    pending: &[ride_kernel::PendingApprovalRequest],
+    theme: &SurfaceTheme,
+) {
+    let Some(req) = pending.first() else {
+        return;
+    };
+    if area.width < 28 || area.height < 10 {
+        return;
+    }
+    apply_backdrop_scrim(frame.buffer_mut(), area, theme);
+    let mw = area.width.saturating_sub(8).clamp(28, 76);
+    let mh = 13u16.min(area.height.saturating_sub(2));
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(mw)) / 2,
+        area.y + (area.height.saturating_sub(mh)) / 2,
+        mw,
+        mh,
+    );
+    frame.render_widget(Clear, rect);
+    let title = if pending.len() > 1 {
+        format!("权限审批 (1/{})", pending.len())
+    } else {
+        "权限审批".to_string()
+    };
+    let mut lines = vec![
+        h::text(
+            format!("调用方: {}", req.caller),
+            DomStyle::col().fg(Tone::Default).bold(),
+        ),
+        h::text(
+            format!("权限:   {}", req.permission),
+            DomStyle::col().fg(Tone::Warning).bold(),
+        ),
+    ];
+    if req.call_chain.len() > 1 {
+        lines.push(h::text(
+            format!("调用链: {}", req.call_chain.join(" → ")),
+            DomStyle::col().fg(Tone::Muted),
+        ));
+    }
+    if !req.description.is_empty() {
+        lines.push(h::text(
+            format!("说明:   {}", req.description),
+            DomStyle::col().fg(Tone::Default),
+        ));
+    }
+    if let Some(detail) = &req.detail {
+        lines.push(h::text(
+            format!("详情:   {detail}"),
+            DomStyle::col().fg(Tone::Default),
+        ));
+    }
+    lines.push(h::text("", DomStyle::col()));
+    lines.push(h::text(
+        "[1] 仅本次允许   [2] 始终允许   [3/Esc] 拒绝   [4] 始终拒绝",
+        DomStyle::col().fg(Tone::Muted),
+    ));
+    let pane = h::col(
+        DomStyle::col()
+            .bg(SurfaceTone::Modal)
+            .border(BorderStyle::Rounded)
+            .border_tone(Tone::Warning)
+            .border_title(title)
+            .pad(1),
+        lines,
+    );
+    render_vnode(frame, rect, theme, pane);
 }
 
 fn draw_slot(

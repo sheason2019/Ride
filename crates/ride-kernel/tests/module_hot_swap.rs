@@ -48,11 +48,10 @@ fn build_peer_module_tar(
         "version": version,
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "permissions": {
-            "dangerous": permissions
+            "uses": permissions
         },
         "wasm": "mod.wasm",
-        "assets": "ui",
-        "capabilities": ["context.read"]
+        "assets": "ui"
     })
     .to_string();
     oci_tar_bytes(
@@ -126,11 +125,11 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
         "failed install must not broadcast ModuleMessage::Changed"
     );
 
-    // 2. Install module requiring host_fs without approval -> pending (generation bumps to 2, Changed fires).
+    // 2. Install module requiring host/kernel:fs without approval -> pending (generation bumps to 2, Changed fires).
     let archive_v1 = build_peer_module_tar(
         "local/hot-test",
         "0.2.0",
-        &["host_fs"],
+        &["host/kernel:fs"],
         "export function mount() { return () => {}; }",
     );
     let report = channel.install(archive_v1.clone(), &[]).await.unwrap();
@@ -143,7 +142,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     assert_eq!(notice.generation, 2);
     assert_eq!(notice.changed_modules, vec!["local/hot-test".to_string()]);
 
-    // 3. Failed enable (missing dangerous permission approval) must NOT bump generation or broadcast Changed.
+    // 3. Failed enable (missing permission approval) must NOT bump generation or broadcast Changed.
     let err = channel
         .set_enabled("local/hot-test", true, &[])
         .await
@@ -159,7 +158,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 
     // 4. Approved enable -> generation bumps to 3, Changed fires, manifest + blob cache works.
     let enabled = channel
-        .set_enabled("local/hot-test", true, &["host_fs".to_string()])
+        .set_enabled("local/hot-test", true, &["host/kernel:fs".to_string()])
         .await
         .unwrap();
     assert!(enabled.enabled);
@@ -238,6 +237,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         allow_draining: false,
         target: Some(target.clone()),
         timeout_ms: Some(10_000),
+        trace_id: None,
     };
 
     // 1. Subscribe and verify swap closes the remote stream cleanly.

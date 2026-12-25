@@ -35,6 +35,7 @@ async fn request_central_raw(channel: &str, payload: Vec<u8>) -> Result<Vec<u8>,
             allow_draining: false,
             target: None,
             timeout_ms: Some(RPC_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await

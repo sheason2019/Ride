@@ -8,7 +8,7 @@ use super::{
 };
 use crate::wasm::{
     Bus, BusModule, Delivery, HttpDispatchError, HttpRequest, HttpResponse, KernelError,
-    ModuleContext, ModuleManifest, ModulePermissions, wit_interface_matches,
+    ModuleContext, ModuleManifest, PermissionGrants, wit_interface_matches,
 };
 use futures::StreamExt;
 use futures::future::BoxFuture;
@@ -446,8 +446,8 @@ impl BusModule for WasmModule {
         self.manifest.clone()
     }
 
-    fn permissions(&self) -> ModulePermissions {
-        self.module_ctx.permissions.clone()
+    fn grants(&self) -> PermissionGrants {
+        self.module_ctx.grants.clone()
     }
 
     fn sandbox_dir(&self) -> Option<std::path::PathBuf> {

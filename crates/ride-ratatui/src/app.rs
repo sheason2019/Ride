@@ -15,7 +15,8 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use ratatui::layout::Rect;
 use ride_kernel::module::ModuleView;
 use ride_kernel::{
-    ConnectionState, KernelRuntime, ModuleSyncState, ModulesUpdated, SyncReason, SyncedModule,
+    ConnectionState, KernelRuntime, ModuleSyncState, ModulesUpdated, PendingApprovalRequest,
+    SyncReason, SyncedModule,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -48,6 +49,8 @@ pub struct TuiAppHost {
     pub(crate) modules_rx: watch::Receiver<Vec<SyncedModule>>,
     pub(crate) routes_rx: watch::Receiver<u64>,
     pub(crate) module_views_rx: watch::Receiver<Option<Vec<ModuleView>>>,
+    pub(crate) pending_permissions_rx: watch::Receiver<Vec<PendingApprovalRequest>>,
+    pub(crate) pending_permissions: Vec<PendingApprovalRequest>,
     pub(crate) modules_updated_rx: broadcast::Receiver<ModulesUpdated>,
     pub(crate) jobs: FuturesUnordered<CentralJob>,
 }
@@ -67,6 +70,8 @@ impl TuiAppHost {
         let modules_rx = peer.modules();
         let routes_rx = registry.watch();
         let module_views_rx = peer.module_channel().expect("peer").watch();
+        let pending_permissions_rx = peer.permission_channel().expect("peer").watch_pending();
+        let pending_permissions = pending_permissions_rx.borrow().clone();
         let modules_updated_rx = peer.modules_updated();
 
         let active_is_local = ride_kernel::is_loopback(peer.url());
@@ -93,6 +98,8 @@ impl TuiAppHost {
             modules_rx,
             routes_rx,
             module_views_rx,
+            pending_permissions_rx,
+            pending_permissions,
             modules_updated_rx,
             jobs: FuturesUnordered::new(),
         };
@@ -187,6 +194,9 @@ impl TuiAppHost {
             && let Some(list) = self.module_views_rx.borrow_and_update().clone()
         {
             self.central_screen.set_modules(list);
+        }
+        if self.pending_permissions_rx.has_changed().unwrap_or(false) {
+            self.pending_permissions = self.pending_permissions_rx.borrow_and_update().clone();
         }
         loop {
             match self.modules_updated_rx.try_recv() {

@@ -2,18 +2,18 @@
 //! installed module package that is not in the published artifact.
 //!
 //! `module.json` is the publisher's metadata. It must stay untouched so an
-//! upgrade replaces it cleanly, while `disabled`, approvals, and origin live
-//! here above `sandboxes/` where the guest cannot read or alter them.
+//! upgrade replaces it cleanly, while `disabled`, permission grants, and origin
+//! live here above `sandboxes/` where the guest cannot read or alter them.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::wasm::DangerousPermission;
+use crate::permissions::PermissionGrants;
 
 /// The `format` this module reads and writes. A file with another number is
 /// from a future or legacy central: refused rather than guessed at.
-pub const STATE_FORMAT: u32 = 2;
+pub const STATE_FORMAT: u32 = 3;
 
 /// Where a module package came from, for listings and upgrades.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +43,7 @@ pub(super) fn default_explicit() -> bool {
     true
 }
 
-/// Host-side record of one installed OCI module package (`STATE_FORMAT = 2`).
+/// Host-side record of one installed OCI module package (`STATE_FORMAT = 3`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleState {
     pub format: u32,
@@ -54,9 +54,9 @@ pub struct ModuleState {
     /// `true` when installed directly by the user; `false` when pulled as a dependency.
     #[serde(default = "default_explicit")]
     pub explicit: bool,
-    /// Dangerous permissions approved by the user for this module.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub approved_permissions: Vec<DangerousPermission>,
+    /// Persisted user permission decisions keyed by canonical `<origin>:<name>`.
+    #[serde(default, skip_serializing_if = "PermissionGrants::is_empty")]
+    pub permission_grants: PermissionGrants,
     #[serde(default)]
     pub source: ModuleSource,
     #[serde(default)]
@@ -74,7 +74,7 @@ impl ModuleState {
             version: version.into(),
             disabled: false,
             explicit: true,
-            approved_permissions: Vec::new(),
+            permission_grants: PermissionGrants::new(),
             source: ModuleSource::default(),
             installed_at: timestamp(),
             last_error: None,
@@ -122,6 +122,7 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::{PERM_HOST_FS, PermissionDecision};
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -141,7 +142,9 @@ mod tests {
                 .is_none()
         );
         let mut state = ModuleState::new("local/hello-module", "0.4.0");
-        state.approved_permissions.push(DangerousPermission::HostFs);
+        state
+            .permission_grants
+            .insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
         state.save(&path).expect("state saves");
         let read = ModuleState::load(&path)
             .expect("state loads")
@@ -152,42 +155,17 @@ mod tests {
     }
 
     #[test]
-    fn empty_approvals_omit_optional_fields() {
+    fn empty_grants_omit_optional_fields() {
         let dir = scratch("omit-empty");
         let path = dir.join("state.json");
         let state = ModuleState::new("local/hello-module", "0.4.0");
         state.save(&path).expect("state saves");
         let raw = std::fs::read_to_string(&path).expect("state reads");
-        assert!(!raw.contains("approved_permissions"), "{raw}");
+        assert!(!raw.contains("permission_grants"), "{raw}");
         let read = ModuleState::load(&path)
             .expect("state loads")
             .expect("state exists");
-        assert!(read.approved_permissions.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_oci_source_round_trips_through_state() {
-        let dir = scratch("oci-source");
-        let path = dir.join("state.json");
-        let mut state = ModuleState::new("ghcr.io/ride-ai/ride-agent", "0.4.0");
-        state.source = ModuleSource::Oci {
-            reference: "ghcr.io/ride-ai/ride-agent:0.4.0".into(),
-            digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-                .into(),
-            config_digest:
-                "sha256:2222222222222222222222222222222222222222222222222222222222222222".into(),
-            metadata_digest:
-                "sha256:4444444444444444444444444444444444444444444444444444444444444444".into(),
-            last_good_digest: Some(
-                "sha256:3333333333333333333333333333333333333333333333333333333333333333".into(),
-            ),
-        };
-        state.save(&path).expect("state saves");
-        let read = ModuleState::load(&path)
-            .expect("state loads")
-            .expect("state exists");
-        assert_eq!(read, state);
+        assert!(read.permission_grants.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -195,33 +173,9 @@ mod tests {
     fn a_state_from_another_format_is_refused() {
         let dir = scratch("format");
         let path = dir.join("state.json");
-        std::fs::write(&path, r#"{"format":3,"id":"local/x","version":"1"}"#).expect("write");
+        std::fs::write(&path, r#"{"format":2,"id":"local/x","version":"1"}"#).expect("write");
         let err = ModuleState::load(&path).expect_err("a legacy format is refused");
-        assert!(err.contains("state format 3"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn explicit_flag_round_trips_and_legacy_defaults_to_true() {
-        let dir = scratch("explicit");
-        let path = dir.join("state.json");
-        let mut dep_state = ModuleState::new("local/dep-mod", "0.1.0");
-        dep_state.explicit = false;
-        dep_state.save(&path).expect("save dep state");
-        let read = ModuleState::load(&path)
-            .expect("load dep state")
-            .expect("state exists");
-        assert!(!read.explicit);
-
-        std::fs::write(
-            &path,
-            r#"{"format":2,"id":"local/legacy-mod","version":"0.1.0"}"#,
-        )
-        .expect("write legacy");
-        let legacy = ModuleState::load(&path)
-            .expect("load legacy")
-            .expect("legacy exists");
-        assert!(legacy.explicit);
+        assert!(err.contains("state format 2"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

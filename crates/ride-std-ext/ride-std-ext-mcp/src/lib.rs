@@ -57,6 +57,7 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                 allow_draining: false,
                 target: None,
                 timeout_ms: Some(1_000),
+                trace_id: None,
             };
             ctx.ready();
             let _ = bus::request(CHAT_EXT_CHANGED.to_string(), Vec::new(), local_req()).await;
@@ -273,6 +274,17 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     }
     let request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
+    if let Err(err) = d
+        .require_permission("tools/call".to_string(), Some(request.tool_name.clone()))
+        .await
+    {
+        let response = ToolExecuteResponse {
+            content_json: serde_json::to_string(&vec![ContentBlock::Text(err)])
+                .map_err(|e| e.to_string())?,
+            is_error: true,
+        };
+        return serde_json::to_vec(&response).map_err(|e| e.to_string());
+    }
     let (blocks, is_error) = if request.tool_name == MCP_TOOL {
         if request.group.is_some() {
             (

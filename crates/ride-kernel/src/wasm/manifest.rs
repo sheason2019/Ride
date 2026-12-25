@@ -1,14 +1,14 @@
 //! The host-side `module.json` model (`protocol: "0.1.2"`): unified
 //! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
-//! assets, package dependencies, dangerous OS permissions, and shell capabilities.
+//! assets, package dependencies, and unified origin-scoped permissions.
+
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::foundation::{NodeRole, PROTOCOL_VERSION, default_protocol};
 use crate::identity::{CanonicalId, KERNEL_ORIGIN, PackageDependency, is_wildcard_channel};
-
-use crate::foundation::{
-    DangerousPermission, ModulePermissions, NodeRole, PROTOCOL_VERSION, default_protocol,
-};
+use crate::permissions::{ModulePermissions, PermissionGrants, effective_grants, grants_allow};
 
 /// Unified declarative manifest of one OCI module package or kernel-native module,
 /// loaded from `module.json` (and embedded in OCI layer `application/vnd.ride.module.v1+json`).
@@ -31,12 +31,9 @@ pub struct ModuleManifest {
     /// Package dependencies declared by this module or meta-package.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<PackageDependency>,
-    /// Dangerous permissions declared by this module (least privilege).
+    /// Unified permissions declared by this module (`defines` + `uses`).
     #[serde(default)]
     pub permissions: ModulePermissions,
-    /// Kernel resource capabilities declared by this module (e.g. `config:<section>`, `state:<key>`).
-    #[serde(default)]
-    pub capabilities: Vec<String>,
 }
 
 impl ModuleManifest {
@@ -50,7 +47,6 @@ impl ModuleManifest {
             assets: None,
             dependencies: Vec::new(),
             permissions: ModulePermissions::default(),
-            capabilities: Vec::new(),
         }
     }
 
@@ -83,24 +79,16 @@ impl ModuleManifest {
         self.wasm.is_none() && !self.dependencies.is_empty()
     }
 
-    /// Declare the dangerous permissions requested by this module.
+    /// Declare the unified permissions (`defines` / `uses`) for this module.
     pub fn with_permissions(mut self, permissions: ModulePermissions) -> Self {
         self.permissions = permissions;
         self
     }
 
-    /// Computes the effective dangerous permissions for this module given its
-    /// approved permission list: the intersection of declared and approved.
-    pub fn effective_permissions(&self, approved: &[DangerousPermission]) -> ModulePermissions {
-        ModulePermissions {
-            dangerous: self
-                .permissions
-                .dangerous
-                .iter()
-                .copied()
-                .filter(|perm| approved.contains(perm))
-                .collect(),
-        }
+    /// Computes effective grants for this module by intersecting declared `uses`
+    /// with persisted `grants`.
+    pub fn effective_grants(&self, grants: &PermissionGrants) -> PermissionGrants {
+        effective_grants(&self.permissions, grants)
     }
 
     /// Normalized relative `assets` path (forward slashes, no trailing slash).
@@ -154,11 +142,23 @@ impl ModuleManifest {
         for dep in &manifest.dependencies {
             dep.validate()?;
         }
-        for cap in &manifest.capabilities {
-            if cap.trim().is_empty() || cap.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        let mut seen_defs = HashSet::new();
+        for def in &mut manifest.permissions.defines {
+            let canonical_def = def.validate_for_owner(&manifest.id)?;
+            if !seen_defs.insert(canonical_def.clone()) {
                 return Err(format!(
-                    "module `{}` has an invalid capability `{cap}`",
+                    "module `{}` declares duplicate permission definition `{canonical_def}`",
                     manifest.id
+                ));
+            }
+        }
+        let mut seen_uses = HashSet::new();
+        for u in &mut manifest.permissions.uses {
+            u.validate_and_normalize()?;
+            if !seen_uses.insert(u.permission.clone()) {
+                return Err(format!(
+                    "module `{}` declares duplicate permission use `{}`",
+                    manifest.id, u.permission
                 ));
             }
         }
@@ -283,14 +283,14 @@ pub fn wit_interface_matches(a: &str, b: &str) -> bool {
     }
 }
 
-/// Where a module runs and what host directories/credentials it receives.
+/// Where a module runs and what host directories/grants it receives.
 #[derive(Debug, Clone)]
 pub struct ModuleContext {
     pub module_id: String,
     pub role: NodeRole,
     pub sandbox_dir: std::path::PathBuf,
     pub assets_dir: Option<std::path::PathBuf>,
-    pub permissions: ModulePermissions,
+    pub grants: PermissionGrants,
     pub paths: crate::host::RidePaths,
 }
 
@@ -298,14 +298,14 @@ impl ModuleContext {
     pub fn new(
         module_id: impl Into<String>,
         sandbox_dir: impl Into<std::path::PathBuf>,
-        permissions: ModulePermissions,
+        grants: PermissionGrants,
     ) -> Self {
         Self {
             module_id: module_id.into(),
             role: NodeRole::Central,
             sandbox_dir: sandbox_dir.into(),
             assets_dir: None,
-            permissions,
+            grants,
             paths: crate::host::RidePaths::default(),
         }
     }
@@ -325,30 +325,86 @@ impl ModuleContext {
         self
     }
 
-    pub fn allows(&self, permission: DangerousPermission) -> bool {
-        self.permissions.allows(permission)
+    pub fn allows(&self, perm_id: &str) -> bool {
+        grants_allow(&self.grants, perm_id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::{ApprovalPolicy, PERM_HOST_ENV, PERM_HOST_FS, PermissionDecision};
 
     #[test]
-    fn module_permissions_default_to_empty_and_intersect_with_approved() {
-        let raw = r#"{
+    fn module_permissions_parse_defines_and_uses_and_intersect_with_grants() {
+        let raw = r##"{
             "id": "ghcr.io/sheason2019/env-only",
             "version": "0.1.0",
             "protocol": "0.1.2",
             "wasm": "env.wasm",
-            "permissions": { "dangerous": ["host_env"] }
-        }"#;
+            "permissions": {
+                "defines": [
+                    {
+                        "name": "secrets/read",
+                        "description": "Read env secrets",
+                        "approval": "prompt",
+                        "channels": ["#secrets/**"]
+                    }
+                ],
+                "uses": ["host/kernel:env"]
+            }
+        }"##;
         let module = ModuleManifest::parse(raw).expect("valid module");
-        let approved = &[DangerousPermission::HostFs, DangerousPermission::HostEnv];
+        assert_eq!(module.permissions.defines.len(), 1);
         assert_eq!(
-            module.effective_permissions(approved).dangerous,
-            vec![DangerousPermission::HostEnv]
+            module.permissions.defines[0].approval,
+            ApprovalPolicy::Prompt
         );
+        let mut grants = PermissionGrants::new();
+        grants.insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
+        grants.insert(PERM_HOST_ENV.into(), PermissionDecision::Allow);
+        let effective = module.effective_grants(&grants);
+        assert!(grants_allow(&effective, PERM_HOST_ENV));
+        assert!(!grants_allow(&effective, PERM_HOST_FS));
+    }
+
+    #[test]
+    fn manifest_rejects_foreign_channels_and_invalid_permissions() {
+        for bad in [
+            serde_json::json!({
+                "id": "local/m",
+                "version": "0.4.0",
+                "protocol": "0.1.2",
+                "wasm": "m.wasm",
+                "permissions": {
+                    "defines": [{ "name": "a", "channels": ["local/other#secret"] }]
+                }
+            }),
+            serde_json::json!({
+                "id": "local/m",
+                "version": "0.4.0",
+                "protocol": "0.1.2",
+                "wasm": "m.wasm",
+                "permissions": {
+                    "defines": [{ "name": "host/kernel:fs" }]
+                }
+            }),
+            serde_json::json!({
+                "id": "local/m",
+                "version": "0.4.0",
+                "protocol": "0.1.2",
+                "wasm": "m.wasm",
+                "permissions": {
+                    "uses": ["not-a-perm"]
+                }
+            }),
+        ] {
+            let raw = bad.to_string();
+            assert!(
+                ModuleManifest::parse(&raw).is_err(),
+                "expected error for {raw}"
+            );
+        }
     }
 
     #[test]
@@ -373,7 +429,7 @@ mod tests {
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2" }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "../evil.wasm" }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "assets": "/abs/assets" }),
-            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "capabilities": [""] }),
+            serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "permissions": { "uses": ["invalid-no-colon"] } }),
             serde_json::json!({ "id": "local/m", "version": "0.4.0", "protocol": "0.1.2", "wasm": "m.wasm", "dependencies": [{ "package": "not-a-pkg", "version": "0.1.0" }] }),
         ] {
             let raw = bad.to_string();
@@ -416,9 +472,8 @@ mod tests {
             "host/kernel#ext/http",
             "host/kernel#modules",
             "host/kernel#modules/install",
-            "host/kernel#module/stream",
-            "host/kernel#module/retired",
-            "host/kernel#service/changed",
+            "host/kernel#permissions",
+            "host/kernel#permissions/pending",
             "host/kernel#*",
             "host/kernel#link/*",
             "host/kernel#config/apply/ghcr.io/bob/victim",

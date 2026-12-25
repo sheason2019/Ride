@@ -149,6 +149,7 @@ pub async fn rpc_json<Req: Serialize, Resp: DeserializeOwned>(req: &Req) -> Resu
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await?;
@@ -164,6 +165,7 @@ pub async fn open_peer_stream() -> Result<StreamReader<Result<Vec<u8>, String>>,
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await
@@ -184,6 +186,7 @@ pub async fn state_get_active_agent() -> Option<String> {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await
@@ -213,6 +216,7 @@ pub async fn state_set_active_agent(id: Option<&str>) {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await;

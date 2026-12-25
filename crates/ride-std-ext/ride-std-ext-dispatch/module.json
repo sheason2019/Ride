@@ -19,10 +19,32 @@
     }
   ],
   "permissions": {
-    "dangerous": [
-      "host_fs",
-      "host_exec",
-      "host_env"
+    "defines": [
+      {
+        "name": "tools/exec",
+        "description": "Execute shell commands or modify files via Dispatch on connected machines",
+        "approval": "prompt"
+      },
+      {
+        "name": "machines/read",
+        "description": "Inspect connected Dispatch machine identities",
+        "approval": "install",
+        "channels": ["#identity"]
+      }
+    ],
+    "uses": [
+      {
+        "permission": "host/kernel:fs",
+        "reason": "Read, write, and search files on the connected machine"
+      },
+      {
+        "permission": "host/kernel:exec",
+        "reason": "Run shell commands on the connected machine"
+      },
+      {
+        "permission": "host/kernel:env",
+        "reason": "Inspect working directory and environment variables for tools"
+      }
     ]
   }
 }

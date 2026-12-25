@@ -16,7 +16,11 @@ use crate::auth::PeerCredential;
 use crate::host::RidePaths;
 use crate::module::channel::ModuleChannelState;
 use crate::module::{ModuleLoader, PeerModuleEntry, storage_key};
-use crate::wasm::{Bus, DangerousPermission, KernelError, NodeRole};
+use crate::permission_broker::PermissionChannelState;
+use crate::permissions::{
+    ModulePermissions, PermissionGrants, grants_allow, requires_wasi_reinstantiate,
+};
+use crate::wasm::{Bus, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MountedModule {
@@ -26,8 +30,8 @@ pub struct MountedModule {
     pub wasm_sha256: String,
     pub assets_sha256: Option<String>,
     pub assets_root: Option<PathBuf>,
-    pub approved: Vec<DangerousPermission>,
-    pub capabilities: Vec<String>,
+    pub grants: PermissionGrants,
+    pub permissions: ModulePermissions,
     pub sandbox_dir: PathBuf,
     pub peer_origin_url: Option<String>,
     pub central_origin_url: Option<String>,
@@ -37,6 +41,7 @@ pub struct MountedModule {
 pub(crate) struct PeerState {
     pub(crate) mounted: Arc<Mutex<HashMap<String, MountedModule>>>,
     pub(crate) module_state: Arc<ModuleChannelState>,
+    pub(crate) permission_state: Arc<PermissionChannelState>,
     pub(crate) connection_state: watch::Sender<ConnectionState>,
     pub(crate) sync_state: watch::Sender<ModuleSyncState>,
     pub(crate) modules: watch::Receiver<Vec<SyncedModule>>,
@@ -71,6 +76,7 @@ impl PeerState {
             Arc::new(move |sk| http_bus.http_handler_by_storage_key(sk)),
         );
         let module_state = Arc::new(ModuleChannelState::new(bus));
+        let permission_state = Arc::new(PermissionChannelState::new(bus));
         let (connection_state, _) = watch::channel(ConnectionState::Connecting);
         let (sync_state, _) = watch::channel(ModuleSyncState::Connecting);
         let (modules_tx, modules) = watch::channel(Vec::new());
@@ -78,6 +84,7 @@ impl PeerState {
         Self {
             mounted,
             module_state,
+            permission_state,
             connection_state,
             sync_state,
             modules,
@@ -108,6 +115,7 @@ impl PeerState {
 
     pub(crate) fn matches_entry(
         &self,
+        bus: &Bus,
         paths: &RidePaths,
         entry: &PeerModuleEntry,
         central_origin_url: Option<&str>,
@@ -123,14 +131,27 @@ impl PeerState {
             }
             None => true,
         };
+        let wasi_grants_unchanged = |a: &PermissionGrants, b: &PermissionGrants| {
+            a.keys()
+                .chain(b.keys())
+                .filter(|perm| requires_wasi_reinstantiate(perm))
+                .all(|perm| grants_allow(a, perm) == grants_allow(b, perm))
+        };
         let unchanged = mounted.wasm_sha256 == entry.wasm_sha256
             && mounted.assets_sha256 == entry.assets_sha256
             && assets_present
             && mounted.central_origin_url.as_deref() == central_origin_url
-            && mounted.approved == entry.approved
-            && mounted.capabilities == entry.manifest.capabilities
+            && wasi_grants_unchanged(&mounted.grants, &entry.grants)
+            && mounted.permissions == entry.manifest.permissions
             && mounted.version == entry.version;
         if unchanged {
+            if mounted.grants != entry.grants {
+                mounted.grants = entry.grants.clone();
+                bus.replace_module_grants(
+                    &crate::wasm::ModuleKey::new(&entry.id),
+                    entry.grants.clone(),
+                );
+            }
             mounted.peer_entry = entry.clone();
         }
         unchanged
@@ -189,7 +210,7 @@ impl PeerState {
             let id = entry_bg.id.clone();
             loader_bg.prepare_peer_module(
                 &entry_bg.manifest,
-                &entry_bg.approved,
+                &entry_bg.grants,
                 assets_root_bg.as_deref(),
                 &entry_bg.wasm_sha256,
                 move || match prefetched.take() {
@@ -230,8 +251,8 @@ impl PeerState {
                     wasm_sha256: entry.wasm_sha256.clone(),
                     assets_sha256: entry.assets_sha256.clone(),
                     assets_root,
-                    approved: entry.approved.clone(),
-                    capabilities: entry.manifest.capabilities.clone(),
+                    grants: entry.grants.clone(),
+                    permissions: entry.manifest.permissions.clone(),
                     sandbox_dir: resolved_sandbox.clone(),
                     peer_origin_url,
                     central_origin_url,
@@ -388,7 +409,7 @@ mod tests {
             wasm_size: 0,
             assets_sha256: None,
             assets_size: 0,
-            approved: Vec::new(),
+            grants: PermissionGrants::new(),
             manifest: ModuleManifest::new(id).with_wasm("mod.wasm"),
         };
 
@@ -401,8 +422,8 @@ mod tests {
                 wasm_sha256: entry.wasm_sha256.clone(),
                 assets_sha256: None,
                 assets_root: None,
-                approved: Vec::new(),
-                capabilities: Vec::new(),
+                grants: PermissionGrants::new(),
+                permissions: ModulePermissions::default(),
                 sandbox_dir: paths.module_sandbox(id),
                 peer_origin_url: None,
                 central_origin_url: Some(central_origin.clone()),
@@ -411,11 +432,16 @@ mod tests {
         );
 
         assert!(
-            peer_state.matches_entry(&paths, &entry, Some(&central_origin)),
+            peer_state.matches_entry(&orch.bus(), &paths, &entry, Some(&central_origin)),
             "dormant module with peer_origin_url=None must match unchanged entry on resync"
         );
         assert!(
-            !peer_state.matches_entry(&paths, &entry, Some("http://other.localhost:17433")),
+            !peer_state.matches_entry(
+                &orch.bus(),
+                &paths,
+                &entry,
+                Some("http://other.localhost:17433"),
+            ),
             "changed central_origin_url must trigger remount"
         );
     }

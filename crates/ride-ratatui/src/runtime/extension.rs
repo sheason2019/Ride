@@ -519,18 +519,18 @@ impl bindings::ride::ratatui::host::Host for HostState {
     fn clipboard_write(&mut self, text: String) -> Result<(), String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.clipboard_write(self.module_manifest(), &text)
+        services.clipboard_write(self.bus(), &self.module_manifest().id, &text)
     }
 
     fn clipboard_read_text(&mut self) -> Result<Option<String>, String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.clipboard_read_text(self.module_manifest())
+        services.clipboard_read_text(self.bus(), &self.module_manifest().id)
     }
 
     fn clipboard_read_image(&mut self) -> Result<Option<Vec<u8>>, String> {
         let (registry, _) = scope_of(self)?;
         let services = services_of(&registry)?;
-        services.clipboard_read_image(self.module_manifest())
+        services.clipboard_read_image(self.bus(), &self.module_manifest().id)
     }
 }

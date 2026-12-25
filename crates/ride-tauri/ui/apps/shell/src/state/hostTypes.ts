@@ -89,6 +89,56 @@ export type ModuleSourceInfo =
       last_good_digest?: string | null;
     };
 
+export type ApprovalPolicy = 'install' | 'prompt';
+
+export type PermissionDecision = 'allow' | 'ask' | 'deny';
+
+export type RuntimeApprovalDecision =
+  | 'allow_once'
+  | 'allow_always'
+  | 'deny_once'
+  | 'deny_always';
+
+export interface PermissionDefinitionView {
+  id: string;
+  name: string;
+  provider: string;
+  description: string;
+  approval: ApprovalPolicy;
+  channels?: string[];
+}
+
+export interface PermissionUse {
+  permission: string;
+  reason?: string;
+  optional?: boolean;
+}
+
+export interface PermissionGrantView {
+  permission: string;
+  provider: string;
+  description: string;
+  reason?: string;
+  approval: ApprovalPolicy;
+  optional?: boolean;
+  decision?: PermissionDecision | null;
+  pending?: boolean;
+}
+
+export interface PendingApprovalRequest {
+  request_id: string;
+  caller: string;
+  provider: string;
+  permission: string;
+  description: string;
+  reason?: string;
+  detail?: string | null;
+  call_chain?: string[];
+  channel?: string | null;
+  created_at_ms: number;
+  expires_at_ms: number;
+}
+
 export interface ModuleView {
   id: string;
   storage_key: string;
@@ -101,8 +151,8 @@ export interface ModuleView {
   explicit?: boolean;
   is_meta?: boolean;
   dependencies?: PackageDependency[];
-  declared_permissions?: string[];
-  approved_permissions?: string[];
+  defined_permissions?: PermissionDefinitionView[];
+  required_permissions?: PermissionGrantView[];
   pending_permissions?: string[];
   has_wasm?: boolean;
   has_assets?: boolean;
@@ -183,6 +233,8 @@ export interface RemoteModulePreview {
   digest: string;
   config_digest: string;
   permissions?: string[];
+  uses?: PermissionUse[];
+  defines?: PermissionDefinitionView[];
   is_meta?: boolean;
   total_layer_bytes: number;
   missing_layer_bytes: number;
@@ -244,6 +296,7 @@ export interface ModulesUpdatedEvent {
 export type HostEventFrame =
   | { type: 'shared_state'; data: SharedStateUpdatePayload }
   | { type: 'modules'; data: ModuleView[] | null }
+  | { type: 'pending_permissions'; data: PendingApprovalRequest[] }
   | { type: 'module_sync'; data: ModuleSyncState }
   | { type: 'connection_state'; data: ConnectionState }
   | { type: 'ui_modules'; data: SyncedUiModule[] }

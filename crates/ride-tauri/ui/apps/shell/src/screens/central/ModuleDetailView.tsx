@@ -17,7 +17,8 @@ import {
   getModuleStatus,
 } from '../../components/ModuleManagement';
 import {
-  moduleApprovedPermissions,
+  moduleDefinedPermissions,
+  moduleRequiredPermissions,
   hasPendingApprovals,
   isModuleUserDisabled,
   type ModuleManagerState,
@@ -328,7 +329,12 @@ export function ModuleDetailView({
 
         <div className="px-4 py-3.5">
           <ModuleExpandedDetails
-            permissions={moduleApprovedPermissions(module)}
+            requiredPermissions={moduleRequiredPermissions(module)}
+            definedPermissions={moduleDefinedPermissions(module)}
+            busy={isBusy}
+            onSetGrant={(perm, decision) =>
+              void manager.handleSetPermissionGrant(module.id, perm, decision)
+            }
           />
         </div>
 

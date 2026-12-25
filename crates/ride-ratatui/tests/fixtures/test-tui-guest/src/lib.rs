@@ -175,6 +175,7 @@ impl Guest for Component {
                     allow_draining: false,
                     target: None,
                     timeout_ms: Some(5_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -319,6 +320,7 @@ async fn state_get_status() -> Option<String> {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await
@@ -341,6 +343,7 @@ async fn state_set_status(val: &str) -> Result<(), String> {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await
@@ -419,6 +422,7 @@ impl TestGuestView {
                 allow_draining: false,
                 target: Some("local/other-svc".into()),
                 timeout_ms: None,
+                trace_id: None,
             },
         )
         .await

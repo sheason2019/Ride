@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use ride_kernel::module::pack_module_dir_to_oci_tar;
 use ride_kernel::{
-    DangerousPermission, KernelConfig, KernelRuntime, ModuleRpcExt, ModulesUpdated, RidePaths,
-    SyncReason,
+    KernelConfig, KernelRuntime, ModuleRpcExt, ModulesUpdated, PERM_HOST_FS, RidePaths, SyncReason,
 };
 
 fn http_echo_fixture_wasm() -> Vec<u8> {
@@ -34,17 +33,16 @@ fn http_echo_fixture_wasm() -> Vec<u8> {
     .clone()
 }
 
-fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], dangerous: &[&str]) {
+fn write_plain_module(dir: &Path, id: &str, entry_content: &[u8], uses: &[&str]) {
     std::fs::create_dir_all(dir.join("ui")).unwrap();
-    let dangerous: Vec<serde_json::Value> =
-        dangerous.iter().map(|d| serde_json::json!(d)).collect();
+    let uses: Vec<serde_json::Value> = uses.iter().map(|d| serde_json::json!(d)).collect();
     let manifest = serde_json::json!({
         "id": id,
         "version": "0.2.0",
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "wasm": "mod.wasm",
         "assets": "ui",
-        "permissions": { "dangerous": dangerous },
+        "permissions": { "uses": uses },
     });
     std::fs::write(dir.join("module.json"), manifest.to_string()).unwrap();
     std::fs::write(dir.join("mod.wasm"), http_echo_fixture_wasm()).unwrap();
@@ -87,7 +85,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         .modules_install(pack_module_dir_to_oci_tar(&plain_dir).expect("pack"), &[])
         .await
         .expect("install pure ui module");
-    assert!(report.enabled, "no dangerous permissions: {report:?}");
+    assert!(report.enabled, "no install permissions: {report:?}");
     assert!(report.pending.is_empty(), "{report:?}");
 
     peer.sync_modules().await.expect("sync after install");
@@ -149,14 +147,14 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         b"export function mount() { return 'v2'; }"
     );
 
-    // A package declaring dangerous permissions installs disabled and never
+    // A package declaring install-approval permissions installs disabled and never
     // reaches the peer without explicit approval.
     let risky_dir = work_dir.path().join("risky");
     write_plain_module(
         &risky_dir,
         "local/risky",
         b"export function mount() {}",
-        &["host_fs"],
+        &[PERM_HOST_FS],
     );
     let report = peer
         .modules_install(
@@ -169,7 +167,7 @@ async fn runtime_installed_pure_ui_module_syncs_without_restart_and_respects_app
         !report.enabled,
         "unapproved module must not run: {report:?}"
     );
-    assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+    assert_eq!(report.pending, vec![PERM_HOST_FS.to_string()]);
     peer.sync_modules().await.expect("sync after risky install");
     assert!(
         !peer.current_modules().iter().any(|m| m.id == "local/risky"),
@@ -466,7 +464,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         &risky_dir,
         "local/risky-mod",
         b"export function mount() { return 'risky'; }",
-        &["host_fs"],
+        &[PERM_HOST_FS],
     );
     let safe_report = installer
         .install(
@@ -484,7 +482,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         .await
         .expect("risky pending install");
     assert!(!risky_report.enabled, "{risky_report:?}");
-    assert_eq!(risky_report.pending, vec![DangerousPermission::HostFs]);
+    assert_eq!(risky_report.pending, vec![PERM_HOST_FS.to_string()]);
 
     wait_for_module_presence(&mut updates, "local/safe-mod", true).await;
     assert!(
@@ -494,7 +492,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
         "risky-mod stays pending and unsynced"
     );
     let inline_approved = installer
-        .set_enabled("local/risky-mod", true, &["host_fs".to_string()])
+        .set_enabled("local/risky-mod", true, &[PERM_HOST_FS.to_string()])
         .await
         .expect("inline package approve succeeds");
     assert!(inline_approved.pending.is_empty(), "{inline_approved:?}");

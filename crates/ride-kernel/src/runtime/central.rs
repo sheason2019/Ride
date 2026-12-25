@@ -51,16 +51,22 @@ pub(crate) async fn init_boot_modules(
     let mut failed_modules: HashSet<String> = HashSet::new();
     let mut ok_modules: HashSet<String> = HashSet::new();
 
-    let to_start: Vec<(ModuleKey, _)> = bus.running_module_keys();
-    let results = futures::future::join_all(to_start.into_iter().map(|(key, module)| {
-        let bus_ref = &bus;
-        async move {
-            let scoped = bus_ref.scoped_for_module(&key, &module.manifest().capabilities);
-            let res = module.start(&scoped).await;
-            (key, res)
-        }
-    }))
-    .await;
+    let to_start: Vec<(ModuleKey, u64, _)> = bus.running_module_keys();
+    let results =
+        futures::future::join_all(to_start.into_iter().map(|(key, instance_id, module)| {
+            let bus_ref = &bus;
+            async move {
+                let scoped = bus_ref.scoped_for_module(
+                    &key,
+                    Some(instance_id),
+                    &module.manifest().permissions,
+                    &module.grants(),
+                );
+                let res = module.start(&scoped).await;
+                (key, res)
+            }
+        }))
+        .await;
 
     for (key, res) in results {
         match res {
@@ -435,8 +441,7 @@ mod tests {
             "version": "0.4.0",
             "protocol": "0.1.2",
             "wasm": "view.wasm",
-            "assets": "assets",
-            "capabilities": ["storage:self"]
+            "assets": "assets"
         });
         let h = start_module_dist_harness(
             "local/demo-assets-http",
@@ -651,6 +656,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Local,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -679,6 +685,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await

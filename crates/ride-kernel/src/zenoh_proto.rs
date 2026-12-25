@@ -66,6 +66,7 @@ pub struct RequestOptions {
     pub allow_draining: bool,
     pub target: Option<ModuleKey>,
     pub timeout_ms: Option<u64>,
+    pub trace_id: Option<u64>,
 }
 
 /// Scope for `Bus::gather_from` matching `ride:kernel/bus.gather-scope`.
@@ -82,6 +83,7 @@ pub enum GatherScope {
 pub struct GatherOptions {
     pub scope: GatherScope,
     pub timeout_ms: Option<u64>,
+    pub trace_id: Option<u64>,
 }
 
 /// Destination scope for `Bus::publish_from` matching `ride:kernel/bus.publish-target`.
@@ -248,6 +250,24 @@ pub fn sanitize_remote_caller(raw: Option<String>) -> ModuleKey {
     }
 }
 
+/// Sanitizes an untrusted remote `call_chain` received from a Peer over Zenoh:
+/// caps depth and ensures the final hop matches the authenticated `caller`.
+pub fn sanitize_remote_call_chain(raw: Vec<String>, caller: &ModuleKey) -> Vec<ModuleKey> {
+    let max_hops = crate::permissions::MAX_CALL_CHAIN_DEPTH;
+    let mut chain: Vec<ModuleKey> = raw
+        .into_iter()
+        .take(max_hops)
+        .map(|hop| sanitize_remote_caller(Some(hop)))
+        .collect();
+    if chain.last() != Some(caller) {
+        if chain.len() >= max_hops {
+            chain.pop();
+        }
+        chain.push(caller.clone());
+    }
+    chain
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WireQueryMeta {
     #[serde(default)]
@@ -256,6 +276,8 @@ pub struct WireQueryMeta {
     pub peer_uid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_chain: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(default)]
@@ -312,6 +334,8 @@ pub struct ProbeReply {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirePubMeta {
     pub caller: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_chain: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -426,6 +450,7 @@ async fn endpoint_reachable(locator: &str) -> bool {
 fn build_req_attachment(
     peer_uid: Option<String>,
     caller: &ModuleKey,
+    call_chain: &[ModuleKey],
     opts: &RequestOptions,
     stream: bool,
 ) -> (WireQueryMeta, Duration) {
@@ -433,6 +458,7 @@ fn build_req_attachment(
         stream,
         peer_uid,
         caller: Some(caller.as_str().to_string()),
+        call_chain: call_chain.iter().map(|k| k.0.clone()).collect(),
         target: opts.target.as_ref().map(|t| t.as_str().to_string()),
         allow_draining: opts.allow_draining,
         timeout_ms: opts.timeout_ms,
@@ -450,12 +476,14 @@ pub(crate) struct RemoteQuery<'a> {
     pub(crate) peer_uid: Option<String>,
     pub(crate) key_expr: &'a str,
     pub(crate) caller: &'a ModuleKey,
+    pub(crate) call_chain: &'a [ModuleKey],
     pub(crate) payload: &'a [u8],
     pub(crate) opts: &'a RequestOptions,
 }
 
 pub(crate) async fn query_remote_unary(req: RemoteQuery<'_>) -> Result<Vec<u8>, KernelError> {
-    let (att, timeout) = build_req_attachment(req.peer_uid, req.caller, req.opts, false);
+    let (att, timeout) =
+        build_req_attachment(req.peer_uid, req.caller, req.call_chain, req.opts, false);
     query_once(
         req.session,
         req.key_expr,
@@ -469,7 +497,8 @@ pub(crate) async fn query_remote_unary(req: RemoteQuery<'_>) -> Result<Vec<u8>, 
 pub(crate) async fn query_remote_stream(
     req: RemoteQuery<'_>,
 ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
-    let (att, timeout) = build_req_attachment(req.peer_uid, req.caller, req.opts, true);
+    let (att, timeout) =
+        build_req_attachment(req.peer_uid, req.caller, req.call_chain, req.opts, true);
     open_reply_stream(
         req.session,
         req.key_expr,

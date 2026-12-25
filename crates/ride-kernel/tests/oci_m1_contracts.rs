@@ -10,7 +10,7 @@ use ride_kernel::module::{
     ModuleLoader, OCI_INDEX_MEDIA_TYPE, WasmOciConfig, pack_module_dir_to_oci_tar,
 };
 use ride_kernel::wasm::{
-    ModuleContext, ModuleManifest, ModulePermissions, PROTOCOL_VERSION, WasmModule, WasmRuntime,
+    ModuleContext, ModuleManifest, PROTOCOL_VERSION, PermissionGrants, WasmModule, WasmRuntime,
 };
 use ride_kernel::{KernelConfig, KernelRuntime, NodeRole, Orchestrator, RidePaths};
 use serde_json::json;
@@ -165,7 +165,7 @@ fn prepare_greeter_module(id: &str, sandbox: &Path, identity: &str) -> Arc<WasmM
     std::fs::write(sandbox.join("identity"), identity).unwrap();
     let runtime = WasmRuntime::new().unwrap();
     let manifest = ModuleManifest::new(id);
-    let ctx = ModuleContext::new(id, sandbox.to_path_buf(), ModulePermissions::default());
+    let ctx = ModuleContext::new(id, sandbox.to_path_buf(), PermissionGrants::default());
     Arc::new(
         runtime
             .prepare_module(manifest, ctx, hello_fixture_wasm())
@@ -187,8 +187,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
             "id": "local/caller",
             "version": "0.1.0",
             "protocol": PROTOCOL_VERSION,
-            "wasm": "caller.wasm",
-            "capabilities": []
+            "wasm": "caller.wasm"
         })
         .to_string(),
     )
@@ -232,6 +231,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         allow_draining: false,
         target: Some(target),
         timeout_ms: Some(10_000),
+        trace_id: None,
     };
 
     // 1. Direct module target resolves for bus request_typed and request_stream_typed.

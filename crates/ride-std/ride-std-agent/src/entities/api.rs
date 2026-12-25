@@ -97,6 +97,7 @@ pub(crate) fn spawn_agents_publisher() {
                         congestion: CongestionControl::Block,
                         priority: Priority::InteractiveLow,
                         express: false,
+                        trace_id: None,
                     },
                 )
                 .await;

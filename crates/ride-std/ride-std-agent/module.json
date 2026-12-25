@@ -11,6 +11,17 @@
     }
   ],
   "permissions": {
-    "dangerous": []
+    "uses": [
+      {
+        "permission": "ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec",
+        "reason": "Execute shell commands and file edits via Dispatch when installed",
+        "optional": true
+      },
+      {
+        "permission": "ghcr.io/sheason2019/ride-std-ext-mcp:tools/call",
+        "reason": "Invoke external MCP tools when MCP extension is installed",
+        "optional": true
+      }
+    ]
   }
 }

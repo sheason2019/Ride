@@ -8,7 +8,7 @@ mod server;
 
 use std::sync::atomic::Ordering;
 
-use ride_kernel::DangerousPermission;
+use ride_kernel::PERM_HOST_FS;
 use ride_kernel::module::ModuleSource;
 use serde_json::json;
 
@@ -52,7 +52,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     );
 
     // 2. Install remote -> pulls layers via 307 CDN redirect without auth leakage.
-    let approve = vec![DangerousPermission::HostFs];
+    let approve = vec![PERM_HOST_FS.to_string()];
     let report1 = loader
         .install_remote(&orch.bus(), &spec, &approve)
         .await
@@ -79,7 +79,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
             "name": "Hello OCI",
             "version": "0.1.0",
             "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-            "permissions": ["host_fs"]
+            "permissions": [PERM_HOST_FS]
         }]
     });
     server::publish_candidate_catalog(&state, "org/catalog", &default_tag, &catalog_v1);
@@ -230,7 +230,7 @@ async fn mock_oci_mirror_pinning_origin_binding_protocol_and_tamper() {
         0
     );
 
-    let approve = vec![DangerousPermission::HostFs];
+    let approve = vec![PERM_HOST_FS.to_string()];
     let preview = loader
         .inspect_remote("acme/std@v0.1.0")
         .await
@@ -305,7 +305,7 @@ fn seed_mock_candidate_fixture(state: &server::MockState, reg_addr: &str) -> Can
         &risky_id,
         ("0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
         b"export function mount() { return () => {}; }",
-        &["host_fs"],
+        &[PERM_HOST_FS],
     );
 
     let catalog_json = json!({
@@ -318,7 +318,7 @@ fn seed_mock_candidate_fixture(state: &server::MockState, reg_addr: &str) -> Can
                 "id": safe_id,
                 "reference": format!("{safe_id}:0.1.0"),
                 "name": "Safe Module",
-                "summary": "Zero dangerous permissions",
+                "summary": "Zero install permissions",
                 "version": "0.1.0",
                 "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
                 "category": "core",
@@ -329,12 +329,12 @@ fn seed_mock_candidate_fixture(state: &server::MockState, reg_addr: &str) -> Can
                 "id": risky_id,
                 "reference": format!("{risky_id}:0.1.0"),
                 "name": "Risky Module",
-                "summary": "Needs host_fs approval",
+                "summary": "Needs host/kernel:fs approval",
                 "version": "0.1.0",
                 "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
                 "category": "tools",
                 "tags": ["fs"],
-                "permissions": ["host_fs"]
+                "permissions": [PERM_HOST_FS]
             },
             {
                 "id": incompat_id,
@@ -440,7 +440,7 @@ async fn mock_oci_candidate_subscribe_head_refresh_gc_and_batch_install() {
 
     let risky_res = batch.results[1].report.as_ref().expect("risky report");
     assert!(!risky_res.enabled);
-    assert_eq!(risky_res.pending, vec![DangerousPermission::HostFs]);
+    assert_eq!(risky_res.pending, vec![PERM_HOST_FS.to_string()]);
 
     assert!(batch.results[2].report.is_none());
     assert!(batch.results[2].error.is_some());

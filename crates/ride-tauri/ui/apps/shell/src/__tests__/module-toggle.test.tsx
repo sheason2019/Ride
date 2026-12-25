@@ -31,8 +31,8 @@ function makeModule(overrides: Partial<ModuleView> = {}): ModuleView {
     version: '0.1.0',
     enabled: true,
     disabled: false,
-    declared_permissions: [],
-    approved_permissions: [],
+    defined_permissions: [],
+    required_permissions: [],
     pending_permissions: [],
     has_wasm: true,
     has_assets: false,
@@ -97,8 +97,16 @@ describe('Single-module OCI package toggles and approvals', () => {
         makeModule({
           id: 'local/mod-b',
           enabled: false,
-          pending_permissions: ['host_fs'],
-          declared_permissions: ['host_fs'],
+          pending_permissions: ['host/kernel:fs'],
+          required_permissions: [
+            {
+              permission: 'host/kernel:fs',
+              provider: 'host/kernel',
+              description: 'Read and write host filesystem',
+              approval: 'install',
+              pending: true,
+            },
+          ],
         }),
       ],
       bridge,
@@ -114,7 +122,7 @@ describe('Single-module OCI package toggles and approvals', () => {
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await user.click(screen.getByTestId('module-approve-confirm-btn'));
     await waitFor(() => {
-      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-b', true, ['host_fs']);
+      expect(bridge.moduleSetEnabled).toHaveBeenCalledWith('local/mod-b', true, ['host/kernel:fs']);
     });
   });
 
@@ -271,8 +279,23 @@ describe('Single-module OCI package toggles and approvals', () => {
       version: '0.1.2',
       enabled: false,
       explicit: false,
-      declared_permissions: ['host_fs', 'host_exec'],
-      pending_permissions: ['host_fs', 'host_exec'],
+      required_permissions: [
+        {
+          permission: 'host/kernel:fs',
+          provider: 'host/kernel',
+          description: 'Read and write host filesystem',
+          approval: 'install',
+          pending: true,
+        },
+        {
+          permission: 'host/kernel:exec',
+          provider: 'host/kernel',
+          description: 'Run host processes',
+          approval: 'install',
+          pending: true,
+        },
+      ],
+      pending_permissions: ['host/kernel:fs', 'host/kernel:exec'],
     });
     const modules = [meta, hiddenDep];
 
@@ -291,7 +314,7 @@ describe('Single-module OCI package toggles and approvals', () => {
       expect(bridge.moduleSetEnabled).toHaveBeenCalledWith(
         'ghcr.io/sheason2019/ride-std-ext-dispatch',
         true,
-        ['host_fs', 'host_exec'],
+        ['host/kernel:fs', 'host/kernel:exec'],
       );
     });
 
@@ -337,9 +360,15 @@ describe('Single-module OCI package toggles and approvals', () => {
     const readJson = (p: string) => JSON.parse(fs.readFileSync(p, 'utf8')) as {
       id: string;
       essential?: boolean;
-      permissions?: { dangerous?: string[] };
+      permissions?: {
+        defines?: Array<{ name: string; approval?: string }>;
+        uses?: Array<string | { permission: string; optional?: boolean }>;
+      };
       dependencies?: Array<{ package?: string; version?: string }>;
     };
+    const usedPerms = (m: ReturnType<typeof readJson>) =>
+      (m.permissions?.uses ?? []).map((u) => (typeof u === 'string' ? u : u.permission));
+    const hostPrivileged = new Set(['host/kernel:fs', 'host/kernel:exec', 'host/kernel:env']);
 
     const stdMeta = readJson(path.join(stdDir, 'module.json'));
     const stdManifests = [
@@ -351,7 +380,10 @@ describe('Single-module OCI package toggles and approvals', () => {
     ];
 
     for (const manifest of stdManifests) {
-      expect(manifest.permissions?.dangerous ?? [], manifest.id).toEqual([]);
+      expect(
+        usedPerms(manifest).filter((p) => hostPrivileged.has(p)),
+        manifest.id,
+      ).toEqual([]);
       for (const dep of manifest.dependencies ?? []) {
         expect(dep.package ?? '', manifest.id).not.toContain('ride-std-ext-');
       }
@@ -366,7 +398,15 @@ describe('Single-module OCI package toggles and approvals', () => {
 
     const extDispatch = readJson(path.join(extDir, 'ride-std-ext-dispatch/module.json'));
     expect(extDispatch.essential).toBeFalsy();
-    expect(extDispatch.permissions?.dangerous).toEqual(['host_fs', 'host_exec', 'host_env']);
+    expect(usedPerms(extDispatch)).toEqual([
+      'host/kernel:fs',
+      'host/kernel:exec',
+      'host/kernel:env',
+    ]);
+    expect((extDispatch.permissions?.defines ?? []).map((d) => d.name)).toEqual([
+      'tools/exec',
+      'machines/read',
+    ]);
   });
 
   it('allows disabling dependency-blocked modules and surfaces warnings instead of disabled toast on blocked enable', async () => {

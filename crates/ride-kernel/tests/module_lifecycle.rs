@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
-    ModuleContext, ModuleManifest, ModulePermissions, Orchestrator, WasmModule, WasmRuntime,
+    ModuleContext, ModuleManifest, Orchestrator, PermissionGrants, WasmModule, WasmRuntime,
 };
 
 fn fixture_dir() -> std::path::PathBuf {
@@ -75,7 +75,7 @@ fn instance(runtime: &WasmRuntime, name: &str, identity: &str) -> Instance {
     let ctx = ModuleContext::new(
         name,
         sandbox.path().to_path_buf(),
-        ModulePermissions::default(),
+        PermissionGrants::default(),
     );
     let module = runtime
         .prepare_module(manifest, ctx, fixture_wasm())
@@ -282,8 +282,8 @@ impl BusModule for InitBlocker {
     fn subscriptions(&self) -> Vec<String> {
         self.inner.subscriptions()
     }
-    fn permissions(&self) -> ModulePermissions {
-        self.inner.permissions()
+    fn grants(&self) -> PermissionGrants {
+        self.inner.grants()
     }
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
         let inner = self.inner.clone();
@@ -378,7 +378,7 @@ async fn a_module_without_hooks_swaps_as_before() {
                     ModuleContext::new(
                         "local/hookless",
                         std::env::temp_dir(),
-                        ModulePermissions::default(),
+                        PermissionGrants::default(),
                     ),
                     &bytes,
                 )

@@ -18,7 +18,5 @@
       "optional": true
     }
   ],
-  "permissions": {
-    "dangerous": []
-  }
+  "permissions": {}
 }

@@ -79,7 +79,7 @@ pub struct TestModuleSpec<'a> {
     pub name: &'a str,
     pub routes: Vec<RouteSpec>,
     pub commands: Vec<CommandSpec>,
-    pub capabilities: Vec<&'a str>,
+    pub uses: Vec<&'a str>,
 }
 
 pub fn page_route(path: &str, label: &str, order: i32, is_default: bool) -> RouteSpec {
@@ -126,7 +126,7 @@ pub fn build_tui_package_tar(
         "protocol": "0.1.2",
         "wasm": "test_tui_guest.wasm",
         "assets": "assets",
-        "capabilities": spec.capabilities,
+        "permissions": { "uses": spec.uses },
     })
     .to_string();
     let cfg = serde_json::json!({
@@ -189,13 +189,13 @@ pub fn build_module_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
                         presentation: Presentation::Modal,
                     },
                 ],
-                capabilities: vec!["state:shared.status"],
+                uses: vec!["host/kernel:state/shared.status"],
             },
             TestModuleSpec {
                 name: "beta",
                 routes: vec![page_route("/listener", "Beta Listener", 4, false)],
                 commands: vec![],
-                capabilities: vec![],
+                uses: vec![],
             },
         ],
     )
@@ -254,9 +254,15 @@ pub async fn install_and_sync_routes(
 ) {
     let expected = archives.len();
     for archive in archives {
-        peer.modules_install(archive, &[])
+        let report = peer
+            .modules_install(archive, &[])
             .await
             .expect("modules_install succeeds");
+        if !report.pending.is_empty() {
+            peer.modules_set_enabled(&report.id, true, &report.pending)
+                .await
+                .expect("approve test permissions");
+        }
     }
     wait_until(Duration::from_secs(30), || {
         host.sync_from_peer();

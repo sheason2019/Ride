@@ -15,7 +15,17 @@
     }
   ],
   "permissions": {
-    "dangerous": []
-  },
-  "capabilities": []
+    "defines": [
+      {
+        "name": "session/read",
+        "description": "Read peer chat sessions, snapshots, and conversation rows",
+        "approval": "install"
+      },
+      {
+        "name": "session/control",
+        "description": "Control peer chat sessions (send messages, select, interrupt, or manage agents)",
+        "approval": "install"
+      }
+    ]
+  }
 }

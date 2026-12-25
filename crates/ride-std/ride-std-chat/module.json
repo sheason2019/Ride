@@ -16,10 +16,28 @@
     }
   ],
   "permissions": {
-    "dangerous": []
-  },
-  "capabilities": [
-    "config:reload",
-    "state:ride-std.active-agent"
-  ]
+    "uses": [
+      {
+        "permission": "host/kernel:config/reload",
+        "reason": "Reload shared central configuration after settings edits"
+      },
+      {
+        "permission": "host/kernel:state/ride-std.active-agent",
+        "reason": "Persist the currently selected chat agent across sessions"
+      },
+      {
+        "permission": "ghcr.io/sheason2019/ride-std-peer:session/read",
+        "reason": "Display live chat snapshots and conversation history"
+      },
+      {
+        "permission": "ghcr.io/sheason2019/ride-std-peer:session/control",
+        "reason": "Send user messages and control active agents from the chat UI"
+      },
+      {
+        "permission": "host/kernel:clipboard/read",
+        "reason": "Paste images from the system clipboard in the TUI composer",
+        "optional": true
+      }
+    ]
+  }
 }

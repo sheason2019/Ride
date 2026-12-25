@@ -12,6 +12,8 @@ pub mod host;
 pub mod identity;
 pub mod locator;
 pub mod module;
+pub mod permission_broker;
+pub mod permissions;
 pub mod runtime;
 pub mod shared_config;
 pub mod shared_state;
@@ -37,6 +39,19 @@ pub use module::{
     valid_host_module_id, version_satisfies,
 };
 
+pub use permission_broker::{
+    ApprovalBroker, DEFAULT_PROMPT_TIMEOUT, PermissionChannel, PermissionOp, PermissionRpcExt,
+    mount_permission_control,
+};
+pub use permissions::{
+    ApprovalPolicy, MAX_CALL_CHAIN_DEPTH, ModulePermissions, PERM_CLIPBOARD_READ,
+    PERM_CLIPBOARD_WRITE, PERM_CONFIG_ALL, PERM_CONFIG_RELOAD, PERM_HOST_ENV, PERM_HOST_EXEC,
+    PERM_HOST_FS, PERM_STATE_ALL, PERMISSIONS_CHANNEL, PERMISSIONS_PENDING_CHANNEL,
+    PendingApprovalRequest, PermissionDecision, PermissionDefinition, PermissionDefinitionView,
+    PermissionGrantView, PermissionGrants, PermissionId, PermissionUse, RuntimeApprovalDecision,
+    builtin_kernel_definitions, canonicalize_permission_id, config_section_permission,
+    grants_allow, lookup_grant, permission_pattern_matches, state_key_permission,
+};
 pub use zenoh_net::{
     ProbeReply, ZenohRpc, local_locator, locator_is_loopback, login, normalize_locator, probe,
 };
@@ -58,10 +73,9 @@ pub use shared_state::{
     mount_shared_state,
 };
 pub use wasm::{
-    Bus, BusModule, DangerousPermission, Delivery, DeliveryMeta, HostExtension, KernelError,
-    ModuleContext, ModuleKey, ModuleManifest, ModulePermissions, NodeRole, Orchestrator,
-    PROTOCOL_VERSION, RequestOptions, WIT_DEFINITION, WasmModule, WasmRuntime, bindings,
-    wit_interface_matches,
+    Bus, BusModule, Delivery, DeliveryMeta, HostExtension, KernelError, ModuleContext, ModuleKey,
+    ModuleManifest, NodeRole, Orchestrator, PROTOCOL_VERSION, RequestOptions, WIT_DEFINITION,
+    WasmModule, WasmRuntime, bindings, wit_interface_matches,
 };
 
 /// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC

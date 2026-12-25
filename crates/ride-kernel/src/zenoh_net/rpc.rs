@@ -160,11 +160,13 @@ impl ZenohRpc {
             timeout_ms: u64::try_from(timeout.as_millis()).ok(),
             ..Default::default()
         };
+        let call_chain = [caller.clone()];
         let result = query_remote_unary(RemoteQuery {
             session: &session,
             peer_uid: Some("cli".to_string()),
             key_expr: &key_expr,
             caller: &caller,
+            call_chain: &call_chain,
             payload: &payload,
             opts: &opts,
         })

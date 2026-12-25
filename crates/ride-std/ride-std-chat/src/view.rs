@@ -356,6 +356,7 @@ impl ChatView {
                 bus::GatherOptions {
                     scope: bus::GatherScope::Local,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await

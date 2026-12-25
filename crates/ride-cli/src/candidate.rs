@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use ride_kernel::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateInstallStatus, CandidateSourceView,
-    pack_candidate_catalog_to_oci_tar_with_digest, permission_name,
+    pack_candidate_catalog_to_oci_tar_with_digest,
 };
 use ride_kernel::{ModuleRpcExt, ZenohRpc};
 
@@ -234,8 +234,10 @@ fn print_candidates(snap: &CandidateCatalogSnapshot, category: Option<&str>, que
             println!("  {}", m.summary);
         }
         if !m.permissions.is_empty() {
-            let perms: Vec<&str> = m.permissions.iter().map(|p| permission_name(*p)).collect();
-            println!("  permissions: {} (approval required)", perms.join(", "));
+            println!(
+                "  permissions: {} (approval required)",
+                m.permissions.join(", ")
+            );
         }
     }
 }

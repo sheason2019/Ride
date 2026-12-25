@@ -80,6 +80,7 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts() {
             GatherOptions {
                 scope: GatherScope::Local,
                 timeout_ms: Some(40),
+                trace_id: None,
             },
         )
         .await
@@ -304,8 +305,9 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
     let bus = orch.bus();
 
     let mut s = bus
-        .request_stream_from(
+        .request_stream_from_chain(
             ModuleKey::host("host"),
+            vec![ModuleKey::host("host")],
             None,
             "local/streamer#a/b/c",
             Vec::new(),
@@ -320,8 +322,9 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
     assert_eq!(got, vec![b"c1".to_vec(), b"c2".to_vec(), b"c3".to_vec()]);
 
     let open_err = bus
-        .request_stream_from(
+        .request_stream_from_chain(
             ModuleKey::host("host"),
+            vec![ModuleKey::host("host")],
             None,
             "local/streamer#open",
             b"fail-open".to_vec(),
@@ -331,8 +334,9 @@ async fn request_stream_delivers_chunks_and_propagates_errors() {
     assert!(open_err.is_err());
 
     let mut mid = bus
-        .request_stream_from(
+        .request_stream_from_chain(
             ModuleKey::host("host"),
+            vec![ModuleKey::host("host")],
             None,
             "local/streamer#mid",
             b"fail-mid".to_vec(),

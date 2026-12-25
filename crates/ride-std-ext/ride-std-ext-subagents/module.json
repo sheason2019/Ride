@@ -19,7 +19,11 @@
     }
   ],
   "permissions": {
-    "dangerous": []
-  },
-  "capabilities": []
+    "uses": [
+      {
+        "permission": "ghcr.io/sheason2019/ride-std-peer:session/control",
+        "reason": "Select or interrupt subagents from the chat session panel"
+      }
+    ]
+  }
 }

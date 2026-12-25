@@ -84,30 +84,6 @@ pub enum NodeRole {
     Peer,
 }
 
-/// A host capability a module may explicitly ask for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DangerousPermission {
-    /// Read and write the host filesystem through the `/host` mount.
-    HostFs,
-    /// Run host processes (`process.spawn`).
-    HostExec,
-    /// Read host environment variables (never `PWD`).
-    HostEnv,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModulePermissions {
-    #[serde(default)]
-    pub dangerous: Vec<DangerousPermission>,
-}
-
-impl ModulePermissions {
-    pub fn allows(&self, permission: DangerousPermission) -> bool {
-        self.dangerous.contains(&permission)
-    }
-}
-
 /// Unforgeable global module identifier (`CanonicalId`, `host/<name>`, or `shell/<name>`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -153,8 +129,6 @@ pub struct SyncedModule {
     pub peer_origin_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub central_origin_url: Option<String>,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
 }
 

@@ -13,11 +13,10 @@ use zenoh::sample::Locality;
 use crate::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateSourceView, GcReport,
     MAX_MODULE_ARTIFACT_BYTES, ModuleReport, ModuleView, PeerModuleManifest, RemoteModulePreview,
-    parse_permission,
 };
+use crate::permissions::canonicalize_permission_id;
 use crate::wasm::{
-    Bus, DangerousPermission, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard,
-    run_zenoh_sync,
+    Bus, KernelError, ModuleKey, RequestNode, RequestOptions, ZenohGuard, run_zenoh_sync,
 };
 use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
 
@@ -209,6 +208,7 @@ impl ModuleRpcExt for ModuleChannel {
                     timeout_ms: Some(
                         u64::try_from(PEER_RPC_TIMEOUT.as_millis()).unwrap_or(180_000),
                     ),
+                    trace_id: None,
                 },
                 false,
             )
@@ -632,10 +632,10 @@ async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
     }
 }
 
-fn parse_permission_list(raw: &[String]) -> Result<Vec<DangerousPermission>, String> {
+fn parse_permission_list(raw: &[String]) -> Result<Vec<String>, String> {
     let mut perms = Vec::new();
     for token in raw {
-        let p = parse_permission(token)?;
+        let p = canonicalize_permission_id(token)?;
         if !perms.contains(&p) {
             perms.push(p);
         }
@@ -787,7 +787,7 @@ mod tests {
     fn an_op_round_trips_through_the_wire_shape() {
         let op = ModuleOp::Enable {
             package_id: "local/hello".into(),
-            approve: vec!["host_fs".into()],
+            approve: vec!["host/kernel:fs".into()],
         };
         let text = serde_json::to_string(&op).expect("serializes");
         assert!(text.contains("\"op\":\"enable\""), "{text}");
@@ -797,18 +797,19 @@ mod tests {
 
     #[test]
     fn an_unknown_permission_is_refused_rather_than_ignored() {
-        let err = parse_permission_list(&["host_disk".into()]).expect_err("unknown");
+        let err = parse_permission_list(&["host_disk".into()]).expect_err("invalid format");
         assert!(err.contains("host_disk"), "{err}");
-        let perms =
-            parse_permission_list(&["host_fs".into(), "host_fs".into()]).expect("perms parse");
-        assert_eq!(perms, vec![DangerousPermission::HostFs]);
+        let perms = parse_permission_list(&["host/kernel:fs".into(), "host/kernel:fs".into()])
+            .expect("perms parse");
+        assert_eq!(perms, vec!["host/kernel:fs".to_string()]);
     }
 
     #[test]
     fn an_install_payload_must_be_an_oci_tar_archive() {
-        let frame = encode_install_frame(&["host_fs".into()], b"\x1f\x8brest").expect("encodes");
+        let frame =
+            encode_install_frame(&["host/kernel:fs".into()], b"\x1f\x8brest").expect("encodes");
         let (approve, archive) = decode_install_frame(&frame).expect("decodes");
-        assert_eq!(approve, vec!["host_fs"]);
+        assert_eq!(approve, vec!["host/kernel:fs"]);
         assert_eq!(archive, b"\x1f\x8brest");
         assert!(validate_archive_bytes(archive).is_ok());
 

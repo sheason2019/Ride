@@ -2,32 +2,46 @@
 
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ride_kernel::DangerousPermission;
-use ride_kernel::module::{ModuleView, permission_name};
+use ride_kernel::module::ModuleView;
+use ride_kernel::permissions::resolve_permission_definition;
+use ride_kernel::{
+    PERM_CLIPBOARD_READ, PERM_CLIPBOARD_WRITE, PERM_CONFIG_RELOAD, PERM_HOST_ENV, PERM_HOST_EXEC,
+    PERM_HOST_FS,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApprovalItem {
     pub token: String,
     pub label: String,
-    pub hint: &'static str,
+    pub hint: String,
 }
 
-fn describe_permission_zh(perm: DangerousPermission) -> &'static str {
-    match perm {
-        DangerousPermission::HostFs => "读写宿主机 (/host)",
-        DangerousPermission::HostExec => "执行宿主机命令",
-        DangerousPermission::HostEnv => "读取环境变量",
+pub(super) fn describe_permission_zh(perm_id: &str) -> String {
+    match perm_id {
+        PERM_HOST_FS => "读写宿主机 (/host)".to_string(),
+        PERM_HOST_EXEC => "执行宿主机命令".to_string(),
+        PERM_HOST_ENV => "读取宿主机环境变量".to_string(),
+        PERM_CLIPBOARD_READ => "读取系统剪贴板".to_string(),
+        PERM_CLIPBOARD_WRITE => "写入系统剪贴板".to_string(),
+        PERM_CONFIG_RELOAD => "重载共享配置".to_string(),
+        other => {
+            let def = resolve_permission_definition(other, &[]);
+            if !def.description.is_empty() {
+                def.description
+            } else {
+                format!("由 {} 定义", def.provider)
+            }
+        }
     }
 }
 
-pub(super) fn collect_pending_items(perms: &[DangerousPermission]) -> Vec<PendingApprovalItem> {
+pub(super) fn collect_pending_items(perms: &[String]) -> Vec<PendingApprovalItem> {
     let mut items = Vec::with_capacity(perms.len());
     for perm in perms {
-        let name = permission_name(*perm).to_string();
         items.push(PendingApprovalItem {
-            label: name.clone(),
-            token: name,
-            hint: describe_permission_zh(*perm),
+            label: perm.clone(),
+            token: perm.clone(),
+            hint: describe_permission_zh(perm),
         });
     }
     items

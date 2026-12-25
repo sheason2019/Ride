@@ -188,6 +188,7 @@ pub(crate) fn spawn_doc_publisher(agent_id: String, held: Arc<HeldDoc>) {
                             congestion: CongestionControl::Block,
                             priority: Priority::InteractiveHigh,
                             express: true,
+                            trace_id: None,
                         },
                     )
                     .await;

@@ -425,14 +425,14 @@ mod tests {
         let version = json!({
             "modules": [{
                 "id": "local/hello", "version": "0.1.0", "enabled": false,
-                "pending_permissions": ["host_fs"],
+                "pending_permissions": ["host/kernel:fs"],
             }],
         });
         let checks = module_checks(&version);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, Level::Warn);
         let next = checks[0].next.as_deref().unwrap_or("");
-        assert!(next.contains("--approve host_fs"), "{next}");
+        assert!(next.contains("--approve host/kernel:fs"), "{next}");
     }
 
     #[test]

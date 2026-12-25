@@ -85,6 +85,10 @@ pub fn run() {
         commands::modules::module_version,
         commands::modules::ui_modules_list,
         commands::modules::module_web_target,
+        commands::modules::permissions_pending,
+        commands::modules::permission_definitions,
+        commands::modules::permission_resolve,
+        commands::modules::permission_set_grant,
     ]);
 
     let app = builder

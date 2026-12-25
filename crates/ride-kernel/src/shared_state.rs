@@ -44,7 +44,10 @@ pub fn is_valid_state_key(key: &str) -> bool {
 }
 
 pub fn authorize_state_patch(
-    capabilities: Option<&[String]>,
+    snapshot: Option<&(
+        crate::permissions::ModulePermissions,
+        crate::permissions::PermissionGrants,
+    )>,
     caller_id: &str,
     entries: &BTreeMap<String, Value>,
 ) -> Result<(), KernelError> {
@@ -53,19 +56,16 @@ pub fn authorize_state_patch(
             return Err(KernelError::invalid(format!("invalid state key `{key}`")));
         }
     }
-    let Some(caps) = capabilities else {
+    let Some((perms, grants)) = snapshot else {
         return Err(KernelError::Forbidden(format!(
             "module `{caller_id}` is not active"
         )));
     };
-    if caps.iter().any(|c| c == "state:write" || c == "state:*") {
-        return Ok(());
-    }
     for key in entries.keys() {
-        let needed = format!("state:{key}");
-        if !caps.iter().any(|c| c == &needed) {
+        let needed = crate::permissions::state_key_permission(key);
+        if !(perms.declares_use(&needed) && crate::permissions::grants_allow(grants, &needed)) {
             return Err(KernelError::Forbidden(format!(
-                "module `{caller_id}` lacks `{needed}` capability"
+                "module `{caller_id}` lacks `{needed}` permission"
             )));
         }
     }
@@ -242,8 +242,8 @@ impl SharedStateStore {
             }
             StateRequest::Patch { entries } => {
                 if !caller.is_host() {
-                    let caps = bus.module_capabilities(caller);
-                    authorize_state_patch(caps.as_deref(), caller.as_str(), &entries)?;
+                    let snap = bus.module_permission_snapshot(caller);
+                    authorize_state_patch(snap.as_ref(), caller.as_str(), &entries)?;
                 }
                 let updated = self.patch(entries).await?;
                 serde_json::to_value(updated.state)
@@ -290,18 +290,9 @@ impl crate::wasm::BusModule for SharedStateModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::{BusModule, ModuleManifest, Orchestrator, RequestOptions};
+    use crate::wasm::tests::mount_stub_with_perms as mount_stub;
+    use crate::wasm::{Orchestrator, RequestOptions};
     use serde_json::json;
-
-    struct StubModule {
-        manifest: ModuleManifest,
-    }
-
-    impl BusModule for StubModule {
-        fn manifest(&self) -> ModuleManifest {
-            self.manifest.clone()
-        }
-    }
 
     #[tokio::test]
     async fn shared_state_allows_open_reads_and_gates_writes_with_quota_and_watch() {
@@ -312,32 +303,9 @@ mod tests {
 
         let orch = Orchestrator::new();
         mount_shared_state(&orch, Arc::clone(&store));
-        let mut reader_manifest = ModuleManifest::new("local/reader");
-        reader_manifest.capabilities = vec![];
-        let reader = orch
-            .bus()
-            .mount_local(Arc::new(StubModule {
-                manifest: reader_manifest,
-            }))
-            .unwrap();
-
-        let mut scoped_manifest = ModuleManifest::new("local/theme-only");
-        scoped_manifest.capabilities = vec!["state:theme".into()];
-        let scoped = orch
-            .bus()
-            .mount_local(Arc::new(StubModule {
-                manifest: scoped_manifest,
-            }))
-            .unwrap();
-
-        let mut writer_manifest = ModuleManifest::new("local/writer");
-        writer_manifest.capabilities = vec!["state:write".into()];
-        let writer = orch
-            .bus()
-            .mount_local(Arc::new(StubModule {
-                manifest: writer_manifest,
-            }))
-            .unwrap();
+        let reader = mount_stub(&orch, "local/reader", &[]);
+        let scoped = mount_stub(&orch, "local/theme-only", &["host/kernel:state/theme"]);
+        let writer = mount_stub(&orch, "local/writer", &["host/kernel:state/*"]);
 
         let bus = orch.bus();
         // Scoped write to allowed key succeeds and wakes watcher.

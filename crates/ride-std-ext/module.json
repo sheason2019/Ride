@@ -20,7 +20,5 @@
       "version": "0.1.0"
     }
   ],
-  "permissions": {
-    "dangerous": []
-  }
+  "permissions": {}
 }

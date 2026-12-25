@@ -33,6 +33,7 @@ async fn provider_request<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
             allow_draining: false,
             target: None,
             timeout_ms: Some(REQUEST_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await?;

@@ -335,7 +335,18 @@ function packageOciRelease(
   const version = manifest.version;
   const refName = normalizeTag(rawTag, version, modName);
   const protocol = manifest.protocol;
-  const dangerous = [...new Set(manifest.permissions?.dangerous ?? [])].sort();
+  const uses = [
+    ...new Set(
+      (manifest.permissions?.uses ?? []).map((entry) =>
+        typeof entry === "string" ? entry : entry.permission,
+      ),
+    ),
+  ].sort();
+  const defines = [
+    ...new Set(
+      (manifest.permissions?.defines ?? []).map((entry) => `${id}:${entry.name}`),
+    ),
+  ].sort();
 
   const layoutDir = path.join(distDir, `${modName}.oci`);
   fs.rmSync(layoutDir, { recursive: true, force: true });
@@ -415,7 +426,8 @@ function packageOciRelease(
     "dev.ride.module.id": id,
     "dev.ride.module.essential": String(Boolean(manifest.essential)),
     "dev.ride.protocol": protocol,
-    "dev.ride.permissions.dangerous": dangerous.join(","),
+    "dev.ride.permissions.uses": uses.join(","),
+    ...(defines.length > 0 ? { "dev.ride.permissions.defines": defines.join(",") } : {}),
   };
   if (repoUrl) {
     manifestAnnotations["org.opencontainers.image.source"] = repoUrl;
@@ -503,7 +515,13 @@ export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, cata
     const refName = normalizeTag(rawTag, manifest.version, modName);
     protocol ??= manifest.protocol;
     version ??= manifest.version;
-    const dangerous = [...new Set(manifest.permissions?.dangerous ?? [])].sort();
+    const uses = [
+      ...new Set(
+        (manifest.permissions?.uses ?? []).map((entry) =>
+          typeof entry === "string" ? entry : entry.permission,
+        ),
+      ),
+    ].sort();
     return {
       id: manifest.id,
       reference: `${manifest.id}:${refName}`,
@@ -513,7 +531,7 @@ export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, cata
       protocol: manifest.protocol,
       category: modCfg.category,
       tags: modCfg.tags ?? [],
-      permissions: dangerous,
+      permissions: uses,
       is_meta: Boolean(modCfg.meta),
     };
   });

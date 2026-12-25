@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ride_kernel::identity::storage_key;
 use ride_kernel::locator::module_origin_url;
-use ride_kernel::wasm::{ModuleContext, ModuleManifest, ModulePermissions, WasmRuntime};
+use ride_kernel::wasm::{ModuleContext, ModuleManifest, PermissionGrants, WasmRuntime};
 use ride_kernel::{KernelConfig, KernelRuntime};
 use tempfile::TempDir;
 
@@ -75,7 +75,7 @@ async fn boot_http_echo_server() -> HttpEchoHarness {
         runtime
             .prepare_module(
                 ModuleManifest::new(mod_id).with_wasm("http_echo.wasm"),
-                ModuleContext::new(mod_id, sandbox, ModulePermissions::default()),
+                ModuleContext::new(mod_id, sandbox, PermissionGrants::default()),
                 &wasm,
             )
             .expect("prepare http-echo module"),

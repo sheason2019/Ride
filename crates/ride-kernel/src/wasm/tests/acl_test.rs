@@ -4,6 +4,7 @@
 use super::super::*;
 use super::component_test::{listener_module, listener_wasm};
 use super::{TestBehavior, listener, test_bus};
+use crate::permissions::{PermissionDecision, PermissionGrants, PermissionUse};
 use std::sync::Mutex;
 
 #[tokio::test]
@@ -16,7 +17,7 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
             crate::wasm::ModuleContext::new(
                 "local/probe-target",
                 std::env::temp_dir(),
-                ModulePermissions::default(),
+                PermissionGrants::default(),
             ),
             bytes,
         )
@@ -48,6 +49,7 @@ async fn guest_subscribe_policy_protects_kernel_control_plane() {
         "host/kernel#ext/http",
         "host/kernel#config",
         "host/kernel#state",
+        "host/kernel#permissions",
         "host/kernel#*",
         "host/kernel#config/apply/local/other",
         "ghcr.io/bob/api#rpc",
@@ -114,6 +116,7 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
     let forged_key = crate::zenoh_proto::bus_pub_key(crate::module::MODULES_CHANNEL).unwrap();
     let forged_meta = serde_json::to_vec(&crate::zenoh_proto::WirePubMeta {
         caller: "local/attacker".into(),
+        call_chain: Vec::new(),
         peer: None,
         local: true,
     })
@@ -199,6 +202,7 @@ async fn guest_gather_cannot_spoof_live_or_kernel_notification_channels() {
     let opts = GatherOptions {
         scope: GatherScope::Local,
         timeout_ms: Some(1_000),
+        trace_id: None,
     };
 
     for forged in [
@@ -273,7 +277,7 @@ async fn guest_cannot_forge_caller_identity_across_bus_requests() {
             crate::wasm::ModuleContext::new(
                 "local/probe-target",
                 std::env::temp_dir(),
-                ModulePermissions::default(),
+                PermissionGrants::default(),
             ),
             bytes,
         )
@@ -353,7 +357,7 @@ async fn get_config_section(bus: &Bus, caller: &str, section: &str) -> Result<Ve
 
 struct ConfigStartStub {
     id: &'static str,
-    capabilities: Vec<String>,
+    uses: Vec<String>,
     check_allow: Option<&'static str>,
     check_deny: Option<&'static str>,
     captured_bus: Option<Arc<Mutex<Option<Bus>>>>,
@@ -365,8 +369,19 @@ struct ConfigStartStub {
 impl BusModule for ConfigStartStub {
     fn manifest(&self) -> ModuleManifest {
         let mut m = ModuleManifest::new(self.id);
-        m.capabilities = self.capabilities.clone();
+        m.permissions.uses = self
+            .uses
+            .iter()
+            .map(|p| PermissionUse::required(p.clone()))
+            .collect();
         m
+    }
+
+    fn grants(&self) -> PermissionGrants {
+        self.uses
+            .iter()
+            .map(|p| (p.clone(), PermissionDecision::Allow))
+            .collect()
     }
 
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
@@ -389,10 +404,7 @@ impl BusModule for ConfigStartStub {
                 let err = get_config_section(&bus, id, sec)
                     .await
                     .expect_err("denied section must fail");
-                assert!(
-                    err.contains(&format!("lacks `config:{sec}` capability")),
-                    "{err}"
-                );
+                assert!(err.contains(&format!("host/kernel:config/{sec}")), "{err}");
             }
             if let Some(n) = entered {
                 n.notify_one();
@@ -409,7 +421,7 @@ impl BusModule for ConfigStartStub {
 }
 
 #[tokio::test]
-async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
+async fn installing_module_has_own_permissions_during_probe_mount_and_swap() {
     use tokio::sync::Notify;
 
     let tmp_cfg = std::env::temp_dir().join(format!(
@@ -423,11 +435,11 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
     );
     let bus = orch.bus();
 
-    // 1. probe -> ctx.ready() gap -> mount_probed keeps candidate capabilities alive.
+    // 1. probe -> ctx.ready() gap -> mount_probed keeps candidate permissions alive.
     let probed_bus = Arc::new(Mutex::new(None));
-    let with_cap: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+    let with_perm: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/provider-stub",
-        capabilities: vec!["config:providers".into()],
+        uses: vec!["host/kernel:config/providers".into()],
         check_allow: Some("providers"),
         check_deny: None,
         captured_bus: Some(Arc::clone(&probed_bus)),
@@ -435,22 +447,22 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
         resume: None,
         fail_after_read: false,
     });
-    bus.probe(&with_cap)
+    bus.probe(&with_perm)
         .await
-        .expect("probe with declared capability succeeds");
+        .expect("probe with declared permission succeeds");
     // Gap after probe() dropped Busy and before mount_probed() inserts into table.modules.
     let gap_bus = probed_bus.lock().unwrap().clone().expect("captured bus");
     get_config_section(&gap_bus, "local/provider-stub", "providers")
         .await
-        .expect("post-probe pre-mount_probed background task retains capabilities");
-    bus.mount_probed(with_cap)
+        .expect("post-probe pre-mount_probed background task retains permissions");
+    bus.mount_probed(with_perm)
         .await
         .expect("mount_probed succeeds");
 
-    // 2. Candidate missing `config:providers` is still denied during probe.
-    let without_cap: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
+    // 2. Candidate missing `host/kernel:config/providers` is still denied during probe.
+    let without_perm: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/no-cap-stub",
-        capabilities: Vec::new(),
+        uses: Vec::new(),
         check_allow: Some("providers"),
         check_deny: None,
         captured_bus: None,
@@ -459,16 +471,16 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
         fail_after_read: false,
     });
     let err = bus
-        .probe(&without_cap)
+        .probe(&without_perm)
         .await
-        .expect_err("probe without capability must fail");
-    assert!(err.contains("lacks `config:providers` capability"), "{err}");
+        .expect_err("probe without permission must fail");
+    assert!(err.contains("host/kernel:config/providers"), "{err}");
 
-    // 3. Concurrent swap isolation: v1 (`config:mcp`) vs mid-flight v2 (`config:providers`).
+    // 3. Concurrent swap isolation: v1 (`config/mcp`) vs mid-flight v2 (`config/providers`).
     let v1_bus_slot = Arc::new(Mutex::new(None));
     let v1: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/upgradable",
-        capabilities: vec!["config:mcp".into()],
+        uses: vec!["host/kernel:config/mcp".into()],
         check_allow: Some("mcp"),
         check_deny: Some("providers"),
         captured_bus: Some(Arc::clone(&v1_bus_slot)),
@@ -483,7 +495,7 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
     let resume = Arc::new(Notify::new());
     let v2_fail: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/upgradable",
-        capabilities: vec!["config:providers".into()],
+        uses: vec!["host/kernel:config/providers".into()],
         check_allow: Some("providers"),
         check_deny: Some("mcp"),
         captured_bus: None,
@@ -500,21 +512,22 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
             .expect("v1 retains mcp during concurrent v2 start");
         let err = get_config_section(&v1_bus, "local/upgradable", "providers")
             .await
-            .expect_err("v1 must not inherit v2 providers capability");
-        assert!(err.contains("lacks `config:providers` capability"), "{err}");
+            .expect_err("v1 must not inherit v2 providers permission");
+        assert!(err.contains("host/kernel:config/providers"), "{err}");
         resume.notify_one();
     });
     let err = swap_res.expect_err("v2_fail start failure aborts swap");
     assert!(err.contains("intentional start failure"), "{err}");
-    assert_eq!(
-        bus.module_capabilities(&ModuleKey::new("local/upgradable")),
-        Some(vec!["config:mcp".to_string()])
+    assert!(
+        bus.module_permissions(&ModuleKey::new("local/upgradable"))
+            .unwrap()
+            .declares_use("host/kernel:config/mcp")
     );
 
-    // 4. After successful swap to v2 (`config:providers`), draining v1 keeps its own `mcp` scope.
+    // 4. After successful swap to v2 (`config/providers`), draining v1 keeps its own `mcp` scope.
     let v2_ok: Arc<dyn BusModule> = Arc::new(ConfigStartStub {
         id: "local/upgradable",
-        capabilities: vec!["config:providers".into()],
+        uses: vec!["host/kernel:config/providers".into()],
         check_allow: Some("providers"),
         check_deny: Some("mcp"),
         captured_bus: None,
@@ -527,10 +540,11 @@ async fn installing_module_has_own_capabilities_during_probe_mount_and_swap() {
         .expect("swap to v2_ok succeeds");
     get_config_section(&v1_bus, "local/upgradable", "mcp")
         .await
-        .expect("draining v1 retains its instance-scoped mcp capability");
-    assert_eq!(
-        bus.module_capabilities(&ModuleKey::new("local/upgradable")),
-        Some(vec!["config:providers".to_string()])
+        .expect("draining v1 retains its instance-scoped mcp permission");
+    assert!(
+        bus.module_permissions(&ModuleKey::new("local/upgradable"))
+            .unwrap()
+            .declares_use("host/kernel:config/providers")
     );
 
     let _ = std::fs::remove_file(tmp_cfg);

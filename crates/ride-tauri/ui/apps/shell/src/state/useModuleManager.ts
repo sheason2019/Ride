@@ -1,13 +1,27 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useToast } from '@ride/ui';
-import type { ModuleView } from './hostTypes';
+import type {
+  ApprovalPolicy,
+  ModuleView,
+  PermissionDecision,
+  PermissionDefinitionView,
+  PermissionGrantView,
+} from './hostTypes';
 import { asHostFailure, type HostBridge } from './hostBridge';
+
+export interface ApprovalPermissionDetail {
+  description?: string;
+  reason?: string;
+  provider?: string;
+  approval?: ApprovalPolicy;
+}
 
 export interface ApprovalRequest {
   id: string;
   version: string;
   pendingPermissions: string[];
+  permissionDetails?: Record<string, ApprovalPermissionDetail>;
   remoteSpec?: string;
   downloadInfo?: { missingBytes: number; totalBytes: number };
 }
@@ -22,26 +36,50 @@ export function isModuleUserDisabled(module: ModuleView): boolean {
   return module.disabled ?? !module.enabled;
 }
 
-export function moduleApprovedPermissions(module: ModuleView): string[] {
-  return module.approved_permissions ?? [];
+export function moduleRequiredPermissions(module: ModuleView): PermissionGrantView[] {
+  return module.required_permissions ?? [];
+}
+
+export function moduleDefinedPermissions(module: ModuleView): PermissionDefinitionView[] {
+  return module.defined_permissions ?? [];
 }
 
 function errorMessage(err: unknown): string {
   return asHostFailure(err).message;
 }
 
-export function describeModulePermission(t: (k: string) => string, perm: string): string {
+export function describeModulePermission(
+  t: (k: string, opts?: Record<string, unknown>) => string,
+  perm: string,
+  description?: string,
+): string {
   switch (perm) {
-    case 'host_fs':
-    case 'HostFs':
+    case 'host/kernel:fs':
       return t('modulePermissionHostFs');
-    case 'host_exec':
-    case 'HostExec':
+    case 'host/kernel:exec':
       return t('modulePermissionHostExec');
-    case 'host_env':
-    case 'HostEnv':
+    case 'host/kernel:env':
       return t('modulePermissionHostEnv');
+    case 'host/kernel:clipboard/read':
+      return t('modulePermissionClipboardRead');
+    case 'host/kernel:clipboard/write':
+      return t('modulePermissionClipboardWrite');
+    case 'host/kernel:config/reload':
+      return t('modulePermissionConfigReload');
     default:
+      if (perm.startsWith('host/kernel:config/')) {
+        return t('modulePermissionConfigSection', {
+          section: perm.slice('host/kernel:config/'.length),
+        });
+      }
+      if (perm.startsWith('host/kernel:state/')) {
+        return t('modulePermissionStateKey', {
+          key: perm.slice('host/kernel:state/'.length),
+        });
+      }
+      if (description && description.trim().length > 0) {
+        return description.trim();
+      }
       return perm;
   }
 }
@@ -156,10 +194,17 @@ export function useModuleManager({
         const preview = await bridge.moduleInspectRemote(spec);
         const perms = preview.permissions ?? [];
         if (perms.length > 0) {
+          const permissionDetails: Record<string, ApprovalPermissionDetail> = {};
+          for (const use of preview.uses ?? []) {
+            permissionDetails[use.permission] = {
+              reason: use.reason,
+            };
+          }
           openApprovalRequest({
             id: preview.id,
             version: preview.version,
             pendingPermissions: perms,
+            permissionDetails,
             remoteSpec: spec,
             downloadInfo: {
               missingBytes: preview.missing_layer_bytes,
@@ -216,6 +261,21 @@ export function useModuleManager({
     }
   };
 
+  const permissionDetailsFromModule = (
+    module: ModuleView,
+  ): Record<string, ApprovalPermissionDetail> => {
+    const details: Record<string, ApprovalPermissionDetail> = {};
+    for (const grant of module.required_permissions ?? []) {
+      details[grant.permission] = {
+        description: grant.description,
+        reason: grant.reason,
+        provider: grant.provider,
+        approval: grant.approval,
+      };
+    }
+    return details;
+  };
+
   const handleToggle = async (module: ModuleView) => {
     const nextEnabled = isModuleUserDisabled(module);
     if (nextEnabled && hasPendingApprovals(module)) {
@@ -223,6 +283,7 @@ export function useModuleManager({
         id: module.id,
         version: module.version,
         pendingPermissions: module.pending_permissions ?? [],
+        permissionDetails: permissionDetailsFromModule(module),
       });
       return;
     }
@@ -240,6 +301,28 @@ export function useModuleManager({
             : t('moduleDisabledNotice', { name: module.id }),
           'info',
         );
+      }
+      await onRefreshModules();
+    } catch (err) {
+      showToast(errorMessage(err), 'error');
+    } finally {
+      setBusyName(null);
+    }
+  };
+
+  const handleSetPermissionGrant = async (
+    moduleId: string,
+    permission: string,
+    decision: PermissionDecision,
+  ) => {
+    if (!bridge.permissionSetGrant) return;
+    setBusyName(moduleId);
+    try {
+      const report = await bridge.permissionSetGrant(moduleId, permission, decision);
+      if (report.last_error) {
+        showToast(report.last_error, 'error');
+      } else {
+        showToast(t('modulePermissionUpdatedNotice', { permission }), 'success');
       }
       await onRefreshModules();
     } catch (err) {
@@ -335,6 +418,7 @@ export function useModuleManager({
         id: module.id,
         version: module.version,
         pendingPermissions: module.pending_permissions ?? [],
+        permissionDetails: permissionDetailsFromModule(module),
       });
     },
     removeTarget,
@@ -348,6 +432,7 @@ export function useModuleManager({
     handleInstallUrl,
     handlePickArchive,
     handleToggle,
+    handleSetPermissionGrant,
     handleApprove,
     handleRollback,
     handleRemove,

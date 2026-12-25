@@ -12,7 +12,10 @@ use super::identity::{PackageDependency, storage_key};
 use super::install::{CommitOptions, ExplicitMode, ModuleLoader};
 use super::state::{ModuleSource, ModuleState};
 use super::{ModuleDirs, layout, module_effectively_enabled, module_pending_permissions, oci};
-use crate::wasm::{DangerousPermission, ModuleManifest};
+use crate::permissions::{
+    PermissionDefinitionView, builtin_kernel_definitions, definitions_for_module,
+};
+use crate::wasm::ModuleManifest;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DepBlockReason {
@@ -36,6 +39,12 @@ pub(super) struct DependencyPlan {
 pub(super) fn compute_dependency_plan(
     entries: &[(&ModuleState, Option<&ModuleManifest>)],
 ) -> DependencyPlan {
+    let mut all_defs = builtin_kernel_definitions();
+    for &(_, manifest) in entries {
+        if let Some(m) = manifest {
+            all_defs.extend(definitions_for_module(&m.id, &m.permissions));
+        }
+    }
     let by_id: HashMap<&str, (&ModuleState, Option<&ModuleManifest>)> = entries
         .iter()
         .map(|&(state, manifest)| (state.id.as_str(), (state, manifest)))
@@ -95,7 +104,7 @@ pub(super) fn compute_dependency_plan(
     let mut locally_runnable: HashSet<String> = HashSet::new();
     for &(state, manifest) in entries {
         if let Some(m) = manifest
-            && module_effectively_enabled(m, state)
+            && module_effectively_enabled(m, state, &all_defs)
             && state.last_error.is_none()
         {
             locally_runnable.insert(state.id.clone());
@@ -136,7 +145,7 @@ pub(super) fn compute_dependency_plan(
             continue;
         }
         if let Some((_, Some(m))) = by_id.get(id.as_str())
-            && let Some(reason) = classify_block_reason(m, &by_id, &active_ids, &blocked)
+            && let Some(reason) = classify_block_reason(m, &by_id, &active_ids, &blocked, &all_defs)
         {
             blocked.insert(id.clone(), reason);
         }
@@ -154,6 +163,7 @@ fn classify_block_reason(
     by_id: &HashMap<&str, (&ModuleState, Option<&ModuleManifest>)>,
     active_ids: &HashSet<String>,
     blocked: &HashMap<String, DepBlockReason>,
+    all_defs: &[PermissionDefinitionView],
 ) -> Option<DepBlockReason> {
     let mut pending_reason: Option<String> = None;
     for dep in manifest.dependencies.iter().filter(|d| !d.optional) {
@@ -198,7 +208,7 @@ fn classify_block_reason(
                         });
                     }
                     None => {
-                        if !module_pending_permissions(dep_m, dep_state).is_empty() {
+                        if !module_pending_permissions(dep_m, dep_state, all_defs).is_empty() {
                             pending_reason.get_or_insert_with(|| {
                                 format!(
                                     "waiting for dependency `{}` (pending approval)",
@@ -243,7 +253,7 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         root_manifest: &ModuleManifest,
         source_ctx: &DepSourceContext,
-        approve: &[DangerousPermission],
+        approve: &[String],
         warnings: &mut Vec<String>,
     ) {
         if root_manifest.dependencies.is_empty() {
@@ -285,7 +295,7 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         dep: &PackageDependency,
         source_ctx: &DepSourceContext,
-        approve: &[DangerousPermission],
+        approve: &[String],
         queue: &mut VecDeque<ModuleManifest>,
         warnings: &mut Vec<String>,
     ) {
@@ -317,7 +327,7 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         target_id: &str,
         source_ctx: &DepSourceContext,
-        approve: &[DangerousPermission],
+        approve: &[String],
     ) -> Result<ModuleManifest, String> {
         match source_ctx {
             DepSourceContext::LocalDir(dir) => {
@@ -646,7 +656,8 @@ mod tests {
         // Pending approval on provider propagates PendingApproval transitively to agent, peer, and ext.
         s_provider.disabled = false;
         let mut m_provider_risky = m_provider.clone();
-        m_provider_risky.permissions.dangerous = vec![crate::wasm::DangerousPermission::HostFs];
+        m_provider_risky.permissions =
+            crate::permissions::ModulePermissions::with_uses([crate::permissions::PERM_HOST_FS]);
         let pending_plan = compute_dependency_plan(&[
             (&s_ext, Some(&m_ext)),
             (&s_peer, Some(&m_peer)),
@@ -988,7 +999,7 @@ mod tests {
                 "version": "0.1.2",
                 "protocol": PROTOCOL_VERSION,
                 "dependencies": [{ "package": "ghcr.io/acme/optional-stub", "optional": true }],
-                "permissions": { "dangerous": ["host_fs", "host_exec"] }
+                "permissions": { "uses": ["host/kernel:fs", "host/kernel:exec"] }
             }),
         );
         write_meta_oci_layout(
@@ -1000,7 +1011,7 @@ mod tests {
                 "dependencies": [
                     { "package": "ghcr.io/sheason2019/ride-std-ext-dispatch", "version": "0.1.0" }
                 ],
-                "permissions": { "dangerous": [] }
+                "permissions": {}
             }),
         );
 
@@ -1030,7 +1041,10 @@ mod tests {
         assert!(!dep.enabled);
         assert_eq!(
             dep.pending_permissions,
-            vec![DangerousPermission::HostFs, DangerousPermission::HostExec]
+            vec![
+                crate::permissions::PERM_HOST_FS.to_string(),
+                crate::permissions::PERM_HOST_EXEC.to_string()
+            ]
         );
 
         // Approving the dependency automatically activates both the dependency and the meta-package.
@@ -1039,7 +1053,10 @@ mod tests {
                 &orch.bus(),
                 "ghcr.io/sheason2019/ride-std-ext-dispatch",
                 true,
-                &[DangerousPermission::HostFs, DangerousPermission::HostExec],
+                &[
+                    crate::permissions::PERM_HOST_FS.to_string(),
+                    crate::permissions::PERM_HOST_EXEC.to_string(),
+                ],
             )
             .await
             .expect("approve dispatch");

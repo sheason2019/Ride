@@ -18,10 +18,11 @@ use super::identity::storage_key;
 use super::install::ModuleLoader;
 use super::state::ModuleState;
 use super::{
-    ModuleDirs, PeerModuleEntry, PeerModuleManifest, is_valid_sha256_hex,
-    module_approved_permissions, sha256_hex,
+    ModuleDirs, PeerModuleEntry, PeerModuleManifest, is_valid_sha256_hex, module_effective_grants,
+    sha256_hex,
 };
-use crate::wasm::{DangerousPermission, ModuleManifest};
+use crate::permissions::PermissionGrants;
+use crate::wasm::ModuleManifest;
 
 pub(super) struct PeerManifestCache {
     generation: u64,
@@ -202,7 +203,7 @@ impl ModuleLoader {
     pub fn prepare_peer_module<F>(
         &self,
         manifest: &ModuleManifest,
-        approved: &[DangerousPermission],
+        grants: &PermissionGrants,
         assets_root: Option<&Path>,
         wasm_sha256: &str,
         load_bytes: F,
@@ -210,11 +211,11 @@ impl ModuleLoader {
     where
         F: FnOnce() -> Result<Vec<u8>, String>,
     {
-        let effective = manifest.effective_permissions(approved);
+        let effective = manifest.effective_grants(grants);
         let context = self.context().module_context(
             &manifest.id,
             assets_root.map(Path::to_path_buf),
-            &effective.dangerous,
+            &effective,
         );
         Ok(Arc::new(self.context().runtime.prepare_module_cached(
             manifest.clone(),
@@ -259,13 +260,13 @@ fn build_peer_module_entry(
     let (assets_sha256, assets_size) =
         resolve_peer_assets_blob(src, oci_index, resolved_assets.as_ref(), state)?;
 
-    let approved = module_approved_permissions(module, &src.state);
+    let grants = module_effective_grants(module, &src.state);
     Ok(Some(PeerModuleEntry {
         id: module.id.clone(),
         storage_key: sk,
         version: module.version.clone(),
         manifest: module.clone(),
-        approved,
+        grants,
         wasm_sha256,
         wasm_size,
         assets_sha256,

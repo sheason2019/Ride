@@ -8,14 +8,15 @@ use std::sync::{Arc, Mutex};
 use super::archive;
 use super::cas::OciAssetIndex;
 use super::identity::storage_key;
-pub(super) use super::install_helpers::{approved_permissions_for, existing_oci_digest, names};
+pub(super) use super::install_helpers::{existing_oci_digest, grants_for};
 use super::lifecycle::unmount_module_id;
 use super::state::{ModuleSource, ModuleState};
 use super::{
-    LoaderContext, ModuleDirs, module_approved_permissions, module_effectively_enabled,
+    LoaderContext, ModuleDirs, module_effective_grants, module_effectively_enabled,
     module_pending_permissions, sha256_hex,
 };
-use crate::wasm::{DangerousPermission, ModuleManifest};
+use crate::permissions::{PermissionGrants, grants_allow, requires_wasi_reinstantiate};
+use crate::wasm::ModuleManifest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExplicitMode {
@@ -36,7 +37,7 @@ pub(super) struct CommitOptions<'a> {
 
 struct CommitState<'a> {
     existing: Option<&'a ModuleState>,
-    approved_permissions: &'a [DangerousPermission],
+    permission_grants: &'a PermissionGrants,
     disabled: bool,
     explicit: bool,
     source: ModuleSource,
@@ -49,7 +50,7 @@ pub struct ModuleReport {
     pub installed: bool,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending: Vec<DangerousPermission>,
+    pub pending: Vec<String>,
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
@@ -93,26 +94,30 @@ impl ModuleLoader {
         }
     }
 
+    /// Computes a deterministic fingerprint for the mounted WASM instance.
+    /// Includes WASI-instantiation-affecting grants (`host/kernel:fs`,
+    /// `host/kernel:env`) while allowing non-WASI runtime grants to update in
+    /// place without restarting the module.
     pub(super) fn module_fingerprint_with_sha(
         module: &ModuleManifest,
-        module_approved: &[DangerousPermission],
+        grants: &PermissionGrants,
         wasm_sha: &str,
         assets_sha: Option<&str>,
     ) -> Result<String, String> {
         let mod_json = serde_json::to_vec(module).map_err(|err| err.to_string())?;
-        let perms = module.effective_permissions(module_approved);
-        let mut perm_names: Vec<&str> = perms
-            .dangerous
-            .iter()
-            .map(|perm| super::permission_name(*perm))
+        let effective = module.effective_grants(grants);
+        let mut wasi_perms: Vec<&str> = effective
+            .keys()
+            .filter(|perm| requires_wasi_reinstantiate(perm) && grants_allow(&effective, perm))
+            .map(String::as_str)
             .collect();
-        perm_names.sort_unstable();
-        perm_names.dedup();
+        wasi_perms.sort_unstable();
+        wasi_perms.dedup();
         let combined = serde_json::json!({
             "wasm": wasm_sha,
             "assets": assets_sha,
             "module": String::from_utf8_lossy(&mod_json),
-            "perms": perm_names,
+            "wasi_perms": wasi_perms,
         });
         Ok(sha256_hex(combined.to_string().as_bytes()))
     }
@@ -121,7 +126,7 @@ impl ModuleLoader {
         &self,
         code: &Path,
         module: &ModuleManifest,
-        module_approved: &[DangerousPermission],
+        grants: &PermissionGrants,
     ) -> Result<String, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(String::new());
@@ -140,7 +145,7 @@ impl ModuleLoader {
         let assets_sha = self
             .resolve_module_assets_root(code, module, oci_index.as_ref())?
             .map(|(_, sha)| sha);
-        Self::module_fingerprint_with_sha(module, module_approved, &wasm_sha, assets_sha.as_deref())
+        Self::module_fingerprint_with_sha(module, grants, &wasm_sha, assets_sha.as_deref())
     }
 
     pub(super) fn has_matching_fingerprint(&self, id: &str, fp: &str) -> bool {
@@ -186,7 +191,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         archive: &[u8],
-        approve: &[DangerousPermission],
+        approve: &[String],
     ) -> Result<ModuleReport, String> {
         let pkg = super::layout::load_oci_tar_bytes(archive)?;
         let _serialized = self.lock.lock().await;
@@ -243,7 +248,7 @@ impl ModuleLoader {
         self: &Arc<Self>,
         bus: &crate::wasm::Bus,
         spec: &str,
-        approve: &[DangerousPermission],
+        approve: &[String],
     ) -> Result<ModuleReport, String> {
         let trimmed = spec.trim();
         if !super::oci::is_oci_spec(trimmed) {
@@ -299,8 +304,8 @@ impl ModuleLoader {
     /// lock, then stage, commit, and resolve dependencies under one serialized lock
     /// acquisition in two passes so intra-batch dependencies never clobber staging
     /// directories or lose their `explicit: true` mark.
-    /// Dangerous permissions are never auto-approved (`approve = &[]`), so modules
-    /// declaring unapproved dangerous permissions remain installed in `pending` state.
+    /// Permissions are never auto-approved (`approve = &[]`), so modules declaring
+    /// unapproved install-time permissions remain installed in `pending` state.
     pub async fn install_remote_batch(
         self: &Arc<Self>,
         bus: &crate::wasm::Bus,
@@ -437,7 +442,7 @@ impl ModuleLoader {
 
     /// Upgrade installed modules from subscribed OCI candidate catalogs instead
     /// of scanning each installed module's registry reference individually.
-    /// Preserves each module's `explicit` flag and existing permission approvals.
+    /// Preserves each module's `explicit` flag and existing permission grants.
     pub async fn candidate_upgrade(
         self: &Arc<Self>,
         bus: &crate::wasm::Bus,
@@ -482,7 +487,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         path: &Path,
-        approve: &[DangerousPermission],
+        approve: &[String],
     ) -> Result<ModuleReport, String> {
         if super::layout::is_oci_layout_path(path) {
             return self.install_oci_layout(bus, path, approve).await;
@@ -497,7 +502,7 @@ impl ModuleLoader {
         &self,
         bus: &crate::wasm::Bus,
         path: &Path,
-        approve: &[DangerousPermission],
+        approve: &[String],
     ) -> Result<ModuleReport, String> {
         let pkg = super::layout::load_oci_layout(path)?;
         let dep_ctx = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -550,7 +555,7 @@ impl ModuleLoader {
         bus: &crate::wasm::Bus,
         manifest: &ModuleManifest,
         staging: &Path,
-        approve: &[DangerousPermission],
+        approve: &[String],
         opts: CommitOptions<'_>,
     ) -> Result<ModuleReport, String> {
         let CommitOptions {
@@ -582,8 +587,7 @@ impl ModuleLoader {
         {
             *last_good_digest = Some(prev_digest);
         }
-        let approved_permissions =
-            approved_permissions_for(manifest, existing.as_ref(), approve, inherit_approvals);
+        let permission_grants = grants_for(manifest, existing.as_ref(), approve, inherit_approvals);
         let disabled = existing.as_ref().is_some_and(|s| s.disabled);
         let explicit_flag = match explicit {
             ExplicitMode::MarkExplicit => true,
@@ -592,11 +596,18 @@ impl ModuleLoader {
         };
 
         let mut provisional = ModuleState::new(&manifest.id, &manifest.version);
-        provisional.approved_permissions = approved_permissions.clone();
+        provisional.permission_grants = permission_grants.clone();
         provisional.disabled = disabled;
 
-        let pending = module_pending_permissions(manifest, &provisional);
-        let active = module_effectively_enabled(manifest, &provisional);
+        let mut all_defs = self
+            .list_permission_definitions()
+            .unwrap_or_else(|_| crate::permissions::builtin_kernel_definitions());
+        all_defs.extend(crate::permissions::definitions_for_module(
+            &manifest.id,
+            &manifest.permissions,
+        ));
+        let pending = module_pending_permissions(manifest, &provisional, &all_defs);
+        let active = module_effectively_enabled(manifest, &provisional, &all_defs);
         let deps_ready_now = {
             let plan = self.current_dependency_plan();
             manifest
@@ -615,8 +626,8 @@ impl ModuleLoader {
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
         if active && manifest.wasm.is_some() {
-            let approved = module_approved_permissions(manifest, &provisional);
-            let fp = match self.module_fingerprint_full(staging, manifest, &approved) {
+            let effective = module_effective_grants(manifest, &provisional);
+            let fp = match self.module_fingerprint_full(staging, manifest, &effective) {
                 Ok(fp) => fp,
                 Err(err) => {
                     let _ = std::fs::remove_dir_all(staging);
@@ -624,7 +635,7 @@ impl ModuleLoader {
                 }
             };
             if !(self.has_matching_fingerprint(&manifest.id, &fp) && bus.is_mounted(&manifest.id)) {
-                match self.prepare_one_module(staging, manifest, &approved) {
+                match self.prepare_one_module(staging, manifest, &effective) {
                     Ok(Some((prepared, _))) => {
                         prepared_fp = Some((prepared, fp));
                     }
@@ -634,6 +645,8 @@ impl ModuleLoader {
                         return Err(err);
                     }
                 }
+            } else {
+                bus.replace_module_grants(&crate::wasm::ModuleKey::new(&manifest.id), effective);
             }
         }
 
@@ -658,7 +671,7 @@ impl ModuleLoader {
             &dirs,
             CommitState {
                 existing: existing.as_ref(),
-                approved_permissions: &approved_permissions,
+                permission_grants: &permission_grants,
                 disabled,
                 explicit: explicit_flag,
                 source,
@@ -717,7 +730,7 @@ impl ModuleLoader {
     ) -> Result<ModuleState, String> {
         let CommitState {
             existing,
-            approved_permissions,
+            permission_grants,
             disabled,
             explicit,
             source,
@@ -742,7 +755,7 @@ impl ModuleLoader {
                 .map_err(|err| format!("{}: {err}", dirs.code().display()))?;
         }
         let mut state = ModuleState::new(&manifest.id, &manifest.version);
-        state.approved_permissions = approved_permissions.to_vec();
+        state.permission_grants = permission_grants.clone();
         state.disabled = disabled;
         state.explicit = explicit;
         state.source = source;
@@ -773,7 +786,7 @@ impl ModuleLoader {
         &self,
         manifest: &ModuleManifest,
         enabled: bool,
-        pending: Vec<DangerousPermission>,
+        pending: Vec<String>,
         warnings: Vec<String>,
     ) -> ModuleReport {
         ModuleReport {
@@ -898,49 +911,47 @@ async fn pull_batch_slots(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::module::pending_permissions;
-    use crate::wasm::ModulePermissions;
+    use crate::permissions::{
+        ModulePermissions, PERM_HOST_ENV, PERM_HOST_FS, PermissionDecision,
+        builtin_kernel_definitions, compute_pending_permissions,
+    };
 
     #[test]
     fn a_permission_declared_but_not_approved_stays_pending_across_a_restart() {
         let mut module = ModuleManifest::new("local/risky-mod");
-        module.permissions = ModulePermissions {
-            dangerous: vec![DangerousPermission::HostFs, DangerousPermission::HostEnv],
-        };
+        module.permissions = ModulePermissions::with_uses([PERM_HOST_FS, PERM_HOST_ENV]);
         let mut state = ModuleState::new("local/risky-mod", "0.1.0");
-        state.approved_permissions = vec![DangerousPermission::HostEnv];
+        state
+            .permission_grants
+            .insert(PERM_HOST_ENV.into(), PermissionDecision::Allow);
+        let defs = builtin_kernel_definitions();
         assert_eq!(
-            pending_permissions(&module.permissions, &state.approved_permissions),
-            vec![DangerousPermission::HostFs],
+            compute_pending_permissions(&module.permissions, &state.permission_grants, &defs),
+            vec![PERM_HOST_FS.to_string()],
             "the unapproved permission is still pending after a restart"
         );
-        state.approved_permissions = module.permissions.dangerous.clone();
-        assert!(module_effectively_enabled(&module, &state));
+        state
+            .permission_grants
+            .insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
+        assert!(module_effectively_enabled(&module, &state, &defs));
     }
 
     #[test]
     fn unapproved_publish_does_not_inherit_a_previous_approval() {
-        let manifest = ModuleManifest::new("local/risky").with_permissions(ModulePermissions {
-            dangerous: vec![DangerousPermission::HostFs],
-        });
+        let manifest = ModuleManifest::new("local/risky")
+            .with_permissions(ModulePermissions::with_uses([PERM_HOST_FS]));
         let mut state = ModuleState::new("local/risky", "0.1.0");
-        state.approved_permissions = vec![DangerousPermission::HostFs];
+        state
+            .permission_grants
+            .insert(PERM_HOST_FS.into(), PermissionDecision::Allow);
         assert_eq!(
-            approved_permissions_for(&manifest, Some(&state), &[], true),
-            vec![DangerousPermission::HostFs],
+            grants_for(&manifest, Some(&state), &[], true).get(PERM_HOST_FS),
+            Some(&PermissionDecision::Allow),
             "a regular upgrade keeps existing approvals"
         );
         assert!(
-            approved_permissions_for(&manifest, Some(&state), &[], false).is_empty(),
+            grants_for(&manifest, Some(&state), &[], false).is_empty(),
             "an agent publish must re-ask rather than inherit approvals"
-        );
-    }
-
-    #[test]
-    fn permission_names_are_the_manifest_spelling() {
-        assert_eq!(
-            names(&[DangerousPermission::HostFs, DangerousPermission::HostExec]),
-            vec!["host_fs".to_string(), "host_exec".to_string()]
         );
     }
 }

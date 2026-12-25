@@ -284,6 +284,8 @@ impl TuiAppHost {
         self.modules_rx = new_peer.modules();
         self.routes_rx = new_registry.watch();
         self.module_views_rx = new_peer.module_channel().expect("peer").watch();
+        self.pending_permissions_rx = new_peer.permission_channel().expect("peer").watch_pending();
+        self.pending_permissions = self.pending_permissions_rx.borrow().clone();
         self.modules_updated_rx = new_peer.modules_updated();
         self.services = Arc::new(HostServices::new(Arc::clone(&self.services.clipboard)));
         new_registry.set_call_timeout(self.limits.call_timeout);

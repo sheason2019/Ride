@@ -10,7 +10,11 @@ import type {
   CentralPrefsSnapshot,
   HostEventFrame,
   HostFailure,
+  PendingApprovalRequest,
+  PermissionDecision,
+  PermissionDefinitionView,
   RemoteModulePreview,
+  RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
 } from './hostTypes';
@@ -33,6 +37,14 @@ export interface HostBridge {
   moduleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<ModuleReport>;
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
+  permissionsPending?(): Promise<PendingApprovalRequest[]>;
+  permissionDefinitions?(): Promise<PermissionDefinitionView[]>;
+  permissionResolve?(requestId: string, decision: RuntimeApprovalDecision): Promise<boolean>;
+  permissionSetGrant?(
+    packageId: string,
+    permission: string,
+    decision: PermissionDecision,
+  ): Promise<ModuleReport>;
   modulesList(): Promise<ModuleView[]>;
   candidateList?(): Promise<CandidateCatalogSnapshot>;
   candidateSubscribe?(reference: string): Promise<CandidateSourceView>;
@@ -81,6 +93,15 @@ function createBrowserDevStub(): HostBridge {
     moduleInstallUrl: async (id) => ({ id, version: '0.0.0', enabled: false, pending: [] }),
     moduleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
     moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
+    permissionsPending: async () => [],
+    permissionDefinitions: async () => [],
+    permissionResolve: async () => false,
+    permissionSetGrant: async (packageId) => ({
+      id: packageId,
+      version: '0.0.0',
+      enabled: false,
+      pending: [],
+    }),
     modulesList: async () => [],
     uiModulesList: async () => [],
     moduleWebTarget: async () => null,

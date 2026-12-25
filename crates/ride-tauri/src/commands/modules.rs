@@ -259,6 +259,55 @@ pub async fn module_web_target(
     Ok(resolve_tauri_web_module(&synced, &id))
 }
 
+#[tauri::command]
+pub async fn permissions_pending(
+    state: State<'_, HostState>,
+) -> Result<Vec<ride_kernel::PendingApprovalRequest>, Failure> {
+    state
+        .peer()?
+        .permissions_pending()
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn permission_definitions(
+    state: State<'_, HostState>,
+) -> Result<Vec<ride_kernel::PermissionDefinitionView>, Failure> {
+    state
+        .peer()?
+        .permission_definitions()
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn permission_resolve(
+    state: State<'_, HostState>,
+    request_id: String,
+    decision: ride_kernel::RuntimeApprovalDecision,
+) -> Result<bool, Failure> {
+    state
+        .peer()?
+        .resolve_permission(&request_id, decision)
+        .await
+        .map_err(Failure::from)
+}
+
+#[tauri::command]
+pub async fn permission_set_grant(
+    state: State<'_, HostState>,
+    package_id: String,
+    permission: String,
+    decision: ride_kernel::PermissionDecision,
+) -> Result<ModuleReport, Failure> {
+    state
+        .peer()?
+        .set_permission_grant(&package_id, &permission, decision)
+        .await
+        .map_err(Failure::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

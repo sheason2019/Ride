@@ -13,7 +13,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::host::RidePaths;
-use crate::wasm::{DangerousPermission, ModuleManifest, ModulePermissions, NodeRole, WasmRuntime};
+use crate::permissions::{
+    PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
+    compute_pending_permissions,
+};
+use crate::wasm::{ModuleManifest, NodeRole, WasmRuntime};
 
 pub(crate) mod archive;
 pub(crate) mod cache;
@@ -71,7 +75,7 @@ pub struct PeerModuleEntry {
     pub version: String,
     pub manifest: ModuleManifest,
     #[serde(default)]
-    pub approved: Vec<DangerousPermission>,
+    pub grants: PermissionGrants,
     #[serde(default)]
     pub wasm_sha256: String,
     #[serde(default)]
@@ -106,12 +110,15 @@ pub struct ModuleView {
     pub is_meta: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<PackageDependency>,
+    /// Permissions defined (owned) by this module for other modules to consume.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub declared_permissions: Vec<DangerousPermission>,
+    pub defined_permissions: Vec<PermissionDefinitionView>,
+    /// Permissions requested by this module with resolved metadata and grant state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub approved_permissions: Vec<DangerousPermission>,
+    pub required_permissions: Vec<PermissionGrantView>,
+    /// Canonical permission IDs that currently block activation (`install` policy, non-optional).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_permissions: Vec<DangerousPermission>,
+    pub pending_permissions: Vec<String>,
     #[serde(default)]
     pub has_wasm: bool,
     #[serde(default)]
@@ -123,43 +130,9 @@ pub struct ModuleView {
     pub last_error: Option<String>,
 }
 
-/// The one spelling of a dangerous permission, parsed from the name a
-/// manifest, a CLI flag, or a wire request uses.
-pub fn parse_permission(name: &str) -> Result<DangerousPermission, String> {
-    match name {
-        "host_fs" => Ok(DangerousPermission::HostFs),
-        "host_exec" => Ok(DangerousPermission::HostExec),
-        "host_env" => Ok(DangerousPermission::HostEnv),
-        other => Err(format!(
-            "`{other}` is not a dangerous permission: expected host_fs, host_exec, or host_env"
-        )),
-    }
-}
-
-/// The manifest spelling of a dangerous permission: the inverse of
-/// [`parse_permission`].
-pub fn permission_name(permission: DangerousPermission) -> &'static str {
-    match permission {
-        DangerousPermission::HostFs => "host_fs",
-        DangerousPermission::HostExec => "host_exec",
-        DangerousPermission::HostEnv => "host_env",
-    }
-}
-
-/// What one dangerous permission grants, in one sentence.
-pub fn describe_permission(permission: DangerousPermission) -> &'static str {
-    match permission {
-        DangerousPermission::HostFs => {
-            "read and write the host filesystem (the real root, as /host)"
-        }
-        DangerousPermission::HostExec => "run host processes (bash, stdio)",
-        DangerousPermission::HostEnv => "read host environment variables",
-    }
-}
-
 /// Seed a module package into a home from a plain directory holding `module.json`
-/// and optional `.wasm` / `assets/`. All permissions & channel hooks declared are
-/// approved — shipping the bytes is the trust act.
+/// and optional `.wasm` / `assets/`. All declared `uses` permissions are approved —
+/// shipping the bytes is the trust act.
 pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
     let raw = std::fs::read_to_string(source_dir.join(archive::MANIFEST))
         .map_err(|err| format!("{}: {err}", source_dir.join(archive::MANIFEST).display()))?;
@@ -216,7 +189,11 @@ pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     }
     std::fs::rename(&staging, &code).map_err(|err| err.to_string())?;
     let mut state = ModuleState::new(&manifest.id, &manifest.version);
-    state.approved_permissions = manifest.permissions.dangerous.clone();
+    for u in &manifest.permissions.uses {
+        state
+            .permission_grants
+            .insert(u.permission.clone(), PermissionDecision::Allow);
+    }
     state.save(&dirs.state())
 }
 
@@ -304,38 +281,26 @@ fn link_or_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     }
 }
 
-pub fn pending_permissions(
-    required: &ModulePermissions,
-    approved: &[DangerousPermission],
-) -> Vec<DangerousPermission> {
-    required
-        .dangerous
-        .iter()
-        .copied()
-        .filter(|permission| !approved.contains(permission))
-        .collect()
-}
-
-pub fn module_approved_permissions(
-    module: &ModuleManifest,
-    state: &ModuleState,
-) -> Vec<DangerousPermission> {
-    module
-        .effective_permissions(&state.approved_permissions)
-        .dangerous
+pub fn module_effective_grants(module: &ModuleManifest, state: &ModuleState) -> PermissionGrants {
+    module.effective_grants(&state.permission_grants)
 }
 
 pub fn module_pending_permissions(
     module: &ModuleManifest,
     state: &ModuleState,
-) -> Vec<DangerousPermission> {
-    pending_permissions(&module.permissions, &state.approved_permissions)
+    all_defs: &[PermissionDefinitionView],
+) -> Vec<String> {
+    compute_pending_permissions(&module.permissions, &state.permission_grants, all_defs)
 }
 
 /// Whether the module package is effectively active: not disabled and all
-/// declared dangerous permissions approved.
-pub fn module_effectively_enabled(module: &ModuleManifest, state: &ModuleState) -> bool {
-    !state.disabled && module_pending_permissions(module, state).is_empty()
+/// required `install`-policy permissions approved.
+pub fn module_effectively_enabled(
+    module: &ModuleManifest,
+    state: &ModuleState,
+    all_defs: &[PermissionDefinitionView],
+) -> bool {
+    !state.disabled && module_pending_permissions(module, state, all_defs).is_empty()
 }
 
 /// Directories of one installed OCI module package under `<home>/modules/<storage_key>/`.
@@ -394,14 +359,12 @@ impl LoaderContext {
         &self,
         module_id: &str,
         assets_dir: Option<PathBuf>,
-        approved: &[DangerousPermission],
+        grants: &PermissionGrants,
     ) -> crate::wasm::ModuleContext {
         let mut ctx = crate::wasm::ModuleContext::new(
             module_id,
             self.paths.module_sandbox(module_id),
-            ModulePermissions {
-                dangerous: approved.to_vec(),
-            },
+            grants.clone(),
         )
         .with_role(self.role)
         .with_paths(self.paths.clone());
@@ -417,6 +380,7 @@ pub fn mount_module_loader(orch: &crate::wasm::Orchestrator, loader: std::sync::
     if orch.role() == NodeRole::Central && !orch.is_mounted("host/modules") {
         let _ = orch.mount_local(std::sync::Arc::new(channel::ModuleControlModule));
     }
+    crate::permission_broker::mount_permission_control(orch);
 }
 
 pub fn bus_loader(bus: &crate::wasm::Bus) -> Option<std::sync::Arc<ModuleLoader>> {
@@ -481,25 +445,4 @@ pub(crate) fn test_http_echo_wasm() -> Vec<u8> {
     BYTES
         .get_or_init(|| build_test_fixture_wasm("http-echo", "http_echo.wasm"))
         .clone()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pending_is_what_is_declared_and_not_approved() {
-        let required = ModulePermissions {
-            dangerous: vec![
-                DangerousPermission::HostFs,
-                DangerousPermission::HostExec,
-                DangerousPermission::HostEnv,
-            ],
-        };
-        assert_eq!(
-            pending_permissions(&required, &[DangerousPermission::HostExec]),
-            vec![DangerousPermission::HostFs, DangerousPermission::HostEnv]
-        );
-        assert!(pending_permissions(&required, &required.dangerous).is_empty());
-    }
 }

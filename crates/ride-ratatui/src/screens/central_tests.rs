@@ -7,7 +7,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use ride_kernel::module::{ModuleSource, ModuleView};
-use ride_kernel::wasm::DangerousPermission;
 use ride_kernel::{CentralEntry, ConnectionState, ModuleSyncState};
 use unicode_width::UnicodeWidthStr;
 
@@ -91,9 +90,9 @@ fn sample_modules() -> Vec<ModuleView> {
             explicit: true,
             is_meta: false,
             dependencies: vec![],
-            declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
-            approved_permissions: vec![],
-            pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
+            defined_permissions: vec![],
+            required_permissions: vec![],
+            pending_permissions: vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()],
             has_wasm: true,
             has_assets: false,
             essential: false,
@@ -106,7 +105,7 @@ fn sample_modules() -> Vec<ModuleView> {
                 last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
-            last_error: Some("wasm init trapped: missing host_exec capability".to_string()),
+            last_error: Some("wasm init trapped: missing host/kernel:exec permission".to_string()),
         },
         ModuleView {
             id: "local/中文扩展包".to_string(),
@@ -117,8 +116,8 @@ fn sample_modules() -> Vec<ModuleView> {
             explicit: true,
             is_meta: false,
             dependencies: vec![],
-            declared_permissions: vec![],
-            approved_permissions: vec![],
+            defined_permissions: vec![],
+            required_permissions: vec![],
             pending_permissions: vec![],
             has_wasm: true,
             has_assets: false,
@@ -277,11 +276,11 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("待审：host_fs · host_exec"),
+        zone2_text.contains("待审：host/kernel:fs · host/kernel:exec"),
         "{zone2_text}"
     );
     assert!(
-        zone2_text.contains("missing host_exec capability"),
+        zone2_text.contains("missing host/kernel:exec permission"),
         "{zone2_text}"
     );
     assert!(zone2_text.contains("[p] 审批启用"), "{zone2_text}");
@@ -293,7 +292,10 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         approve_view.contains("权限审批 · ghcr.io/acme/tool-runner"),
         "{approve_view}"
     );
-    assert!(approve_view.contains("[✓] host_fs"), "{approve_view}");
+    assert!(
+        approve_view.contains("[✓] host/kernel:fs"),
+        "{approve_view}"
+    );
     screen.handle_key(ch('a'), true);
     screen.handle_key(key(KeyCode::Enter), true);
     let err_view = buf_to_text(&render_with_theme(&screen, 100, 32, &theme));
@@ -303,7 +305,7 @@ fn page2_dual_zones_expanded_module_card_filter_and_modals() {
         screen.handle_key(key(KeyCode::Enter), true),
         CentralAction::Enable {
             module: "ghcr.io/acme/tool-runner".to_string(),
-            approve: vec!["host_fs".to_string(), "host_exec".to_string()],
+            approve: vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()],
         }
     );
 
@@ -523,8 +525,8 @@ fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
         explicit: true,
         is_meta: false,
         dependencies: vec![],
-        declared_permissions: vec![],
-        approved_permissions: vec![],
+        defined_permissions: vec![],
+        required_permissions: vec![],
         pending_permissions: vec![],
         has_wasm: true,
         has_assets: false,
@@ -555,9 +557,9 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         explicit: true,
         is_meta: false,
         dependencies: vec![],
-        declared_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
-        approved_permissions: vec![],
-        pending_permissions: vec![DangerousPermission::HostFs, DangerousPermission::HostExec],
+        defined_permissions: vec![],
+        required_permissions: vec![],
+        pending_permissions: vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()],
         has_wasm: true,
         has_assets: false,
         essential: false,
@@ -569,7 +571,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     screen.sub_view = super::central::CentralSubView::Detail;
     screen.detail_zone = super::central::DetailZone::Modules;
 
-    // Press `p` -> open approval modal and uncheck `host_exec` (2nd item).
+    // Press `p` -> open approval modal and uncheck `host/kernel:exec` (2nd item).
     assert!(matches!(
         screen.handle_key(ch('p'), true),
         super::central::CentralAction::None
@@ -586,7 +588,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     match action {
         super::central::CentralAction::Enable { module, approve } => {
             assert_eq!(module, "local/risky-mod");
-            assert_eq!(approve, vec!["host_fs".to_string()]);
+            assert_eq!(approve, vec!["host/kernel:fs".to_string()]);
         }
         other => panic!("expected selective Enable action, got {other:?}"),
     }
@@ -607,7 +609,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
             assert_eq!(module, "local/risky-mod");
             assert_eq!(
                 approve,
-                vec!["host_fs".to_string(), "host_exec".to_string()]
+                vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()]
             );
         }
         other => panic!("expected inline Enable action, got {other:?}"),

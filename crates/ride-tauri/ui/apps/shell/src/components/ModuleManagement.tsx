@@ -1,6 +1,11 @@
 import { useTranslation } from 'react-i18next';
-import { cn } from '@ride/ui';
-import type { ModuleView } from '../state/hostTypes';
+import { Badge, Button, cn } from '@ride/ui';
+import type {
+  ModuleView,
+  PermissionDecision,
+  PermissionDefinitionView,
+  PermissionGrantView,
+} from '../state/hostTypes';
 import {
   describeModulePermission,
   hasPendingApprovals,
@@ -39,38 +44,158 @@ export function getModuleStatus(
   return { dotClass, badgeVariant, label, hasError };
 }
 
+const DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'ask', 'deny'];
+
 export function ModuleExpandedDetails({
-  permissions,
+  requiredPermissions,
+  definedPermissions = [],
+  busy = false,
+  onSetGrant,
   showEmptyPermissions = true,
   className,
 }: {
-  permissions: string[];
+  requiredPermissions: PermissionGrantView[];
+  definedPermissions?: PermissionDefinitionView[];
+  busy?: boolean;
+  onSetGrant?: (permission: string, decision: PermissionDecision) => void;
   showEmptyPermissions?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
-  const hasPermissions = permissions.length > 0 || showEmptyPermissions;
-  if (!hasPermissions) return null;
+  const hasAny =
+    requiredPermissions.length > 0 || definedPermissions.length > 0 || showEmptyPermissions;
+  if (!hasAny) return null;
+
+  const decisionLabel = (decision: PermissionDecision) =>
+    decision === 'allow'
+      ? t('modulePermissionDecisionAllow')
+      : decision === 'ask'
+        ? t('modulePermissionDecisionAsk')
+        : t('modulePermissionDecisionDeny');
 
   return (
-    <div className={cn('flex flex-col gap-3.5 text-xs', className)}>
-      <div className="flex flex-col gap-1.5">
+    <div className={cn('flex flex-col gap-4 text-xs', className)}>
+      <div className="flex flex-col gap-2">
         <div className="text-[11.5px] font-medium text-muted-foreground">
           {t('modulePermissions')}
         </div>
-        {permissions.length > 0 ? (
+        {requiredPermissions.length > 0 ? (
           <ul
             data-testid="module-permissions-list"
-            className="m-0 flex list-disc flex-col gap-1 pl-4 leading-relaxed text-foreground/90 marker:text-muted-foreground"
+            className="m-0 flex list-none flex-col gap-2 p-0"
           >
-            {permissions.map((perm) => (
-              <li key={perm}>{describeModulePermission(t, perm)}</li>
-            ))}
+            {requiredPermissions.map((grant) => {
+              const summary = describeModulePermission(t, grant.permission, grant.description);
+              const effectiveDecision: PermissionDecision =
+                grant.decision ?? (grant.approval === 'prompt' ? 'ask' : 'deny');
+              return (
+                <li
+                  key={grant.permission}
+                  data-testid={`module-permission-row-${grant.permission}`}
+                  className="flex flex-col gap-1.5 rounded-lg border border-glass-lead-line-subtle px-3 py-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="break-all font-mono text-[11.5px] font-medium text-foreground select-text">
+                        {grant.permission}
+                      </span>
+                      <Badge variant="secondary" className="text-[10.5px]">
+                        {grant.approval === 'prompt'
+                          ? t('modulePermissionPolicyPrompt')
+                          : t('modulePermissionPolicyInstall')}
+                      </Badge>
+                      {grant.optional && (
+                        <Badge variant="secondary" className="text-[10.5px]">
+                          {t('modulePermissionOptional')}
+                        </Badge>
+                      )}
+                      {grant.pending && (
+                        <Badge variant="warning" className="text-[10.5px]">
+                          {t('moduleApprovalNeeded')}
+                        </Badge>
+                      )}
+                    </div>
+                    {onSetGrant && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {DECISION_OPTIONS.map((option) => {
+                          const active = grant.decision === option || (!grant.decision && option === effectiveDecision && grant.approval === 'prompt');
+                          const variant = active
+                            ? option === 'deny'
+                              ? 'destructive'
+                              : 'cobalt'
+                            : 'ghost';
+                          return (
+                            <Button
+                              key={option}
+                              variant={variant}
+                              size="xs"
+                              disabled={busy}
+                              data-testid={`module-perm-${grant.permission}-${option}`}
+                              onClick={() => onSetGrant(grant.permission, option)}
+                            >
+                              {decisionLabel(option)}
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                  {summary !== grant.permission && (
+                    <div className="leading-relaxed text-foreground/85">{summary}</div>
+                  )}
+                  {grant.reason && (
+                    <div className="text-[11px] text-muted-foreground">{grant.reason}</div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <div className="text-muted-foreground">{t('moduleNoPermissions')}</div>
         )}
       </div>
+
+      {definedPermissions.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="text-[11.5px] font-medium text-muted-foreground">
+            {t('moduleDefinedPermissions')}
+          </div>
+          <ul
+            data-testid="module-defined-permissions-list"
+            className="m-0 flex list-none flex-col gap-2 p-0"
+          >
+            {definedPermissions.map((def) => (
+              <li
+                key={def.id}
+                className="flex flex-col gap-1 rounded-lg border border-glass-lead-line-subtle px-3 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="break-all font-mono text-[11.5px] font-medium text-foreground select-text">
+                    {def.id}
+                  </span>
+                  <Badge variant="secondary" className="text-[10.5px]">
+                    {def.approval === 'prompt'
+                      ? t('modulePermissionPolicyPrompt')
+                      : t('modulePermissionPolicyInstall')}
+                  </Badge>
+                </div>
+                {def.description && (
+                  <div className="leading-relaxed text-foreground/85">{def.description}</div>
+                )}
+                {def.channels && def.channels.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {def.channels.map((ch) => (
+                      <Badge key={ch} variant="glass" className="font-mono text-[10.5px]">
+                        {ch}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

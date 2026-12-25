@@ -48,6 +48,7 @@ async fn emit_chat_changed() {
             allow_draining: false,
             target: None,
             timeout_ms: Some(1_000),
+            trace_id: None,
         },
     )
     .await;
@@ -355,6 +356,7 @@ async fn handle_panel_action(d: &Delivery) -> Result<Vec<u8>, String> {
             allow_draining: false,
             target: Some(PEER_TARGET.to_string()),
             timeout_ms: None,
+            trace_id: Some(d.trace_id()),
         },
     )
     .await?;

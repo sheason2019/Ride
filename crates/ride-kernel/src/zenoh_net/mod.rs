@@ -291,6 +291,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -346,6 +347,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::All,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -362,6 +364,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Local,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -387,6 +390,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -412,6 +416,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::All,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await
@@ -429,6 +434,7 @@ mod tests {
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,
                     timeout_ms: Some(2_000),
+                    trace_id: None,
                 },
             )
             .await

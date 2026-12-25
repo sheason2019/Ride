@@ -5,9 +5,11 @@
   "essential": true,
   "wasm": "ride_std_provider.wasm",
   "permissions": {
-    "dangerous": []
-  },
-  "capabilities": [
-    "config:providers"
-  ]
+    "uses": [
+      {
+        "permission": "host/kernel:config/providers",
+        "reason": "Read and update LLM provider configurations"
+      }
+    ]
+  }
 }

@@ -128,6 +128,7 @@ async fn request_central<Req: serde::Serialize, Resp: serde::de::DeserializeOwne
             allow_draining: false,
             target: None,
             timeout_ms: Some(SYNC_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await?;

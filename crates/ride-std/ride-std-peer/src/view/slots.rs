@@ -165,6 +165,7 @@ async fn gather_json<Req: Serialize, Resp: for<'de> Deserialize<'de>>(
         bus::GatherOptions {
             scope: bus::GatherScope::Local,
             timeout_ms: Some(SLOT_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await

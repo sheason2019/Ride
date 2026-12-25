@@ -49,7 +49,10 @@ pub fn is_reserved_section(name: &str) -> bool {
 
 pub fn authorize_section(
     caller: &ModuleKey,
-    capabilities: Option<&[String]>,
+    snapshot: Option<&(
+        crate::permissions::ModulePermissions,
+        crate::permissions::PermissionGrants,
+    )>,
     section: &str,
 ) -> Result<(), String> {
     if !is_valid_section_name(section) {
@@ -63,31 +66,43 @@ pub fn authorize_section(
             "config section `{section}` is reserved for the kernel host"
         ));
     }
-    let Some(caps) = capabilities else {
+    let Some((perms, grants)) = snapshot else {
         return Err(format!("module `{caller}` is not active"));
     };
-    let needed = format!("config:{section}");
-    if caps.iter().any(|cap| cap == "config:*" || cap == &needed) {
+    let needed = crate::permissions::config_section_permission(section);
+    if perms.declares_use(&needed) && crate::permissions::grants_allow(grants, &needed) {
         Ok(())
     } else {
-        Err(format!("module `{caller}` lacks `{needed}` capability"))
+        Err(format!("module `{caller}` lacks `{needed}` permission"))
     }
 }
 
-pub fn authorize_reload(caller: &ModuleKey, capabilities: Option<&[String]>) -> Result<(), String> {
+pub fn authorize_reload(
+    caller: &ModuleKey,
+    snapshot: Option<&(
+        crate::permissions::ModulePermissions,
+        crate::permissions::PermissionGrants,
+    )>,
+) -> Result<(), String> {
     if caller.is_host() {
         return Ok(());
     }
-    let Some(caps) = capabilities else {
+    let Some((perms, grants)) = snapshot else {
         return Err(format!("module `{caller}` is not active"));
     };
-    let allowed = caps
-        .iter()
-        .any(|cap| cap == "config:*" || cap == "config:reload" || cap.starts_with("config:"));
-    if allowed {
+    let has_reload = perms.declares_use(crate::permissions::PERM_CONFIG_RELOAD)
+        && crate::permissions::grants_allow(grants, crate::permissions::PERM_CONFIG_RELOAD);
+    let has_any_config = perms.uses.iter().any(|u| {
+        u.permission.starts_with("host/kernel:config/")
+            && crate::permissions::grants_allow(grants, &u.permission)
+    });
+    if has_reload || has_any_config {
         Ok(())
     } else {
-        Err(format!("module `{caller}` lacks `config:*` capability"))
+        Err(format!(
+            "module `{caller}` lacks `{}` permission",
+            crate::permissions::PERM_CONFIG_RELOAD
+        ))
     }
 }
 
@@ -248,18 +263,18 @@ impl SharedConfigStore {
     ) -> Result<Vec<u8>, String> {
         let req: ConfigRequest = serde_json::from_slice(payload)
             .map_err(|err| format!("invalid config request: {err}"))?;
-        let caps = if caller.is_host() {
+        let snapshot = if caller.is_host() {
             None
         } else {
-            bus.module_capabilities(caller)
+            bus.module_permission_snapshot(caller)
         };
         let reply: Value = match req {
             ConfigRequest::Get { section } => {
-                authorize_section(caller, caps.as_deref(), &section)?;
+                authorize_section(caller, snapshot.as_ref(), &section)?;
                 self.get_section(&section)?
             }
             ConfigRequest::Set { section, value } => {
-                authorize_section(caller, caps.as_deref(), &section)?;
+                authorize_section(caller, snapshot.as_ref(), &section)?;
                 let changed = self.set_section(&section, value)?;
                 if changed {
                     self.publish_changed(bus, std::slice::from_ref(&section))
@@ -268,7 +283,7 @@ impl SharedConfigStore {
                 json!({ "ok": true, "changed": changed })
             }
             ConfigRequest::Reload => {
-                authorize_reload(caller, caps.as_deref())?;
+                authorize_reload(caller, snapshot.as_ref())?;
                 let changed_sections = self.reload_disk()?;
                 if !changed_sections.is_empty() {
                     self.publish_changed(bus, &changed_sections).await;
@@ -315,25 +330,9 @@ impl crate::wasm::BusModule for SharedConfigModule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::{BusModule, ModuleManifest, Orchestrator, RequestOptions};
-
-    struct StubModule {
-        manifest: ModuleManifest,
-    }
-
-    impl BusModule for StubModule {
-        fn manifest(&self) -> ModuleManifest {
-            self.manifest.clone()
-        }
-    }
-
-    fn mount_stub(orch: &Orchestrator, id: &str, caps: &[&str]) -> ModuleKey {
-        let mut manifest = ModuleManifest::new(id);
-        manifest.capabilities = caps.iter().map(|s| (*s).to_string()).collect();
-        orch.bus()
-            .mount_local(Arc::new(StubModule { manifest }))
-            .unwrap()
-    }
+    use crate::permissions::{ModulePermissions, PermissionDecision, PermissionGrants};
+    use crate::wasm::tests::mount_stub_with_perms as mount_stub;
+    use crate::wasm::{Orchestrator, RequestOptions};
 
     #[tokio::test]
     async fn config_isolates_sections_preserves_siblings_and_broadcasts_names_only() {
@@ -352,9 +351,9 @@ mod tests {
         let store = SharedConfigStore::new(path.clone());
         let orch = Orchestrator::new();
         mount_shared_config(&orch, Arc::clone(&store));
-        let prov = mount_stub(&orch, "local/provider", &["config:providers"]);
-        let src = mount_stub(&orch, "local/mcp", &["config:mcp"]);
-        let wildcard = mount_stub(&orch, "local/admin", &["config:*"]);
+        let prov = mount_stub(&orch, "local/provider", &["host/kernel:config/providers"]);
+        let src = mount_stub(&orch, "local/mcp", &["host/kernel:config/mcp"]);
+        let wildcard = mount_stub(&orch, "local/admin", &["host/kernel:config/*"]);
         let none = mount_stub(&orch, "local/guest", &[]);
         let bus = orch.bus();
 
@@ -470,8 +469,14 @@ mod tests {
         assert_eq!(reload_json["changed_sections"], json!(["mcp"]));
 
         // Reserved key rejection via direct helper also holds case-insensitively.
-        assert!(authorize_section(&wildcard, Some(&["config:*".into()]), "REMOTE_SECRET").is_err());
-        assert!(authorize_section(&wildcard, Some(&["config:*".into()]), "../evil").is_err());
+        let mut wildcard_grants = PermissionGrants::new();
+        wildcard_grants.insert("host/kernel:config/*".into(), PermissionDecision::Allow);
+        let wildcard_snap = (
+            ModulePermissions::with_uses(["host/kernel:config/*"]),
+            wildcard_grants,
+        );
+        assert!(authorize_section(&wildcard, Some(&wildcard_snap), "REMOTE_SECRET").is_err());
+        assert!(authorize_section(&wildcard, Some(&wildcard_snap), "../evil").is_err());
 
         // Setting null deletes the section key cleanly.
         let changed = store.set_section("mcp", Value::Null).unwrap();

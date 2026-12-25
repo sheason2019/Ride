@@ -48,6 +48,13 @@ pub fn spawn_host_event_stream(
             module_views_json,
         ),
         spawn_watch_forwarder(
+            peer.permission_channel().expect("peer").watch_pending(),
+            "pending_permissions",
+            frame_tx.clone(),
+            stopped.clone(),
+            |pending| serde_json::to_value(pending).unwrap_or(Value::Null),
+        ),
+        spawn_watch_forwarder(
             peer.sync_state(),
             "module_sync",
             frame_tx.clone(),

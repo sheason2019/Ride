@@ -81,6 +81,7 @@ async fn handle_peer_rpc(request: Request) -> Result<Response, ErrorCode> {
             allow_draining: false,
             target: None,
             timeout_ms: Some(RPC_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await
@@ -100,6 +101,7 @@ async fn handle_config_rpc(request: Request) -> Result<Response, ErrorCode> {
             allow_draining: false,
             target: None,
             timeout_ms: Some(RPC_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await
@@ -140,6 +142,7 @@ async fn handle_peer_stream() -> Result<Response, ErrorCode> {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await
@@ -222,6 +225,7 @@ async fn handle_media(path: &str, head_only: bool) -> Result<Response, ErrorCode
             allow_draining: false,
             target: None,
             timeout_ms: Some(RPC_TIMEOUT_MS),
+            trace_id: None,
         },
     )
     .await

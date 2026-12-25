@@ -262,6 +262,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
         crate::ride::kernel::bus::GatherOptions {
             scope: crate::ride::kernel::bus::GatherScope::Local,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await

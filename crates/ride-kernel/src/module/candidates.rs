@@ -22,7 +22,7 @@ use super::oci_contract::{
 use super::{CanonicalId, ModuleView, sha256_hex};
 use crate::host::RidePaths;
 use crate::shared_config::{read_disk_object, update_config_object};
-use crate::wasm::{DangerousPermission, PROTOCOL_VERSION};
+use crate::wasm::PROTOCOL_VERSION;
 
 pub const CANDIDATE_SCHEMA_VERSION: u32 = 1;
 pub const CANDIDATE_CACHE_FORMAT: u32 = 1;
@@ -48,7 +48,7 @@ pub struct CandidateModuleEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub permissions: Vec<DangerousPermission>,
+    pub permissions: Vec<String>,
     #[serde(default)]
     pub is_meta: bool,
 }
@@ -148,8 +148,9 @@ impl CandidateCatalog {
             entry.tags = dedup_tags;
             let mut dedup_perms = Vec::with_capacity(entry.permissions.len());
             for perm in entry.permissions.drain(..) {
-                if !dedup_perms.contains(&perm) {
-                    dedup_perms.push(perm);
+                let canonical = crate::permissions::canonicalize_permission_id(&perm)?;
+                if !dedup_perms.contains(&canonical) {
+                    dedup_perms.push(canonical);
                 }
             }
             entry.permissions = dedup_perms;
@@ -961,7 +962,7 @@ mod tests {
                     "protocol": PROTOCOL_VERSION,
                     "category": "core",
                     "tags": ["chat", "chat", "official"],
-                    "permissions": ["host_fs", "host_fs"],
+                    "permissions": ["host/kernel:fs", "host/kernel:fs"],
                     "is_meta": true
                 }
             ]
@@ -972,7 +973,7 @@ mod tests {
         assert_eq!(parsed.modules[0].tags, vec!["chat", "official"]);
         assert_eq!(
             parsed.modules[0].permissions,
-            vec![DangerousPermission::HostFs]
+            vec!["host/kernel:fs".to_string()]
         );
 
         let bad_schema = json!({ "schema": 2, "name": "Future", "modules": [] }).to_string();
@@ -1095,8 +1096,8 @@ mod tests {
             explicit: true,
             is_meta: false,
             dependencies: Vec::new(),
-            declared_permissions: Vec::new(),
-            approved_permissions: Vec::new(),
+            defined_permissions: Vec::new(),
+            required_permissions: Vec::new(),
             pending_permissions: Vec::new(),
             has_wasm: true,
             has_assets: false,

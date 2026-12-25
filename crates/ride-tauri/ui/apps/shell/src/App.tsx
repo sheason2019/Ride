@@ -17,6 +17,7 @@ import {
   type RideThemeSnapshot,
 } from '@ride/sdk';
 import { ModuleFrame, type ModuleFrameHostActions } from './components/ModuleFrame';
+import { PermissionApprovalDialog } from './components/PermissionApprovalDialog';
 import {
   DesktopWindowChromeOverlay,
   useDesktopWindowChrome,
@@ -519,6 +520,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           </TierLayer>
         )}
       </AnimatePresence>
+
+      <PermissionApprovalDialog
+        pending={shell.pendingPermissions}
+        onResolve={shell.resolvePermission}
+      />
 
       <DesktopWindowChromeOverlay
         chrome={desktopChrome}

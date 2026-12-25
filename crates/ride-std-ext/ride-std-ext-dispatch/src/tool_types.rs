@@ -150,6 +150,7 @@ pub async fn emit_tool_output(sink: &str, event: &ToolOutputEvent) {
             allow_draining: false,
             target: None,
             timeout_ms: Some(1_000),
+            trace_id: None,
         },
     )
     .await;

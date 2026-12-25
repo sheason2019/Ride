@@ -22,7 +22,8 @@ use super::oci_contract::{
 };
 use super::sha256_hex;
 use crate::host::RidePaths;
-use crate::wasm::{DangerousPermission, ModuleManifest};
+use crate::permissions::{PermissionDefinitionView, PermissionUse};
+use crate::wasm::ModuleManifest;
 
 const LAYER_CONCURRENCY: usize = 4;
 const MAX_429_RETRIES: usize = 3;
@@ -36,7 +37,11 @@ pub struct RemoteModulePreview {
     pub digest: String,
     pub config_digest: String,
     #[serde(default)]
-    pub permissions: Vec<DangerousPermission>,
+    pub permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<PermissionUse>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defines: Vec<PermissionDefinitionView>,
     pub is_meta: bool,
     pub total_layer_bytes: u64,
     pub missing_layer_bytes: u64,
@@ -306,7 +311,12 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteModul
         reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
-        permissions: fetched.manifest.permissions.dangerous.clone(),
+        permissions: fetched.manifest.permissions.used_ids(),
+        uses: fetched.manifest.permissions.uses.clone(),
+        defines: crate::permissions::definitions_for_module(
+            &fetched.manifest.id,
+            &fetched.manifest.permissions,
+        ),
         is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,
         missing_layer_bytes,

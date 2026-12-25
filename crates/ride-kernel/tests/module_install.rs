@@ -30,8 +30,8 @@ use futures::future::BoxFuture;
 use ride_kernel::module::{ModuleLoader, ModuleReport};
 use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
-    DangerousPermission, ModuleManifest, NodeRole, Orchestrator, RidePaths, WasmRuntime,
-    storage_key,
+    ModuleManifest, NodeRole, Orchestrator, PERM_HOST_ENV, PERM_HOST_EXEC, PERM_HOST_FS,
+    PermissionDecision, RidePaths, WasmRuntime, storage_key,
 };
 
 const HELLO: &str = "local/hello-module#hello";
@@ -78,19 +78,19 @@ fn fixture_wasm() -> Vec<u8> {
 }
 
 /// A manifest for the fixture, with `extra_permissions` declared.
-fn manifest(version: &str, extra_permissions: &[DangerousPermission]) -> String {
+fn manifest(version: &str, extra_permissions: &[&str]) -> String {
     serde_json::json!({
         "id": HELLO_ID,
         "version": version,
         "protocol": "0.1.2",
-        "permissions": { "dangerous": extra_permissions },
+        "permissions": { "uses": extra_permissions },
         "wasm": "hello_module.wasm",
     })
     .to_string()
 }
 
 /// An OCI tar holding the fixture's wasm and the given manifest as its config.
-fn module_tar(version: &str, extra_permissions: &[DangerousPermission]) -> Vec<u8> {
+fn module_tar(version: &str, extra_permissions: &[&str]) -> Vec<u8> {
     oci_tar_bytes(
         &manifest(version, extra_permissions),
         &[wasm_layer("hello_module.wasm", &fixture_wasm())],
@@ -157,12 +157,9 @@ impl Harness {
     }
 
     /// Install `archive`, approving `approve` for the package.
-    async fn install(
-        &self,
-        archive: &[u8],
-        approve: &[DangerousPermission],
-    ) -> Result<ModuleReport, String> {
-        self.loader.install(&self.bus, archive, approve).await
+    async fn install(&self, archive: &[u8], approve: &[&str]) -> Result<ModuleReport, String> {
+        let owned: Vec<String> = approve.iter().map(|s| (*s).to_string()).collect();
+        self.loader.install(&self.bus, archive, &owned).await
     }
 
     /// Wait until the module is free again: a retirement that is still draining
@@ -240,7 +237,7 @@ async fn hello(bus: &Bus) -> Result<Vec<u8>, String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
     let harness = Harness::new();
-    let archive = module_tar("0.1.0", &[DangerousPermission::HostFs]);
+    let archive = module_tar("0.1.0", &[PERM_HOST_FS]);
     let report = harness
         .install(&archive, &[])
         .await
@@ -248,7 +245,7 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
 
     assert!(report.installed);
     assert!(!report.enabled, "an unapproved module is not mounted");
-    assert_eq!(report.pending, vec![DangerousPermission::HostFs]);
+    assert_eq!(report.pending, vec![PERM_HOST_FS.to_string()]);
     // Nothing on the table: the channel has no listener.
     let err = hello(&harness.bus).await.expect_err("nothing listens yet");
     assert!(err.contains("no listener subscribes to channel"), "{err}");
@@ -260,15 +257,15 @@ async fn installing_without_approval_leaves_it_on_disk_and_unmounted() {
             .is_file()
     );
     let state = harness.state(HELLO_ID);
-    assert!(state.approved_permissions.is_empty());
+    assert!(state.permission_grants.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn installing_with_approval_mounts_and_answers_its_channel() {
     let harness = Harness::new();
-    let archive = module_tar("0.1.0", &[DangerousPermission::HostFs]);
+    let archive = module_tar("0.1.0", &[PERM_HOST_FS]);
     let report = harness
-        .install(&archive, &[DangerousPermission::HostFs])
+        .install(&archive, &[PERM_HOST_FS])
         .await
         .expect("install succeeds");
 
@@ -283,8 +280,8 @@ async fn installing_with_approval_mounts_and_answers_its_channel() {
     let state = harness.state(HELLO_ID);
     assert!(harness.bus.is_mounted(HELLO_ID));
     assert_eq!(
-        state.approved_permissions,
-        vec![DangerousPermission::HostFs]
+        state.permission_grants.get(PERM_HOST_FS),
+        Some(&PermissionDecision::Allow)
     );
 }
 
@@ -445,31 +442,23 @@ async fn installing_the_same_name_again_upgrades_it() {
 async fn an_upgrade_keeps_approved_permissions_and_asks_only_about_new_ones() {
     let harness = Harness::new();
     harness
-        .install(
-            &module_tar("0.1.0", &[DangerousPermission::HostEnv]),
-            &[DangerousPermission::HostEnv],
-        )
+        .install(&module_tar("0.1.0", &[PERM_HOST_ENV]), &[PERM_HOST_ENV])
         .await
         .expect("install with approval");
     // The new version adds a permission nobody approved: it must not run.
     let report = harness
-        .install(
-            &module_tar(
-                "0.2.0",
-                &[DangerousPermission::HostEnv, DangerousPermission::HostExec],
-            ),
-            &[],
-        )
+        .install(&module_tar("0.2.0", &[PERM_HOST_ENV, PERM_HOST_EXEC]), &[])
         .await
         .expect("upgrade succeeds");
     assert!(!report.enabled);
-    assert_eq!(report.pending, vec![DangerousPermission::HostExec]);
+    assert_eq!(report.pending, vec![PERM_HOST_EXEC.to_string()]);
     let state = harness.state(HELLO_ID);
     assert_eq!(
-        state.approved_permissions,
-        vec![DangerousPermission::HostEnv],
+        state.permission_grants.get(PERM_HOST_ENV),
+        Some(&PermissionDecision::Allow),
         "old approval is kept"
     );
+    assert!(!state.permission_grants.contains_key(PERM_HOST_EXEC));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -654,7 +643,7 @@ async fn any_module_may_be_switched_off_and_removed() {
 async fn enabling_a_module_whose_permissions_were_never_approved_is_refused() {
     let harness = Harness::new();
     harness
-        .install(&module_tar("0.1.0", &[DangerousPermission::HostFs]), &[])
+        .install(&module_tar("0.1.0", &[PERM_HOST_FS]), &[])
         .await
         .expect("install succeeds without approval");
     let err = harness
@@ -663,7 +652,7 @@ async fn enabling_a_module_whose_permissions_were_never_approved_is_refused() {
         .await
         .expect_err("enable is refused");
     assert!(err.contains("nobody approved"), "{err}");
-    assert!(err.contains("host_fs"), "{err}");
+    assert!(err.contains("host/kernel:fs"), "{err}");
     hello(&harness.bus).await.expect_err("still not mounted");
 }
 
@@ -676,7 +665,7 @@ async fn a_stale_state_file_does_not_block_a_reinstall() {
     std::fs::create_dir_all(&dir).expect("module dir");
     std::fs::write(
         dir.join("state.json"),
-        "{\"format\":2,\"id\":\"local/hello-module\",\"version\":\"0.0.1\"}",
+        "{\"format\":3,\"id\":\"local/hello-module\",\"version\":\"0.0.1\"}",
     )
     .expect("stale state");
     let report = harness
@@ -714,11 +703,11 @@ fn reboot(home: &std::path::Path) -> (Orchestrator, Arc<ModuleLoader>) {
 async fn a_restart_does_not_mount_a_module_nobody_approved() {
     let harness = Harness::new();
     harness
-        .install(&module_tar("0.1.0", &[DangerousPermission::HostFs]), &[])
+        .install(&module_tar("0.1.0", &[PERM_HOST_FS]), &[])
         .await
         .expect("install succeeds without approval");
     // Even if `disabled` is false, a restart must not run a module
-    // whose dangerous permissions were never approved.
+    // whose install-approval permissions were never approved.
     let mut state = harness.state(HELLO_ID);
     state.disabled = false;
     state
@@ -737,7 +726,7 @@ async fn a_restart_does_not_mount_a_module_nobody_approved() {
     let listed = loader.list().expect("listing reads");
     assert_eq!(listed.len(), 1);
     assert!(
-        listed[0].approved_permissions.is_empty(),
+        listed[0].permission_grants.is_empty(),
         "nothing was approved: {listed:?}"
     );
 }
@@ -805,10 +794,10 @@ async fn reinstalling_over_outdated_state_format_replaces_record() {
     let dir = harness.module_dir(HELLO_ID);
     std::fs::create_dir_all(&dir).expect("module dir");
     std::fs::write(
-            dir.join("state.json"),
-            r#"{"format":1,"id":"local/hello-module","version":"0.0.1","enabled":true,"approved":["host_fs"]}"#,
-        )
-        .expect("outdated state");
+        dir.join("state.json"),
+        r#"{"format":1,"id":"local/hello-module","version":"0.0.1","enabled":true,"approved":["host_fs"]}"#,
+    )
+    .expect("outdated state");
     let report = harness
         .install(&module_tar("0.1.0", &[]), &[])
         .await
@@ -833,7 +822,7 @@ async fn a_restart_survives_one_broken_module_and_mounts_the_rest() {
     std::fs::write(broken.join("code/module.json"), "{ not json").expect("broken manifest");
     std::fs::write(
         broken.join("state.json"),
-        r#"{"format":2,"id":"local/broken-one","version":"0.1.0"}"#,
+        r#"{"format":3,"id":"local/broken-one","version":"0.1.0"}"#,
     )
     .expect("record");
 
@@ -910,8 +899,7 @@ async fn hot_install_skips_recompiling_unchanged_wasm_when_assets_update() {
             "version": version,
             "protocol": "0.1.2",
             "wasm": "hello_module.wasm",
-            "assets": "ui",
-            "capabilities": ["context.read"]
+            "assets": "ui"
         })
         .to_string();
         oci_tar_bytes(

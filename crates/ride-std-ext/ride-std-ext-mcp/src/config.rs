@@ -246,6 +246,7 @@ fn local_opts() -> RequestOptions {
         allow_draining: false,
         target: None,
         timeout_ms: None,
+        trace_id: None,
     }
 }
 

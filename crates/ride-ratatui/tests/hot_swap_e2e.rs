@@ -71,7 +71,7 @@ fn build_alpha_tar(
                     presentation: Presentation::Modal,
                 },
             ],
-            capabilities: vec!["state:shared.status"],
+            uses: vec!["host/kernel:state/shared.status"],
         },
     )
 }
@@ -85,7 +85,7 @@ fn build_beta_tar(version: &str, wasm_bytes: &[u8]) -> Vec<u8> {
             name: "beta",
             routes: vec![page_route("/listener", "Beta Listener", 4, false)],
             commands: vec![],
-            capabilities: vec![],
+            uses: vec![],
         },
     )
 }
@@ -96,7 +96,12 @@ async fn install_and_wait_label(
     archive: Vec<u8>,
     expected_label: &str,
 ) {
-    peer.modules_install(archive, &[]).await.unwrap();
+    let report = peer.modules_install(archive, &[]).await.unwrap();
+    if !report.pending.is_empty() {
+        peer.modules_set_enabled(&report.id, true, &report.pending)
+            .await
+            .unwrap();
+    }
     wait_until(Duration::from_secs(30), || {
         host.sync_from_peer();
         host.router.routes.iter().any(|r| r.label == expected_label)

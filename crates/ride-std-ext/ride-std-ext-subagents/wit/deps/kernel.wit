@@ -71,6 +71,9 @@ interface bus {
         channel: string,
         caller: module-id,
         peer: option<string>,
+        /// Unforgeable call chain from root initiator to immediate caller
+        /// (e.g. `["mod-a", "mod-b"]` when A calls B which calls C).
+        call-chain: list<module-id>,
     }
 
     /// Node routing target for `request` and `request-stream`.
@@ -87,6 +90,8 @@ interface bus {
         allow-draining: bool,
         target: option<module-id>,
         timeout-ms: option<u64>,
+        /// Optional unforgeable parent delivery trace handle (from `delivery.trace-id()`).
+        trace-id: option<u64>,
     }
 
     /// Destination scope for `publish`.
@@ -121,6 +126,7 @@ interface bus {
         congestion: congestion-control,
         priority: priority,
         express: bool,
+        trace-id: option<u64>,
     }
 
     /// Scope for `gather` fan-out.
@@ -134,6 +140,7 @@ interface bus {
     record gather-options {
         scope: gather-scope,
         timeout-ms: option<u64>,
+        trace-id: option<u64>,
     }
 
     /// One responder's isolated outcome in a `gather` fan-out.
@@ -148,6 +155,15 @@ interface bus {
     resource delivery {
         meta: func() -> delivery-meta;
         payload: func() -> list<u8>;
+        /// Returns an opaque, unforgeable trace ID bound to this delivery's lifetime.
+        trace-id: func() -> u64;
+        /// Synchronously checks whether the caller already holds `perm` (relative
+        /// permission name owned by this module) without prompting.
+        has-permission: func(perm: string) -> bool;
+        /// Enforces that the caller holds `perm` (relative permission name owned
+        /// by this module). For `prompt` permissions, suspends and prompts the user
+        /// with optional `detail` until approved, denied, timed out, or cancelled.
+        require-permission: async func(perm: string, detail: option<string>) -> result<_, string>;
         reply-chunk: func(data: list<u8>) -> result<_, string>;
         reply: func(data: list<u8>);
         fail: func(reason: string);

@@ -133,6 +133,7 @@ pub async fn gather_tauri_ui_modules(
             GatherOptions {
                 scope: GatherScope::Local,
                 timeout_ms: Some(ENTRY_GATHER_TIMEOUT_MS),
+                trace_id: None,
             },
         ),
         bus.gather(
@@ -141,6 +142,7 @@ pub async fn gather_tauri_ui_modules(
             GatherOptions {
                 scope: GatherScope::Central,
                 timeout_ms: Some(ENTRY_GATHER_TIMEOUT_MS),
+                trace_id: None,
             },
         ),
     );
@@ -212,7 +214,6 @@ mod tests {
             assets_sha256: Some("def".into()),
             peer_origin_url: peer_origin.map(str::to_string),
             central_origin_url: central_origin.map(str::to_string),
-            capabilities: Vec::new(),
             sandbox_dir: PathBuf::from("/tmp/sandbox"),
         }
     }

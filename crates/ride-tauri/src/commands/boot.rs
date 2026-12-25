@@ -144,15 +144,29 @@ pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
     state.shared_state().snapshot()
 }
 
-const SHELL_STATE_CAPS: &[&str] = &["state:theme", "state:locale", "state:glass_tier"];
+const SHELL_STATE_PERMS: &[&str] = &[
+    "host/kernel:state/theme",
+    "host/kernel:state/locale",
+    "host/kernel:state/glass_tier",
+];
 
 #[tauri::command]
 pub async fn state_patch(
     state: State<'_, HostState>,
     patch: BTreeMap<String, Value>,
 ) -> Result<SharedStateMap, Failure> {
-    let shell_caps: Vec<String> = SHELL_STATE_CAPS.iter().map(|s| (*s).to_string()).collect();
-    authorize_state_patch(Some(&shell_caps), "shell/ui", &patch).map_err(Failure::from)?;
+    let mut perms = ride_kernel::ModulePermissions::default();
+    let mut grants = ride_kernel::PermissionGrants::new();
+    for id in SHELL_STATE_PERMS {
+        perms.uses.push(ride_kernel::PermissionUse {
+            permission: (*id).to_string(),
+            reason: String::new(),
+            optional: false,
+        });
+        grants.insert((*id).to_string(), ride_kernel::PermissionDecision::Allow);
+    }
+    let snapshot = (perms, grants);
+    authorize_state_patch(Some(&snapshot), "shell/ui", &patch).map_err(Failure::from)?;
     let updated = state
         .shared_state()
         .patch(patch)

@@ -11,7 +11,7 @@ impl bindings::ride::kernel::sys::Host for HostState {
     /// connection the call arrived on; which engine this instance is has
     /// moved to the kernel's `/api/version`, the one door that answers it.
     fn env(&mut self) -> sys::SysEnv {
-        let host_env = self.module_ctx.allows(DangerousPermission::HostEnv);
+        let host_env = self.module_ctx.allows(crate::permissions::PERM_HOST_ENV);
         let connect_id = self.bus.connect_id();
         let cwd = if host_env {
             crate::host::host_working_dir()

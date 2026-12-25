@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::archive;
 use super::cas::{BlobCas, OciAssetIndex};
 use super::deps::{DepBlockReason, DependencyPlan, compute_dependency_plan};
-use super::install::{CommitOptions, ExplicitMode, ModuleLoader, ModuleReport, names};
+use super::install::{CommitOptions, ExplicitMode, ModuleLoader, ModuleReport};
 use super::layout::stage_from_cas;
 use super::oci_contract::{
     MAX_CONFIG_BYTES, OciLayerRole, parse_and_validate_manifest, parse_sha256_digest,
@@ -17,12 +17,16 @@ use super::oci_contract::{
 };
 use super::state::{ModuleSource, ModuleState};
 use super::{
-    CanonicalId, ModuleDirs, ModuleView, module_approved_permissions, module_effectively_enabled,
+    CanonicalId, ModuleDirs, ModuleView, module_effective_grants, module_effectively_enabled,
     module_pending_permissions, storage_key,
 };
 
 type PreparedModuleWithFp = (Arc<dyn crate::wasm::BusModule>, String);
-use crate::wasm::{DangerousPermission, ModuleManifest};
+use crate::permissions::{
+    PermissionDecision, PermissionDefinitionView, PermissionGrants, build_grant_views,
+    builtin_kernel_definitions, canonicalize_permission_id, definitions_for_module,
+};
+use crate::wasm::{ModuleKey, ModuleManifest};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcReport {
@@ -32,13 +36,65 @@ pub struct GcReport {
 }
 
 impl ModuleLoader {
+    /// Collects built-in kernel permission definitions plus every installed
+    /// module's declared `permissions.defines`.
+    pub fn list_permission_definitions(&self) -> Result<Vec<PermissionDefinitionView>, String> {
+        let mut defs = builtin_kernel_definitions();
+        for (_, manifest) in self.scan_module_records() {
+            if let Some(m) = manifest {
+                defs.extend(definitions_for_module(&m.id, &m.permissions));
+            }
+        }
+        Ok(defs)
+    }
+
+    /// Updates one persisted `(module, permission)` decision, updates live Bus
+    /// grants immediately, and reconciles the runtime if activation or WASI
+    /// sandbox permissions changed.
+    pub async fn set_permission_grant(
+        self: &Arc<Self>,
+        bus: &crate::wasm::Bus,
+        id: &str,
+        permission: &str,
+        decision: PermissionDecision,
+    ) -> Result<ModuleReport, String> {
+        let _serialized = self.lock.lock().await;
+        let canonical = CanonicalId::parse(id)?;
+        let id = canonical.as_str();
+        let canonical_perm = canonicalize_permission_id(permission)?;
+        let dirs = ModuleDirs::new(&self.context.paths, id);
+        let mut state = ModuleState::load(&dirs.state())?
+            .ok_or_else(|| format!("module package `{id}` is not installed"))?;
+        let manifest = self.installed_manifest(&dirs)?;
+        if !manifest.permissions.declares_use(&canonical_perm) {
+            return Err(format!(
+                "module `{id}` does not declare permission `{canonical_perm}`"
+            ));
+        }
+        state
+            .permission_grants
+            .insert(canonical_perm.clone(), decision);
+        state.save(&dirs.state())?;
+        let effective = module_effective_grants(&manifest, &state);
+        bus.replace_module_grants(&ModuleKey::new(id), effective);
+        self.reconcile_runtime(bus).await;
+
+        let all_defs = self.list_permission_definitions()?;
+        let pending = module_pending_permissions(&manifest, &state, &all_defs);
+        let plan = self.current_dependency_plan();
+        let effective_enabled = plan.active_ids.contains(id);
+        let mut report = self.report(&manifest, effective_enabled, pending, Vec::new());
+        report.last_error = ModuleState::load(&dirs.state())?.and_then(|s| s.last_error);
+        Ok(report)
+    }
+
     /// Switch an installed module package on or off, optionally granting approvals.
     pub async fn set_enabled(
         self: &Arc<Self>,
         bus: &crate::wasm::Bus,
         id: &str,
         enabled: bool,
-        approve: &[DangerousPermission],
+        approve: &[String],
     ) -> Result<ModuleReport, String> {
         let _serialized = self.lock.lock().await;
         let canonical = CanonicalId::parse(id)?;
@@ -70,7 +126,8 @@ impl ModuleLoader {
         };
 
         let mut state_changed = grant_permissions(&mut state, &manifest, approve);
-        let pending = module_pending_permissions(&manifest, &state);
+        let all_defs = self.list_permission_definitions()?;
+        let pending = module_pending_permissions(&manifest, &state, &all_defs);
         if !pending.is_empty() {
             if state_changed {
                 state.save(&dirs.state())?;
@@ -78,7 +135,7 @@ impl ModuleLoader {
             }
             return Err(format!(
                 "module `{id}` declares permissions nobody approved (permissions: {})",
-                names(&pending).join(", ")
+                pending.join(", ")
             ));
         }
         if state.disabled {
@@ -120,11 +177,14 @@ impl ModuleLoader {
         state.last_error = None;
         state.save(&dirs.state())?;
         self.reconcile_runtime(bus).await;
+        let all_defs = self
+            .list_permission_definitions()
+            .unwrap_or_else(|_| builtin_kernel_definitions());
         Ok(match &manifest {
             Ok(manifest) => self.report(
                 manifest,
                 false,
-                module_pending_permissions(manifest, &state),
+                module_pending_permissions(manifest, &state, &all_defs),
                 Vec::new(),
             ),
             Err(_) => ModuleReport {
@@ -271,8 +331,8 @@ impl ModuleLoader {
                 continue;
             }
             let dirs = ModuleDirs::new(&self.context.paths, id);
-            let approved = module_approved_permissions(manifest, state);
-            let fp = match self.module_fingerprint_full(&dirs.code(), manifest, &approved) {
+            let effective = module_effective_grants(manifest, state);
+            let fp = match self.module_fingerprint_full(&dirs.code(), manifest, &effective) {
                 Ok(fp) => fp,
                 Err(err) => {
                     let _ = unmount_module_id(bus, id).await;
@@ -283,9 +343,10 @@ impl ModuleLoader {
                 }
             };
             if self.has_matching_fingerprint(id, &fp) && bus.is_mounted(id) {
+                bus.replace_module_grants(&ModuleKey::new(id), effective);
                 continue;
             }
-            let prepared = match self.prepare_one_module(&dirs.code(), manifest, &approved) {
+            let prepared = match self.prepare_one_module(&dirs.code(), manifest, &effective) {
                 Ok(Some((prepared, _))) => prepared,
                 Ok(None) => continue,
                 Err(err) => {
@@ -375,24 +436,28 @@ impl ModuleLoader {
             .into_iter()
             .filter_map(|(state, _)| plan.active_ids.contains(&state.id).then_some(state))
             .collect();
+        let all_defs = self
+            .list_permission_definitions()
+            .unwrap_or_else(|_| builtin_kernel_definitions());
         let prepared_list: Vec<(String, Result<Option<PreparedModuleWithFp>, String>)> =
             if to_prepare.len() <= 1 {
                 to_prepare
                     .into_iter()
                     .map(|state| {
                         let id = state.id.clone();
-                        let res = self.prepare_installed_with_fp(&state);
+                        let res = self.prepare_installed_with_fp(&state, &all_defs);
                         (id, res)
                     })
                     .collect()
             } else {
                 std::thread::scope(|scope| {
+                    let defs_ref = &all_defs;
                     let handles: Vec<_> = to_prepare
                         .into_iter()
                         .map(|state| {
                             scope.spawn(move || {
                                 let id = state.id.clone();
-                                let res = self.prepare_installed_with_fp(&state);
+                                let res = self.prepare_installed_with_fp(&state, defs_ref);
                                 (id, res)
                             })
                         })
@@ -466,24 +531,25 @@ impl ModuleLoader {
     fn prepare_installed_with_fp(
         &self,
         state: &ModuleState,
+        all_defs: &[PermissionDefinitionView],
     ) -> Result<Option<PreparedModuleWithFp>, String> {
         let dirs = ModuleDirs::new(&self.context.paths, &state.id);
         if !dirs.code().join(archive::MANIFEST).is_file() {
             return Ok(None);
         }
         let manifest = self.installed_manifest(&dirs)?;
-        if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, state) {
+        if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, state, all_defs) {
             return Ok(None);
         }
-        let approved = module_approved_permissions(&manifest, state);
-        self.prepare_one_module(&dirs.code(), &manifest, &approved)
+        let grants = module_effective_grants(&manifest, state);
+        self.prepare_one_module(&dirs.code(), &manifest, &grants)
     }
 
     pub(super) fn prepare_one_module(
         &self,
         code: &std::path::Path,
         module: &ModuleManifest,
-        module_approved: &[DangerousPermission],
+        grants: &PermissionGrants,
     ) -> Result<Option<PreparedModuleWithFp>, String> {
         let Some(wasm) = module.wasm.as_deref() else {
             return Ok(None);
@@ -492,10 +558,10 @@ impl ModuleLoader {
         let resolved_assets = self.resolve_module_assets_root(code, module, oci_index.as_ref())?;
         let assets_dir = resolved_assets.as_ref().map(|(dir, _)| dir.clone());
         let assets_sha = resolved_assets.as_ref().map(|(_, sha)| sha.as_str());
-        let perms = module.effective_permissions(module_approved);
+        let effective = module.effective_grants(grants);
         let context = self
             .context
-            .module_context(&module.id, assets_dir, &perms.dangerous);
+            .module_context(&module.id, assets_dir, &effective);
         let path = code.join(wasm);
         let (prepared, wasm_sha) = if let Some(blob) =
             oci_index.as_ref().and_then(|idx| idx.wasm_blob.as_ref())
@@ -518,7 +584,7 @@ impl ModuleLoader {
             )?;
             (prepared, wasm_sha)
         };
-        let fp = Self::module_fingerprint_with_sha(module, module_approved, &wasm_sha, assets_sha)?;
+        let fp = Self::module_fingerprint_with_sha(module, &effective, &wasm_sha, assets_sha)?;
         Ok(Some((
             Arc::new(prepared) as Arc<dyn crate::wasm::BusModule>,
             fp,
@@ -583,12 +649,16 @@ impl ModuleLoader {
         let scanned = self.scan_module_entries();
         let mut valid_records: Vec<(ModuleState, Option<ModuleManifest>)> = Vec::new();
         let mut parsed_entries = Vec::with_capacity(scanned.len());
+        let mut all_defs = builtin_kernel_definitions();
         for (id, res) in scanned {
             match res {
                 Ok(state) => {
                     let dirs = ModuleDirs::new(&self.context.paths, &state.id);
                     let manifest_res = self.installed_manifest(&dirs);
                     let manifest_opt = manifest_res.as_ref().ok().cloned();
+                    if let Some(m) = &manifest_opt {
+                        all_defs.extend(definitions_for_module(&m.id, &m.permissions));
+                    }
                     valid_records.push((state.clone(), manifest_opt));
                     parsed_entries.push(Ok((state, manifest_res)));
                 }
@@ -602,7 +672,7 @@ impl ModuleLoader {
         Ok(parsed_entries
             .into_iter()
             .map(|entry| match entry {
-                Ok((state, manifest_res)) => self.view_of(state, manifest_res, &plan),
+                Ok((state, manifest_res)) => self.view_of(state, manifest_res, &plan, &all_defs),
                 Err((id, err)) => self.broken_state_view(&id, err),
             })
             .collect())
@@ -622,8 +692,8 @@ impl ModuleLoader {
             explicit: true,
             is_meta: false,
             dependencies: Vec::new(),
-            declared_permissions: Vec::new(),
-            approved_permissions: Vec::new(),
+            defined_permissions: Vec::new(),
+            required_permissions: Vec::new(),
             pending_permissions: Vec::new(),
             has_wasm: false,
             has_assets: false,
@@ -640,6 +710,7 @@ impl ModuleLoader {
         state: ModuleState,
         manifest_res: Result<ModuleManifest, String>,
         plan: &DependencyPlan,
+        all_defs: &[PermissionDefinitionView],
     ) -> ModuleView {
         match manifest_res {
             Ok(manifest) => {
@@ -661,9 +732,16 @@ impl ModuleLoader {
                     explicit: state.explicit,
                     is_meta: manifest.is_meta_package(),
                     dependencies: manifest.dependencies.clone(),
-                    declared_permissions: manifest.permissions.dangerous.clone(),
-                    approved_permissions: module_approved_permissions(&manifest, &state),
-                    pending_permissions: module_pending_permissions(&manifest, &state),
+                    defined_permissions: definitions_for_module(
+                        &manifest.id,
+                        &manifest.permissions,
+                    ),
+                    required_permissions: build_grant_views(
+                        &manifest.permissions,
+                        &state.permission_grants,
+                        all_defs,
+                    ),
+                    pending_permissions: module_pending_permissions(&manifest, &state, all_defs),
                     has_wasm: manifest.wasm.is_some(),
                     has_assets: manifest.assets.is_some(),
                     essential: manifest.essential,
@@ -682,8 +760,8 @@ impl ModuleLoader {
                 explicit: state.explicit,
                 is_meta: false,
                 dependencies: Vec::new(),
-                declared_permissions: Vec::new(),
-                approved_permissions: state.approved_permissions.clone(),
+                defined_permissions: Vec::new(),
+                required_permissions: Vec::new(),
                 pending_permissions: Vec::new(),
                 has_wasm: false,
                 has_assets: false,
@@ -849,17 +927,15 @@ pub(super) async fn unmount_module_id(bus: &crate::wasm::Bus, id: &str) -> Resul
     Ok(())
 }
 
-fn grant_permissions(
-    state: &mut ModuleState,
-    module: &ModuleManifest,
-    perms: &[DangerousPermission],
-) -> bool {
+fn grant_permissions(state: &mut ModuleState, module: &ModuleManifest, perms: &[String]) -> bool {
     let mut changed = false;
     for permission in perms {
-        if module.permissions.dangerous.contains(permission)
-            && !state.approved_permissions.contains(permission)
+        if module.permissions.declares_use(permission)
+            && state.permission_grants.get(permission) != Some(&PermissionDecision::Allow)
         {
-            state.approved_permissions.push(*permission);
+            state
+                .permission_grants
+                .insert(permission.clone(), PermissionDecision::Allow);
             changed = true;
         }
     }

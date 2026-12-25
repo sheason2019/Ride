@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use crate::platform::ClipboardProvider;
 use crate::types::LogLevel;
-use ride_kernel::wasm::ModuleManifest;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SandboxLimits {
@@ -41,6 +40,8 @@ pub enum RouterCommand {
     HostAction(crate::types::HostAction),
 }
 
+use ride_kernel::{Bus, ModuleKey, PERM_CLIPBOARD_READ, PERM_CLIPBOARD_WRITE};
+
 pub struct HostServices {
     pub clipboard: Arc<dyn ClipboardProvider>,
 }
@@ -50,31 +51,33 @@ impl HostServices {
         Self { clipboard }
     }
 
-    pub fn clipboard_write(&self, manifest: &ModuleManifest, text: &str) -> Result<(), String> {
-        check_clipboard_cap(&manifest.capabilities, "clipboard.write", "clipboard:write")?;
+    pub fn clipboard_write(&self, bus: &Bus, caller_id: &str, text: &str) -> Result<(), String> {
+        check_clipboard_perm(bus, caller_id, PERM_CLIPBOARD_WRITE)?;
         self.clipboard.write_text(text)
     }
 
-    pub fn clipboard_read_text(&self, manifest: &ModuleManifest) -> Result<Option<String>, String> {
-        check_clipboard_cap(&manifest.capabilities, "clipboard.read", "clipboard:read")?;
+    pub fn clipboard_read_text(
+        &self,
+        bus: &Bus,
+        caller_id: &str,
+    ) -> Result<Option<String>, String> {
+        check_clipboard_perm(bus, caller_id, PERM_CLIPBOARD_READ)?;
         self.clipboard.read_text()
     }
 
     pub fn clipboard_read_image(
         &self,
-        manifest: &ModuleManifest,
+        bus: &Bus,
+        caller_id: &str,
     ) -> Result<Option<Vec<u8>>, String> {
-        check_clipboard_cap(&manifest.capabilities, "clipboard.read", "clipboard:read")?;
+        check_clipboard_perm(bus, caller_id, PERM_CLIPBOARD_READ)?;
         self.clipboard.read_image()
     }
 }
 
-fn check_clipboard_cap(caps: &[String], dot: &str, colon: &str) -> Result<(), String> {
-    if caps
-        .iter()
-        .any(|c| c == "*" || c == "ui.clipboard" || c == dot || c == colon || c == "clipboard:*")
-    {
+fn check_clipboard_perm(bus: &Bus, caller_id: &str, perm_id: &str) -> Result<(), String> {
+    if bus.authorize_permission_sync(&ModuleKey::new(caller_id), perm_id) {
         return Ok(());
     }
-    Err(format!("403 forbidden: missing `{dot}` capability"))
+    Err(format!("403 forbidden: missing `{perm_id}` permission"))
 }

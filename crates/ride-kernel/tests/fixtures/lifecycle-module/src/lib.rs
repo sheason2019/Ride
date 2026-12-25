@@ -31,6 +31,7 @@ async fn prove(key: &str, value: &str) {
             allow_draining: false,
             target: None,
             timeout_ms: None,
+            trace_id: None,
         },
     )
     .await;

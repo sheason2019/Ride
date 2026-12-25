@@ -23,7 +23,6 @@ pub struct RegisteredRoute {
     pub is_default: bool,
     pub hide_chrome: bool,
     pub entry: RegisteredRouteEntry,
-    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -174,11 +173,7 @@ impl Router {
             let crashed_while_synced = (slot.is_faulted() || slot.route.entry.tx.is_closed())
                 && synced.iter().any(|m| m.id == slot.route.id.id);
             if crashed_while_synced && !new_routes.iter().any(|r| r.id == slot.route.id) {
-                let mut preserved = slot.route.clone();
-                if let Some(meta) = synced.iter().find(|m| m.id == preserved.id.id) {
-                    preserved.capabilities = meta.capabilities.clone();
-                }
-                new_routes.push(preserved);
+                new_routes.push(slot.route.clone());
             }
         }
         new_routes
@@ -480,7 +475,6 @@ fn build_registered_route(entry: RegisteredRouteEntry, meta: &SyncedModule) -> R
         is_default: entry.spec.is_default,
         hide_chrome: entry.spec.hide_chrome,
         entry,
-        capabilities: meta.capabilities.clone(),
     }
 }
 

@@ -12,7 +12,11 @@ import type {
   CandidateSourceView,
   CentralPrefsSnapshot,
   HostEventFrame,
+  PendingApprovalRequest,
+  PermissionDecision,
+  PermissionDefinitionView,
   RemoteModulePreview,
+  RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
 } from './hostTypes';
@@ -151,6 +155,12 @@ export const hostApi = {
   moduleRemove: (id: string, purge = false) =>
     invoke<unknown>('module_remove', { id, purge }),
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
+  permissionsPending: () => invoke<PendingApprovalRequest[]>('permissions_pending'),
+  permissionDefinitions: () => invoke<PermissionDefinitionView[]>('permission_definitions'),
+  permissionResolve: (requestId: string, decision: RuntimeApprovalDecision) =>
+    invoke<boolean>('permission_resolve', { requestId, decision }),
+  permissionSetGrant: (packageId: string, permission: string, decision: PermissionDecision) =>
+    invoke<ModuleReport>('permission_set_grant', { packageId, permission, decision }),
 
   subscribeHostEvents: async <Frame = HostEventFrame>(onFrame: (frame: Frame) => void) => {
     const channel = new Channel<Frame>();

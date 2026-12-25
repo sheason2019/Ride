@@ -37,7 +37,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
                 modal_route("/modal", "Modal", 3),
             ],
             commands: vec![],
-            capabilities: vec![],
+            uses: vec![],
         }],
     );
     install_and_sync_routes(&peer, &mut host, archives).await;
@@ -155,25 +155,25 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
                 name: "healthy",
                 routes: vec![page_route("/page-a", "Healthy", 1, true)],
                 commands: vec![],
-                capabilities: vec![],
+                uses: vec![],
             },
             TestModuleSpec {
                 name: "looper",
                 routes: vec![page_route("/loop", "Loop", 2, false)],
                 commands: vec![],
-                capabilities: vec![],
+                uses: vec![],
             },
             TestModuleSpec {
                 name: "oomer",
                 routes: vec![page_route("/oom", "OOM", 3, false)],
                 commands: vec![],
-                capabilities: vec![],
+                uses: vec![],
             },
             TestModuleSpec {
                 name: "forbidder",
                 routes: vec![page_route("/forbid", "Forbid", 4, false)],
                 commands: vec![],
-                capabilities: vec![],
+                uses: vec![],
             },
         ],
     );

@@ -76,8 +76,12 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
             let mut changes = channel.changes();
             if *linked.borrow() {
                 let ch = channel.clone();
+                let perm_ch = runtime.permission_channel().ok();
                 wasm_executor().spawn(async move {
                     let _ = ch.list().await;
+                    if let Some(p) = perm_ch {
+                        let _ = p.list_pending().await;
+                    }
                 });
                 let _ = runtime
                     .sync_modules_with_reason(SyncReason::InitialConnect, Vec::new(), None)
@@ -96,8 +100,12 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
                         let runtime = KernelRuntime { inner };
                         if *linked.borrow_and_update() {
                             let ch = channel.clone();
+                            let perm_ch = runtime.permission_channel().ok();
                             wasm_executor().spawn(async move {
                                 let _ = ch.list().await;
+                                if let Some(p) = perm_ch {
+                                    let _ = p.list_pending().await;
+                                }
                             });
                             let reason = if runtime.connection_ready() {
                                 SyncReason::Reconnect
@@ -460,7 +468,6 @@ impl KernelRuntime {
                 assets_sha256: m.assets_sha256,
                 peer_origin_url: m.peer_origin_url,
                 central_origin_url: m.central_origin_url,
-                capabilities: m.capabilities,
                 sandbox_dir: m.sandbox_dir,
             })
     }
@@ -569,8 +576,13 @@ impl KernelRuntime {
             .iter()
             .filter_map(|entry| {
                 let central_origin = peer.module_origin_url(&entry.storage_key);
-                (!peer.matches_entry(&self.inner.paths, entry, central_origin.as_deref()))
-                    .then_some((entry, central_origin))
+                (!peer.matches_entry(
+                    self.bus(),
+                    &self.inner.paths,
+                    entry,
+                    central_origin.as_deref(),
+                ))
+                .then_some((entry, central_origin))
             })
             .collect();
         let total = pending.len();
@@ -660,7 +672,6 @@ impl KernelRuntime {
                 assets_sha256: entry.assets_sha256.clone(),
                 peer_origin_url,
                 central_origin_url: origin_url,
-                capabilities: entry.manifest.capabilities.clone(),
                 sandbox_dir,
             });
         }

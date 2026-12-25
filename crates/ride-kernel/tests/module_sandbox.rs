@@ -1,11 +1,12 @@
-//! A module's `module.json` declares its isolated sandbox and the only dangerous
-//! host permissions it may use.
+//! A module's `module.json` declares its isolated sandbox and the only
+//! permissions it may use.
 
 use std::path::Path;
 
 use ride_kernel::{
-    BusModule, DangerousPermission, ModuleContext, ModuleManifest, NodeRole, Orchestrator,
-    RidePaths, WasmRuntime, wasm::PROTOCOL_VERSION,
+    BusModule, ModuleContext, ModuleManifest, NodeRole, Orchestrator, PERM_HOST_ENV,
+    PERM_HOST_EXEC, PERM_HOST_FS, PermissionDecision, PermissionGrants, RidePaths, WasmRuntime,
+    grants_allow, wasm::PROTOCOL_VERSION,
 };
 
 fn hello_fixture_wasm() -> Vec<u8> {
@@ -31,7 +32,7 @@ fn write_module(dir: &Path, id: &str, permissions: &str) {
   "version": "0.4.0",
   "protocol": "{PROTOCOL_VERSION}",
   "wasm": "hello_module.wasm",
-  "permissions": {{ "dangerous": [{permissions}] }}
+  "permissions": {{ "uses": [{permissions}] }}
 }}"#
     );
     std::fs::write(dir.join("module.json"), manifest).unwrap();
@@ -45,11 +46,13 @@ fn load_module(
 ) -> (String, ModuleContext, ride_kernel::WasmModule) {
     let raw = std::fs::read_to_string(dir.join("module.json")).expect("module.json reads");
     let manifest = ModuleManifest::parse(&raw).expect("module.json parses");
-    let context = ModuleContext::new(
-        manifest.id.clone(),
-        sandbox_dir.to_path_buf(),
-        manifest.permissions.clone(),
-    );
+    let grants: PermissionGrants = manifest
+        .permissions
+        .uses
+        .iter()
+        .map(|u| (u.permission.clone(), PermissionDecision::Allow))
+        .collect();
+    let context = ModuleContext::new(manifest.id.clone(), sandbox_dir.to_path_buf(), grants);
     let wasm = manifest.wasm.as_deref().expect("module names a wasm file");
     let bytes = std::fs::read(dir.join(wasm)).expect("module wasm reads");
     let prepared = runtime
@@ -68,7 +71,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     write_module(
         &dir_b,
         "local/sandbox-b",
-        r#""host_fs", "host_exec", "host_env""#,
+        r#""host/kernel:fs", "host/kernel:exec", "host/kernel:env""#,
     );
 
     let runtime = WasmRuntime::new().expect("wasmtime runtime initializes");
@@ -76,14 +79,10 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     let sandbox_a = paths.module_sandbox("local/sandbox-a");
     let (id_a, context_a, module_a) = load_module(&runtime, &dir_a, &sandbox_a);
     assert_eq!(context_a.sandbox_dir, sandbox_a);
-    assert!(context_a.permissions.dangerous.is_empty());
-    assert!(module_a.permissions().dangerous.is_empty(), "{id_a}");
-    for permission in [
-        DangerousPermission::HostFs,
-        DangerousPermission::HostExec,
-        DangerousPermission::HostEnv,
-    ] {
-        assert!(!module_a.permissions().allows(permission), "{id_a}");
+    assert!(context_a.grants.is_empty());
+    assert!(module_a.grants().is_empty(), "{id_a}");
+    for permission in [PERM_HOST_FS, PERM_HOST_EXEC, PERM_HOST_ENV] {
+        assert!(!grants_allow(&module_a.grants(), permission), "{id_a}");
     }
     let orch_a = Orchestrator::new();
     orch_a.mount_module(std::sync::Arc::new(module_a));
@@ -101,14 +100,10 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
     let sandbox_b = paths.module_sandbox("local/sandbox-b");
     let (id_b, context_b, module_b) = load_module(&runtime, &dir_b, &sandbox_b);
     assert_eq!(context_b.sandbox_dir, sandbox_b);
-    assert_eq!(context_b.permissions.dangerous.len(), 3);
+    assert_eq!(context_b.grants.len(), 3);
     assert_eq!(id_b, "local/sandbox-b");
-    for permission in [
-        DangerousPermission::HostFs,
-        DangerousPermission::HostExec,
-        DangerousPermission::HostEnv,
-    ] {
-        assert!(module_b.permissions().allows(permission), "{id_b}");
+    for permission in [PERM_HOST_FS, PERM_HOST_EXEC, PERM_HOST_ENV] {
+        assert!(grants_allow(&module_b.grants(), permission), "{id_b}");
     }
     let orch_b = Orchestrator::new();
     orch_b.mount_module(std::sync::Arc::new(module_b));
@@ -130,9 +125,10 @@ async fn same_namespace_modules_have_isolated_sandboxes_and_collision_free_names
     let runtime = WasmRuntime::new().expect("wasmtime runtime");
     let loader = ride_kernel::module::LoaderContext::new(runtime, paths, NodeRole::Central);
 
-    let ctx_alpha = loader.module_context("local/a.b-alpha", None, &[]);
-    let ctx_beta = loader.module_context("local/a.b-beta", None, &[]);
-    let ctx_underscore = loader.module_context("local/a_b-alpha", None, &[]);
+    let empty = PermissionGrants::new();
+    let ctx_alpha = loader.module_context("local/a.b-alpha", None, &empty);
+    let ctx_beta = loader.module_context("local/a.b-beta", None, &empty);
+    let ctx_underscore = loader.module_context("local/a_b-alpha", None, &empty);
 
     assert_ne!(ctx_alpha.sandbox_dir, ctx_beta.sandbox_dir);
     assert_ne!(ctx_alpha.sandbox_dir, ctx_underscore.sandbox_dir);

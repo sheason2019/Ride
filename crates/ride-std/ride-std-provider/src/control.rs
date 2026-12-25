@@ -45,6 +45,7 @@ impl ProviderState {
                     congestion: CongestionControl::Block,
                     priority: Priority::InteractiveHigh,
                     express: false,
+                    trace_id: None,
                 },
             )
             .await;

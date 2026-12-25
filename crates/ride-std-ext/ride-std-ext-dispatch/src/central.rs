@@ -21,6 +21,7 @@ pub(crate) async fn dispatch(
     peer: &str,
     request: ToolExecuteRequest,
     cwd: Option<String>,
+    trace_id: Option<u64>,
 ) -> ToolExecuteResponse {
     let payload = match serde_json::to_vec(&RemoteExecuteRequest { request, cwd }) {
         Ok(bytes) => bytes,
@@ -34,6 +35,7 @@ pub(crate) async fn dispatch(
             allow_draining: false,
             target: None,
             timeout_ms: Some(DISPATCH_TIMEOUT_MS),
+            trace_id,
         },
     )
     .await
@@ -82,6 +84,28 @@ fn is_trusted_agent_caller(caller: &str) -> bool {
     caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
 }
 
+fn exec_permission_detail(tool_name: &str, input: &Value, machine: Option<&str>) -> String {
+    let summary = match tool_name {
+        "bash" => input
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|c| c.chars().take(160).collect::<String>())
+            .unwrap_or_default(),
+        "write" | "edit" => input
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    };
+    match (machine, summary.is_empty()) {
+        (Some(m), false) => format!("{tool_name} ({m}): {summary}"),
+        (Some(m), true) => format!("{tool_name} ({m})"),
+        (None, false) => format!("{tool_name}: {summary}"),
+        (None, true) => tool_name.to_string(),
+    }
+}
+
 pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let caller = d.meta().caller;
     if !is_trusted_agent_caller(&caller) {
@@ -109,6 +133,16 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let target = input
         .as_object_mut()
         .and_then(|input| input.remove(crate::machines::TARGET_FIELD));
+    if matches!(request.tool_name.as_str(), "bash" | "write" | "edit") {
+        let machine_label = target.as_ref().and_then(Value::as_str);
+        let detail = exec_permission_detail(&request.tool_name, &input, machine_label);
+        if let Err(err) = d
+            .require_permission("tools/exec".to_string(), Some(detail))
+            .await
+        {
+            return encode(answered(Err(err)));
+        }
+    }
     let response = match target {
         Some(Value::String(target)) => match crate::machines::parse_machine_url(&target) {
             Ok((machine_code, cwd)) => match crate::machines::resolve(&machine_code, &cwd) {
@@ -118,7 +152,7 @@ pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
                 }
                 Ok(crate::machines::Route::Remote(peer)) => {
                     request.arguments_json = input.to_string();
-                    dispatch(&peer, request, Some(cwd)).await
+                    dispatch(&peer, request, Some(cwd), Some(d.trace_id())).await
                 }
                 Err(reason) => answered(Err(reason)),
             },

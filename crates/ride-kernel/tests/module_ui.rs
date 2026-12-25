@@ -39,12 +39,13 @@ fn assets_manifest_validation_enforces_relative_confinement() {
         "protocol": PROTOCOL_VERSION,
         "wasm": "notes.wasm",
         "assets": "assets/notes",
-        "capabilities": ["config:notes", "state:notes"]
+        "permissions": { "uses": ["host/kernel:config/notes", "host/kernel:state/notes"] }
     })
     .to_string();
     let parsed = ModuleManifest::parse(&valid).expect("valid assets manifest");
     assert_eq!(parsed.assets.as_deref(), Some("assets/notes"));
-    assert_eq!(parsed.capabilities, vec!["config:notes", "state:notes"]);
+    assert!(parsed.permissions.declares_use("host/kernel:config/notes"));
+    assert!(parsed.permissions.declares_use("host/kernel:state/notes"));
 
     for bad in [
         // parent traversal
@@ -118,8 +119,7 @@ async fn install_checks_assets_and_distributes_deterministic_peer_blobs() {
         "version": "0.2.0",
         "protocol": PROTOCOL_VERSION,
         "wasm": "hello_module.wasm",
-        "assets": "ui",
-        "capabilities": ["agent.read"]
+        "assets": "ui"
     })
     .to_string();
     let ui_archive = oci_tar_bytes(

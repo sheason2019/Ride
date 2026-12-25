@@ -23,6 +23,7 @@ fn opts() -> RequestOptions {
         allow_draining: false,
         target: None,
         timeout_ms: None,
+        trace_id: None,
     }
 }
 
@@ -37,6 +38,9 @@ impl Guest for Listener {
             "local/test#ext/call-target",
             "local/test#ext/spoof",
             "#origin",
+            "#perm-has",
+            "#perm-require",
+            "#forward",
         ] {
             if let Ok(stream) = ctx.subscribe(ch.to_string()).await {
                 let is_origin = ch == "#origin";
@@ -92,6 +96,37 @@ async fn handle_delivery(channel: &str, d: &Delivery) -> Result<Option<Vec<u8>>,
         return Ok(Some(
             format!("caller={};seed={seed}", meta.caller).into_bytes(),
         ));
+    }
+    if channel == "#perm-has" {
+        let perm = String::from_utf8(d.payload()).unwrap_or_default();
+        let ok = d.has_permission(&perm);
+        return Ok(Some(if ok { b"true".to_vec() } else { b"false".to_vec() }));
+    }
+    if channel == "#perm-require" {
+        let raw = String::from_utf8(d.payload()).unwrap_or_default();
+        let (perm, detail) = match raw.split_once('|') {
+            Some((p, det)) => (p, Some(det.to_string())),
+            None => (raw.as_str(), None),
+        };
+        d.require_permission(perm.to_string(), detail).await?;
+        let meta = d.meta();
+        return Ok(Some(
+            format!(
+                "caller={};chain={}",
+                meta.caller,
+                meta.call_chain.join("->")
+            )
+            .into_bytes(),
+        ));
+    }
+    if channel == "#forward" {
+        let raw = String::from_utf8(d.payload()).unwrap_or_default();
+        let (target_ch, body) = raw.split_once('\n').unwrap_or((raw.as_str(), ""));
+        let mut forward_opts = opts();
+        forward_opts.trace_id = Some(d.trace_id());
+        let reply =
+            bus::request(target_ch.to_string(), body.as_bytes().to_vec(), forward_opts).await?;
+        return Ok(Some(reply));
     }
     if channel == "local/test#ext/selfemit" {
         let payload = d.payload();

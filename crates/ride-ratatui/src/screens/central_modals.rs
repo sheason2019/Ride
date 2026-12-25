@@ -1,8 +1,8 @@
 //! Borderless elevated Layer 3 modal builders for [`super::CentralScreen`].
 
 use ratatui::layout::Rect;
-use ride_kernel::DangerousPermission;
-use ride_kernel::module::{ModuleSource, ModuleView, permission_name};
+use ride_kernel::PermissionDecision;
+use ride_kernel::module::{ModuleSource, ModuleView};
 
 use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, truncate_to_display_width};
@@ -265,7 +265,7 @@ fn approve_body(
             i == cursor,
             marker,
             &item.label,
-            Some(item.hint),
+            Some(&item.hint),
             tone,
             w,
         ));
@@ -281,14 +281,6 @@ fn approve_body(
         w,
     ));
     rows
-}
-
-fn format_perm_list(perms: &[DangerousPermission]) -> String {
-    perms
-        .iter()
-        .map(|p| permission_name(*p))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 fn inspect_body(view: &ModuleView, tui_count: usize, w: usize) -> Vec<h::HostVNode> {
@@ -347,13 +339,22 @@ fn inspect_body(view: &ModuleView, tui_count: usize, w: usize) -> Vec<h::HostVNo
     ] {
         rows.push(kv_row(k, v, tone, w));
     }
-    if !view.approved_permissions.is_empty() {
-        rows.push(kv_row(
-            "已批",
-            &format_perm_list(&view.approved_permissions),
-            Tone::Success,
-            w,
-        ));
+    if !view.defined_permissions.is_empty() {
+        let defined: Vec<&str> = view
+            .defined_permissions
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        rows.push(kv_row("定义", &defined.join(", "), Tone::Muted, w));
+    }
+    let granted: Vec<&str> = view
+        .required_permissions
+        .iter()
+        .filter(|g| g.decision == Some(PermissionDecision::Allow))
+        .map(|g| g.permission.as_str())
+        .collect();
+    if !granted.is_empty() {
+        rows.push(kv_row("已批", &granted.join(", "), Tone::Success, w));
     }
     if has_pending {
         let labels: Vec<&str> = pending_items.iter().map(|i| i.label.as_str()).collect();

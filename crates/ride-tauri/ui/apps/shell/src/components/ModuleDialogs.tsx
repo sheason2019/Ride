@@ -91,12 +91,37 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
               {downloadSummary}
             </div>
           )}
-          <div className="flex flex-wrap gap-1.5">
-            {pendingPerms.map((perm) => (
-              <Badge key={perm} variant="glass" className="rounded-md">
-                {describeModulePermission(t, perm)}
-              </Badge>
-            ))}
+          <div className="flex flex-col gap-1.5">
+            {pendingPerms.map((perm) => {
+              const meta = approvalModule?.permissionDetails?.[perm];
+              const summary = describeModulePermission(t, perm, meta?.description);
+              const showSeparateId = summary !== perm;
+              return (
+                <div
+                  key={perm}
+                  className="flex flex-col gap-0.5 rounded-lg border border-glass-lead-line-subtle px-3 py-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="glass" className="rounded-md font-mono text-[11px]">
+                      {perm}
+                    </Badge>
+                    {meta?.approval && (
+                      <Badge variant="secondary" className="text-[10.5px]">
+                        {meta.approval === 'prompt'
+                          ? t('modulePermissionPolicyPrompt')
+                          : t('modulePermissionPolicyInstall')}
+                      </Badge>
+                    )}
+                  </div>
+                  {showSeparateId && (
+                    <div className="text-foreground/90">{summary}</div>
+                  )}
+                  {meta?.reason && (
+                    <div className="text-[11px] text-muted-foreground">{meta.reason}</div>
+                  )}
+                </div>
+              );
+            })}
           </div>
           {approveError && (
             <p

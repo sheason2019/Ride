@@ -1,11 +1,27 @@
 //! The module table's lifecycle: starting, probing, mounting, swapping,
 //! draining, and retiring modules without stopping the bus.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use super::bus::{DrainingEntry, ModuleEntry, module_key_of, spawn_observer_queue};
+use tokio::sync::mpsc;
+use zenoh::pubsub::Subscriber;
+use zenoh::query::Queryable;
+use zenoh::sample::Locality;
+
+use super::bus::{
+    DrainingEntry, ModuleEntry, PatternDecl, module_key_of, next_instance_id, spawn_observer_queue,
+};
+use super::dispatch::is_local_only_channel;
 use super::{
-    Bus, BusModule, DRAIN_TIMEOUT, Lifecycle, ModuleKey, ModuleManifest, TEARDOWN_TIMEOUT,
+    Bus, BusModule, DRAIN_TIMEOUT, Delivery, DeliveryMeta, Lifecycle, ModuleKey, ModuleManifest,
+    NodeRole, TEARDOWN_TIMEOUT,
+};
+use crate::zenoh_proto::{
+    KEY_BUS_PUB_PREFIX, ZenohGuard, bus_pub_key, gather_decl_key, node_pub_key, node_pub_prefix,
+    node_query_prefix, node_query_sub, run_zenoh_sync, wasm_executor,
 };
 
 struct Busy<'a> {
@@ -50,34 +66,40 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     let key = module_key_of(module.as_ref());
     bus.fits(&key)?;
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let scoped = bus.scoped_for_module(&key, &manifest.capabilities);
+    let instance_id = next_instance_id();
+    let grants = module.grants();
+    let scoped = bus.scoped_for_module(&key, Some(instance_id), &manifest.permissions, &grants);
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    let placed = insert_entry(bus, module, manifest).await?;
+    let placed = insert_entry(bus, instance_id, module, manifest).await?;
     drop(busy);
     Ok(placed)
 }
 
 async fn insert_entry(
     bus: &Bus,
+    instance_id: u64,
     module: Arc<dyn BusModule>,
     manifest: ModuleManifest,
 ) -> Result<ModuleKey, String> {
     let key = ModuleKey::new(&manifest.id);
-    let permissions = module.permissions();
-    let pub_tx = spawn_observer_queue(bus, key.clone(), Arc::clone(&module));
-    let zenoh_subs = bus.build_decls_for_async(&key, &module, &pub_tx).await;
+    let grants = module.grants();
+    let pub_tx = spawn_observer_queue(bus, key.clone(), Some(instance_id), Arc::clone(&module));
+    let zenoh_subs = bus
+        .build_decls_for_async(&key, Some(instance_id), &module, &pub_tx)
+        .await;
     let (retired, _) = tokio::sync::watch::channel(false);
     let mut table = bus.0.table.write().expect("orchestrator lock");
     if table.modules.iter().any(|entry| entry.key == key) {
         return Err(format!("module `{key}` is already mounted"));
     }
     table.modules.push(ModuleEntry {
+        instance_id,
         key: key.clone(),
         module,
         manifest,
-        permissions,
+        grants,
         retired,
         zenoh_subs,
         pub_tx,
@@ -88,7 +110,8 @@ async fn insert_entry(
 pub(crate) async fn probe(bus: &Bus, module: &Arc<dyn BusModule>) -> Result<(), String> {
     let key = module_key_of(module.as_ref());
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let scoped = bus.scoped_for_module(&key, &module.manifest().capabilities);
+    let scoped =
+        bus.scoped_for_module(&key, None, &module.manifest().permissions, &module.grants());
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
@@ -104,7 +127,8 @@ pub(crate) async fn mount_probed(
     let key = module_key_of(module.as_ref());
     bus.fits(&key)?;
     let busy = Busy::mark(bus, &key, Lifecycle::Installing)?;
-    let placed = insert_entry(bus, module, manifest).await?;
+    let instance_id = next_instance_id();
+    let placed = insert_entry(bus, instance_id, module, manifest).await?;
     drop(busy);
     Ok(placed)
 }
@@ -129,13 +153,16 @@ fn check_replacement(
 async fn replace_entry(
     bus: &Bus,
     key: &ModuleKey,
+    instance_id: u64,
     module: Arc<dyn BusModule>,
     busy: Busy<'_>,
 ) -> Arc<dyn BusModule> {
     let manifest = module.manifest();
-    let permissions = module.permissions();
-    let new_pub_tx = spawn_observer_queue(bus, key.clone(), Arc::clone(&module));
-    let new_subs = bus.build_decls_for_async(key, &module, &new_pub_tx).await;
+    let grants = module.grants();
+    let new_pub_tx = spawn_observer_queue(bus, key.clone(), Some(instance_id), Arc::clone(&module));
+    let new_subs = bus
+        .build_decls_for_async(key, Some(instance_id), &module, &new_pub_tx)
+        .await;
     let (new_retired, _) = tokio::sync::watch::channel(false);
     let (old, old_retired, old_subs, old_pub_tx) = {
         let mut table = bus.0.table.write().expect("orchestrator lock");
@@ -148,9 +175,10 @@ async fn replace_entry(
         let old_retired = std::mem::replace(&mut entry.retired, new_retired);
         let old_subs = std::mem::replace(&mut entry.zenoh_subs, new_subs);
         let old_pub_tx = std::mem::replace(&mut entry.pub_tx, new_pub_tx);
+        entry.instance_id = instance_id;
         entry.module = module;
         entry.manifest = manifest;
-        entry.permissions = permissions;
+        entry.grants = grants;
         (old, old_retired, old_subs, old_pub_tx)
     };
     let pubsub_guards = old_subs
@@ -174,10 +202,11 @@ async fn replace_entry(
 async fn finish_swap(
     bus: &Bus,
     key: &ModuleKey,
+    instance_id: u64,
     module: Arc<dyn BusModule>,
     busy: Busy<'_>,
 ) -> Result<(), String> {
-    let old = replace_entry(bus, key, module, busy).await;
+    let old = replace_entry(bus, key, instance_id, module, busy).await;
     let bus_retire = bus.clone();
     let module_name = key.to_string();
     crate::zenoh_proto::wasm_executor()
@@ -192,11 +221,17 @@ pub(super) async fn swap(
 ) -> Result<(), String> {
     check_replacement(bus, key, &module)?;
     let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
-    let scoped = bus.scoped_for_module(key, &module.manifest().capabilities);
+    let instance_id = next_instance_id();
+    let scoped = bus.scoped_for_module(
+        key,
+        Some(instance_id),
+        &module.manifest().permissions,
+        &module.grants(),
+    );
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    finish_swap(bus, key, module, busy).await
+    finish_swap(bus, key, instance_id, module, busy).await
 }
 
 pub(crate) async fn swap_probed(
@@ -206,7 +241,8 @@ pub(crate) async fn swap_probed(
 ) -> Result<(), String> {
     check_replacement(bus, key, &module)?;
     let busy = Busy::mark(bus, key, Lifecycle::Installing)?;
-    finish_swap(bus, key, module, busy).await
+    let instance_id = next_instance_id();
+    finish_swap(bus, key, instance_id, module, busy).await
 }
 
 pub(super) async fn unmount(bus: &Bus, key: &ModuleKey) -> Result<(), String> {
@@ -253,4 +289,267 @@ async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
     {
         draining.remove(pos);
     }
+}
+
+async fn declare_module_sub(
+    session: &zenoh::Session,
+    key_expr: &str,
+    prefix: String,
+    origin: Locality,
+    bus: Bus,
+    pub_tx: mpsc::UnboundedSender<Delivery>,
+    pattern: String,
+) -> Result<Subscriber<()>, String> {
+    session
+        .declare_subscriber(key_expr)
+        .allowed_origin(origin)
+        .callback(move |sample| {
+            let Some((channel, meta, payload)) = bus.decode_pub_sample(&prefix, &sample) else {
+                return;
+            };
+            bus.0.observers_in_flight.fetch_add(1, Ordering::AcqRel);
+            let caller = ModuleKey::new(meta.caller);
+            let mut call_chain: Vec<ModuleKey> =
+                meta.call_chain.into_iter().map(ModuleKey::new).collect();
+            if call_chain.last() != Some(&caller) {
+                call_chain.push(caller.clone());
+            }
+            let delivery = Delivery {
+                meta: DeliveryMeta {
+                    channel,
+                    caller,
+                    peer: meta.peer,
+                    call_chain,
+                },
+                subscription: pattern.clone(),
+                payload,
+            };
+            if pub_tx.send(delivery).is_err()
+                && bus.0.observers_in_flight.fetch_sub(1, Ordering::AcqRel) == 1
+            {
+                bus.0.observers_drained.notify_waiters();
+            }
+        })
+        .await
+        .map_err(|err| err.to_string())
+}
+
+async fn declare_one_pattern(
+    bus: Bus,
+    key: ModuleKey,
+    instance_id: Option<u64>,
+    module: Arc<dyn BusModule>,
+    pub_tx: mpsc::UnboundedSender<Delivery>,
+    pat: String,
+    include_gather: bool,
+) -> Option<(String, PatternDecl)> {
+    let session = (*bus.0.session).clone();
+    let node_seg = bus.0.node_seg.clone();
+    let role = bus.role();
+    let (Ok(bk), Ok(nk)) = (bus_pub_key(&pat), node_pub_key(&node_seg, &pat)) else {
+        return None;
+    };
+    let local_only = is_local_only_channel(&pat);
+    let origin = if local_only {
+        Locality::SessionLocal
+    } else {
+        Locality::Any
+    };
+    let bcast_fut = declare_module_sub(
+        &session,
+        &bk,
+        KEY_BUS_PUB_PREFIX.to_string(),
+        origin,
+        bus.clone(),
+        pub_tx.clone(),
+        pat.clone(),
+    );
+    let node_fut = declare_module_sub(
+        &session,
+        &nk,
+        node_pub_prefix(&node_seg),
+        origin,
+        bus.clone(),
+        pub_tx,
+        pat.clone(),
+    );
+    let gather_fut = async {
+        if !include_gather || super::manifest::is_pub_only_channel(&pat) {
+            return None;
+        }
+        let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) else {
+            return None;
+        };
+        let gather_origin = if role == NodeRole::Central && !local_only {
+            Locality::Any
+        } else {
+            Locality::SessionLocal
+        };
+        let bus_g = if key.is_host() {
+            bus.clone()
+        } else {
+            bus.scoped_for_module(
+                &key,
+                instance_id,
+                &module.manifest().permissions,
+                &module.grants(),
+            )
+        };
+        let key_g = key.clone();
+        let mod_g = Arc::clone(&module);
+        let pat_g = pat.clone();
+        session
+            .declare_queryable(&gk)
+            .allowed_origin(gather_origin)
+            .callback(move |query| {
+                let bus = bus_g.clone();
+                let key = key_g.clone();
+                let module = Arc::clone(&mod_g);
+                let pattern = pat_g.clone();
+                wasm_executor().spawn(async move {
+                    let Some(g) = bus.decode_gather_query(&query) else {
+                        return;
+                    };
+                    let delivery = Delivery {
+                        meta: DeliveryMeta {
+                            channel: g.channel,
+                            caller: g.caller,
+                            peer: g.peer,
+                            call_chain: g.call_chain,
+                        },
+                        subscription: pattern,
+                        payload: g.payload,
+                    };
+                    let outcome = match g.timeout_ms.map(Duration::from_millis) {
+                        Some(dur) => {
+                            match tokio::time::timeout(dur, module.deliver(&bus, delivery)).await {
+                                Ok(res) => res,
+                                Err(_) => Err(format!(
+                                    "gather subscriber `{key}` timed out after {}ms",
+                                    dur.as_millis()
+                                )),
+                            }
+                        }
+                        None => module.deliver(&bus, delivery).await,
+                    };
+                    match outcome {
+                        Ok(bytes) => {
+                            let _ = query
+                                .reply(query.key_expr().clone(), bytes)
+                                .encoding(zenoh::bytes::Encoding::ZENOH_BYTES)
+                                .attachment(key.as_str().as_bytes())
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = query
+                                .reply(query.key_expr().clone(), err.into_bytes())
+                                .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
+                                .attachment(key.as_str().as_bytes())
+                                .await;
+                        }
+                    }
+                });
+            })
+            .await
+            .ok()
+            .map(ZenohGuard::new)
+    };
+    let (bcast_res, node_res, gather_q) =
+        futures::future::join3(bcast_fut, node_fut, gather_fut).await;
+    let (Ok(bcast_sub), Ok(node_sub)) = (bcast_res, node_res) else {
+        return None;
+    };
+    Some((
+        pat,
+        PatternDecl {
+            bcast_sub: ZenohGuard::new(bcast_sub),
+            node_sub: ZenohGuard::new(node_sub),
+            _gather_q: gather_q,
+        },
+    ))
+}
+
+pub(super) async fn declare_patterns_async(
+    bus: &Bus,
+    key: &ModuleKey,
+    instance_id: Option<u64>,
+    module: &Arc<dyn BusModule>,
+    pub_tx: &mpsc::UnboundedSender<Delivery>,
+    patterns: impl IntoIterator<Item = String>,
+    include_gather: bool,
+) -> HashMap<String, PatternDecl> {
+    let mut seen = HashSet::new();
+    let list: Vec<String> = patterns
+        .into_iter()
+        .filter(|pat| seen.insert(pat.clone()))
+        .collect();
+    if list.is_empty() {
+        return HashMap::new();
+    }
+    let decls = futures::future::join_all(list.into_iter().map(|pat| {
+        declare_one_pattern(
+            bus.clone(),
+            key.clone(),
+            instance_id,
+            Arc::clone(module),
+            pub_tx.clone(),
+            pat,
+            include_gather,
+        )
+    }))
+    .await;
+    decls.into_iter().flatten().collect()
+}
+
+pub(super) fn declare_patterns(
+    bus: &Bus,
+    key: &ModuleKey,
+    instance_id: Option<u64>,
+    module: &Arc<dyn BusModule>,
+    pub_tx: &mpsc::UnboundedSender<Delivery>,
+    patterns: Vec<String>,
+    include_gather: bool,
+) -> HashMap<String, PatternDecl> {
+    if patterns.is_empty() {
+        return HashMap::new();
+    }
+    let bus = bus.clone();
+    let key = key.clone();
+    let module = Arc::clone(module);
+    let pub_tx = pub_tx.clone();
+    run_zenoh_sync(async move {
+        declare_patterns_async(
+            &bus,
+            &key,
+            instance_id,
+            &module,
+            &pub_tx,
+            patterns,
+            include_gather,
+        )
+        .await
+    })
+}
+
+pub(super) fn declare_node_queryable(bus: &Bus) -> Option<ZenohGuard<Queryable<()>>> {
+    let sub_key = node_query_sub(&bus.0.node_seg);
+    let prefix = node_query_prefix(&bus.0.node_seg);
+    let session_c = (*bus.0.session).clone();
+    let bus_c = bus.clone();
+    run_zenoh_sync(async move {
+        session_c
+            .declare_queryable(&sub_key)
+            .complete(true)
+            .allowed_origin(Locality::Remote)
+            .callback(move |query| {
+                let bus = bus_c.clone();
+                let prefix = prefix.clone();
+                wasm_executor().spawn(async move {
+                    super::dispatch::handle_inbound_node_query(bus, prefix, query).await;
+                });
+            })
+            .await
+            .ok()
+            .map(ZenohGuard::new)
+    })
 }

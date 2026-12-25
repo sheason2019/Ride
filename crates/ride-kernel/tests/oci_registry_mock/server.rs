@@ -89,7 +89,7 @@ pub fn publish_module(
         module_id,
         (tag, version, protocol),
         ui_js,
-        &["host_fs"],
+        &[ride_kernel::PERM_HOST_FS],
     )
 }
 
@@ -99,7 +99,7 @@ pub fn publish_module_with_perms(
     module_id: &str,
     (tag, version, protocol): (&str, &str, &str),
     ui_js: &[u8],
-    dangerous_perms: &[&str],
+    uses_perms: &[&str],
 ) -> ModuleRevision {
     let wasm = fixture_wasm();
     let assets_gz = build_assets_tar_gz(ui_js);
@@ -107,7 +107,7 @@ pub fn publish_module_with_perms(
         "id": module_id,
         "version": version,
         "protocol": protocol,
-        "permissions": { "dangerous": dangerous_perms },
+        "permissions": { "uses": uses_perms },
         "wasm": "hello.wasm",
         "assets": "ui/hello"
     });
@@ -245,7 +245,7 @@ pub fn publish_meta_package(
         "version": version,
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "dependencies": dependencies,
-        "permissions": { "dangerous": [] }
+        "permissions": {}
     });
     let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
     let meta_hex = sha256_hex(&metadata_bytes);

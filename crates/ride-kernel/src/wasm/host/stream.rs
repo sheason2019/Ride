@@ -146,13 +146,19 @@ impl StreamProducer<HostState> for DeliveryStreamProducer {
         }
         let guard = matches!(delivery.responder, DeliveryResponder::Unary(_))
             .then(|| ActiveDeliveryGuard::enter(&this.active, &this.retired, &this.draining));
+        let trace_id = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
+        let state = store.data_mut();
+        state
+            .active_traces
+            .insert(trace_id, delivery.meta.call_chain.clone());
         let entry = HostDelivery {
+            trace_id,
             meta: delivery.meta,
             payload: delivery.payload,
             responder: Some(delivery.responder),
             _active: guard,
         };
-        let resource = store.data_mut().table.push(entry)?;
+        let resource = state.table.push(entry)?;
         dst.set_buffer(Some(resource));
         Poll::Ready(Ok(StreamResult::Completed))
     }

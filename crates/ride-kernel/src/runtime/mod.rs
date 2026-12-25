@@ -569,6 +569,57 @@ impl KernelRuntime {
         ))
     }
 
+    pub fn permission_channel(
+        &self,
+    ) -> Result<crate::permission_broker::PermissionChannel, KernelError> {
+        let peer = self.peer_state()?;
+        Ok(crate::permission_broker::PermissionChannel::new(
+            self.inner.bus.clone(),
+            Arc::clone(&peer.permission_state),
+        ))
+    }
+
+    pub async fn permissions_pending(
+        &self,
+    ) -> Result<Vec<crate::permissions::PendingApprovalRequest>, KernelError> {
+        self.permission_channel()?.list_pending().await
+    }
+
+    pub async fn permission_definitions(
+        &self,
+    ) -> Result<Vec<crate::permissions::PermissionDefinitionView>, KernelError> {
+        use crate::permission_broker::PermissionRpcExt;
+        self.permission_channel()?
+            .list_permission_definitions()
+            .await
+    }
+
+    pub async fn resolve_permission(
+        &self,
+        request_id: &str,
+        decision: crate::permissions::RuntimeApprovalDecision,
+    ) -> Result<bool, KernelError> {
+        use crate::permission_broker::PermissionRpcExt;
+        self.permission_channel()?
+            .resolve_permission(request_id, decision)
+            .await
+    }
+
+    pub async fn set_permission_grant(
+        &self,
+        package_id: &str,
+        permission: &str,
+        decision: crate::permissions::PermissionDecision,
+    ) -> Result<ModuleReport, KernelError> {
+        use crate::permission_broker::PermissionRpcExt;
+        let report = self
+            .permission_channel()?
+            .set_permission_grant(package_id, permission, decision)
+            .await?;
+        let _ = self.sync_modules().await;
+        Ok(report)
+    }
+
     async fn sync_if_enabled(&self, report: ModuleReport) -> ModuleReport {
         if report.enabled {
             let _ = self.sync_modules().await;
@@ -669,6 +720,7 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
             crate::wasm::GatherOptions {
                 scope: crate::wasm::GatherScope::Local,
                 timeout_ms: None,
+                trace_id: None,
             },
         )
         .await;
@@ -677,7 +729,8 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::{ModuleContext, ModuleManifest, ModulePermissions, WasmModule, WasmRuntime};
+    use crate::permissions::{ApprovalPolicy, PermissionDefinition, PermissionGrants};
+    use crate::wasm::{ModuleContext, ModuleManifest, WasmModule, WasmRuntime};
     use std::path::Path;
 
     fn hello_fixture_wasm() -> Vec<u8> {
@@ -701,11 +754,23 @@ mod tests {
 
     fn prepare_central_notes_wasm(sandbox: &Path) -> Arc<WasmModule> {
         let runtime = WasmRuntime::new().expect("wasm runtime");
-        let manifest = ModuleManifest::new("local/notes-central");
+        let mut manifest = ModuleManifest::new("local/notes-central");
+        manifest.permissions.defines.push(PermissionDefinition {
+            name: "rpc".into(),
+            description: "Call notes-central RPC and updates".into(),
+            approval: ApprovalPolicy::Install,
+            channels: vec!["#rpc".into(), "#updates".into()],
+        });
+        manifest.permissions.defines.push(PermissionDefinition {
+            name: "admin".into(),
+            description: "Call notes-central admin channel".into(),
+            approval: ApprovalPolicy::Install,
+            channels: vec!["#admin".into()],
+        });
         let ctx = ModuleContext::new(
             "local/notes-central",
             sandbox.to_path_buf(),
-            ModulePermissions::default(),
+            PermissionGrants::default(),
         );
         Arc::new(
             runtime
@@ -872,8 +937,7 @@ mod tests {
                 "version": "0.4.0",
                 "protocol": "0.1.2",
                 "wasm": "mod.wasm",
-                "assets": "ui",
-                "capabilities": ["agent.read"]
+                "assets": "ui"
             }),
             &[("mod.wasm", &wasm), ("ui/index.txt", b"asset-payload")],
             &[],
@@ -925,7 +989,9 @@ mod tests {
                 "protocol": "0.1.2",
                 "wasm": "notes_peer.wasm",
                 "assets": "ui",
-                "capabilities": [],
+                "permissions": {
+                    "uses": ["local/notes-central:rpc"]
+                },
                 "listens": [
                     "local/notes-peer#rpc",
                     KERNEL_FLUSH_CHANNEL
@@ -1004,6 +1070,7 @@ mod tests {
             allow_draining: false,
             target: Some(target),
             timeout_ms: Some(10_000),
+            trace_id: None,
         };
         let rpc_raw = peer
             .bus()
@@ -1022,6 +1089,20 @@ mod tests {
         assert_eq!(rpc_reply["caller"], "local/notes-peer");
         assert_eq!(rpc_reply["request"]["ping"], 42);
 
+        // Permission denial when module calls a protected channel without declaring its permission.
+        let denied = peer
+            .bus()
+            .request_typed(
+                caller.clone(),
+                Some("local".to_string()),
+                "local/notes-central#admin",
+                serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
+                opts(central_target.clone()),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code(), "forbidden");
         // Targeted bus request_stream receives chunk directly over Zenoh.
         let (responder, mut stream) = peer
             .bus()

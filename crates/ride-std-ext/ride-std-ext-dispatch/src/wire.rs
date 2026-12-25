@@ -44,6 +44,16 @@ pub async fn serve_execute(d: Delivery) {
             return;
         }
     };
+    if let Err(err) = d
+        .require_permission(
+            "tools/exec".to_string(),
+            Some(req.request.tool_name.clone()),
+        )
+        .await
+    {
+        d.fail(&err);
+        return;
+    }
     let chunk_tx = |event: ToolOutputEvent| -> bool {
         let Ok(bytes) = serde_json::to_vec(&RemoteExecuteChunk::Output { event }) else {
             return false;

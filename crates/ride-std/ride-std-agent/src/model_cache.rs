@@ -45,6 +45,7 @@ pub(crate) async fn refresh() {
         allow_draining: false,
         target: None,
         timeout_ms: None,
+        trace_id: None,
     };
     if let Ok(raw) = bus::request(CATALOG_CHANNEL.to_string(), Vec::new(), opts).await
         && !raw.is_empty()

@@ -148,7 +148,7 @@ describe('HashRouter persistence across boot hydration and sync', () => {
         enabled: true,
         explicit: true,
         pending_permissions: [],
-        approved_permissions: [],
+        required_permissions: [],
         essential: false,
         order: 10,
         source: { kind: 'local' },

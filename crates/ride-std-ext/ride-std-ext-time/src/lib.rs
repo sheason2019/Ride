@@ -763,6 +763,7 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                             allow_draining: false,
                             target: None,
                             timeout_ms: Some(1_000),
+                            trace_id: None,
                         },
                     )
                 };
