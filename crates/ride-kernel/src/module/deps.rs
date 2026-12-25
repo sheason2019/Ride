@@ -1740,4 +1740,84 @@ mod tests {
             plan.start_order
         );
     }
+
+    #[test]
+    fn real_ride_std_core_channels_compile_validators_and_reject_bad_json() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let wasm_paths = [
+            "crates/ride-std/ride-std-provider/module.json",
+            "crates/ride-std/ride-std-agent/module.json",
+            "crates/ride-std/ride-std-peer/module.json",
+            "crates/ride-std/ride-std-chat/module.json",
+            "crates/ride-std-ext/ride-std-ext-dispatch/module.json",
+            "crates/ride-std-ext/ride-std-ext-subagents/module.json",
+            "crates/ride-std-ext/ride-std-ext-mcp/module.json",
+            "crates/ride-std-ext/ride-std-ext-time/module.json",
+            "crates/ride-std-ext/ride-std-ext-counter/module.json",
+        ];
+        for rel in wasm_paths {
+            let raw = std::fs::read_to_string(repo_root.join(rel)).unwrap();
+            let m = ModuleManifest::parse(&raw).unwrap();
+            let compiled = m.compiled_asyncapi().unwrap();
+            let has_real_validator = compiled.operations.iter().any(|op| {
+                !matches!(op.request_validator, crate::asyncapi::PayloadValidator::Any)
+                    || !matches!(op.reply_validator, crate::asyncapi::PayloadValidator::Any)
+            });
+            assert!(
+                has_real_validator,
+                "{rel} must compile at least one non-Any PayloadValidator"
+            );
+        }
+
+        for (rel, channel) in [
+            (
+                "crates/ride-std/ride-std-provider/module.json",
+                "provider/llm/stream",
+            ),
+            (
+                "crates/ride-std/ride-std-agent/module.json",
+                "agent/session/api",
+            ),
+            (
+                "crates/ride-std/ride-std-peer/module.json",
+                "peer/session/control",
+            ),
+        ] {
+            let raw = std::fs::read_to_string(repo_root.join(rel)).unwrap();
+            let m = ModuleManifest::parse(&raw).unwrap();
+            let compiled = m.compiled_asyncapi().unwrap();
+            let (op, _) = compiled
+                .find_authority(channel)
+                .unwrap_or_else(|| panic!("missing authority {channel} on {}", m.id));
+            assert!(
+                !matches!(op.request_validator, crate::asyncapi::PayloadValidator::Any),
+                "{} {channel} must compile a real request validator",
+                m.id
+            );
+            assert!(
+                op.request_validator.validate_bytes(b"{not-json").is_err(),
+                "{} {channel} must reject invalid JSON",
+                m.id
+            );
+            assert!(
+                op.request_validator.validate_bytes(b"{}").is_err(),
+                "{} {channel} must reject empty object missing required fields",
+                m.id
+            );
+            if channel == "provider/llm/stream" {
+                assert!(
+                    op.reply_validator
+                        .validate_bytes(br#"[{"Text":"hi"}]"#)
+                        .is_ok(),
+                    "provider/llm/stream reply chunk must accept Vec<PromptDelta>"
+                );
+                assert!(
+                    op.reply_validator
+                        .validate_bytes(br#"{"Text":"hi"}"#)
+                        .is_err(),
+                    "provider/llm/stream reply chunk must reject single PromptDelta object"
+                );
+            }
+        }
+    }
 }

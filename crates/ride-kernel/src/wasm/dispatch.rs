@@ -436,16 +436,16 @@ impl Bus {
                 key_expr,
                 opts: inner_opts,
             } => {
-                self.authorize_and_validate_outbound(
-                    &meta.caller,
-                    OperationAction::Send,
-                    OperationMode::Request,
-                    &meta.channel,
-                    &payload,
-                    &meta.call_chain,
+                self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                    caller: &meta.caller,
+                    action: OperationAction::Send,
+                    mode: OperationMode::Request,
+                    channel: &meta.channel,
+                    payload: &payload,
+                    call_chain: &meta.call_chain,
                     timeout,
                     from_network,
-                )
+                })
                 .await?;
                 query_remote_unary(RemoteQuery {
                     session: &central
@@ -461,16 +461,16 @@ impl Bus {
                 .await
             }
             DispatchTarget::RemoteCentral => {
-                self.authorize_and_validate_outbound(
-                    &meta.caller,
-                    OperationAction::Send,
-                    OperationMode::Request,
-                    &meta.channel,
-                    &payload,
-                    &meta.call_chain,
+                self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                    caller: &meta.caller,
+                    action: OperationAction::Send,
+                    mode: OperationMode::Request,
+                    channel: &meta.channel,
+                    payload: &payload,
+                    call_chain: &meta.call_chain,
                     timeout,
                     from_network,
-                )
+                })
                 .await?;
                 self.call_central_unary(
                     &meta.caller,
@@ -532,16 +532,16 @@ impl Bus {
         KernelError,
     > {
         let auth = self
-            .authorize_and_validate_outbound(
-                &delivery.meta.caller,
-                OperationAction::Send,
+            .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                caller: &delivery.meta.caller,
+                action: OperationAction::Send,
                 mode,
-                &delivery.meta.channel,
-                &delivery.payload,
-                &delivery.meta.call_chain,
+                channel: &delivery.meta.channel,
+                payload: &delivery.payload,
+                call_chain: &delivery.meta.call_chain,
                 timeout,
                 from_network,
-            )
+            })
             .await?;
         let channel = delivery.meta.channel.clone();
         let target_bus = if key.is_host() {
@@ -600,16 +600,16 @@ impl Bus {
                 key_expr,
                 opts: inner_opts,
             } => {
-                self.authorize_and_validate_outbound(
-                    &meta.caller,
-                    OperationAction::Send,
-                    OperationMode::RequestStream,
-                    &meta.channel,
-                    &payload,
-                    &meta.call_chain,
+                self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                    caller: &meta.caller,
+                    action: OperationAction::Send,
+                    mode: OperationMode::RequestStream,
+                    channel: &meta.channel,
+                    payload: &payload,
+                    call_chain: &meta.call_chain,
                     timeout,
                     from_network,
-                )
+                })
                 .await?;
                 query_remote_stream(RemoteQuery {
                     session: &central
@@ -625,16 +625,16 @@ impl Bus {
                 .await
             }
             DispatchTarget::RemoteCentral => {
-                self.authorize_and_validate_outbound(
-                    &meta.caller,
-                    OperationAction::Send,
-                    OperationMode::RequestStream,
-                    &meta.channel,
-                    &payload,
-                    &meta.call_chain,
+                self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                    caller: &meta.caller,
+                    action: OperationAction::Send,
+                    mode: OperationMode::RequestStream,
+                    channel: &meta.channel,
+                    payload: &payload,
+                    call_chain: &meta.call_chain,
                     timeout,
                     from_network,
-                )
+                })
                 .await?;
                 self.call_central_stream(
                     &meta.caller,
@@ -710,16 +710,16 @@ impl Bus {
         opts: GatherOptions,
     ) -> Result<Vec<ContributionData>, String> {
         let call_chain = normalize_call_chain(&caller, call_chain);
-        self.authorize_and_validate_outbound(
-            &caller,
-            OperationAction::Send,
-            OperationMode::Gather,
+        self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+            caller: &caller,
+            action: OperationAction::Send,
+            mode: OperationMode::Gather,
             channel,
-            &payload,
-            &call_chain,
-            opts.timeout_ms.map(Duration::from_millis),
-            false,
-        )
+            payload: &payload,
+            call_chain: &call_chain,
+            timeout: opts.timeout_ms.map(Duration::from_millis),
+            from_network: false,
+        })
         .await
         .map_err(|err| err.guest_error())?;
         let local_only = self.effective_channel_locality(channel) == ChannelLocality::Local;
@@ -865,16 +865,16 @@ impl Bus {
         opts: PublishOptions,
     ) -> Result<(), String> {
         let call_chain = normalize_call_chain(&caller, call_chain);
-        self.authorize_and_validate_outbound(
-            &caller,
-            OperationAction::Send,
-            OperationMode::Publish,
+        self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+            caller: &caller,
+            action: OperationAction::Send,
+            mode: OperationMode::Publish,
             channel,
-            &payload,
-            &call_chain,
-            None,
-            false,
-        )
+            payload: &payload,
+            call_chain: &call_chain,
+            timeout: None,
+            from_network: false,
+        })
         .await
         .map_err(|err| err.guest_error())?;
         let locality_rule = self.effective_channel_locality(channel);

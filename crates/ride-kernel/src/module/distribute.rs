@@ -17,10 +17,7 @@ use super::cas::{BlobCas, OciAssetIndex};
 use super::identity::storage_key;
 use super::install::ModuleLoader;
 use super::state::ModuleState;
-use super::{
-    ModuleDirs, PeerModuleEntry, PeerModuleManifest, is_valid_sha256_hex, module_effective_grants,
-    sha256_hex,
-};
+use super::{ModuleDirs, PeerModuleEntry, PeerModuleManifest, is_valid_sha256_hex, sha256_hex};
 use crate::permissions::PermissionGrants;
 use crate::wasm::ModuleManifest;
 
@@ -260,7 +257,7 @@ fn build_peer_module_entry(
     let (assets_sha256, assets_size) =
         resolve_peer_assets_blob(src, oci_index, resolved_assets.as_ref(), state)?;
 
-    let grants = module_effective_grants(module, &src.state);
+    let grants = src.state.permission_grants.clone();
     Ok(Some(PeerModuleEntry {
         id: module.id.clone(),
         storage_key: sk,

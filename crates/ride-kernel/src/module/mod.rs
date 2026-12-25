@@ -282,10 +282,6 @@ fn link_or_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     }
 }
 
-pub fn module_effective_grants(_module: &ModuleManifest, state: &ModuleState) -> PermissionGrants {
-    state.permission_grants.clone()
-}
-
 pub fn module_defined_permissions(module: &ModuleManifest) -> Vec<PermissionDefinitionView> {
     let Some(spec) = module.compiled_asyncapi() else {
         return Vec::new();
@@ -335,7 +331,7 @@ pub fn module_grant_views(
             None => (
                 String::new(),
                 String::new(),
-                DefaultPermission::Allow,
+                DefaultPermission::Reject,
                 false,
             ),
         };

@@ -357,16 +357,16 @@ async fn handle_gather_query(
     };
     if !g.local
         && let Err(err) = bus
-            .authorize_and_validate_outbound(
-                &g.caller,
-                crate::asyncapi::OperationAction::Send,
-                crate::asyncapi::OperationMode::Gather,
-                &g.channel,
-                &g.payload,
-                &g.call_chain,
-                g.timeout_ms.map(Duration::from_millis),
-                true,
-            )
+            .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                caller: &g.caller,
+                action: crate::asyncapi::OperationAction::Send,
+                mode: crate::asyncapi::OperationMode::Gather,
+                channel: &g.channel,
+                payload: &g.payload,
+                call_chain: &g.call_chain,
+                timeout: g.timeout_ms.map(Duration::from_millis),
+                from_network: true,
+            })
             .await
     {
         let _ = query

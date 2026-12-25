@@ -14,7 +14,29 @@
     "channels": {
       "chatExtMiniapps": {
         "address": "chat/ext/miniapps",
-        "description": "Discover MiniApp entries registered for ride-std-chat"
+        "description": "Discover MiniApp entries registered for ride-std-chat",
+        "messages": {
+          "reply": {
+            "payload": {
+              "type": "object",
+              "required": ["miniapps"],
+              "properties": {
+                "miniapps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "title", "path"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "title": { "type": "string" },
+                      "path": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "operations": {
@@ -23,7 +45,11 @@
         "channel": { "$ref": "#/channels/chatExtMiniapps" },
         "x-mode": "gather",
         "x-locality": "any",
-        "summary": "Respond with the Counter MiniApp entry descriptor"
+        "summary": "Respond with the Counter MiniApp entry descriptor",
+        "reply": {
+          "channel": { "$ref": "#/channels/chatExtMiniapps" },
+          "messages": [{ "$ref": "#/channels/chatExtMiniapps/messages/reply" }]
+        }
       }
     }
   }

@@ -405,18 +405,19 @@ async fn locality_central_blocks_peer_authority_and_local_blocks_remote() {
         .expect_err("central locality cannot be served by peer");
     assert!(err.reason().contains("central locality"), "{err}");
 
+    let remote_caller = ModuleKey::new("ghcr.io/alice/remote");
     let local_err = peer_orch
         .bus()
-        .authorize_and_validate_outbound(
-            &ModuleKey::new("ghcr.io/alice/remote"),
-            OperationAction::Send,
-            OperationMode::Request,
-            "kernel/state/read",
-            b"{}",
-            &[ModuleKey::new("ghcr.io/alice/remote")],
-            None,
-            true,
-        )
+        .authorize_and_validate_outbound(crate::wasm::authz::OutboundCallCtx {
+            caller: &remote_caller,
+            action: OperationAction::Send,
+            mode: OperationMode::Request,
+            channel: "kernel/state/read",
+            payload: b"{}",
+            call_chain: std::slice::from_ref(&remote_caller),
+            timeout: None,
+            from_network: true,
+        })
         .await
         .err()
         .expect("local-only channel must reject remote caller");

@@ -12,8 +12,7 @@ pub(super) use super::install_helpers::{existing_oci_digest, grants_for};
 use super::lifecycle::unmount_module_id;
 use super::state::{ModuleSource, ModuleState};
 use super::{
-    LoaderContext, ModuleDirs, module_effective_grants, module_effectively_enabled,
-    module_pending_permissions, sha256_hex,
+    LoaderContext, ModuleDirs, module_effectively_enabled, module_pending_permissions, sha256_hex,
 };
 use crate::permissions::{PermissionGrants, grants_allow, requires_wasi_reinstantiate};
 use crate::wasm::ModuleManifest;
@@ -628,7 +627,7 @@ impl ModuleLoader {
 
         let mut prepared_fp: Option<(Arc<dyn crate::wasm::BusModule>, String)> = None;
         if active && manifest.wasm.is_some() {
-            let effective = module_effective_grants(manifest, &provisional);
+            let effective = provisional.permission_grants.clone();
             let fp = match self.module_fingerprint_full(staging, manifest, &effective) {
                 Ok(fp) => fp,
                 Err(err) => {

@@ -11,21 +11,21 @@
       "description": "Zero-permission time annotation extension."
     },
     "channels": {
-      "agentEventsBus": { "address": "agent/events/bus" },
-      "agentExtInstruction": { "address": "agent/ext/instruction" },
-      "agentExtPromptIngest": { "address": "agent/ext/prompt-ingest" },
-      "agentExtToolAnnotate": { "address": "agent/ext/tool-annotate" },
-      "agentExtAssistantAnnotate": { "address": "agent/ext/assistant-annotate" },
+      "agentEventsBus": { "address": "agent/events/bus", "messages": { "event": { "payload": { "$ref": "#/components/schemas/AgentEvent" } } } },
+      "agentExtInstruction": { "address": "agent/ext/instruction", "messages": { "reply": { "payload": { "$ref": "#/components/schemas/InstructionResponse" } } } },
+      "agentExtPromptIngest": { "address": "agent/ext/prompt-ingest", "messages": { "request": { "payload": { "$ref": "#/components/schemas/PromptIngestRequest" } }, "reply": { "payload": { "$ref": "#/components/schemas/PromptIngestResponse" } } } },
+      "agentExtToolAnnotate": { "address": "agent/ext/tool-annotate", "messages": { "request": { "payload": { "$ref": "#/components/schemas/ToolAnnotateRequest" } }, "reply": { "payload": { "$ref": "#/components/schemas/ToolAnnotateResponse" } } } },
+      "agentExtAssistantAnnotate": { "address": "agent/ext/assistant-annotate", "messages": { "request": { "payload": { "$ref": "#/components/schemas/AssistantAnnotateRequest" } }, "reply": { "payload": { "$ref": "#/components/schemas/AssistantAnnotateResponse" } } } },
       "peerExtDecorateRow": { "address": "peer/ext/decorate-row" },
       "peerExtDecorateAgents": { "address": "peer/ext/decorate-agents" },
       "peerExtChanged": { "address": "peer/ext/changed" }
     },
     "operations": {
-      "onAgentEventsBus": { "action": "receive", "channel": { "$ref": "#/channels/agentEventsBus" }, "x-mode": "publish", "x-locality": "local" },
-      "onInstruction": { "action": "receive", "channel": { "$ref": "#/channels/agentExtInstruction" }, "x-mode": "gather", "x-locality": "local" },
-      "onPromptIngest": { "action": "receive", "channel": { "$ref": "#/channels/agentExtPromptIngest" }, "x-mode": "gather", "x-locality": "local" },
-      "onToolAnnotate": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolAnnotate" }, "x-mode": "gather", "x-locality": "local" },
-      "onAssistantAnnotate": { "action": "receive", "channel": { "$ref": "#/channels/agentExtAssistantAnnotate" }, "x-mode": "gather", "x-locality": "local" },
+      "onAgentEventsBus": { "action": "receive", "channel": { "$ref": "#/channels/agentEventsBus" }, "x-mode": "publish", "x-locality": "local", "messages": [{ "$ref": "#/channels/agentEventsBus/messages/event" }] },
+      "onInstruction": { "action": "receive", "channel": { "$ref": "#/channels/agentExtInstruction" }, "x-mode": "gather", "x-locality": "local", "reply": { "channel": { "$ref": "#/channels/agentExtInstruction" }, "messages": [{ "$ref": "#/channels/agentExtInstruction/messages/reply" }] } },
+      "onPromptIngest": { "action": "receive", "channel": { "$ref": "#/channels/agentExtPromptIngest" }, "x-mode": "gather", "x-locality": "local", "messages": [{ "$ref": "#/channels/agentExtPromptIngest/messages/request" }], "reply": { "channel": { "$ref": "#/channels/agentExtPromptIngest" }, "messages": [{ "$ref": "#/channels/agentExtPromptIngest/messages/reply" }] } },
+      "onToolAnnotate": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolAnnotate" }, "x-mode": "gather", "x-locality": "local", "messages": [{ "$ref": "#/channels/agentExtToolAnnotate/messages/request" }], "reply": { "channel": { "$ref": "#/channels/agentExtToolAnnotate" }, "messages": [{ "$ref": "#/channels/agentExtToolAnnotate/messages/reply" }] } },
+      "onAssistantAnnotate": { "action": "receive", "channel": { "$ref": "#/channels/agentExtAssistantAnnotate" }, "x-mode": "gather", "x-locality": "local", "messages": [{ "$ref": "#/channels/agentExtAssistantAnnotate/messages/request" }], "reply": { "channel": { "$ref": "#/channels/agentExtAssistantAnnotate" }, "messages": [{ "$ref": "#/channels/agentExtAssistantAnnotate/messages/reply" }] } },
       "onDecorateRow": { "action": "receive", "channel": { "$ref": "#/channels/peerExtDecorateRow" }, "x-mode": "gather", "x-locality": "local" },
       "onDecorateAgents": { "action": "receive", "channel": { "$ref": "#/channels/peerExtDecorateAgents" }, "x-mode": "gather", "x-locality": "local" },
       "notifyPeerChanged": { "action": "send", "channel": { "$ref": "#/channels/peerExtChanged" }, "x-mode": "request", "x-locality": "local", "x-optional": true }

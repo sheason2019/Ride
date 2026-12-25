@@ -19,8 +19,8 @@ use super::oci_contract::{
 };
 use super::state::{ModuleSource, ModuleState};
 use super::{
-    CanonicalId, ModuleDirs, ModuleView, module_effective_grants, module_effectively_enabled,
-    module_pending_permissions, storage_key,
+    CanonicalId, ModuleDirs, ModuleView, module_effectively_enabled, module_pending_permissions,
+    storage_key,
 };
 
 type PreparedModuleWithFp = (Arc<dyn crate::wasm::BusModule>, String);
@@ -77,7 +77,7 @@ impl ModuleLoader {
             .permission_grants
             .insert(canonical_perm.clone(), decision);
         state.save(&dirs.state())?;
-        let effective = module_effective_grants(&manifest, &state);
+        let effective = state.permission_grants.clone();
         bus.replace_module_grants(&ModuleKey::new(id), effective);
         self.reconcile_runtime(bus).await;
 
@@ -344,7 +344,7 @@ impl ModuleLoader {
                 continue;
             }
             let dirs = ModuleDirs::new(&self.context.paths, id);
-            let effective = module_effective_grants(manifest, state);
+            let effective = state.permission_grants.clone();
             let fp = match self.module_fingerprint_full(&dirs.code(), manifest, &effective) {
                 Ok(fp) => fp,
                 Err(err) => {
@@ -554,7 +554,7 @@ impl ModuleLoader {
         if manifest.wasm.is_none() || !module_effectively_enabled(&manifest, state, all_defs) {
             return Ok(None);
         }
-        let grants = module_effective_grants(&manifest, state);
+        let grants = state.permission_grants.clone();
         self.prepare_one_module(&dirs.code(), &manifest, &grants)
     }
 

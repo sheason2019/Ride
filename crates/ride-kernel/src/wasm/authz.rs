@@ -47,6 +47,27 @@ pub(crate) struct ChannelAuthority {
     pub reply_validator: PayloadValidator,
 }
 
+pub(crate) struct OutboundCallCtx<'a> {
+    pub(crate) caller: &'a ModuleKey,
+    pub(crate) action: OperationAction,
+    pub(crate) mode: OperationMode,
+    pub(crate) channel: &'a str,
+    pub(crate) payload: &'a [u8],
+    pub(crate) call_chain: &'a [ModuleKey],
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) from_network: bool,
+}
+
+struct AuthCheckCtx<'a> {
+    caller: &'a ModuleKey,
+    auth: &'a ChannelAuthority,
+    grants: &'a PermissionGrants,
+    channel: &'a str,
+    detail: Option<String>,
+    call_chain: &'a [ModuleKey],
+    timeout: Option<Duration>,
+}
+
 impl Bus {
     /// Returns the effective `(compiled_asyncapi, grants)` snapshot for `key`.
     pub fn module_contract_snapshot(
@@ -227,8 +248,16 @@ impl Bus {
         let auth = self.find_channel_authority(channel).ok_or_else(|| {
             KernelError::Forbidden(format!("unknown virtual channel `{channel}`"))
         })?;
-        self.enforce_authority(caller, &auth, &grants, channel, detail, call_chain, None)
-            .await
+        self.enforce_authority(AuthCheckCtx {
+            caller,
+            auth: &auth,
+            grants: &grants,
+            channel,
+            detail,
+            call_chain,
+            timeout: None,
+        })
+        .await
     }
 
     fn eval_authority_sync(
@@ -250,17 +279,16 @@ impl Bus {
         auth.default_permission == DefaultPermission::Allow
     }
 
-    #[allow(clippy::too_many_arguments, reason = "internal kernel policy check")]
-    async fn enforce_authority(
-        &self,
-        caller: &ModuleKey,
-        auth: &ChannelAuthority,
-        grants: &PermissionGrants,
-        channel: &str,
-        detail: Option<String>,
-        call_chain: &[ModuleKey],
-        timeout: Option<Duration>,
-    ) -> Result<(), KernelError> {
+    async fn enforce_authority(&self, ctx: AuthCheckCtx<'_>) -> Result<(), KernelError> {
+        let AuthCheckCtx {
+            caller,
+            auth,
+            grants,
+            channel,
+            detail,
+            call_chain,
+            timeout,
+        } = ctx;
         if auth.provider == caller.as_str() {
             return Ok(());
         }
@@ -345,18 +373,20 @@ impl Bus {
 
     /// Checks closed-world caller declaration, channel mode, locality, authority ACL,
     /// and validates the outbound payload bytes against the compiled JSON/Binary schema.
-    #[allow(clippy::too_many_arguments, reason = "internal kernel policy check")]
     pub(crate) async fn authorize_and_validate_outbound(
         &self,
-        caller: &ModuleKey,
-        action: OperationAction,
-        mode: OperationMode,
-        channel: &str,
-        payload: &[u8],
-        call_chain: &[ModuleKey],
-        timeout: Option<Duration>,
-        from_network: bool,
+        ctx: OutboundCallCtx<'_>,
     ) -> Result<Option<ChannelAuthority>, KernelError> {
+        let OutboundCallCtx {
+            caller,
+            action,
+            mode,
+            channel,
+            payload,
+            call_chain,
+            timeout,
+            from_network,
+        } = ctx;
         check_call_chain_depth(call_chain)?;
         if from_network && self.effective_channel_locality(channel) == ChannelLocality::Local {
             return Err(KernelError::Forbidden(format!(
@@ -414,8 +444,16 @@ impl Bus {
                 })?;
             }
             if a.provider != caller.as_str() {
-                self.enforce_authority(caller, a, &grants, channel, None, call_chain, timeout)
-                    .await?;
+                self.enforce_authority(AuthCheckCtx {
+                    caller,
+                    auth: a,
+                    grants: &grants,
+                    channel,
+                    detail: None,
+                    call_chain,
+                    timeout,
+                })
+                .await?;
             }
         }
         Ok(auth)
@@ -470,15 +508,15 @@ impl Bus {
         if !op.is_authority()
             && let Some(auth) = self.find_channel_authority(pattern)
         {
-            self.enforce_authority(
+            self.enforce_authority(AuthCheckCtx {
                 caller,
-                &auth,
-                &grants,
-                pattern,
-                None,
-                std::slice::from_ref(caller),
-                None,
-            )
+                auth: &auth,
+                grants: &grants,
+                channel: pattern,
+                detail: None,
+                call_chain: std::slice::from_ref(caller),
+                timeout: None,
+            })
             .await?;
         }
         Ok(())
@@ -520,15 +558,15 @@ impl Bus {
         if action == OperationAction::Receive
             && let Some(auth) = self.find_channel_authority(channel)
         {
-            self.enforce_authority(
+            self.enforce_authority(AuthCheckCtx {
                 caller,
-                &auth,
-                &grants,
+                auth: &auth,
+                grants: &grants,
                 channel,
-                None,
-                std::slice::from_ref(caller),
-                None,
-            )
+                detail: None,
+                call_chain: std::slice::from_ref(caller),
+                timeout: None,
+            })
             .await?;
         }
         Ok(())

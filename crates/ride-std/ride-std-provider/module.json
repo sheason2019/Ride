@@ -15,21 +15,21 @@
       "kernelConfigProviders": { "address": "kernel/config/providers", "description": "Read and update shared config section `providers`" },
       "kernelConfigReload": { "address": "kernel/config/reload", "description": "Reload shared central configuration from disk" },
       "kernelConfigChanged": { "address": "kernel/config/changed", "description": "Shared configuration section change notification" },
-      "providerCatalogRead": { "address": "provider/catalog/read", "description": "Read sanitized model catalog", "x-default-permissions": "allow" },
+      "providerCatalogRead": { "address": "provider/catalog/read", "description": "Read sanitized model catalog", "x-default-permissions": "allow", "messages": { "reply": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
       "providerCatalogReload": { "address": "provider/catalog/reload", "description": "Reload provider configuration and republish catalog", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-peer", "ghcr.io/sheason2019/ride-std-chat"] },
-      "providerConfigRpc": { "address": "provider/config/rpc", "description": "Inspect, validate, and save provider configurations", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-chat"] },
-      "providerModelsLive": { "address": "provider/models/live", "description": "Broadcast refreshed model catalog snapshots", "x-default-permissions": "allow" },
-      "providerLlmStream": { "address": "provider/llm/stream", "description": "Stream LLM completion deltas", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"] }
+      "providerConfigRpc": { "address": "provider/config/rpc", "description": "Inspect, validate, and save provider configurations", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-chat"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProvidersRequest" } } } },
+      "providerModelsLive": { "address": "provider/models/live", "description": "Broadcast refreshed model catalog snapshots", "x-default-permissions": "allow", "messages": { "event": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
+      "providerLlmStream": { "address": "provider/llm/stream", "description": "Stream LLM completion deltas", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProviderStreamRequest" } }, "delta": { "payload": { "type": "array", "items": { "$ref": "#/components/schemas/PromptDelta" } } } } }
     },
     "operations": {
       "accessProvidersConfig": { "action": "send", "channel": { "$ref": "#/channels/kernelConfigProviders" }, "x-mode": "request", "x-locality": "central", "summary": "Read and update LLM provider configurations" },
       "reloadKernelConfig": { "action": "send", "channel": { "$ref": "#/channels/kernelConfigReload" }, "x-mode": "request", "x-locality": "central", "summary": "Reload shared config from disk" },
       "onConfigChanged": { "action": "receive", "channel": { "$ref": "#/channels/kernelConfigChanged" }, "x-mode": "publish", "x-locality": "local" },
-      "serveCatalogRead": { "action": "receive", "channel": { "$ref": "#/channels/providerCatalogRead" }, "x-mode": "request", "x-locality": "central" },
+      "serveCatalogRead": { "action": "receive", "channel": { "$ref": "#/channels/providerCatalogRead" }, "x-mode": "request", "x-locality": "central", "reply": { "channel": { "$ref": "#/channels/providerCatalogRead" }, "messages": [{ "$ref": "#/channels/providerCatalogRead/messages/reply" }] } },
       "serveCatalogReload": { "action": "receive", "channel": { "$ref": "#/channels/providerCatalogReload" }, "x-mode": "request", "x-locality": "central" },
-      "serveConfigRpc": { "action": "receive", "channel": { "$ref": "#/channels/providerConfigRpc" }, "x-mode": "request", "x-locality": "central" },
-      "publishModelsLive": { "action": "send", "channel": { "$ref": "#/channels/providerModelsLive" }, "x-mode": "publish", "x-locality": "any" },
-      "serveLlmStream": { "action": "receive", "channel": { "$ref": "#/channels/providerLlmStream" }, "x-mode": "request_stream", "x-locality": "central" }
+      "serveConfigRpc": { "action": "receive", "channel": { "$ref": "#/channels/providerConfigRpc" }, "x-mode": "request", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerConfigRpc/messages/request" }] },
+      "publishModelsLive": { "action": "send", "channel": { "$ref": "#/channels/providerModelsLive" }, "x-mode": "publish", "x-locality": "any", "messages": [{ "$ref": "#/channels/providerModelsLive/messages/event" }] },
+      "serveLlmStream": { "action": "receive", "channel": { "$ref": "#/channels/providerLlmStream" }, "x-mode": "request_stream", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerLlmStream/messages/request" }], "reply": { "channel": { "$ref": "#/channels/providerLlmStream" }, "messages": [{ "$ref": "#/channels/providerLlmStream/messages/delta" }] } }
     },
     "components": {
       "schemas": {

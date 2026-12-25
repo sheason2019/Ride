@@ -11,7 +11,7 @@ use crate::permissions::PermissionGrants;
 
 /// Unified declarative manifest of one OCI module package or kernel-native module,
 /// loaded from `module.json` (and embedded in OCI layer `application/vnd.ride.module.v1+json`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ModuleManifest {
     pub id: String,
     #[serde(default = "default_protocol")]
@@ -37,6 +37,50 @@ pub struct ModuleManifest {
     /// Cached compiled form of `asyncapi`, populated by `parse` / `ensure_compiled`.
     #[serde(skip)]
     compiled: Option<std::sync::Arc<CompiledAsyncApi>>,
+}
+
+impl<'de> Deserialize<'de> for ModuleManifest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct RawManifest {
+            id: String,
+            #[serde(default = "default_protocol")]
+            version: String,
+            #[serde(default = "default_protocol")]
+            protocol: String,
+            #[serde(default)]
+            essential: bool,
+            #[serde(default)]
+            wasm: Option<String>,
+            #[serde(default)]
+            assets: Option<String>,
+            #[serde(default)]
+            packages: Vec<PackageDependency>,
+            #[serde(default)]
+            asyncapi: Option<AsyncApiSpec>,
+        }
+        let raw = RawManifest::deserialize(deserializer)?;
+        let compiled = match &raw.asyncapi {
+            Some(spec) => Some(std::sync::Arc::new(
+                CompiledAsyncApi::compile(spec).map_err(serde::de::Error::custom)?,
+            )),
+            None => None,
+        };
+        Ok(Self {
+            id: raw.id,
+            version: raw.version,
+            protocol: raw.protocol,
+            essential: raw.essential,
+            wasm: raw.wasm,
+            assets: raw.assets,
+            packages: raw.packages,
+            asyncapi: raw.asyncapi,
+            compiled,
+        })
+    }
 }
 
 impl PartialEq for ModuleManifest {
@@ -100,15 +144,9 @@ impl ModuleManifest {
         Ok(self)
     }
 
-    /// Returns the compiled AsyncAPI contract if present, compiling lazily on demand.
+    /// Returns the pre-compiled AsyncAPI contract if declared.
     pub fn compiled_asyncapi(&self) -> Option<std::sync::Arc<CompiledAsyncApi>> {
-        if let Some(c) = &self.compiled {
-            return Some(std::sync::Arc::clone(c));
-        }
-        let spec = self.asyncapi.as_ref()?;
-        CompiledAsyncApi::compile(spec)
-            .ok()
-            .map(std::sync::Arc::new)
+        self.compiled.as_ref().map(std::sync::Arc::clone)
     }
 
     /// Returns all channel patterns this module acts as an authority for.
@@ -433,5 +471,61 @@ mod tests {
             }
         }"##;
         assert!(ModuleManifest::parse(raw).is_err());
+    }
+
+    #[test]
+    fn deserializing_manifest_with_invalid_asyncapi_errors_instead_of_silently_clearing() {
+        let raw = r##"{
+            "id": "ghcr.io/alice/broken",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "broken.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "broken", "version": "0.1.0" },
+                "channels": {},
+                "operations": {
+                    "bad": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/missing" },
+                        "x-mode": "request"
+                    }
+                }
+            }
+        }"##;
+        assert!(serde_json::from_str::<ModuleManifest>(raw).is_err());
+    }
+
+    #[test]
+    fn unresolved_non_optional_external_channel_fails_closed_as_reject() {
+        let raw = r##"{
+            "id": "ghcr.io/alice/consumer",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "consumer.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "consumer", "version": "0.1.0" },
+                "channels": {
+                    "ext": { "address": "unknown/service/rpc" }
+                },
+                "operations": {
+                    "call": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/ext" },
+                        "x-mode": "request"
+                    }
+                }
+            }
+        }"##;
+        let m = ModuleManifest::parse(raw).unwrap();
+        let st = crate::module::ModuleState::new(&m.id, &m.version);
+        let views = crate::module::module_grant_views(&m, &st, &[]);
+        assert_eq!(views.len(), 1);
+        assert_eq!(
+            views[0].default_permission,
+            crate::asyncapi::DefaultPermission::Reject
+        );
+        assert!(views[0].pending);
     }
 }
