@@ -6,10 +6,11 @@ import i18n from '../i18n';
 import { App } from '../App';
 import type { HostBridge } from '../state/hostBridge';
 import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
-import type {
-  ModuleView,
-  HostEventFrame,
-  SyncedUiModule,
+import {
+  resolveUiModuleTitle,
+  type ModuleView,
+  type HostEventFrame,
+  type SyncedUiModule,
 } from '../state/hostTypes';
 
 function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
@@ -76,6 +77,9 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
         ui_sha256: 'sha-alpha',
         origin_url: 'http://alpha-shared-name.localhost:41000',
         host_role: 'peer',
+        title: 'Alpha App',
+        title_i18n: { zh: '阿尔法应用' },
+        order: 10,
       },
       {
         id: 'beta/shared-name',
@@ -87,45 +91,57 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
       },
     ];
 
-    const bridge = makeBridge({
-      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
-      centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
-      uiModulesList: vi.fn().mockResolvedValue(uiModules),
-      subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
-        eventCb = cb;
-      }),
-    });
+    const navLangSpy = vi.spyOn(window.navigator, 'language', 'get').mockReturnValue('zh-CN');
+    try {
+      const bridge = makeBridge({
+        stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'system' }),
+        centralsLoad: vi.fn().mockResolvedValue({ centrals: [], current: '', token: '' }),
+        uiModulesList: vi.fn().mockResolvedValue(uiModules),
+        subscribeHostEvents: vi.fn().mockImplementation(async (cb) => {
+          eventCb = cb;
+        }),
+      });
 
-    render(<App bridge={bridge} />);
+      render(<App bridge={bridge} />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
-    });
-    await user.click(screen.getByTestId('central-item-__local__'));
-    await waitFor(() => {
-      expect(screen.getByTestId('central-entry-beta-shared-name')).toBeInTheDocument();
-      expect(screen.getByTestId('central-entry-alpha-shared-name')).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId('central-enter-workspace-btn')).not.toBeInTheDocument();
-    await user.click(screen.getByTestId('central-entry-beta-shared-name'));
-
-    const betaIframe = await waitFor(() => {
-      const el = screen.getByTestId('module-frame-iframe-beta-shared-name') as HTMLIFrameElement;
-      expect(el.getAttribute('src')).toBe(
-        'http://beta-shared-name.localhost:17433/?v=sha-beta',
+      await waitFor(() => {
+        expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
+      });
+      await user.click(screen.getByTestId('central-item-__local__'));
+      await waitFor(() => {
+        expect(screen.getByTestId('central-entry-beta-shared-name')).toBeInTheDocument();
+        expect(screen.getByTestId('central-entry-alpha-shared-name')).toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('central-entry-alpha-shared-name')).toHaveTextContent('阿尔法应用');
+      });
+      expect(screen.getByTestId('central-entry-alpha-shared-name')).toHaveTextContent(
+        'alpha/shared-name',
       );
-      expect(el.getAttribute('sandbox')).toContain('allow-scripts');
-      expect(el.getAttribute('sandbox')).not.toContain('allow-top-navigation');
-      return el;
-    });
-    const { sdk: betaSdk } = attachModuleFrameGuest(betaIframe);
+      expect(screen.queryByTestId('central-enter-workspace-btn')).not.toBeInTheDocument();
+      await user.click(screen.getByTestId('central-entry-beta-shared-name'));
 
-    const navState = betaSdk.navigation.getState!()!;
-    expect(navState.entries.map((e) => e.moduleId)).toEqual([
-      'alpha/shared-name',
-      'beta/shared-name',
-    ]);
-    expect(navState.activeModuleId).toBe('beta/shared-name');
+      const betaIframe = await waitFor(() => {
+        const el = screen.getByTestId('module-frame-iframe-beta-shared-name') as HTMLIFrameElement;
+        expect(el.getAttribute('src')).toBe(
+          'http://beta-shared-name.localhost:17433/?v=sha-beta',
+        );
+        expect(el.getAttribute('sandbox')).toContain('allow-scripts');
+        expect(el.getAttribute('sandbox')).not.toContain('allow-top-navigation');
+        return el;
+      });
+      const { sdk: betaSdk } = attachModuleFrameGuest(betaIframe);
+
+      const navState = betaSdk.navigation.getState!()!;
+      expect(navState.entries.map((e) => e.moduleId)).toEqual([
+        'alpha/shared-name',
+        'beta/shared-name',
+      ]);
+      expect(navState.entries.map((e) => e.label)).toEqual([
+        '阿尔法应用',
+        'beta/shared-name',
+      ]);
+      expect(navState.activeModuleId).toBe('beta/shared-name');
 
     // Navigate to Alpha Peer entry via /m/<encoded-id> over postMessage
     await act(async () => {
@@ -188,11 +204,58 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
     act(() => {
       eventCb!({ type: 'ui_modules', data: [] });
     });
-    await waitFor(() => {
-      expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
-      expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-      expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByTestId('not-found-screen')).toBeInTheDocument();
+        expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
+      });
+    } finally {
+      navLangSpy.mockRestore();
+    }
+  });
+
+  it('resolveUiModuleTitle resolves mixed-case BCP-47 tags, base language, title, and id fallbacks', () => {
+    expect(
+      resolveUiModuleTitle(
+        {
+          id: 'local/demo',
+          title: 'Demo',
+          title_i18n: { 'zh-CN': '简体应用', zh: '中文应用' },
+        },
+        'zh-CN',
+      ),
+    ).toBe('简体应用');
+    expect(
+      resolveUiModuleTitle(
+        {
+          id: 'local/demo',
+          title: 'Demo',
+          title_i18n: { 'zh-CN': '简体应用', zh: '中文应用' },
+        },
+        'zh-cn',
+      ),
+    ).toBe('简体应用');
+    expect(
+      resolveUiModuleTitle(
+        {
+          id: 'local/demo',
+          title: 'Demo',
+          title_i18n: { zh: '中文应用' },
+        },
+        'zh-TW',
+      ),
+    ).toBe('中文应用');
+    expect(
+      resolveUiModuleTitle(
+        {
+          id: 'local/demo',
+          title: 'Demo',
+          title_i18n: { zh: '中文应用' },
+        },
+        'en-US',
+      ),
+    ).toBe('Demo');
+    expect(resolveUiModuleTitle({ id: 'local/demo' }, 'zh-CN')).toBe('local/demo');
   });
 
   it('opens generic Stained Glass incompatibility Dialog for any incompatible non-ride-std extension', async () => {

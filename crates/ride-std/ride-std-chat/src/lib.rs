@@ -37,12 +37,13 @@ wit_bindgen::generate!({
 });
 
 use exports::ride::kernel::module_guest::Guest;
-use ride::kernel::bus::ModuleContext;
+use ride::kernel::bus::{self, ModuleContext};
 use ride::kernel::sys::NodeRole;
 use ride::ratatui::host as ratatui_host;
 use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
-use ride::tauri::host as tauri_host;
 use wit_bindgen::rt::async_support::spawn_local;
+
+const TAURI_EXT_ENTRIES: &str = "host/tauri#ext/entries";
 
 pub struct ChatComponent;
 
@@ -51,12 +52,20 @@ impl Guest for ChatComponent {
         if ctx.node_info().role == NodeRole::Central {
             return config_schema::start_central(ctx).await;
         }
-        let has_tauri = ctx.has_extension("ride:tauri@0.1.2");
-        let has_tui = ctx.has_extension("ride:ratatui@0.1.2");
-        if has_tauri {
-            tauri_host::enable_tauri_web_access()?;
-        }
-        if has_tui {
+        let mut entries_rx = bus::subscribe(TAURI_EXT_ENTRIES.to_string()).await?;
+        let entry_payload = serde_json::json!({
+            "title": "Chat",
+            "title_i18n": { "zh": "对话" },
+            "order": 10
+        })
+        .to_string()
+        .into_bytes();
+        spawn_local(async move {
+            while let Some(delivery) = entries_rx.next().await {
+                delivery.reply(&entry_payload);
+            }
+        });
+        if ctx.has_extension("ride:ratatui@0.1.2") {
             mount_tui().await?;
         }
         ctx.ready();

@@ -11,7 +11,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::error::Failure;
-use crate::ext_host::{TauriUiModuleDto, TauriWebRegistry, collect_tauri_ui_modules};
+use crate::ext_host::{TauriUiModuleDto, gather_tauri_ui_modules};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootStatus {
@@ -30,7 +30,6 @@ pub struct HostState {
     paths: RidePaths,
     shared_state: Arc<SharedStateStore>,
     peer: RwLock<Option<KernelRuntime>>,
-    tauri_registry: RwLock<Option<Arc<TauriWebRegistry>>>,
     boot_lock: tokio::sync::Mutex<()>,
     boot_attempted: AtomicBool,
     boot_error: RwLock<Option<Failure>>,
@@ -59,7 +58,6 @@ impl HostState {
             paths,
             shared_state,
             peer: RwLock::new(None),
-            tauri_registry: RwLock::new(None),
             boot_lock: tokio::sync::Mutex::new(()),
             boot_attempted: AtomicBool::new(false),
             boot_error: RwLock::new(None),
@@ -99,13 +97,9 @@ impl HostState {
         }
     }
 
-    pub fn replace_peer(&self, next: KernelRuntime, registry: Arc<TauriWebRegistry>) {
+    pub fn replace_peer(&self, next: KernelRuntime) {
         self.shutdown_peer();
         *self.boot_error.write().unwrap_or_else(|e| e.into_inner()) = None;
-        *self
-            .tauri_registry
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = Some(registry);
         *self.peer.write().unwrap_or_else(|e| e.into_inner()) = Some(next);
         self.boot_attempted.store(true, Ordering::Release);
     }
@@ -125,15 +119,12 @@ impl HostState {
         self.boot_attempted.store(true, Ordering::Release);
     }
 
-    pub fn tauri_registry(&self) -> Option<Arc<TauriWebRegistry>> {
-        self.tauri_registry
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    pub fn boot_status_snapshot(&self) -> BootStatus {
-        let Some(peer) = self.optional_peer() else {
+    fn build_boot_status(
+        &self,
+        peer: Option<&KernelRuntime>,
+        ui_modules: Vec<TauriUiModuleDto>,
+    ) -> BootStatus {
+        let Some(peer) = peer else {
             let error = self
                 .boot_error
                 .read()
@@ -157,10 +148,6 @@ impl HostState {
             };
         };
         let module_sync = peer.sync_state().borrow().clone();
-        let ui_modules = self
-            .tauri_registry()
-            .map(|r| collect_tauri_ui_modules(&r, &peer.current_modules()))
-            .unwrap_or_default();
         let ui_module_count = ui_modules.len();
         let modules = peer
             .module_channel()
@@ -176,6 +163,20 @@ impl HostState {
             modules,
             error: None,
         }
+    }
+
+    pub fn boot_status_snapshot(&self) -> BootStatus {
+        let peer = self.optional_peer();
+        self.build_boot_status(peer.as_ref(), Vec::new())
+    }
+
+    pub async fn boot_status(&self) -> BootStatus {
+        let Some(peer) = self.optional_peer() else {
+            return self.build_boot_status(None, Vec::new());
+        };
+        let synced = peer.current_modules();
+        let ui_modules = gather_tauri_ui_modules(&peer, &synced).await;
+        self.build_boot_status(Some(&peer), ui_modules)
     }
 
     pub fn stop_event_stream(&self) {

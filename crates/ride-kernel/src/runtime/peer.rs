@@ -31,7 +31,6 @@ pub struct MountedModule {
     pub sandbox_dir: PathBuf,
     pub peer_origin_url: Option<String>,
     pub central_origin_url: Option<String>,
-    pub central_web_enabled: bool,
     pub peer_entry: PeerModuleEntry,
 }
 
@@ -130,7 +129,6 @@ impl PeerState {
             && mounted.capabilities == entry.manifest.capabilities
             && mounted.version == entry.version;
         if unchanged {
-            mounted.central_web_enabled = entry.central_web_enabled;
             mounted.peer_entry = entry.clone();
         }
         unchanged
@@ -234,7 +232,6 @@ impl PeerState {
                     sandbox_dir: resolved_sandbox.clone(),
                     peer_origin_url,
                     central_origin_url,
-                    central_web_enabled: entry.central_web_enabled,
                     peer_entry: entry.clone(),
                 },
             );
@@ -380,7 +377,6 @@ mod tests {
             assets_sha256: None,
             assets_size: 0,
             approved: Vec::new(),
-            central_web_enabled: false,
             manifest: ModuleManifest::new(id).with_wasm("mod.wasm"),
         };
 
@@ -398,7 +394,6 @@ mod tests {
                 sandbox_dir: paths.module_sandbox(id),
                 peer_origin_url: None,
                 central_origin_url: Some(central_origin.clone()),
-                central_web_enabled: false,
                 peer_entry: entry.clone(),
             },
         );

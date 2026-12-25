@@ -26,7 +26,7 @@ import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
 import { resolveModuleEntryUrl } from './state/hostApi';
 import type { HostBridge } from './state/hostBridge';
-import type { SyncedUiModule } from './state/hostTypes';
+import { resolveUiModuleTitle, type SyncedUiModule } from './state/hostTypes';
 import {
   makeModuleAppPath,
   normalizeRoutePath,
@@ -330,7 +330,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     const entries: NavigationEntryItem[] = shell.uiModules.map((mod) => ({
       moduleId: mod.id,
       appPath: makeModuleAppPath(mod.id, '/'),
-      label: mod.id,
+      label: resolveUiModuleTitle(mod, i18n.language),
       hostRole: mod.host_role,
     }));
     return {
@@ -344,6 +344,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     };
   }, [
     shell.uiModules,
+    i18n.language,
     activeModule?.id,
     shell.ready,
     shell.connectionReady,

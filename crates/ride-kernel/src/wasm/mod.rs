@@ -26,7 +26,7 @@ pub use host::pipe_stream;
 pub use host::{WasmModule, WasmRuntime, bindings};
 
 /// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
-/// (e.g. `ride:tauri@0.1.2` or `ride:ratatui@0.1.2`).
+/// (e.g. `ride:ratatui@0.1.2`).
 pub trait HostExtension: Send + Sync + 'static {
     fn name(&self) -> &str;
 

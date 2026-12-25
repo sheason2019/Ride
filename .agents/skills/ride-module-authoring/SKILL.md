@@ -18,8 +18,8 @@ Copy a starter from `templates/` next to this file, set its canonical `id` in `m
 
 | Form | Manifest shape | Runs where | Build needed |
 | --- | --- | --- | --- |
-| **ESM UI** (`mode: "esm"`) | `wasm` registers a `mode: "esm"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Desktop GUI, remote Linux central, **Android embedded central** | None for plain JS/CSS UI assets + tiny guest WASM |
-| **iframe UI** (`mode: "iframe"`) | `wasm` registers a `mode: "iframe"` route via `ride:tauri/host@0.1.2`, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
+| **ESM UI** (`mode: "esm"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `host/tauri#ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Desktop GUI, remote Linux central, **Android embedded central** | None for plain JS/CSS UI assets + tiny guest WASM |
+| **iframe UI** (`mode: "iframe"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `host/tauri#ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
 | **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `provides` / `dependencies` / `capabilities` | Runs on Central (`NodeRole::Central`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over semantic `<origin>#<path>` channels | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
 | **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
@@ -58,7 +58,7 @@ Single-module schema (`protocol: "0.1.2"`):
 - `permissions.dangerous` (optional, default `[]`) — subset of `host_fs` / `host_exec` / `host_env` / `host_net`.
 - `capabilities` (optional) — flat list of host/shell/bus capabilities (e.g. `rpc:self`, `stream:self`, `rpc:interface:<url>`, `stream:interface:<url>`, `storage:self`, `state:write`, `navigation`, `ui.toast`). Do **not** use retired `module_rpc:`, `module_stream:`, or `media:serve` prefixes.
 - **Semantic channels (pure Zenoh)**: subscribe to relative `#rpc` / `#<path>` (resolves to `<id>#<path>`) or interface-owned `<iface>#rpc` channels; `host/kernel#module/rpc` is retired.
-- **Dynamic UI/TUI registration**: UI routes (`ride:tauri/host@0.1.2`) and Ratatui routes (`ride:ratatui/host@0.1.2`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension(...)` is true.
+- **Dynamic UI/TUI registration**: Top-level Tauri shell entries are advertised dynamically by subscribing to `host/tauri#ext/entries` over `ride:kernel/bus` and replying with optional `{ "title", "title_i18n", "order" }` JSON; Ratatui routes (`ride:ratatui/host@0.1.2`) are registered dynamically inside `module-guest::start(ctx)` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` is true.
 
 A module's `/module` sandbox directory is private and needs no dangerous permission: pure-UI modules and WASM modules that only use their sandbox plus the bus run with `"dangerous": []`.
 

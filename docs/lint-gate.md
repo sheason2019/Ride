@@ -46,7 +46,7 @@
   `path: "wit"` 一个条目，依赖清单就是这个目录本身。
 - 契约的源在 owner 自己的 `wit/`：`kernel.wit` 在 `ride-kernel`，
   `provider.wit` / `agent.wit` / `persist.wit` / `workspace.wit` / `peer.wit` 各在
-  `ride-std-<name>`，`ratatui.wit` 在 `crates/ride-ratatui/wit/ratatui.wit`（需要声明式 Ratatui TUI 的模块在 `wit/deps/ratatui.wit` vendor 并受第 5 道 `cmp` 门禁守卫），`tauri.wit` 在 `crates/ride-tauri/wit/tauri.wit`。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
+  `ride-std-<name>`，`ratatui.wit` 在 `crates/ride-ratatui/wit/ratatui.wit`（需要声明式 Ratatui TUI 的模块在 `wit/deps/ratatui.wit` vendor 并受第 5 道 `cmp` 门禁守卫）。WASI 0.3 两份的源在 `ride-std-provider/wit/deps/`——
   它按需保留 `clocks.wit` 与 `http.wit`（已裁去未用的 `service`/`middleware` world
   及 `cli`/`filesystem`/`random`/`sockets`），其余需要时钟的模块只保留 `clocks.wit`。
 - 契约与 world 分文件，是为了消费方 vendor 契约时不被 owner 的 world 拖进

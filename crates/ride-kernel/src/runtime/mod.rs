@@ -304,21 +304,10 @@ pub(crate) async fn boot_orchestrator(
     role: NodeRole,
     peer_auth: Option<(PeerCredential, bool)>,
     boot_session: BootSession,
-    mut extensions: Vec<Arc<dyn HostExtension>>,
+    extensions: Vec<Arc<dyn HostExtension>>,
     shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
     central_auth: Option<crate::auth::AuthGate>,
 ) -> Result<Orchestrator, String> {
-    let central_web_registry = if role == NodeRole::Central
-        && !extensions
-            .iter()
-            .any(|ext| ext.name() == "ride:tauri@0.1.2")
-    {
-        let reg = Arc::new(crate::TauriWebRegistry::new());
-        extensions.push(Arc::new(crate::TauriHostExtension::new(Arc::clone(&reg))));
-        Some(reg)
-    } else {
-        None
-    };
     let wasm = global_wasm_runtime()?
         .clone()
         .with_cache_dir_override(paths.cwasm_cache())
@@ -333,15 +322,6 @@ pub(crate) async fn boot_orchestrator(
         boot_session.network_attached,
     );
     crate::module::mount_module_loader(&orchestrator, loader.clone());
-    if let Some(reg) = central_web_registry {
-        loader.set_central_web_registry(Arc::clone(&reg));
-        let bus = orchestrator.bus();
-        let loader_cb = Arc::clone(&loader);
-        reg.set_on_change(move |module_id| {
-            loader_cb.bump_generation();
-            crate::module::channel::notify_modules_changed(&bus, vec![module_id.to_string()]);
-        });
-    }
     match peer_auth {
         Some(_) => {
             let store = shared_state
@@ -1196,7 +1176,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn central_web_enabled_isomorphic_module_syncs_both_origins() {
+    async fn isomorphic_module_syncs_both_origins() {
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_module(
             serde_json::json!({
@@ -1213,11 +1193,6 @@ mod tests {
             &[],
         )
         .await;
-        let loader = crate::module::bus_loader(env.server.bus()).expect("central loader");
-        let reg = Arc::new(crate::TauriWebRegistry::new());
-        let inst = reg.alloc_instance("local/central-web".into());
-        reg.enable_instance(inst).expect("enable central web");
-        loader.set_central_web_registry(reg);
 
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", env.server.port().unwrap()))
@@ -1231,7 +1206,6 @@ mod tests {
         assert_eq!(synced.len(), 1);
         let entry = &synced[0];
         assert_eq!(entry.id, "local/central-web");
-        assert!(entry.central_web_enabled);
         assert!(entry.peer_origin_url.is_some());
         assert!(!entry.wasm_sha256.is_empty());
         assert!(peer.bus().is_mounted("local/central-web"));

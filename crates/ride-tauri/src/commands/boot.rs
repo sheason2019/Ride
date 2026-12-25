@@ -11,7 +11,6 @@ use tokio::sync::watch;
 
 use crate::error::Failure;
 use crate::events::spawn_host_event_stream;
-use crate::ext_host::{TauriHostExtension, TauriWebRegistry};
 
 use super::{BootStatus, HostState};
 
@@ -57,20 +56,17 @@ async fn connect_peer_locked(
     } else {
         peer_connect_id(state.paths().root())
     };
-    let registry = Arc::new(TauriWebRegistry::new());
-    let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let mut cfg = KernelConfig::peer(base)
         .with_paths(state.paths().clone())
         .with_shared_state(Arc::clone(state.shared_state()))
-        .with_connect_id(connect_id)
-        .with_extensions(vec![ext]);
+        .with_connect_id(connect_id);
     if let Some(ref token) = clean_token {
         cfg = cfg.with_token(token);
     }
     let peer = KernelRuntime::start(cfg).await?;
 
-    state.replace_peer(peer, registry);
-    Ok(state.boot_status_snapshot())
+    state.replace_peer(peer);
+    Ok(state.boot_status().await)
 }
 
 pub async fn connect_peer(
@@ -95,11 +91,11 @@ fn central_target(state: &HostState) -> Result<(Option<String>, Option<String>),
 
 pub async fn ensure_booted(state: &HostState) -> BootStatus {
     if state.is_boot_attempted() {
-        return state.boot_status_snapshot();
+        return state.boot_status().await;
     }
     let _guard = state.lock_boot().await;
     if state.is_boot_attempted() {
-        return state.boot_status_snapshot();
+        return state.boot_status().await;
     }
     let outcome = match central_target(state) {
         Ok((url, token)) => connect_peer_locked(state, url, token).await,
@@ -118,7 +114,7 @@ pub async fn ensure_booted(state: &HostState) -> BootStatus {
 pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failure> {
     let _guard = state.lock_boot().await;
     if state.optional_peer().is_some() {
-        return Ok(state.boot_status_snapshot());
+        return Ok(state.boot_status().await);
     }
     let (url, token) = central_target(&state)?;
     match connect_peer_locked(&state, url, token).await {
@@ -136,17 +132,9 @@ pub async fn subscribe_host_events(
     on_event: Channel<Value>,
 ) -> Result<(), Failure> {
     let peer = state.peer()?;
-    let registry = state
-        .tauri_registry()
-        .unwrap_or_else(|| Arc::new(TauriWebRegistry::new()));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let handles = spawn_host_event_stream(
-        peer,
-        registry,
-        Arc::clone(state.shared_state()),
-        on_event,
-        stop_rx,
-    );
+    let handles =
+        spawn_host_event_stream(peer, Arc::clone(state.shared_state()), on_event, stop_rx);
     state.set_event_stream(stop_tx, handles);
     Ok(())
 }

@@ -460,7 +460,6 @@ impl KernelRuntime {
                 assets_sha256: m.assets_sha256,
                 peer_origin_url: m.peer_origin_url,
                 central_origin_url: m.central_origin_url,
-                central_web_enabled: m.central_web_enabled,
                 capabilities: m.capabilities,
                 sandbox_dir: m.sandbox_dir,
             })
@@ -669,7 +668,6 @@ impl KernelRuntime {
                 assets_sha256: entry.assets_sha256.clone(),
                 peer_origin_url,
                 central_origin_url,
-                central_web_enabled: entry.central_web_enabled,
                 capabilities: entry.manifest.capabilities.clone(),
                 sandbox_dir,
             });

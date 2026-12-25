@@ -187,8 +187,6 @@ pub struct SyncedModule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub central_origin_url: Option<String>,
     #[serde(default)]
-    pub central_web_enabled: bool,
-    #[serde(default)]
     pub capabilities: Vec<String>,
     pub sandbox_dir: PathBuf,
 }

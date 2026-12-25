@@ -1,9 +1,0 @@
-package ride:tauri@0.1.2;
-
-interface host {
-    enable-tauri-web-access: func() -> result<_, string>;
-}
-
-world tauri-host {
-    import host;
-}

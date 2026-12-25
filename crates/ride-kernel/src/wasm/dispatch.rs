@@ -541,6 +541,16 @@ impl Bus {
         }
     }
 
+    pub async fn gather(
+        &self,
+        channel: &str,
+        payload: Vec<u8>,
+        opts: GatherOptions,
+    ) -> Result<Vec<ContributionData>, String> {
+        self.gather_from(ModuleKey::host("host"), None, channel, payload, opts)
+            .await
+    }
+
     pub(crate) async fn gather_from(
         &self,
         caller: ModuleKey,

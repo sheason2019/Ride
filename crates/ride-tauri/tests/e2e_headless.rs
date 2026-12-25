@@ -1,9 +1,6 @@
-use std::sync::Arc;
-
 use ride_kernel::zenoh_net::resolve_confined_file;
 use ride_kernel::{KernelConfig, KernelRuntime, ModuleSyncState, RidePaths};
 use ride_tauri_lib::commands::HostState;
-use ride_tauri_lib::ext_host::{TauriHostExtension, TauriWebRegistry};
 
 #[test]
 fn host_state_tracks_window_dedup_and_suspend_flush() {
@@ -34,8 +31,8 @@ async fn host_state_connects_peer_and_reports_http_url() {
             .await
             .unwrap();
     let state = HostState::default();
-    state.replace_peer(peer, Arc::new(TauriWebRegistry::new()));
-    let snap = state.boot_status_snapshot();
+    state.replace_peer(peer);
+    let snap = state.boot_status().await;
     assert!(snap.ready);
     assert_eq!(snap.url, "http://127.0.0.1:1");
 
@@ -135,12 +132,8 @@ async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_or
     central_paths
         .copy_local_auth_to(&peer_paths)
         .expect("copy local auth");
-    let registry = Arc::new(TauriWebRegistry::new());
-    let ext = Arc::new(TauriHostExtension::new(Arc::clone(&registry)));
     let peer = KernelRuntime::start(
-        KernelConfig::peer(format!("http://127.0.0.1:{port}"))
-            .with_paths(peer_paths)
-            .with_extensions(vec![ext]),
+        KernelConfig::peer(format!("http://127.0.0.1:{port}")).with_paths(peer_paths),
     )
     .await
     .expect("peer starts");
@@ -157,8 +150,8 @@ async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_or
     .expect("peer reaches connected state without ride-std");
 
     let state = HostState::default();
-    state.replace_peer(peer.clone(), registry);
-    let snap = state.boot_status_snapshot();
+    state.replace_peer(peer.clone());
+    let snap = state.boot_status().await;
     assert!(snap.ready);
     assert!(snap.connection_ready);
 

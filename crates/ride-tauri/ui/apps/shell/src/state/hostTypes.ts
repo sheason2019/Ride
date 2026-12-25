@@ -199,6 +199,36 @@ export interface SyncedUiModule {
   ui_sha256?: string | null;
   origin_url: string;
   host_role: ModuleHostRole;
+  title?: string | null;
+  title_i18n?: Record<string, string>;
+  order?: number;
+}
+
+export function resolveUiModuleTitle(
+  mod: Pick<SyncedUiModule, 'id' | 'title' | 'title_i18n'>,
+  locale?: string,
+): string {
+  const i18n = mod.title_i18n;
+  const trimmed = locale?.trim() ?? '';
+  if (i18n && trimmed) {
+    const exactDirect = i18n[trimmed]?.trim();
+    if (exactDirect) return exactDirect;
+    const lowered = trimmed.toLowerCase();
+    const base = lowered.split(/[-_]/)[0];
+    let baseMatch = '';
+    for (const [key, rawValue] of Object.entries(i18n)) {
+      const value = rawValue?.trim();
+      if (!value) continue;
+      const k = key.trim().toLowerCase();
+      if (k === lowered) return value;
+      if (base && k === base && !baseMatch) {
+        baseMatch = value;
+      }
+    }
+    if (baseMatch) return baseMatch;
+  }
+  const fallback = mod.title?.trim();
+  return fallback || mod.id;
 }
 
 export type SyncReason = 'initial_connect' | 'reconnect' | 'hot_reload' | 'manual';

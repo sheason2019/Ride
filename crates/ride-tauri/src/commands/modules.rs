@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 use tauri::State;
 
 use crate::error::Failure;
-use crate::ext_host::{
-    TauriUiModuleDto, TauriWebRegistry, collect_tauri_ui_modules, resolve_tauri_web_module,
-};
+use crate::ext_host::{TauriUiModuleDto, gather_tauri_ui_modules, resolve_tauri_web_module};
 
 use super::HostState;
 
@@ -239,16 +237,6 @@ pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failur
     }))
 }
 
-pub(crate) fn collect_ui_modules(
-    peer: &ride_kernel::KernelRuntime,
-    registry: Option<&TauriWebRegistry>,
-) -> Vec<TauriUiModuleDto> {
-    let Some(reg) = registry else {
-        return Vec::new();
-    };
-    collect_tauri_ui_modules(reg, &peer.current_modules())
-}
-
 #[tauri::command]
 pub async fn ui_modules_list(
     state: State<'_, HostState>,
@@ -256,8 +244,7 @@ pub async fn ui_modules_list(
     let Some(peer) = state.optional_peer() else {
         return Ok(Vec::new());
     };
-    let registry = state.tauri_registry();
-    Ok(collect_ui_modules(&peer, registry.as_deref()))
+    Ok(gather_tauri_ui_modules(&peer, &peer.current_modules()).await)
 }
 
 #[tauri::command]
@@ -268,26 +255,8 @@ pub async fn module_web_target(
     let Some(peer) = state.optional_peer() else {
         return Ok(None);
     };
-    let registry = state.tauri_registry();
     let synced = peer.current_modules();
-    if let Some(found) =
-        resolve_tauri_web_module(registry.as_deref(), &synced, &[], peer.url(), &id)
-    {
-        return Ok(Some(found));
-    }
-    let ch = peer.module_channel().map_err(Failure::from)?;
-    let cached = ch.watch().borrow().clone();
-    let installed = match cached {
-        Some(list) => list,
-        None => ch.list().await.map_err(Failure::from)?,
-    };
-    Ok(resolve_tauri_web_module(
-        registry.as_deref(),
-        &synced,
-        &installed,
-        peer.url(),
-        &id,
-    ))
+    Ok(resolve_tauri_web_module(&synced, &id))
 }
 
 #[cfg(test)]
@@ -308,12 +277,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn collect_ui_modules_never_falls_back_to_stale_disk_modules() {
+    async fn gather_tauri_ui_modules_never_falls_back_to_stale_disk_modules() {
         let home =
             std::env::temp_dir().join(format!("ride-tauri-collect-ui-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let paths = ride_kernel::RidePaths::new(&home);
-        // Plant an unmanaged UI folder under <home>/modules to confirm collect_ui_modules ignores it.
+        // Plant an unmanaged UI folder under <home>/modules to confirm gather_tauri_ui_modules ignores it.
         let disk_ui = home.join("modules/stale-mod--000000000000/code/ui");
         std::fs::create_dir_all(&disk_ui).unwrap();
         std::fs::write(disk_ui.join("entry.js"), "export function mount() {}").unwrap();
@@ -323,8 +292,11 @@ mod tests {
         )
         .await
         .unwrap();
-        let reg = TauriWebRegistry::new();
-        assert!(collect_ui_modules(&peer, Some(&reg)).is_empty());
+        assert!(
+            gather_tauri_ui_modules(&peer, &peer.current_modules())
+                .await
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

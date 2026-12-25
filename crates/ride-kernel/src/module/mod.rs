@@ -80,8 +80,6 @@ pub struct PeerModuleEntry {
     pub assets_sha256: Option<String>,
     #[serde(default)]
     pub assets_size: u64,
-    #[serde(default)]
-    pub central_web_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

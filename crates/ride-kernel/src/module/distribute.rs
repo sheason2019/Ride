@@ -36,7 +36,6 @@ struct PeerModuleSource {
     manifest: ModuleManifest,
     code_dir: PathBuf,
     state: ModuleState,
-    central_web_enabled: bool,
 }
 
 struct CacheBuildState<'a> {
@@ -115,7 +114,6 @@ impl ModuleLoader {
             let Some((state, manifest, code_dir)) = by_id.remove(&id) else {
                 continue;
             };
-            let central_web_enabled = self.is_central_web_enabled(&manifest.id);
             if manifest.wasm.is_none() && manifest.normalized_assets().is_none() {
                 continue;
             }
@@ -123,7 +121,6 @@ impl ModuleLoader {
                 manifest,
                 code_dir,
                 state,
-                central_web_enabled,
             });
         }
         Ok(out)
@@ -287,7 +284,6 @@ fn build_peer_module_entry(
         wasm_size,
         assets_sha256,
         assets_size,
-        central_web_enabled: src.central_web_enabled,
     }))
 }
 
