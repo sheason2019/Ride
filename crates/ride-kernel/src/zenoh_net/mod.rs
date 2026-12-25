@@ -8,7 +8,6 @@ pub mod http_server;
 pub mod rpc;
 pub use crate::locator;
 pub mod peer;
-pub mod protocol;
 pub mod ws_tunnel;
 
 pub use crate::locator::{
@@ -183,7 +182,7 @@ mod tests {
         let orch = Orchestrator::with_session(
             NodeRole::Central,
             opened.session.clone(),
-            protocol::CENTRAL_NODE_SEG.to_string(),
+            crate::zenoh_proto::CENTRAL_NODE_SEG.to_string(),
             fresh_connect_id(),
             true,
         );
@@ -262,7 +261,7 @@ mod tests {
         let central_orch = Orchestrator::with_session(
             NodeRole::Central,
             opened_central.session.clone(),
-            protocol::CENTRAL_NODE_SEG.to_string(),
+            crate::zenoh_proto::CENTRAL_NODE_SEG.to_string(),
             fresh_connect_id(),
             true,
         );
@@ -306,7 +305,7 @@ mod tests {
         let peer_orch = Orchestrator::with_session(
             NodeRole::Peer,
             opened_peer.session.clone().unwrap(),
-            protocol::peer_node_seg("node-1@abc12345"),
+            crate::zenoh_proto::peer_node_seg("node-1@abc12345"),
             "abc12345".into(),
             true,
         );
@@ -349,11 +348,7 @@ mod tests {
 
         let online_token = peer_orch
             .bus()
-            .declare_liveliness(
-                &crate::wasm::ModuleManifest::new("local/peer-worker"),
-                &ModuleKey::new("local/peer-worker"),
-                "peer/workers/online",
-            )
+            .declare_liveliness(&ModuleKey::new("local/peer-worker"), "peer/workers/online")
             .await
             .unwrap();
         let joined = tokio::time::timeout(Duration::from_secs(3), guest_live.next())
@@ -537,11 +532,7 @@ mod tests {
             .unwrap();
         let peer_token = peer_orch
             .bus()
-            .declare_liveliness(
-                &ModuleManifest::new("local/peer-worker"),
-                &ModuleKey::new("local/peer-worker"),
-                "peer/status/a",
-            )
+            .declare_liveliness(&ModuleKey::new("local/peer-worker"), "peer/status/a")
             .await
             .unwrap();
         let born = tokio::time::timeout(Duration::from_secs(3), central_live.next())
@@ -570,7 +561,7 @@ mod tests {
         let peer_b_orch = Orchestrator::with_session(
             NodeRole::Peer,
             opened_peer_b.session.clone().unwrap(),
-            protocol::peer_node_seg("node-2@def67890"),
+            crate::zenoh_proto::peer_node_seg("node-2@def67890"),
             "def67890".into(),
             true,
         );
@@ -729,7 +720,7 @@ mod tests {
         let central_orch = Orchestrator::with_session(
             NodeRole::Central,
             opened_central.session.clone(),
-            protocol::CENTRAL_NODE_SEG.into(),
+            crate::zenoh_proto::CENTRAL_NODE_SEG.into(),
             "central-perm".into(),
             true,
         );
@@ -773,7 +764,7 @@ mod tests {
         let peer_orch = Orchestrator::with_session(
             NodeRole::Peer,
             opened_peer.session.clone().unwrap(),
-            protocol::peer_node_seg("node-perm@11112222"),
+            crate::zenoh_proto::peer_node_seg("node-perm@11112222"),
             "11112222".into(),
             true,
         );

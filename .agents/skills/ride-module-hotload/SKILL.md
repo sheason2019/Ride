@@ -9,7 +9,7 @@ Iterate on any Ride module (third-party ESM/iframe UI, Rust `wasm32-wasip3` cent
 
 ## 1. How Hot-Reload Works Under the Hood
 
-1. **Unified local install (`prepare_local_install`)**: accepts a plain module directory (`module.json` + assets), a `.oci` layout directory, a `.oci.tar` / `.oci.tar.gz` archive, or a standalone `.wasm`, packs it deterministically, and uploads it to the central's OCI CAS over the Zenoh bus (`host/kernel#modules`).
+1. **Unified local install (`prepare_local_install`)**: accepts a plain module directory (`module.json` + assets), a `.oci` layout directory, a `.oci.tar` / `.oci.tar.gz` archive, or a standalone `.wasm`, packs it deterministically, and uploads it to the central's OCI CAS over the Zenoh bus (`kernel/modules`).
 2. **Incremental kernel module caching (`ModuleLoader`)**: fingerprints every mounted WASM module by `(wasm_sha256, serialized ModuleManifest, approved dangerous permissions)`. Pure-UI edits or edits to one module skip recompiling and swapping untouched server WASM modules.
 3. **Permission inheritance**: after the initial install approves dangerous permissions, later hot-installs inherit those approvals automatically as long as no new dangerous permission is added.
 4. **Live peer reload**: the shell receives updated module metadata, remounts affected L2 module iframes once the new content-hash asset loads (no white flash), and preserves rollback history (`last_good_digest`). Note: iframe hot-reload replaces the guest frame (resetting transient in-memory form state); keep durable state in `sdk.storage` or central state.
@@ -73,14 +73,14 @@ node scripts/dev-ride-std.mjs --yes --watch-wasm
 
 # Custom central URL / workspace home / Cargo target cache
 $env:CARGO_TARGET_DIR = "d:\Workspace\ride\target"
-node scripts/dev-ride-std.mjs --url tcp/127.0.0.1:17433 --home "$env:USERPROFILE\.ride" --yes
+node scripts/dev-ride-std.mjs --url http://127.0.0.1:17433 --home "$env:USERPROFILE\.ride" --yes
 ```
 
-`dev-ride-std.mjs` classifies changed paths: edits inside `crates/ride-std/ui/src/<entry>/` rebuild only that entry (`chat`, `workspace`, or `models`); shared UI packages or `i18n` edits rebuild all three; `package-ride-std.mjs --no-oci-tar` updates `ride-std.oci` without re-archiving `.oci.tar.gz`.
+`dev-ride-std.mjs` classifies changed paths: edits inside `crates/ride-std/ui/src/<entry>/` rebuild only that entry (`chat` or `counter`); shared UI packages or `i18n` edits rebuild both; `package-ride-std.mjs --no-oci-tar` updates `ride-std.oci` without re-archiving `.oci.tar.gz`.
 
 ## 3. Central Targeting, CLI Flags & Permissions
 
-`ride module` reads `~/.ride/central.json` by default (which `ride-tauri` also writes when running its embedded local central, typically `tcp/127.0.0.1:17433`).
+`ride module` reads `~/.ride/central.json` by default (which `ride-tauri` also writes when running its embedded local central, typically `http://127.0.0.1:17433`).
 
 Exact CLI syntax:
 
@@ -88,7 +88,7 @@ Exact CLI syntax:
 ride module [--url <URL>] [--home <HOME>] dev <SOURCE> [--approve <PERM>...] [--yes] [--interval-ms 300]
 ```
 
-- **Subcommand ordering rule**: `--url` and `--home` belong to `ride module` (for example `ride module --url tcp/127.0.0.1:17433 dev ./my-module`), **not** before `module` (`ride --url ... module ...` fails).
+- **Subcommand ordering rule**: `--url` and `--home` belong to `ride module` (for example `ride module --url http://127.0.0.1:17433 dev ./my-module`), **not** before `module` (`ride --url ... module ...` fails).
 - **Custom `--home` central**: pass matching `--home <HOME>` so the CLI signs requests with that central home's peer key.
 - **Channel permissions**:
   - Permissions are declared on the AsyncAPI 3.0 channel dimension inside `module.json` (`x-default-permissions: "allow" | "approve" | "reject"`, `x-allow-list: [...]`), with host capabilities exposed as Kernel Virtual Channels (`kernel/host/fs`, `kernel/host/exec`, `kernel/host/env`, `kernel/clipboard/read`, `kernel/clipboard/write`).

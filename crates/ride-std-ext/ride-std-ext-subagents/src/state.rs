@@ -51,7 +51,16 @@ impl StateStore {
 
     pub(crate) fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let state = read_state(&path).unwrap_or_default();
+        let state = match read_state(&path) {
+            Ok(state) => state,
+            Err(err) => {
+                eprintln!(
+                    "warning: failed to load subagents state `{}`: {err}",
+                    path.display()
+                );
+                SubagentState::default()
+            }
+        };
         Self {
             path: Some(path),
             state,
@@ -175,9 +184,15 @@ impl StateStore {
     }
 }
 
-fn read_state(path: &Path) -> Option<SubagentState> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+fn read_state(path: &Path) -> Result<SubagentState, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SubagentState::default());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    serde_json::from_str(&raw).map_err(|err| err.to_string())
 }
 
 pub(crate) fn init_state(path: impl Into<PathBuf>) {

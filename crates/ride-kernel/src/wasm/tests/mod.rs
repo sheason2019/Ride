@@ -74,28 +74,29 @@ pub(crate) fn mount_stub_with_channels(
 
 #[test]
 fn wit_protocol_is_purely_typed_without_shell_bloat() {
+    let wit_def = include_str!("../../../wit/kernel.wit");
     assert_eq!(PROTOCOL_VERSION, "0.1.2");
-    assert!(WIT_DEFINITION.contains("package ride:kernel@0.1.2;"));
-    assert!(WIT_DEFINITION.contains("resource module-context"));
-    assert!(WIT_DEFINITION.contains("resource delivery"));
-    assert!(WIT_DEFINITION.contains("interface module-guest"));
-    assert!(WIT_DEFINITION.contains("request: async func"));
-    assert!(WIT_DEFINITION.contains("gather: async func"));
-    assert!(WIT_DEFINITION.contains("publish: async func"));
-    assert!(!WIT_DEFINITION.contains("resource context"));
-    assert!(!WIT_DEFINITION.contains("next:"));
-    assert!(!WIT_DEFINITION.contains("set-attr"));
-    assert!(!WIT_DEFINITION.contains("emit:"));
-    assert!(!WIT_DEFINITION.contains("record frame"));
-    assert!(!WIT_DEFINITION.contains("export manifest"));
-    assert!(!WIT_DEFINITION.contains("capability"));
-    assert!(!WIT_DEFINITION.contains("catalog"));
-    assert!(!WIT_DEFINITION.contains("register-provider"));
-    assert!(!WIT_DEFINITION.contains("register-tool"));
-    assert!(!WIT_DEFINITION.contains("chat-row"));
-    assert!(!WIT_DEFINITION.contains("interface ui"));
-    assert!(!WIT_DEFINITION.contains("interface client"));
-    assert!(!WIT_DEFINITION.contains("interface workspace"));
+    assert!(wit_def.contains("package ride:kernel@0.1.2;"));
+    assert!(wit_def.contains("resource module-context"));
+    assert!(wit_def.contains("resource delivery"));
+    assert!(wit_def.contains("interface module-guest"));
+    assert!(wit_def.contains("request: async func"));
+    assert!(wit_def.contains("gather: async func"));
+    assert!(wit_def.contains("publish: async func"));
+    assert!(!wit_def.contains("resource context"));
+    assert!(!wit_def.contains("next:"));
+    assert!(!wit_def.contains("set-attr"));
+    assert!(!wit_def.contains("emit:"));
+    assert!(!wit_def.contains("record frame"));
+    assert!(!wit_def.contains("export manifest"));
+    assert!(!wit_def.contains("capability"));
+    assert!(!wit_def.contains("catalog"));
+    assert!(!wit_def.contains("register-provider"));
+    assert!(!wit_def.contains("register-tool"));
+    assert!(!wit_def.contains("chat-row"));
+    assert!(!wit_def.contains("interface ui"));
+    assert!(!wit_def.contains("interface client"));
+    assert!(!wit_def.contains("interface workspace"));
 }
 
 #[test]
@@ -202,9 +203,11 @@ pub(super) fn listener(
 }
 
 pub(super) fn test_bus(modules: Vec<TestListenerModule>) -> Bus {
-    let mut orchestrator = Orchestrator::new();
+    let orchestrator = Orchestrator::new();
     for module in modules {
-        orchestrator = orchestrator.with_module(module);
+        orchestrator
+            .mount_local(std::sync::Arc::new(module))
+            .unwrap();
     }
     orchestrator.bus()
 }

@@ -49,17 +49,19 @@ impl BusModule for CustomFnModule {
 #[tokio::test]
 async fn gather_fans_out_concurrently_isolates_errors_and_timeouts() {
     let orch = Orchestrator::new();
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "local/b-ok",
         &["test/ext/tools"],
         |_bus, _d| Box::pin(async move { Ok(br#"["bash"]"#.to_vec()) }),
-    )));
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    )))
+    .unwrap();
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "local/b-err",
         &["test/ext/tools"],
         |_bus, _d| Box::pin(async { Err("bad contributor".to_string()) }),
-    )));
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    )))
+    .unwrap();
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "local/b-slow",
         &["test/ext/tools"],
         |_bus, _d| {
@@ -68,7 +70,8 @@ async fn gather_fans_out_concurrently_isolates_errors_and_timeouts() {
                 Ok(br#"["late"]"#.to_vec())
             })
         },
-    )));
+    )))
+    .unwrap();
 
     let bus = orch.bus();
     let contributions = bus
@@ -109,7 +112,7 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
     let orch = Orchestrator::new();
 
     let log_a = Arc::clone(&log);
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "local/observer",
         &["test/ext/fifo/a", "test/ext/fifo/b"],
         move |_bus, d| {
@@ -125,7 +128,8 @@ async fn publish_preserves_per_key_fifo_within_and_across_channels() {
                 Ok(Vec::new())
             })
         },
-    )));
+    )))
+    .unwrap();
 
     let bus = orch.bus();
     bus.publish(
@@ -162,7 +166,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
     let orch = Orchestrator::new();
 
     let v_wild = Arc::clone(&visits);
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "local/other",
         &["worker/ext/*"],
         move |_bus, _d| {
@@ -172,9 +176,10 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
                 Ok(b"wild".to_vec())
             })
         },
-    )));
+    )))
+    .unwrap();
     let v_owner = Arc::clone(&visits);
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "ghcr.io/other/worker",
         &["worker/ext/work"],
         move |_bus, _d| {
@@ -184,7 +189,8 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
                 Ok(b"owner".to_vec())
             })
         },
-    )));
+    )))
+    .unwrap();
 
     let bus = orch.bus();
     let reply = bus
@@ -234,7 +240,7 @@ async fn request_prefers_exact_and_origin_owner_and_honors_target() {
 #[tokio::test]
 async fn request_timeout_triggers_clean_error() {
     let orch = Orchestrator::new();
-    orch.mount_module(Arc::new(CustomFnModule::new(
+    orch.mount_local(Arc::new(CustomFnModule::new(
         "local/slow",
         &["test/ext/slow"],
         |_bus, _d| {
@@ -243,7 +249,8 @@ async fn request_timeout_triggers_clean_error() {
                 Ok(b"late".to_vec())
             })
         },
-    )));
+    )))
+    .unwrap();
     let err = orch
         .bus()
         .request_from(
@@ -298,14 +305,15 @@ impl BusModule for StreamingFnModule {
 async fn request_stream_delivers_chunks_and_propagates_errors() {
     use futures::StreamExt;
     let orch = Orchestrator::new();
-    orch.mount_module(Arc::new(StreamingFnModule {
+    orch.mount_local(Arc::new(StreamingFnModule {
         id: "local/streamer",
         subscriptions: vec![
             "streamer/a/b/c".into(),
             "streamer/open".into(),
             "streamer/mid".into(),
         ],
-    }));
+    }))
+    .unwrap();
     let bus = orch.bus();
 
     let mut s = bus
@@ -379,35 +387,23 @@ async fn liveliness_enforces_asyncapi_acl_and_history_on_local_bus() {
     crate::wasm::tests::mount_stub_manifest(&orch, other_manifest.clone(), PermissionGrants::new());
 
     assert!(
-        bus.declare_liveliness(
-            &other_manifest,
-            &ModuleKey::new("local/intruder"),
-            "svc/workers/w1",
-        )
-        .await
-        .is_err()
+        bus.declare_liveliness(&ModuleKey::new("local/intruder"), "svc/workers/w1")
+            .await
+            .is_err()
     );
     assert!(
-        bus.declare_liveliness(
-            &owner_manifest,
-            &ModuleKey::new("local/svc"),
-            "kernel/link/up",
-        )
-        .await
-        .is_err()
+        bus.declare_liveliness(&ModuleKey::new("local/svc"), "kernel/link/up")
+            .await
+            .is_err()
     );
     assert!(
-        bus.declare_liveliness(&owner_manifest, &ModuleKey::new("local/svc"), "svc/*")
+        bus.declare_liveliness(&ModuleKey::new("local/svc"), "svc/*")
             .await
             .is_err()
     );
 
     let token = bus
-        .declare_liveliness(
-            &owner_manifest,
-            &ModuleKey::new("local/svc"),
-            "svc/workers/w1",
-        )
+        .declare_liveliness(&ModuleKey::new("local/svc"), "svc/workers/w1")
         .await
         .expect("owner declares liveliness");
 
@@ -430,4 +426,89 @@ async fn liveliness_enforces_asyncapi_acl_and_history_on_local_bus() {
     assert!(!second.alive);
     assert_eq!(second.channel, "svc/workers/w1");
     drop(rx);
+}
+
+#[tokio::test]
+async fn paste_channel_enforces_dispatch_authority_and_chat_optional_dependency() {
+    let dispatch_json = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ride-std-ext/ride-std-ext-dispatch/module.json"
+    ));
+    let chat_json = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ride-std/ride-std-chat/module.json"
+    ));
+    let dispatch_manifest = ModuleManifest::parse(dispatch_json).unwrap();
+    let chat_manifest = ModuleManifest::parse(chat_json).unwrap();
+
+    let chat_compiled =
+        CompiledAsyncApi::compile(chat_manifest.asyncapi.as_ref().unwrap()).unwrap();
+    assert!(
+        chat_compiled
+            .required_upstream_calls()
+            .iter()
+            .all(|op| op.pattern != "peer/ext/paste"),
+        "peer/ext/paste must stay optional for ride-std-chat"
+    );
+
+    let rogue_spec: AsyncApiSpec = serde_json::from_value(serde_json::json!({
+        "asyncapi": "3.0.0",
+        "info": { "title": "rogue", "version": "0.1.0" },
+        "channels": {
+            "paste": { "address": "peer/ext/paste" }
+        },
+        "operations": {
+            "callPaste": {
+                "action": "send",
+                "channel": { "$ref": "#/channels/paste" },
+                "x-mode": "request",
+                "x-locality": "local"
+            }
+        }
+    }))
+    .unwrap();
+    let rogue_manifest = ModuleManifest::new("local/rogue")
+        .with_asyncapi(rogue_spec)
+        .unwrap();
+
+    let orch = Orchestrator::new();
+    let bus = orch.bus();
+    crate::wasm::tests::mount_stub_manifest(&orch, dispatch_manifest, PermissionGrants::new());
+    crate::wasm::tests::mount_stub_manifest(&orch, chat_manifest, PermissionGrants::new());
+    crate::wasm::tests::mount_stub_manifest(&orch, rogue_manifest, PermissionGrants::new());
+
+    let auth = bus.find_channel_authority("peer/ext/paste").unwrap();
+    assert_eq!(auth.provider, "ghcr.io/sheason2019/ride-std-ext-dispatch");
+    assert_eq!(auth.default_permission, DefaultPermission::Approve);
+    assert_eq!(auth.allow_list, vec!["ghcr.io/sheason2019/ride-std-chat"]);
+
+    let chat_ok = bus
+        .authorize_and_validate_outbound(crate::wasm::authz::OutboundCallCtx {
+            caller: &ModuleKey::new("ghcr.io/sheason2019/ride-std-chat"),
+            action: OperationAction::Send,
+            mode: OperationMode::Request,
+            channel: "peer/ext/paste",
+            payload: br#"{"text":"/tmp/x.png"}"#,
+            call_chain: &[ModuleKey::new("ghcr.io/sheason2019/ride-std-chat")],
+            timeout: Some(std::time::Duration::from_millis(50)),
+            from_network: false,
+        })
+        .await;
+    if let Err(err) = chat_ok {
+        panic!("chat must be allowed: {err}");
+    }
+
+    let rogue_err = bus
+        .authorize_and_validate_outbound(crate::wasm::authz::OutboundCallCtx {
+            caller: &ModuleKey::new("local/rogue"),
+            action: OperationAction::Send,
+            mode: OperationMode::Request,
+            channel: "peer/ext/paste",
+            payload: br#"{"text":"/tmp/x.png"}"#,
+            call_chain: &[ModuleKey::new("local/rogue")],
+            timeout: Some(std::time::Duration::from_millis(50)),
+            from_network: false,
+        })
+        .await;
+    assert!(rogue_err.is_err(), "rogue caller must not pass ACL");
 }

@@ -55,7 +55,10 @@ export function PreferenceRadioGroup<T extends string>({
   testIdPrefix: string;
   onChange: (next: T) => void;
 }) {
-  const { containerRef, pill, refFor, reduced } = useSlidingPill(value, [options]);
+  const { containerRef, pill, refFor, reduced } = useSlidingPill(
+    value,
+    options.map((o) => o.value).join(','),
+  );
 
   return (
     <div className="flex flex-col gap-1.5">

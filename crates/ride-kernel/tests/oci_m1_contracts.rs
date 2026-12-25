@@ -208,7 +208,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
     let sandbox1 = central_paths.module_sandbox("local/greeter-one");
     server
         .orchestrator()
-        .mount_and_start(prepare_greeter_module(
+        .mount(prepare_greeter_module(
             "local/greeter-one",
             &sandbox1,
             "greeter-1",
@@ -240,7 +240,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         .request_typed(
             caller.clone(),
             Some("local".to_string()),
-            "local/greeter-one#rpc",
+            "local/greeter-one/rpc",
             serde_json::to_vec(&json!({ "n": 7 })).unwrap(),
             opts(target.clone()),
             false,
@@ -256,7 +256,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         .request_stream_typed(
             caller.clone(),
             Some("local".to_string()),
-            "local/greeter-one#updates",
+            "local/greeter-one/updates",
             Vec::new(),
             opts(target),
             false,
@@ -282,7 +282,7 @@ async fn direct_module_target_routing_resolves_active_module_and_rejects_missing
         .request_typed(
             caller,
             Some("local".to_string()),
-            "local/greeter-missing#rpc",
+            "local/greeter-missing/rpc",
             serde_json::to_vec(&json!({})).unwrap(),
             opts(ride_kernel::ModuleKey::new("local/greeter-missing")),
             false,

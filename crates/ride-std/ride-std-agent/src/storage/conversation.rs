@@ -116,7 +116,7 @@ impl ConversationStore {
     }
 
     pub fn last_assistant_usage(&mut self) -> Option<crate::contract::Usage> {
-        self.context_slice().into_iter().rev().find_map(|r| {
+        let extract = |r: &Record| {
             if r.prompt.role != Role::Assistant || r.is_compaction() || r.is_notice() {
                 return None;
             }
@@ -133,7 +133,33 @@ impl ConversationStore {
                 cache_read_tokens: r.cache_read_tokens,
                 cache_write_tokens: r.cache_write_tokens,
             })
-        })
+        };
+        for (_, r) in self.dirty_records.values().rev() {
+            if r.is_compaction() {
+                return None;
+            }
+            if let Some(usage) = extract(r) {
+                return Some(usage);
+            }
+        }
+        let mut cursor = None;
+        loop {
+            let chunk = self.conn.trailing_rows(32, cursor);
+            if chunk.is_empty() {
+                return None;
+            }
+            for (idx, rec) in chunk {
+                cursor = Some(idx);
+                if rec.is_compaction() {
+                    return None;
+                }
+                if !self.dirty_records.contains_key(&idx)
+                    && let Some(usage) = extract(&rec)
+                {
+                    return Some(usage);
+                }
+            }
+        }
     }
 
     pub fn context_slice(&mut self) -> Vec<Record> {
@@ -305,7 +331,10 @@ impl ConversationStore {
         if since_seq == self.meta.seq {
             return Some(None);
         }
-        let _ = self.flush_dirty();
+        if let Err(err) = self.flush_dirty() {
+            eprintln!("warning: flush_dirty failed in patch_since (forcing resync): {err}");
+            return None;
+        }
         let records = self.conn.records_since_seq(since_seq);
         Some(Some(PatchData {
             epoch: self.meta.epoch.clone(),

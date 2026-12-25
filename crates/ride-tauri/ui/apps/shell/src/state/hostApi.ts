@@ -14,7 +14,6 @@ import type {
   HostEventFrame,
   PendingApprovalRequest,
   PermissionDecision,
-  PermissionDefinitionView,
   RemoteModulePreview,
   RuntimeApprovalDecision,
   SharedStateMap,
@@ -120,7 +119,6 @@ export const hostApi = {
 
   centralSwitch: (url: string, secret?: string | null) =>
     invoke<BootStatus>('central_switch', { url, secret: secret ?? null }),
-  centralReconnect: () => invoke<void>('central_reconnect'),
   centralForget: (url: string) => invoke<CentralPrefsSnapshot['centrals']>('central_forget', { url }),
 
   syncModules: () => invoke<ModuleSyncState>('sync_modules'),
@@ -156,7 +154,6 @@ export const hostApi = {
     invoke<unknown>('module_remove', { id, purge }),
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
   permissionsPending: () => invoke<PendingApprovalRequest[]>('permissions_pending'),
-  permissionDefinitions: () => invoke<PermissionDefinitionView[]>('permission_definitions'),
   permissionResolve: (requestId: string, decision: RuntimeApprovalDecision) =>
     invoke<boolean>('permission_resolve', { requestId, decision }),
   permissionSetGrant: (packageId: string, permission: string, decision: PermissionDecision) =>

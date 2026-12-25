@@ -973,7 +973,7 @@ mod tests {
                     "protocol": PROTOCOL_VERSION,
                     "category": "core",
                     "tags": ["chat", "chat", "official"],
-                    "permissions": ["host/kernel:fs", "host/kernel:fs"],
+                    "permissions": ["kernel/host/fs", "kernel/host/fs"],
                     "is_meta": true
                 }
             ]
@@ -984,7 +984,7 @@ mod tests {
         assert_eq!(parsed.modules[0].tags, vec!["chat", "official"]);
         assert_eq!(
             parsed.modules[0].permissions,
-            vec!["host/kernel:fs".to_string()]
+            vec!["kernel/host/fs".to_string()]
         );
 
         let bad_schema = json!({ "schema": 2, "name": "Future", "modules": [] }).to_string();

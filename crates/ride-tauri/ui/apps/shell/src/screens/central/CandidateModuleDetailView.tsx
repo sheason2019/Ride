@@ -7,6 +7,7 @@ import {
   Button,
   DRILL_SLIDE_VARIANTS,
   Dialog,
+  GlassSection,
   IconButton,
   ProgressRing,
   Switch,
@@ -155,10 +156,10 @@ export function CandidateModuleDetailView({
           </header>
         </div>
 
-        <section
+        <GlassSection
+          variant="card"
           aria-label={module.name}
           data-testid="candidate-module-detail-card"
-          className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
         >
           <div className="flex min-w-0 flex-col gap-2.5 px-4 py-3.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -283,7 +284,7 @@ export function CandidateModuleDetailView({
               )}
             </div>
           )}
-        </section>
+        </GlassSection>
 
         <div className="flex flex-col items-center justify-start pt-4" />
       </m.section>

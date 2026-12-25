@@ -257,7 +257,7 @@ async fn ingested(agent_id: &str, content: Vec<ContentBlock>) -> Vec<ContentBloc
         return content;
     };
     let Ok(contributions) = crate::ride::kernel::bus::gather(
-        crate::contract::channels::AGENT_EXT_PROMPT_INGEST.to_string(),
+        crate::contract::channels::PEER_EXT_PROMPT_INGEST.to_string(),
         request_bytes,
         crate::ride::kernel::bus::GatherOptions {
             scope: crate::ride::kernel::bus::GatherScope::Local,

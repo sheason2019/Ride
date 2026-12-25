@@ -80,17 +80,7 @@ pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     encode(&ToolCatalogResponse { specs })
 }
 
-fn is_trusted_agent_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
-}
-
 pub(crate) async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
-    let caller = d.meta().caller;
-    if !is_trusted_agent_caller(&caller) {
-        return Err(format!(
-            "forbidden: caller `{caller}` cannot invoke dispatch tool-execute"
-        ));
-    }
     let mut request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     if request.tool_name == "machines" {

@@ -306,7 +306,7 @@ pub(crate) async fn start_peer(
         Some((credential.clone(), config.allow_takeover)),
         BootSession {
             session: bus_session,
-            node_seg: crate::zenoh_net::protocol::peer_node_seg(&peer_uid),
+            node_seg: crate::zenoh_proto::peer_node_seg(&peer_uid),
             connect_id,
             network_attached,
         },

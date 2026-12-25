@@ -105,9 +105,9 @@ impl ReplicaState {
     }
 
     fn on_draft_delta(&mut self, delta: &PromptDelta) -> Option<RowMove> {
-        let (idx, mut rec) = self.find_writing_row(false, None)?;
+        let idx = self.ensure_writing_row_idx(false, None)?;
+        let rec = self.dirty_rows.get_mut(&idx)?;
         apply_delta(&mut rec.prompt.content, delta)?;
-        self.dirty_rows.insert(idx, rec);
         Some(RowMove::Rows {
             listing: None,
             changed: vec![self.owner_row(idx as usize)],
@@ -115,9 +115,9 @@ impl ReplicaState {
     }
 
     fn on_thinking_marked(&mut self, ended: bool) -> Option<RowMove> {
-        let (idx, mut rec) = self.find_writing_row(false, None)?;
+        let idx = self.ensure_writing_row_idx(false, None)?;
+        let rec = self.dirty_rows.get_mut(&idx)?;
         rec.thinking_ended = ended.then_some(true);
-        self.dirty_rows.insert(idx, rec);
         Some(RowMove::Rows {
             listing: None,
             changed: vec![self.owner_row(idx as usize)],
@@ -172,7 +172,8 @@ impl ReplicaState {
         if chunk.is_empty() {
             return None;
         }
-        let (idx, mut rec) = self.find_writing_row(true, Some(call_id))?;
+        let idx = self.ensure_writing_row_idx(true, Some(call_id))?;
+        let rec = self.dirty_rows.get_mut(&idx)?;
         let Some(ContentBlock::ToolResult(tr)) = rec.prompt.content.first_mut() else {
             return None;
         };
@@ -180,7 +181,6 @@ impl ReplicaState {
             Some(ToolResultBlock::Text(text)) => text.push_str(chunk),
             _ => tr.content.push(ToolResultBlock::Text(chunk.to_string())),
         }
-        self.dirty_rows.insert(idx, rec);
         Some(RowMove::Rows {
             listing: None,
             changed: vec![self.owner_row(idx as usize)],

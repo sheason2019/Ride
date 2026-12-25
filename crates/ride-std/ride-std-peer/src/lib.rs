@@ -1,13 +1,13 @@
 //! The ride peer wasm module: the central peer a screen drives through the
 //! native `ride:std-peer/{view,session,api}` contract.
 
-pub mod network;
-pub mod peer;
+pub(crate) mod network;
+pub(crate) mod peer;
 mod protocol;
 pub(crate) mod sync;
-pub mod view;
+pub(crate) mod view;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -15,24 +15,14 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-peer/peer-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
-
-pub use crate::protocol::{
-    AgentState, AgentView, BadgeTone, ChatPart, ChromeSlotItem, CommandAction, CommandScope,
-    ContentPart, ConversationMove, ExternalError, FilePart, FoldedPart, ImageAttachment,
-    ImageDimension, LiveState, MessageDraft, ModelView, NoticePart, PanelKeyBinding, PanelSlotRow,
-    PeerApiError, PeerError, PeerSnapshot, PromptRole, PromptStatus, PromptView, RowsMove,
-    SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart, ToolSection,
-    ToolStatus, VideoPart,
-};
 
 use crate::ride::kernel::bus::{Delivery, ModuleContext};
 use crate::ride::kernel::sys::NodeRole;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub const SESSION_READ_CHANNEL: &str = crate::contract::channels::PEER_SESSION_READ;
-pub const SESSION_CONTROL_CHANNEL: &str = crate::contract::channels::PEER_SESSION_CONTROL;
+pub(crate) const SESSION_READ_CHANNEL: &str = crate::contract::channels::PEER_SESSION_READ;
+pub(crate) const SESSION_CONTROL_CHANNEL: &str = crate::contract::channels::PEER_SESSION_CONTROL;
 
 pub struct PeerComponent;
 

@@ -787,7 +787,7 @@ mod tests {
     fn an_op_round_trips_through_the_wire_shape() {
         let op = ModuleOp::Enable {
             package_id: "local/hello".into(),
-            approve: vec!["host/kernel:fs".into()],
+            approve: vec!["kernel/host/fs".into()],
         };
         let text = serde_json::to_string(&op).expect("serializes");
         assert!(text.contains("\"op\":\"enable\""), "{text}");
@@ -799,17 +799,17 @@ mod tests {
     fn an_unknown_permission_is_refused_rather_than_ignored() {
         let err = parse_permission_list(&["host_disk".into()]).expect_err("invalid format");
         assert!(err.contains("host_disk"), "{err}");
-        let perms = parse_permission_list(&["host/kernel:fs".into(), "host/kernel:fs".into()])
+        let perms = parse_permission_list(&["kernel/host/fs".into(), "kernel/host/fs".into()])
             .expect("perms parse");
-        assert_eq!(perms, vec!["host/kernel:fs".to_string()]);
+        assert_eq!(perms, vec!["kernel/host/fs".to_string()]);
     }
 
     #[test]
     fn an_install_payload_must_be_an_oci_tar_archive() {
         let frame =
-            encode_install_frame(&["host/kernel:fs".into()], b"\x1f\x8brest").expect("encodes");
+            encode_install_frame(&["kernel/host/fs".into()], b"\x1f\x8brest").expect("encodes");
         let (approve, archive) = decode_install_frame(&frame).expect("decodes");
-        assert_eq!(approve, vec!["host/kernel:fs"]);
+        assert_eq!(approve, vec!["kernel/host/fs"]);
         assert_eq!(archive, b"\x1f\x8brest");
         assert!(validate_archive_bytes(archive).is_ok());
 

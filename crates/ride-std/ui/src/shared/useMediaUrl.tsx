@@ -1,13 +1,6 @@
 import type { AnchorHTMLAttributes, ImgHTMLAttributes, VideoHTMLAttributes } from 'react';
 import { resolveMediaUrl } from './api';
 
-export function useMediaUrl(
-  scope: string | null | undefined,
-  handleOrUrl: string | null | undefined,
-): string {
-  return resolveMediaUrl(scope, handleOrUrl);
-}
-
 export function ResolvedMediaImg({
   scope,
   handle,
@@ -18,7 +11,7 @@ export function ResolvedMediaImg({
   handle: string;
   onClickResolved?: (resolvedUrl: string) => void;
 }) {
-  const src = useMediaUrl(scope, handle);
+  const src = resolveMediaUrl(scope, handle);
   if (!src) return null;
   return (
     <img
@@ -37,7 +30,7 @@ export function ResolvedMediaVideo({
   scope: string | null | undefined;
   handle: string;
 }) {
-  const src = useMediaUrl(scope, handle);
+  const src = resolveMediaUrl(scope, handle);
   if (!src) return null;
   return <video {...props} src={src} />;
 }
@@ -50,6 +43,6 @@ export function ResolvedMediaLink({
   scope: string | null | undefined;
   handle: string;
 }) {
-  const href = useMediaUrl(scope, handle);
+  const href = resolveMediaUrl(scope, handle);
   return <a {...props} href={href || undefined} />;
 }

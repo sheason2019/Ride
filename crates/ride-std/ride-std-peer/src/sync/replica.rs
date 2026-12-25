@@ -311,7 +311,9 @@ impl HeldReplica {
 
     pub(crate) fn row_slice(&self, index: usize) -> (Option<Record>, Vec<Record>, u64) {
         let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (st.record_at(index), st.results_of(index), st.meta.row_count)
+        let rec = st.record_at(index);
+        let results = st.results_of_record(index, rec.as_ref());
+        (rec, results, st.meta.row_count)
     }
 
     pub(crate) fn snapshot_meta(
@@ -494,8 +496,8 @@ impl ReplicaState {
             .unwrap_or(at)
     }
 
-    pub(crate) fn results_of(&self, at: usize) -> Vec<Record> {
-        if !self.record_at(at).is_some_and(|r| is_visible_row(&r)) {
+    pub(crate) fn results_of_record(&self, at: usize, rec: Option<&Record>) -> Vec<Record> {
+        if !rec.is_some_and(is_visible_row) {
             return Vec::new();
         }
         let at_u64 = at as u64;
@@ -628,11 +630,11 @@ impl ReplicaState {
         }
     }
 
-    pub(super) fn find_writing_row(
-        &self,
+    pub(super) fn ensure_writing_row_idx(
+        &mut self,
         is_tool: bool,
         call_id: Option<&str>,
-    ) -> Option<(u64, Record)> {
+    ) -> Option<u64> {
         let pred = |r: &Record| {
             r.state == State::Writing
                 && if is_tool {
@@ -644,8 +646,8 @@ impl ReplicaState {
                     is_visible_row(r)
                 }
         };
-        if let Some((&idx, rec)) = self.dirty_rows.iter().rev().find(|(_, r)| pred(r)) {
-            return Some((idx, rec.clone()));
+        if let Some((&idx, _)) = self.dirty_rows.iter().rev().find(|(_, r)| pred(r)) {
+            return Some(idx);
         }
         if self.pending_replace_all {
             return None;
@@ -661,7 +663,8 @@ impl ReplicaState {
             if let Some(rec) = self.db.get_row(idx)
                 && pred(&rec)
             {
-                return Some((idx, rec));
+                self.dirty_rows.insert(idx, rec);
+                return Some(idx);
             }
         }
         None

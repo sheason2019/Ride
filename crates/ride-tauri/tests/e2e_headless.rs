@@ -76,9 +76,20 @@ async fn central_without_ride_std_reaches_connection_ready_and_assigns_module_or
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
         "wasm": "notes.wasm",
         "assets": "ui",
-        "listens": [
-            "local/custom-notes#rpc"
-        ]
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": "custom-notes", "version": "0.1.0" },
+            "channels": {
+                "rpc": { "address": "notes/rpc" }
+            },
+            "operations": {
+                "serve": {
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/rpc" },
+                    "x-mode": "request"
+                }
+            }
+        }
     });
     std::fs::write(seed_src.join("module.json"), manifest.to_string()).unwrap();
     std::fs::write(seed_src.join("notes.wasm"), &wasm_bytes).unwrap();

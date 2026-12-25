@@ -41,20 +41,30 @@ pub fn paint_surface(
     let focused = dom.committed.focused;
     let inherited_bg = theme.canvas_bg();
     let mut deferred_modals = Vec::new();
-    let mut ctx = PaintCtx {
-        layout,
-        theme,
-        buf,
-        focused,
-        tick_ms,
-        deferred_modals: &mut deferred_modals,
-        out: &mut out,
-    };
-    paint_node(dom, &mut ctx, viewport, root_id, inherited_bg);
+    {
+        let mut ctx = PaintCtx {
+            layout,
+            theme,
+            buf,
+            focused,
+            tick_ms,
+            deferred_modals: &mut deferred_modals,
+            out: &mut out,
+        };
+        paint_node(dom, &mut ctx, viewport, root_id, inherited_bg);
+    }
     for modal_id in deferred_modals {
-        paint_modal_node(
-            dom, layout, theme, buf, viewport, modal_id, focused, tick_ms, &mut out,
-        );
+        let mut nested = Vec::new();
+        let mut modal_ctx = PaintCtx {
+            layout,
+            theme,
+            buf,
+            focused,
+            tick_ms,
+            deferred_modals: &mut nested,
+            out: &mut out,
+        };
+        paint_modal_node(dom, &mut modal_ctx, viewport, modal_id);
     }
     out
 }
@@ -118,10 +128,12 @@ fn paint_node(
                 inner_lrect.width as usize,
                 skip_top,
                 content,
-                *wrap,
-                *align,
-                rstyle,
-                bg,
+                TextPaint {
+                    wrap: *wrap,
+                    align: *align,
+                    style: rstyle,
+                    bg,
+                },
             );
         }
         NodeKind::RichText { spans, wrap, align } => {
@@ -145,18 +157,7 @@ fn paint_node(
             paint_lines_safe(ctx.buf, inner, &lines[start..end], bg);
         }
         NodeKind::Input(props) => {
-            paint_input(
-                dom,
-                ctx.buf,
-                inner,
-                id,
-                props,
-                &entry.style,
-                bg,
-                ctx.theme,
-                is_focused,
-                ctx.out,
-            );
+            paint_input(dom, ctx, inner, id, props, &entry.style, bg);
         }
         NodeKind::List {
             items,
@@ -165,24 +166,20 @@ fn paint_node(
         } => {
             let st = dom.widgets.list_states.entry(id).or_default();
             paint_list(
-                ctx.buf,
+                ctx,
                 inner,
                 items,
                 *selected,
                 empty_text.as_deref(),
                 st,
-                bg,
-                ctx.theme,
-                is_focused,
+                (bg, is_focused),
             );
         }
         NodeKind::Collapsible(props) => {
             paint_collapsible(
                 dom,
                 ctx,
-                inner_lrect,
-                inner,
-                clip_bounds,
+                (inner_lrect, inner, clip_bounds),
                 props,
                 &entry.children,
                 bg,
@@ -217,20 +214,11 @@ fn paint_node(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "modal overlay coordinates and focus state map cleanly in one helper"
-)]
 fn paint_modal_node(
     dom: &mut SurfaceDom,
-    layout: &SurfaceLayout,
-    theme: &SurfaceTheme,
-    buf: &mut Buffer,
+    ctx: &mut PaintCtx<'_>,
     viewport: Rect,
     modal_id: NodeId,
-    focused: Option<NodeId>,
-    tick_ms: u64,
-    out: &mut RenderOutput,
 ) {
     let Some(entry) = dom.committed.nodes.get(&modal_id).cloned() else {
         return;
@@ -238,17 +226,17 @@ fn paint_modal_node(
     let NodeKind::Modal(props) = &entry.kind else {
         return;
     };
-    let Some(&(outer, header_inner, body_inner)) = layout.modal_cards.get(&modal_id) else {
+    let Some(&(outer, header_inner, body_inner)) = ctx.layout.modal_cards.get(&modal_id) else {
         return;
     };
-    let clipped_vp = viewport.intersection(buf.area);
-    apply_backdrop_scrim(buf, clipped_vp, theme);
+    let clipped_vp = viewport.intersection(ctx.buf.area);
+    apply_backdrop_scrim(ctx.buf, clipped_vp, ctx.theme);
     let (_, _) = paint_two_tone_card(
-        buf,
+        ctx.buf,
         outer,
         body_inner.y.saturating_sub(outer.y),
-        theme.modal_bg,
-        theme,
+        ctx.theme.modal_bg,
+        ctx.theme,
     );
 
     if header_inner.width > 0 && header_inner.height > 0 {
@@ -257,40 +245,35 @@ fn paint_modal_node(
         let mut left = vec![Span::styled(
             title,
             RStyle::new()
-                .fg(theme.fg_primary)
-                .bg(theme.card_header_bg)
+                .fg(ctx.theme.fg_primary)
+                .bg(ctx.theme.card_header_bg)
                 .bold(),
         )];
         if let Some(sub) = &props.subtitle {
             left.push(Span::styled(
                 format!(" · {sub}"),
-                RStyle::new().fg(theme.fg_muted).bg(theme.card_header_bg),
+                RStyle::new()
+                    .fg(ctx.theme.fg_muted)
+                    .bg(ctx.theme.card_header_bg),
             ));
         }
         let right = if props.dismissible {
             vec![Span::styled(
                 "Esc",
-                RStyle::new().fg(theme.fg_muted).bg(theme.card_header_bg),
+                RStyle::new()
+                    .fg(ctx.theme.fg_muted)
+                    .bg(ctx.theme.card_header_bg),
             )]
         } else {
             Vec::new()
         };
-        let hdr = row_lr_line(left, right, hw, theme.card_header_bg);
-        paint_lines_safe(buf, header_inner, &[hdr], theme.card_header_bg);
+        let hdr = row_lr_line(left, right, hw, ctx.theme.card_header_bg);
+        paint_lines_safe(ctx.buf, header_inner, &[hdr], ctx.theme.card_header_bg);
     }
 
-    let mut nested = Vec::new();
-    let mut ctx = PaintCtx {
-        layout,
-        theme,
-        buf,
-        focused,
-        tick_ms,
-        deferred_modals: &mut nested,
-        out,
-    };
+    let modal_bg = ctx.theme.modal_bg;
     for &cid in &entry.children {
-        paint_node(dom, &mut ctx, body_inner, cid, theme.modal_bg);
+        paint_node(dom, ctx, body_inner, cid, modal_bg);
     }
 }
 
@@ -397,35 +380,36 @@ fn paint_box_frame_clipped(
     (inner_lrect, inner_clip)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "text painter supports clipped top offset and full layout width"
-)]
+#[derive(Clone, Copy)]
+struct TextPaint {
+    wrap: TextWrap,
+    align: TextAlign,
+    style: RStyle,
+    bg: Color,
+}
+
 fn paint_text(
     buf: &mut Buffer,
     area: Rect,
     layout_w: usize,
     skip_top: usize,
     content: &str,
-    wrap: TextWrap,
-    align: TextAlign,
-    rstyle: RStyle,
-    bg: Color,
+    tp: TextPaint,
 ) {
     let w = layout_w.max(1);
-    let lines: Vec<Line<'static>> = match wrap {
+    let lines: Vec<Line<'static>> = match tp.wrap {
         TextWrap::Wrap => content
             .split('\n')
             .flat_map(|hard| wrap_chunks(hard, w))
-            .map(|chunk| Line::from(Span::styled(chunk, rstyle)))
+            .map(|chunk| Line::from(Span::styled(chunk, tp.style)))
             .collect(),
         TextWrap::Truncate => content
             .split('\n')
-            .map(|hard| Line::from(Span::styled(fit_ellipsis(hard, w), rstyle)))
+            .map(|hard| Line::from(Span::styled(fit_ellipsis(hard, w), tp.style)))
             .collect(),
         TextWrap::NoWrap => content
             .split('\n')
-            .map(|hard| Line::from(Span::styled(clip_display_width(hard, w), rstyle)))
+            .map(|hard| Line::from(Span::styled(clip_display_width(hard, w), tp.style)))
             .collect(),
     };
     let visible: Vec<Line<'static>> = lines
@@ -433,7 +417,7 @@ fn paint_text(
         .skip(skip_top)
         .take(area.height as usize)
         .collect();
-    let alignment = match align {
+    let alignment = match tp.align {
         TextAlign::Left => Alignment::Left,
         TextAlign::Center => Alignment::Center,
         TextAlign::Right => Alignment::Right,
@@ -441,7 +425,7 @@ fn paint_text(
     let mut temp = Buffer::empty(Rect::new(0, 0, area.width, area.height));
     Paragraph::new(visible)
         .alignment(alignment)
-        .style(RStyle::new().bg(bg))
+        .style(RStyle::new().bg(tp.bg))
         .render(temp.area, &mut temp);
     blit_safe(&temp, buf, area);
 }
@@ -499,22 +483,16 @@ fn paint_rich_text(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "input painter requires DOM widgets, area, props, style, theme, focus, and cursor output"
-)]
 fn paint_input(
     dom: &mut SurfaceDom,
-    buf: &mut Buffer,
+    ctx: &mut PaintCtx<'_>,
     area: Rect,
     id: NodeId,
     props: &super::dom::InputProps,
     style: &Style,
     bg: Color,
-    theme: &SurfaceTheme,
-    is_focused: bool,
-    out: &mut RenderOutput,
 ) {
+    let is_focused = ctx.focused == Some(id);
     let w = area.width.max(1) as usize;
     let h = area.height.max(1) as usize;
     let ed = dom.widgets.editors.entry(id).or_default();
@@ -524,18 +502,20 @@ fn paint_input(
     }
     ed.sync_scroll(h);
 
-    let rstyle = to_ratatui_style(style, bg, theme);
+    let rstyle = to_ratatui_style(style, bg, ctx.theme);
     if ed.input.is_empty() && !props.placeholder.is_empty() && !is_focused {
         paint_text(
-            buf,
+            ctx.buf,
             area,
             w,
             0,
             &props.placeholder,
-            TextWrap::Truncate,
-            TextAlign::Left,
-            RStyle::new().fg(theme.fg_muted).bg(bg),
-            bg,
+            TextPaint {
+                wrap: TextWrap::Truncate,
+                align: TextAlign::Left,
+                style: RStyle::new().fg(ctx.theme.fg_muted).bg(bg),
+                bg,
+            },
         );
         return;
     }
@@ -552,7 +532,7 @@ fn paint_input(
         .take(h)
         .map(|r| Line::from(Span::styled(r, rstyle)))
         .collect();
-    paint_lines_safe(buf, area, &lines, bg);
+    paint_lines_safe(ctx.buf, area, &lines, bg);
 
     if is_focused {
         let (vis_r, vis_c) = cursor_visual_pos(&rendered, ed.cursor, w);
@@ -560,40 +540,36 @@ fn paint_input(
         if rel_r < h {
             let cx = area.x + (vis_c as u16).min(area.width.saturating_sub(1));
             let cy = area.y + (rel_r as u16);
-            out.cursor = Some((cx, cy));
+            ctx.out.cursor = Some((cx, cy));
         }
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "list painter tracks buffer, area, items, selection, empty placeholder, scroll, theme, and focus"
-)]
 fn paint_list(
-    buf: &mut Buffer,
+    ctx: &mut PaintCtx<'_>,
     area: Rect,
     items: &[super::widgets::list::ListItemData],
     selected: Option<u32>,
     empty_text: Option<&str>,
     st: &mut super::widgets::list::ListState,
-    bg: Color,
-    theme: &SurfaceTheme,
-    focused: bool,
+    (bg, focused): (Color, bool),
 ) {
     let w = area.width as usize;
     let h = area.height as usize;
     if items.is_empty() {
         let msg = empty_text.unwrap_or("（空）");
         paint_text(
-            buf,
+            ctx.buf,
             area,
             w,
             0,
             msg,
-            TextWrap::Truncate,
-            TextAlign::Left,
-            RStyle::new().fg(theme.fg_muted).bg(bg),
-            bg,
+            TextPaint {
+                wrap: TextWrap::Truncate,
+                align: TextAlign::Left,
+                style: RStyle::new().fg(ctx.theme.fg_muted).bg(bg),
+                bg,
+            },
         );
         return;
     }
@@ -602,18 +578,18 @@ fn paint_list(
     let mut lines = Vec::with_capacity(h);
     for (idx, item) in items.iter().enumerate().skip(top).take(h) {
         let picked = selected.is_some() && idx == sel;
-        let row_bg = if picked { theme.row_focus_bg } else { bg };
+        let row_bg = if picked { ctx.theme.row_focus_bg } else { bg };
         let rail = if picked && focused {
-            Span::styled("┃ ", RStyle::new().fg(theme.accent).bg(row_bg).bold())
+            Span::styled("┃ ", RStyle::new().fg(ctx.theme.accent).bg(row_bg).bold())
         } else if picked {
-            Span::styled("▸ ", RStyle::new().fg(theme.accent).bg(row_bg))
+            Span::styled("▸ ", RStyle::new().fg(ctx.theme.accent).bg(row_bg))
         } else {
             Span::styled("  ", RStyle::new().bg(row_bg))
         };
         let fg = if item.disabled {
-            theme.fg_muted
+            ctx.theme.fg_muted
         } else {
-            theme.fg_primary
+            ctx.theme.fg_primary
         };
         let lbl_st = if picked {
             RStyle::new().fg(fg).bg(row_bg).bold()
@@ -624,33 +600,27 @@ fn paint_list(
         if let Some(sub) = &item.subtitle {
             left.push(Span::styled(
                 format!("  {sub}"),
-                RStyle::new().fg(theme.fg_muted).bg(row_bg),
+                RStyle::new().fg(ctx.theme.fg_muted).bg(row_bg),
             ));
         }
         let right = match &item.badge {
             Some(b) => vec![Span::styled(
                 b.clone(),
                 RStyle::new()
-                    .fg(theme.resolve_fg(item.badge_tone))
+                    .fg(ctx.theme.resolve_fg(item.badge_tone))
                     .bg(row_bg),
             )],
             None => Vec::new(),
         };
         lines.push(row_lr_line(left, right, w, row_bg));
     }
-    paint_lines_safe(buf, area, &lines, bg);
+    paint_lines_safe(ctx.buf, area, &lines, bg);
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "collapsible painter tracks DOM, layout, clip bounds, header/body rects, and bg"
-)]
 fn paint_collapsible(
     dom: &mut SurfaceDom,
     ctx: &mut PaintCtx<'_>,
-    inner_lrect: LayoutRect,
-    inner: Rect,
-    clip_bounds: Rect,
+    (inner_lrect, inner, clip_bounds): (LayoutRect, Rect, Rect),
     props: &super::dom::CollapsibleProps,
     children: &[NodeId],
     bg: Color,

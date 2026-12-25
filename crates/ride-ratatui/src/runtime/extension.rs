@@ -68,16 +68,7 @@ impl SurfaceSession {
         }
     }
 
-    pub fn close_from_guest(&self) {
-        self.closed.store(true, Ordering::Release);
-        *self.event_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.ack_queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
-
-    pub fn close_from_host(&self) {
+    pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
         *self.event_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.ack_queue
@@ -315,7 +306,7 @@ impl TuiRouteRegistry {
         let session = SurfaceSession::new(entry.instance_id, view_id, Arc::clone(self));
         let send_ok = entry.tx.send(Arc::clone(&session)).is_ok();
         if !send_ok {
-            session.close_from_host();
+            session.close();
         }
         RouteHandle { session }
     }
@@ -412,7 +403,7 @@ impl RouteHandle {
 impl Drop for RouteHandle {
     fn drop(&mut self) {
         let vid = self.session.view_id;
-        self.session.close_from_host();
+        self.session.close();
         let mut guard = self
             .session
             .registry

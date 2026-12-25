@@ -33,16 +33,7 @@ pub(super) fn render_detail_page(
     };
     let footer = detail_footer_items(screen);
     let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
-    let tree = two_tone_page_vnode(
-        area.width,
-        area.height,
-        card_w,
-        h_pad,
-        zone1,
-        zone2,
-        footer,
-        modal,
-    );
+    let tree = two_tone_page_vnode(area, card_w, h_pad, zone1, zone2, footer, modal);
     h::render_vnode(frame, area, theme, tree);
 }
 

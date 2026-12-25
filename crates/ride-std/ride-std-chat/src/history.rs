@@ -6,6 +6,8 @@ use serde_json::json;
 
 use crate::model::{ChatPart, ConversationMove, PromptStatus, PromptView};
 use crate::ride::ratatui::dom::{Node, Surface};
+use crate::ride::ratatui::host;
+use crate::ride::ratatui::types::LogLevel;
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
 use crate::virtual_list::{VirtualDom, VirtualScroll};
@@ -21,7 +23,7 @@ struct SlotEntry {
 struct WitVirtualDom<'a> {
     surface: &'a Surface,
     container: &'a Node,
-    row_cache: &'a HashMap<usize, PromptView>,
+    row_cache: &'a HashMap<usize, Option<PromptView>>,
     open_activity: &'a HashMap<String, bool>,
     missing: Vec<usize>,
 }
@@ -30,7 +32,7 @@ impl<'a> WitVirtualDom<'a> {
     fn new(
         surface: &'a Surface,
         container: &'a Node,
-        row_cache: &'a HashMap<usize, PromptView>,
+        row_cache: &'a HashMap<usize, Option<PromptView>>,
         open_activity: &'a HashMap<String, bool>,
     ) -> Self {
         Self {
@@ -45,10 +47,11 @@ impl<'a> WitVirtualDom<'a> {
 
 impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
     fn mount_item(&mut self, idx: usize) -> Option<SlotEntry> {
-        let Some(view) = self.row_cache.get(&idx).cloned() else {
+        let Some(cached) = self.row_cache.get(&idx) else {
             self.missing.push(idx);
             return None;
         };
+        let view = cached.as_ref()?.clone();
         let (node, md_nodes) = build_prompt_row(self.surface, &view, self.open_activity);
         Some(SlotEntry {
             node,
@@ -81,7 +84,7 @@ impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
 pub struct HistoryState {
     pub row_count: usize,
     scroll: VirtualScroll<SlotEntry>,
-    row_cache: HashMap<usize, PromptView>,
+    row_cache: HashMap<usize, Option<PromptView>>,
     pub open_activity: HashMap<String, bool>,
 }
 
@@ -127,8 +130,14 @@ impl HistoryState {
             let Some(id) = agent_id else { break };
             let mut fetched = false;
             for idx in missing {
-                if let Some(view) = fetch_prompt_at(id, idx).await {
-                    self.row_cache.insert(idx, view);
+                let res = fetch_prompt_at(id, idx).await;
+                if let Err(err) = &res {
+                    host::log(
+                        LogLevel::Warn,
+                        &format!("prompt_at({idx}) failed during fill: {err}"),
+                    );
+                }
+                if cache_fetch_result(&mut self.row_cache, idx, res) {
                     fetched = true;
                 }
             }
@@ -136,6 +145,14 @@ impl HistoryState {
                 break;
             }
         }
+        let mounted_range = self
+            .scroll
+            .mounted
+            .keys()
+            .next()
+            .zip(self.scroll.mounted.keys().next_back())
+            .map(|(&lo, &hi)| (lo, hi));
+        prune_row_cache(&mut self.row_cache, mounted_range, self.row_count);
     }
 
     pub async fn reset(
@@ -275,11 +292,22 @@ impl HistoryState {
                             continue;
                         }
                         self.row_cache.remove(&idx);
-                        if self.scroll.mounted.contains_key(&idx)
-                            && let Some(fresh) = fetch_prompt_at(id, idx).await
-                        {
-                            self.row_cache.insert(idx, fresh.clone());
-                            refreshed.push((idx, fresh));
+                        if self.scroll.mounted.contains_key(&idx) {
+                            match fetch_prompt_at(id, idx).await {
+                                Ok(fresh) => {
+                                    let maybe_view = fresh.clone();
+                                    self.row_cache.insert(idx, fresh);
+                                    if let Some(view) = maybe_view {
+                                        refreshed.push((idx, view));
+                                    }
+                                }
+                                Err(err) => {
+                                    host::log(
+                                        LogLevel::Warn,
+                                        &format!("prompt_at({idx}) failed during refresh: {err}"),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -402,16 +430,43 @@ pub fn streaming_text_delta<'a>(
     None
 }
 
-pub(crate) async fn fetch_prompt_at(agent_id: &str, index: usize) -> Option<PromptView> {
+fn prune_row_cache(
+    cache: &mut HashMap<usize, Option<PromptView>>,
+    mounted_range: Option<(usize, usize)>,
+    row_count: usize,
+) {
+    if let Some((min_idx, max_idx)) = mounted_range {
+        let lo = min_idx.saturating_sub(64);
+        let hi = max_idx.saturating_add(64);
+        let tail = row_count.saturating_sub(16);
+        cache.retain(|&idx, _| (idx >= lo && idx <= hi) || idx >= tail);
+    }
+}
+
+fn cache_fetch_result(
+    cache: &mut HashMap<usize, Option<PromptView>>,
+    idx: usize,
+    res: Result<Option<PromptView>, String>,
+) -> bool {
+    match res {
+        Ok(view) => {
+            cache.insert(idx, view);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub(crate) async fn fetch_prompt_at(
+    agent_id: &str,
+    index: usize,
+) -> Result<Option<PromptView>, String> {
     let payload = json!({
         "op": "prompt_at",
         "agent_id": agent_id,
         "index": index,
     });
-    ui::rpc_json::<_, Option<PromptView>>(&payload)
-        .await
-        .ok()
-        .flatten()
+    ui::rpc_json::<_, Option<PromptView>>(&payload).await
 }
 
 #[cfg(test)]
@@ -442,5 +497,23 @@ mod tests {
         let mut changed = r0_next;
         changed.status = PromptStatus::Complete;
         assert_eq!(streaming_text_delta(&r0, &changed), None);
+    }
+
+    #[test]
+    fn failed_fetch_is_not_cached_and_prune_keeps_mounted_window_and_tail() {
+        let mut cache: HashMap<usize, Option<PromptView>> = HashMap::new();
+        assert!(!cache_fetch_result(&mut cache, 10, Err("timeout".into())));
+        assert!(!cache.contains_key(&10));
+        assert!(cache_fetch_result(&mut cache, 11, Ok(None)));
+        assert_eq!(cache.get(&11), Some(&None));
+
+        cache.insert(0, None);
+        cache.insert(100, Some(assistant_streaming("a100", "hi")));
+        cache.insert(190, None);
+        prune_row_cache(&mut cache, Some((100, 120)), 200);
+        assert!(!cache.contains_key(&0));
+        assert!(!cache.contains_key(&11));
+        assert!(cache.contains_key(&100));
+        assert!(cache.contains_key(&190));
     }
 }

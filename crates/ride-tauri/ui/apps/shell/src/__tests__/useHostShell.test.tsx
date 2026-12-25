@@ -67,7 +67,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
 
     expect(result.current.ready).toBe(true);
     expect(result.current.connectionReady).toBe(true);
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
     expect(result.current.uiModules).toEqual([]);
 
@@ -86,14 +85,12 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
       });
     });
 
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
 
     act(() => {
       result.current.openEntry(sampleModule.id);
     });
 
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
 
     act(() => {
@@ -109,7 +106,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
       result.current.openEntry(sampleModule.id);
     });
 
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
   });
 
@@ -141,7 +137,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
     act(() => {
       result.current.openEntry(centralModule.id);
     });
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fcentral-dash');
 
     act(() => {
@@ -149,7 +144,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
     });
 
     // Unmounted entries stay at their exact URL rather than redirecting back to Tier-1.
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fcentral-dash');
     expect(result.current.uiModules).toEqual([]);
 
@@ -157,14 +151,12 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
     act(() => {
       emit?.({ type: 'ui_modules', data: [sampleModule, centralModule] });
     });
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fcentral-dash');
 
     // Explicit return to Tier-1 stays on Tier-1 even when entries change or return.
     act(() => {
       result.current.openCentralPage();
     });
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
   });
 
@@ -190,7 +182,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
       expect(result.current.booting).toBe(false);
     });
 
-    expect(result.current.centralPageOpen).toBe(true);
     expect(result.current.connectionReady).toBe(false);
 
     act(() => {
@@ -213,21 +204,18 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
     });
 
     expect(result.current.connectionReady).toBe(true);
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
 
     // Explicit openEntry moves to Tier-2
     act(() => {
       result.current.openEntry(sampleModule.id);
     });
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
 
     // Explicit return to Tier-1 stays on Tier-1 even when connection/sync events replay
     act(() => {
       result.current.openCentralPage();
     });
-    expect(result.current.centralPageOpen).toBe(true);
 
     act(() => {
       emit?.({
@@ -243,14 +231,12 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
         data: { phase: 'ready', module_count: 1, ui_module_count: 1 },
       });
     });
-    expect(result.current.centralPageOpen).toBe(true);
 
     // Disconnecting from Tier-2 keeps the current URL (rendered as 404 in App) rather
     // than force-pushing back to Tier-1; explicitly returning to Tier-1 stays there across reconnects.
     act(() => {
       result.current.openEntry(sampleModule.id);
     });
-    expect(result.current.centralPageOpen).toBe(false);
 
     act(() => {
       emit?.({ type: 'connection_state', data: { phase: 'disconnected' } });
@@ -270,7 +256,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
       });
     });
     expect(result.current.connectionReady).toBe(true);
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
   });
 
@@ -298,7 +283,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
     act(() => {
       result.current.openEntry(sampleModule.id);
     });
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
 
     await act(async () => {
@@ -306,7 +290,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
       expect(err).toBeNull();
     });
 
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
     expect(result.current.connectionReady).toBe(false);
 
@@ -314,7 +297,6 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
     act(() => {
       result.current.openEntry(sampleModule.id);
     });
-    expect(result.current.centralPageOpen).toBe(true);
     expect(window.location.hash).toBe('#/central');
 
     act(() => {
@@ -324,12 +306,10 @@ describe('useHostShell Tier-1 Central-first boot and explicit entry selection', 
       });
     });
     expect(result.current.connectionReady).toBe(true);
-    expect(result.current.centralPageOpen).toBe(true);
 
     act(() => {
       result.current.openEntry(sampleModule.id);
     });
-    expect(result.current.centralPageOpen).toBe(false);
     expect(window.location.hash).toBe('#/m/local%2Fdemo-mod');
   });
 

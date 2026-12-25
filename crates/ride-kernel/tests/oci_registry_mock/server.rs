@@ -281,8 +281,7 @@ pub fn publish_meta_package(
         "id": module_id,
         "version": version,
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-        "dependencies": dependencies,
-        "permissions": {}
+        "packages": dependencies
     });
     let metadata_bytes = serde_json::to_vec(&metadata).unwrap();
     let meta_hex = sha256_hex(&metadata_bytes);

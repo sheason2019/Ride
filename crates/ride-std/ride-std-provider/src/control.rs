@@ -138,10 +138,6 @@ pub(crate) fn handle_catalog() -> Result<Vec<u8>, String> {
     serde_json::to_vec(&catalog).map_err(|err| err.to_string())
 }
 
-fn is_trusted_config_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
-}
-
 pub(crate) async fn handle_providers(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: ProvidersRequest = serde_json::from_slice(&d.payload())
         .map_err(|err| format!("invalid providers request: {err}"))?;
@@ -169,12 +165,6 @@ pub(crate) async fn handle_providers(d: &Delivery) -> Result<Vec<u8>, String> {
             serde_json::to_vec(&resp).map_err(|err| err.to_string())
         }
         ProvidersRequest::Save(inputs) => {
-            let caller = d.meta().caller;
-            if !is_trusted_config_caller(&caller) {
-                return Err(format!(
-                    "forbidden: caller `{caller}` cannot modify providers config"
-                ));
-            }
             let existing = current_config()?;
             let resp = match existing.apply_providers(inputs) {
                 Ok(next) => {
@@ -195,22 +185,5 @@ pub(crate) async fn handle_providers(d: &Delivery) -> Result<Vec<u8>, String> {
             };
             serde_json::to_vec(&resp).map_err(|err| err.to_string())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trusted_config_caller_allows_only_chat_and_host() {
-        assert!(is_trusted_config_caller(
-            "ghcr.io/sheason2019/ride-std-chat"
-        ));
-        assert!(is_trusted_config_caller("host/host"));
-        assert!(!is_trusted_config_caller("local/attacker"));
-        assert!(!is_trusted_config_caller(
-            "ghcr.io/sheason2019/ride-std-agent"
-        ));
     }
 }

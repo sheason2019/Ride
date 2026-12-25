@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   DRILL_SLIDE_VARIANTS,
+  GlassSection,
   IconButton,
   Tooltip,
   TooltipContent,
@@ -96,10 +97,10 @@ export function CandidateSourceDetailView({
         </header>
       </div>
 
-      <section
+      <GlassSection
+        variant="card"
         aria-label={source.name}
         data-testid="candidate-source-detail-card"
-        className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
       >
         <div className="flex min-w-0 flex-col gap-2.5 px-4 py-3.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -182,7 +183,7 @@ export function CandidateSourceDetailView({
             {t('candidateSourceRemove')}
           </Button>
         </div>
-      </section>
+      </GlassSection>
 
       <div className="flex flex-col items-center justify-start pt-4" />
     </m.section>

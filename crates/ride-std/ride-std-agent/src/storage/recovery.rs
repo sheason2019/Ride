@@ -502,4 +502,34 @@ mod tests {
             assert!(d.record_at(2).unwrap().is_notice());
         });
     }
+
+    #[test]
+    fn last_assistant_usage_stops_at_dirty_compaction_boundary() {
+        let conv = Conversation::new_empty();
+        conv.mutate(|d| {
+            let mut assistant = record(
+                "a1",
+                Role::Assistant,
+                State::Done,
+                vec![ContentBlock::Text("hello".into())],
+            );
+            assistant.input_tokens = Some(100);
+            assistant.output_tokens = Some(20);
+            d.push_record(assistant, 1);
+            assert_eq!(
+                d.last_assistant_usage().and_then(|u| u.input_tokens),
+                Some(100)
+            );
+
+            let mut compaction = record(
+                "c1",
+                Role::System,
+                State::Done,
+                vec![ContentBlock::Text("summary".into())],
+            );
+            compaction.prompt.extra_json = Some(r#"{"kind":"compaction"}"#.into());
+            d.push_record(compaction, 2);
+            assert_eq!(d.last_assistant_usage(), None);
+        });
+    }
 }

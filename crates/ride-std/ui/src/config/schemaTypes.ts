@@ -1,4 +1,4 @@
-import { resolveI18nLabel, type I18nMap } from '../shared/types';
+import type { I18nMap } from '../shared/types';
 export type { I18nMap };
 
 export interface VisibleWhen {
@@ -119,8 +119,6 @@ export function nextDraftId(prefix: string): string {
 }
 
 export { formatCjkSpacing } from '@ride/ui';
-
-export const pickSchemaText = resolveI18nLabel;
 
 function defaultForNode(node: ConfigNode, required = false): unknown {
   switch (node.kind) {

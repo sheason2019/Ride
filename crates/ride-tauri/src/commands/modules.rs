@@ -271,17 +271,6 @@ pub async fn permissions_pending(
 }
 
 #[tauri::command]
-pub async fn permission_definitions(
-    state: State<'_, HostState>,
-) -> Result<Vec<ride_kernel::PermissionDefinitionView>, Failure> {
-    state
-        .peer()?
-        .permission_definitions()
-        .await
-        .map_err(Failure::from)
-}
-
-#[tauri::command]
 pub async fn permission_resolve(
     state: State<'_, HostState>,
     request_id: String,

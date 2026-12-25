@@ -578,23 +578,7 @@ impl Bus {
         let mut defs = builtin_kernel_definitions();
         let table = self.0.table.read().expect("orchestrator lock");
         for entry in &table.modules {
-            let Some(spec) = entry.manifest.compiled_asyncapi() else {
-                continue;
-            };
-            for op in &spec.operations {
-                if !op.is_authority() {
-                    continue;
-                }
-                let ch = &spec.channels[op.channel_idx];
-                defs.push(PermissionDefinitionView {
-                    id: op.pattern.clone(),
-                    provider: entry.manifest.id.clone(),
-                    description: ch.description.clone(),
-                    default_permission: ch.default_permission,
-                    allow_list: ch.allow_list.clone(),
-                    mode: op.mode,
-                });
-            }
+            defs.extend(crate::module::module_defined_permissions(&entry.manifest));
         }
         defs
     }

@@ -157,7 +157,7 @@ impl ChatView {
                 h
             }
             UiEvent::Paste(text) => {
-                let h = self.on_paste(surface, dom, &text).await;
+                let h = self.on_paste(dom, &text).await;
                 if h {
                     self.sync_all(surface, dom).await;
                 }
@@ -344,33 +344,32 @@ impl ChatView {
         }
     }
 
-    async fn on_paste(&mut self, _surface: &Surface, dom: &ChatDom, text: &str) -> bool {
+    async fn on_paste(&mut self, dom: &ChatDom, text: &str) -> bool {
         if !self.composer.focused || text.is_empty() {
             return false;
         }
         self.esc_armed = false;
         if let Ok(payload) = serde_json::to_vec(&json!({ "text": text }))
-            && let Ok(contributions) = bus::gather(
+            && let Ok(bytes) = bus::request(
                 CHAT_EXT_PASTE.to_string(),
                 payload,
-                bus::GatherOptions {
-                    scope: bus::GatherScope::Local,
+                bus::RequestOptions {
+                    node: bus::RequestNode::Local,
+                    target: None,
                     timeout_ms: Some(2_000),
                     trace_id: None,
+                    allow_draining: false,
                 },
             )
             .await
         {
             let mut attached = false;
-            for c in contributions {
-                if let Ok(bytes) = c.outcome
-                    && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
-                    && let Some(items) = val["attachments_base64"].as_array()
-                {
-                    for b64 in items.iter().filter_map(Value::as_str) {
-                        self.composer.attach_base64(b64.to_string());
-                        attached = true;
-                    }
+            if let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+                && let Some(items) = val["attachments_base64"].as_array()
+            {
+                for b64 in items.iter().filter_map(Value::as_str) {
+                    self.composer.attach_base64(b64.to_string());
+                    attached = true;
                 }
             }
             if attached {

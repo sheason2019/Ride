@@ -4,9 +4,6 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Button,
-  CommandDialog,
-  CommandInput,
-  CommandList,
   DIALOG_MOTION,
   Dialog,
   DialogClose,
@@ -56,19 +53,6 @@ function UncontrolledDialogHarness() {
         <DialogClose render={<Button>Done</Button>} />
       </DialogContent>
     </Dialog>
-  );
-}
-
-function CommandDialogHarness() {
-  const [open, setOpen] = useState(false);
-  return (
-    <div>
-      <Button onClick={() => setOpen(true)}>Open Command</Button>
-      <CommandDialog open={open} onOpenChange={setOpen}>
-        <CommandInput placeholder="Search commands..." />
-        <CommandList />
-      </CommandDialog>
-    </div>
   );
 }
 
@@ -263,31 +247,6 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
       },
       { timeout: 1000 },
     );
-  });
-
-  it('supports top-placed CommandDialog without conflicting transform overrides', async () => {
-    const user = userEvent.setup();
-    render(
-      <RideMotionProvider>
-        <CommandDialogHarness />
-      </RideMotionProvider>,
-    );
-
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
-    await user.click(screen.getByRole('button', { name: 'Open Command' }));
-    const popup = await screen.findByRole('dialog');
-    const motionEl = popup.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
-    const viewport = document.querySelector('[data-slot="dialog-viewport"]') as HTMLElement;
-    expect(viewport.className).toContain('items-start');
-    expect(viewport.className).toContain('ride-dialog-viewport-top');
-    expect(motionEl.className).toContain('max-w-xl');
-    expect(motionEl.className).toContain('overflow-hidden');
-    expect(motionEl.className).toContain('p-0');
-    expect(motionEl.className).not.toContain('translate-y-0');
-    expect(motionEl.className).not.toContain('-translate-y-1/2');
   });
 
   it('prevents Escape dismissal when dismissible is false', async () => {

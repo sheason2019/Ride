@@ -101,7 +101,7 @@ export function QueuedMessagesCard({
           </span>
           <span
             data-testid="inbox-count-badge"
-            className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-glass-control px-1.5 text-[11px] font-medium text-foreground/85 tabular-nums"
+            className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-glass-control px-1.5 font-mono text-[11px] font-medium text-foreground/85 tabular-nums"
           >
             {items.length}
           </span>

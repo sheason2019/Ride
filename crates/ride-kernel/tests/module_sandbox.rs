@@ -105,7 +105,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
         assert!(!grants_allow(&module_a.grants(), permission), "{id_a}");
     }
     let orch_a = Orchestrator::new();
-    orch_a.mount_module(std::sync::Arc::new(module_a));
+    orch_a.mount_local(std::sync::Arc::new(module_a)).unwrap();
 
     std::fs::create_dir_all(&sandbox_a).unwrap();
     std::fs::write(sandbox_a.join("shared.txt"), b"shared").unwrap();
@@ -126,7 +126,7 @@ async fn module_manifest_isolates_sandbox_and_grants_only_declared_permissions()
         assert!(grants_allow(&module_b.grants(), permission), "{id_b}");
     }
     let orch_b = Orchestrator::new();
-    orch_b.mount_module(std::sync::Arc::new(module_b));
+    orch_b.mount_local(std::sync::Arc::new(module_b)).unwrap();
     assert!(!sandbox_b.join("shared.txt").exists());
 }
 

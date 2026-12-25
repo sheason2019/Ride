@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -35,7 +35,6 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-time/time-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
 const AGENT_EVENT: &str = crate::contract::channels::AGENT_EVENTS_BUS;
@@ -727,12 +726,7 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                 let mut event_sub = ctx.subscribe(AGENT_EVENT.to_string()).await?;
                 spawn_local(async move {
                     while let Some(d) = event_sub.next().await {
-                        let caller = d.meta().caller;
-                        if caller == "ghcr.io/sheason2019/ride-std-agent"
-                            || caller.starts_with("host/")
-                        {
-                            handle_agent_event(&d);
-                        }
+                        handle_agent_event(&d);
                         d.reply(&[]);
                     }
                 });

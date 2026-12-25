@@ -80,7 +80,7 @@ pub fn builtin_kernel_rules() -> Vec<BuiltinChannelRule> {
             mode: OperationMode::Virtual,
             locality: ChannelLocality::Local,
             default_permission: DefaultPermission::Approve,
-            allow_list: Vec::new(),
+            allow_list: vec![std_chat.clone()],
             description: "Read text or images from the system clipboard".to_string(),
         },
         BuiltinChannelRule {
@@ -88,7 +88,7 @@ pub fn builtin_kernel_rules() -> Vec<BuiltinChannelRule> {
             mode: OperationMode::Virtual,
             locality: ChannelLocality::Local,
             default_permission: DefaultPermission::Approve,
-            allow_list: Vec::new(),
+            allow_list: vec![std_chat.clone()],
             description: "Write text to the system clipboard".to_string(),
         },
         BuiltinChannelRule {

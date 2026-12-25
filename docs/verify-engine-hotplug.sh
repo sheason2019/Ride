@@ -14,7 +14,7 @@ cd "$root"
 ride="$root/target/debug/ride"
 work=$(mktemp -d)
 port=${RIDE_VERIFY_PORT:-17508}
-url="tcp/127.0.0.1:$port"
+url="http://127.0.0.1:$port"
 ride_d() { "$ride" doctor --url "$url" --home "$work/home" "$@"; }
 ride_b() { "$ride" module --url "$url" --home "$work/home" "$@"; }
 trap 'rm -rf "$work"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
@@ -51,12 +51,12 @@ start_central() {
 say "starting central on $work/home, $url and installing ride-std OCI"
 start_central
 ride_b install "$work/dist/ride-std.oci" \
-    --approve host_fs --approve host_exec --approve host_env \
+    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env \
     >/dev/null 2>&1 || fail "initial OCI module install failed"
 
 say "1/3 hot-reinstalling ride-std OCI without restart"
 ride_b install "$work/dist/ride-std.oci" \
-    --approve host_fs --approve host_exec --approve host_env \
+    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env \
     >"$work/install.log" 2>&1 || {
     cat "$work/install.log" >&2
     fail "1/3: OCI module reinstall failed"

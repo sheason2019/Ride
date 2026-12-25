@@ -10,7 +10,7 @@ mod protocol;
 mod streams;
 mod types_ext;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -18,7 +18,6 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-provider/provider-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
 use exports::ride::kernel::module_guest::Guest;

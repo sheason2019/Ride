@@ -215,6 +215,23 @@ function evaluateLockstep(root) {
         `${m.path}: expected protocol ${expectedProtocol} (from ${PROTOCOL_SOURCE_PATH}), found ${m.protocol}`
       );
     }
+    if (m.kind === "module") {
+      const fullData = JSON.parse(fs.readFileSync(path.join(root, m.path), "utf8"));
+      if (Array.isArray(fullData.packages)) {
+        for (const dep of fullData.packages) {
+          if (
+            dep &&
+            typeof dep.package === "string" &&
+            dep.package.startsWith("ghcr.io/sheason2019/ride-std") &&
+            dep.version !== expectedVersion
+          ) {
+            errors.push(
+              `${m.path}: packages[${dep.package}] expected version ${expectedVersion}, found ${dep.version}`
+            );
+          }
+        }
+      }
+    }
   }
 
   return {
@@ -431,6 +448,13 @@ function writeJsonVersion(absPath, nextVersion) {
   data.version = nextVersion;
   if (data.asyncapi && typeof data.asyncapi === "object" && data.asyncapi.info && typeof data.asyncapi.info === "object") {
     data.asyncapi.info.version = nextVersion;
+  }
+  if (Array.isArray(data.packages)) {
+    for (const dep of data.packages) {
+      if (dep && typeof dep.package === "string" && dep.package.startsWith("ghcr.io/sheason2019/ride-std")) {
+        dep.version = nextVersion;
+      }
+    }
   }
   const trailingNewline = raw.endsWith("\n") ? "\n" : "";
   fs.writeFileSync(absPath, `${JSON.stringify(data, null, 2)}${trailingNewline}`);

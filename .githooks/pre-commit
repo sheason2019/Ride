@@ -42,8 +42,8 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- 2. Rust: 4 ride-std + 4 ride-std-ext wasm crates -----------------------
-# Single invocation unifies dependency features once and checks all 8 crates in parallel.
+# ---- 2. Rust: 4 ride-std + 5 ride-std-ext wasm crates -----------------------
+# Single invocation unifies dependency features once and checks all 9 crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
@@ -61,6 +61,7 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         --ignore "**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**" \
         --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
         --reporters console --no-tips \
+        crates/ride-contract/src \
         crates/ride-kernel/src \
         crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
         crates/ride-std/ride-std-peer/src \

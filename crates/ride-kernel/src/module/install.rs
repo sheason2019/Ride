@@ -575,7 +575,7 @@ impl ModuleLoader {
             ));
         }
         let dirs = ModuleDirs::new(&self.context.paths, &manifest.id);
-        let existing = ModuleState::load(&dirs.state()).ok().flatten();
+        let existing = ModuleState::load(&dirs.state())?;
         if preserve_last_good
             && let Some(prev_digest) = existing_oci_digest(existing.as_ref())
             && let ModuleSource::Oci {

@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -46,7 +46,6 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-dispatch/dispatch-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
 pub struct DispatchComponent;
@@ -68,7 +67,7 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                 ]
             }
             NodeRole::Peer => &[
-                crate::contract::channels::AGENT_EXT_PROMPT_INGEST,
+                crate::contract::channels::PEER_EXT_PROMPT_INGEST,
                 CHAT_EXT_CHROME,
                 CHAT_EXT_PASTE,
                 CHAT_EXT_DECORATE_ROW,
@@ -233,7 +232,7 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF => central::execute(d).await,
         crate::contract::channels::AGENT_EXT_COMPACTION_FACTS => central::facts(d).await,
         crate::contract::channels::AGENT_EXT_INSTRUCTION => listing::instruction(),
-        crate::contract::channels::AGENT_EXT_PROMPT_INGEST => peer::prompt_ingest(d).await,
+        crate::contract::channels::PEER_EXT_PROMPT_INGEST => peer::prompt_ingest(d).await,
         CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),

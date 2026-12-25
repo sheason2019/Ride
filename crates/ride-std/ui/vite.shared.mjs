@@ -63,28 +63,6 @@ function resolveFromBaseDir(baseDir, pkgName, subpath) {
   return null;
 }
 
-const TOKENS_CSS_RAW_ID = '\0virtual:tokens-css-raw';
-
-export function createTokensCssRawPlugin(packagesDir) {
-  return {
-    name: 'ride-std-tokens-css-raw',
-    enforce: 'pre',
-    resolveId(source, importer) {
-      if (source === './tokens.css?raw' && importer?.includes('packages/tokens/src')) {
-        return TOKENS_CSS_RAW_ID;
-      }
-      return null;
-    },
-    load(id) {
-      if (id === TOKENS_CSS_RAW_ID) {
-        const css = fs.readFileSync(path.join(packagesDir, 'tokens/src/tokens.css'), 'utf8');
-        return `export default ${JSON.stringify(css)};`;
-      }
-      return null;
-    },
-  };
-}
-
 export function createSharedDepsPlugin(uiDir) {
   const repoRoot = path.resolve(uiDir, '../../..');
   const packagesDir = path.join(repoRoot, 'crates/ride-tauri/ui/packages');

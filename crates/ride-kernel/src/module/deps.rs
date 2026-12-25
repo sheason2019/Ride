@@ -1184,7 +1184,7 @@ mod tests {
             "ghcr.io/acme/m-mid",
             "ghcr.io/acme/z-top",
         ] {
-            orch.mount_and_start(Arc::new(RecordingModule {
+            orch.mount(Arc::new(RecordingModule {
                 id: id.into(),
                 unmounted: Arc::clone(&unmounted),
             }))
@@ -1217,7 +1217,7 @@ mod tests {
             "ghcr.io/acme/m-mid",
             "ghcr.io/acme/z-top",
         ] {
-            orch.mount_and_start(Arc::new(RecordingModule {
+            orch.mount(Arc::new(RecordingModule {
                 id: id.into(),
                 unmounted: Arc::clone(&unmounted),
             }))

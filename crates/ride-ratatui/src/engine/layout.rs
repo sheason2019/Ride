@@ -117,13 +117,10 @@ impl SurfaceLayout {
             collect_screen_rects(
                 &tree,
                 root_tid,
-                viewport.x as i32,
-                viewport.y as i32,
+                (viewport.x as i32, viewport.y as i32),
                 viewport,
                 &dom.committed.nodes,
-                &mut self.rects,
-                &mut self.layout_rects,
-                &mut self.hit_order,
+                self,
             );
         }
 
@@ -282,13 +279,10 @@ impl SurfaceLayout {
             collect_screen_rects(
                 &tree,
                 ctid,
-                body_inner.x as i32,
-                body_inner.y as i32,
+                (body_inner.x as i32, body_inner.y as i32),
                 body_inner,
                 &dom.committed.nodes,
-                &mut self.rects,
-                &mut self.layout_rects,
-                &mut self.hit_order,
+                self,
             );
         }
     }
@@ -549,20 +543,13 @@ fn measure_leaf_node(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "screen rect collector tracks taffy tree, signed origin, clip bounds, and dual rect maps"
-)]
 fn collect_screen_rects(
     tree: &TaffyTree<NodeId>,
     tid: taffy::NodeId,
-    origin_x: i32,
-    origin_y: i32,
+    (origin_x, origin_y): (i32, i32),
     clip: Rect,
     nodes: &HashMap<NodeId, NodeEntry>,
-    rects: &mut HashMap<NodeId, Rect>,
-    layout_rects: &mut HashMap<NodeId, LayoutRect>,
-    hit_order: &mut Vec<NodeId>,
+    out: &mut SurfaceLayout,
 ) {
     let Ok(tl) = tree.layout(tid) else {
         return;
@@ -587,10 +574,10 @@ fn collect_screen_rects(
         && let Some(entry) = nodes.get(&dom_id)
         && !matches!(entry.kind, NodeKind::Modal(_))
     {
-        layout_rects.insert(dom_id, lrect);
+        out.layout_rects.insert(dom_id, lrect);
         if let Some(vis) = lrect.intersect_rect(clip) {
-            rects.insert(dom_id, vis);
-            hit_order.push(dom_id);
+            out.rects.insert(dom_id, vis);
+            out.hit_order.push(dom_id);
         }
         if entry.style.overflow == Overflow::Hidden {
             child_origin_x -= entry.scroll_offset.0;
@@ -607,13 +594,10 @@ fn collect_screen_rects(
             collect_screen_rects(
                 tree,
                 ctid,
-                child_origin_x,
-                child_origin_y,
+                (child_origin_x, child_origin_y),
                 child_clip,
                 nodes,
-                rects,
-                layout_rects,
-                hit_order,
+                out,
             );
         }
     }

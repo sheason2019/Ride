@@ -17,17 +17,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
   Switch,
   Textarea,
   ToastProvider,
   TooltipProvider,
 } from '@ride/ui';
-import { getThemeTokenSnapshot } from '@ride/tokens';
 import { CentralAppSettingsButton } from '../components/CentralAppSettingsButton';
 import { syncNativeWindowTheme, useTheme } from '../state/useTheme';
 import { ModuleDialogs } from '../components/ModuleDialogs';
@@ -70,14 +64,6 @@ function GlassComponentsHarness() {
         <PopoverTrigger render={<Button variant="outline">Open Popover</Button>} />
         <PopoverContent>Glass Popover Content</PopoverContent>
       </Popover>
-      <Sheet>
-        <SheetTrigger render={<Button variant="outline">Open Sheet</Button>} />
-        <SheetContent side="left">
-          <SheetHeader>
-            <SheetTitle>Navigation Drawer</SheetTitle>
-          </SheetHeader>
-        </SheetContent>
-      </Sheet>
     </div>
   );
 }
@@ -108,9 +94,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
 
     await user.click(screen.getByRole('button', { name: 'Open Popover' }));
     expect(screen.getByText('Glass Popover Content')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Open Sheet' }));
-    expect(screen.getByText('Navigation Drawer')).toBeInTheDocument();
   });
 
   it('syncs .dark class, localStorage, and verifies root font-size and glass degradation rules', () => {
@@ -304,7 +287,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(scrimUtilityMatch![0]).toContain('--glass-scrim-bg');
     expect(scrimUtilityMatch![0]).toContain('--glass-backdrop-scrim');
 
-    for (const comp of ['button.tsx', 'IconButton.tsx', 'Segmented.tsx', 'dialog.tsx', 'sheet.tsx']) {
+    for (const comp of ['button.tsx', 'IconButton.tsx', 'Segmented.tsx', 'dialog.tsx']) {
       const src = fs.readFileSync(
         path.resolve(import.meta.dirname, '../../../../packages/ui/src/components', comp),
         'utf8',
@@ -335,98 +318,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'utf8',
     );
     expect(centralScreenTsx).not.toContain('inset_0_1px_0');
-  });
-
-  it('emits full shadcn + glass + md-sys tokens in L2 snapshot and applies .dark on target root', () => {
-    const darkSnap = getThemeTokenSnapshot('dark');
-    for (const key of [
-      '--background',
-      '--foreground',
-      '--primary',
-      '--border',
-      '--ring',
-      '--glass-subtle-bg',
-      '--glass-surface-bg',
-      '--glass-elevated-bg',
-      '--glass-lead-line',
-      '--glass-pane-vellum-bg',
-      '--glass-pane-card-bg',
-      '--glass-pane-card-shadow',
-      '--glass-pane-card-backdrop',
-      '--glass-pane-card-fallback',
-      '--glass-pane-cobalt-bg',
-      '--glass-pane-emerald-bg',
-      '--glass-pane-amber-bg',
-      '--glass-pane-amethyst-bg',
-      '--glass-pane-rose-bg',
-      '--md-sys-color-surface',
-      '--font-mono',
-      '--inset-top',
-      '--keyboard-height',
-    ]) {
-      expect(darkSnap[key]).toBeTruthy();
-    }
-
-    const lightSnap = getThemeTokenSnapshot('light');
-    expect(lightSnap['--glass-surface-bg']).toBeTruthy();
-  });
-
-  it('ships native-vibrancy, web-blur and mobile-alpha tiers in the token snapshot', () => {
-    const webLight = getThemeTokenSnapshot('light');
-    expect(webLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.72)');
-    expect(webLight['--glass-pane-cobalt-bg']).toBe('rgb(209 226 255 / 0.80)');
-    expect(webLight['--glass-backdrop-scrim']).toBe('blur(32px)');
-    expect(webLight['--glass-scrim-content-blur']).toBe('blur(20px)');
-    expect(webLight['--glass-backdrop-enabled']).toBe('1');
-    expect(webLight['--glass-backdrop-surface']).toBe('blur(20px) saturate(160%)');
-    expect(webLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.92)');
-    expect(webLight['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
-
-    const nativeLight = getThemeTokenSnapshot('light', { glassTier: 'native-vibrancy' });
-    expect(nativeLight['--ride-vibrancy-canvas-tint']).toBe('rgb(245 247 252 / 0.62)');
-    expect(nativeLight['--glass-pane-card-bg']).toBe('rgb(250 251 255 / 0.62)');
-    expect(nativeLight['--glass-pane-drawer-bg']).toBe('rgb(250 251 255 / 0.92)');
-    expect(nativeLight['--glass-pane-cobalt-bg']).toBe('rgb(196 218 255 / 0.72)');
-    expect(nativeLight['--glass-backdrop-scrim']).toBe('blur(32px)');
-    expect(nativeLight['--glass-scrim-content-blur']).toBe('blur(20px)');
-    expect(nativeLight['--glass-pane-vellum-bg']).toBe('rgb(252 253 255 / 0.56)');
-    expect(nativeLight['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(165%)');
-    expect(nativeLight['--glass-backdrop-enabled']).toBe('1');
-
-    const nativeDark = getThemeTokenSnapshot('dark', { nativeVibrancy: true });
-    expect(nativeDark['--glass-pane-card-bg']).toBe('rgb(22 28 45 / 0.68)');
-    expect(nativeDark['--glass-pane-drawer-bg']).toBe('rgb(20 26 42 / 0.92)');
-    expect(nativeDark['--glass-pane-cobalt-bg']).toBe('rgb(34 66 126 / 0.68)');
-    expect(nativeDark['--glass-backdrop-scrim']).toBe('blur(32px)');
-    expect(nativeDark['--glass-scrim-content-blur']).toBe('blur(20px)');
-    expect(nativeDark['--ride-vibrancy-canvas-tint']).toBe('rgb(10 14 24 / 0.68)');
-    expect(nativeDark['--glass-pane-card-backdrop']).toBe('blur(28px) saturate(160%)');
-
-    const parseRgbAlpha = (value: string | undefined): number => {
-      const m = value?.match(/\/\s*([\d.]+)\s*\)$/);
-      return m ? Number.parseFloat(m[1]) : 1;
-    };
-    for (const snap of [nativeLight, nativeDark]) {
-      const canvasAlpha = parseRgbAlpha(snap['--ride-vibrancy-canvas-tint']);
-      expect(canvasAlpha).toBeGreaterThanOrEqual(0.55);
-      expect(canvasAlpha).toBeLessThanOrEqual(0.75);
-    }
-
-    for (const mode of ['light', 'dark'] as const) {
-      const mobile = getThemeTokenSnapshot(mode, { glassTier: 'mobile-alpha' });
-      expect(mobile['--glass-backdrop-enabled']).toBe('0');
-      expect(mobile['--glass-pane-card-backdrop']).toBe('none');
-      expect(mobile['--glass-backdrop-surface']).toBe('none');
-      expect(mobile['--glass-backdrop-cobalt']).toBe('none');
-      expect(mobile['--glass-backdrop-scrim']).toBe('none');
-      expect(mobile['--glass-scrim-content-blur']).toBe('none');
-      expect(mobile['--glass-backdrop-pane-elevated']).toBe('none');
-      expect(mobile['--glass-pane-card-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-card-bg']);
-      // The floating drawer is the one surface that keeps a soft plain blur
-      // (and its near-opaque theme bg) on the mobile-alpha tier.
-      expect(mobile['--glass-pane-drawer-backdrop']).toBe('blur(18px)');
-      expect(mobile['--glass-pane-drawer-bg']).toBe(getThemeTokenSnapshot(mode)['--glass-pane-drawer-bg']);
-    }
   });
 
   it('replaces native checkbox in ModuleDialogs with shadcn Switch', async () => {
@@ -535,26 +426,20 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(themeCss).toContain('--color-glass-lead-line: var(--glass-lead-line);');
     expect(themeCss).toContain('--color-glass-lead-line-subtle: var(--glass-lead-line-subtle);');
 
-    const listTsx = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/List.tsx'),
+    const glassSectionTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/GlassSection.tsx'),
       'utf8',
     );
-    expect(listTsx).toContain('bg-glass-lead-line-subtle');
-    expect(listTsx).not.toContain('h-px bg-border');
+    expect(glassSectionTsx).toContain('divide-glass-lead-line-subtle');
+    expect(glassSectionTsx).not.toContain('bg-card/70');
+    expect(glassSectionTsx).not.toMatch(/\boutline(d)?:/);
 
     for (const rel of ['../screens/CentralScreen.tsx', '../screens/central/CentralExtensionsSection.tsx']) {
       const src = fs.readFileSync(path.resolve(import.meta.dirname, rel), 'utf8');
-      expect(src).toContain('divide-glass-lead-line-subtle');
+      expect(src).toContain('GlassSection');
       expect(src).not.toContain('divide-foreground');
       expect(src).not.toContain('border-t border-foreground');
     }
-
-    const cardTsx = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/card.tsx'),
-      'utf8',
-    );
-    expect(cardTsx).not.toContain('bg-card/70');
-    expect(cardTsx).not.toMatch(/\boutline(d)?:/);
 
     const moduleFrameTsx = fs.readFileSync(
       path.resolve(import.meta.dirname, '../components/ModuleFrame.tsx'),
@@ -742,16 +627,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       }
     }
     expect(uiViolations).toEqual([]);
-
-    for (const mode of ['light', 'dark'] as const) {
-      expect(getThemeTokenSnapshot(mode)['--glass-lead-line-subtle']).toBeTruthy();
-      expect(
-        getThemeTokenSnapshot(mode, { glassTier: 'native-vibrancy' })['--glass-lead-line-subtle'],
-      ).toBeTruthy();
-      expect(
-        getThemeTokenSnapshot(mode, { glassTier: 'mobile-alpha' })['--glass-backdrop-enabled'],
-      ).toBe('0');
-    }
   });
 
   it('uses stained-glass blur and tint transitions instead of scale transforms on buttons, rows, and interactive cards', () => {
@@ -759,8 +634,8 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       path.resolve(import.meta.dirname, '../../../../packages/tokens/src/motion.css'),
       'utf8',
     );
-    const cardTsx = fs.readFileSync(
-      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/card.tsx'),
+    const glassSectionTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src/components/GlassSection.tsx'),
       'utf8',
     );
 
@@ -776,6 +651,6 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(interactiveCss).toContain('--glass-pane-card-active-backdrop');
     expect(interactiveCss).toContain('--glass-row-hover-bg');
     expect(interactiveCss).toContain('--glass-row-active-bg');
-    expect(cardTsx).not.toContain('active:scale');
+    expect(glassSectionTsx).not.toContain('active:scale');
   });
 });

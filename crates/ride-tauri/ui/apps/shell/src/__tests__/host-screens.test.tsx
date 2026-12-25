@@ -45,7 +45,6 @@ function makeBridge(overrides: Partial<HostBridge> = {}): HostBridge {
       url: 'https://central.example',
       module_sync: { phase: 'ready', module_count: 2, ui_module_count: 2 },
     }),
-    centralReconnect: vi.fn().mockResolvedValue(undefined),
     centralForget: vi.fn().mockResolvedValue([]),
     moduleInstallUrl: vi.fn().mockResolvedValue({
       id: 'ride-std',

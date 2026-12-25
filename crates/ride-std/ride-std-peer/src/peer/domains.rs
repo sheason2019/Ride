@@ -185,12 +185,14 @@ pub async fn list_agents() -> Result<Vec<AgentInfo>, Failure> {
 }
 
 pub async fn models() -> Result<Vec<PublicModel>, Failure> {
-    let catalog: CatalogResponse = request_central_json(CATALOG_CHANNEL, &()).await?;
+    let catalog: CatalogResponse =
+        request_central_json(CATALOG_CHANNEL, &serde_json::json!({})).await?;
     Ok(catalog.models)
 }
 
 pub async fn reload_models() -> Result<Vec<PublicModel>, Failure> {
-    let catalog: CatalogResponse = request_central_json(PROVIDER_RELOAD_CHANNEL, &()).await?;
+    let catalog: CatalogResponse =
+        request_central_json(PROVIDER_RELOAD_CHANNEL, &serde_json::json!({})).await?;
     Ok(catalog.models)
 }
 

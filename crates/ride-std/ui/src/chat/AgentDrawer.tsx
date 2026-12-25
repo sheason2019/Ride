@@ -90,7 +90,7 @@ export function AgentDrawer({
           <Bot size={18} strokeWidth={1.75} className="shrink-0 text-primary" />
           <span>{t('agents')}</span>
           {agents.length > 0 && (
-            <span className="text-xs font-medium text-muted-foreground tabular-nums">
+            <span className="font-mono text-xs font-medium text-muted-foreground tabular-nums">
               {agents.length}
             </span>
           )}
@@ -163,7 +163,7 @@ export function AgentDrawer({
                   <span className="truncate text-sm leading-tight">{agent.name}</span>
                   {(agent.model || badges.length > 0) && (
                     <span className="flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
-                      {agent.model && <span className="truncate">{agent.model}</span>}
+                      {agent.model && <span className="truncate font-mono">{agent.model}</span>}
                       {badges.length > 0 && <SlotBadges badges={badges} />}
                     </span>
                   )}
@@ -238,7 +238,7 @@ export function AgentDrawer({
       description={t('deleteAgentBody')}
       actions={
         <>
-          <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
+          <Button variant="tonal" onClick={() => setDeleteTarget(null)}>
             {t('cancel')}
           </Button>
           <Button

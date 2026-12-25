@@ -79,7 +79,6 @@ export function createBrowserFallbackBridge(): HostBridge {
       };
       return centralPrefs.centrals;
     },
-    async centralReconnect() {},
     async moduleInstallUrl(spec) {
       return { id: spec, version: '0.1.0', enabled: true, pending: [] };
     },

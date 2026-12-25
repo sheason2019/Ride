@@ -163,15 +163,11 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         accessor: &Accessor<HostState, Self>,
         channel: String,
     ) -> Result<Resource<HostLivelinessToken>, String> {
-        let (bus, manifest, caller) = accessor.with(|mut access| {
+        let (bus, caller) = accessor.with(|mut access| {
             let state = access.get();
-            (
-                state.bus.clone(),
-                state.module_manifest.clone(),
-                state.caller_key(),
-            )
+            (state.bus.clone(), state.caller_key())
         });
-        let token = bus.declare_liveliness(&manifest, &caller, &channel).await?;
+        let token = bus.declare_liveliness(&caller, &channel).await?;
         accessor
             .with(|mut access| {
                 access

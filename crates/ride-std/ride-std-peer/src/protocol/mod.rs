@@ -10,11 +10,10 @@ pub(crate) use crate::contract::{
 };
 pub use crate::contract::{
     AgentState, AgentView, ApiError as PeerApiError, BadgeTone, ChatPart, ChromeSlotItem,
-    CommandAction, CommandScope, ContentPart, ConversationMove, ExternalError, FilePart,
-    FoldedPart, ImageAttachment, ImageDimension, LiveState, MessageDraft, ModelView, NoticePart,
-    PanelKeyBinding, PanelSlotRow, PeerError, PeerSnapshot, PromptRole, PromptStatus, PromptView,
-    RowsMove, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle, ToolPart,
-    ToolSection, ToolStatus, VideoPart,
+    CommandAction, CommandScope, ContentPart, ExternalError, FilePart, FoldedPart, ImageAttachment,
+    ImageDimension, MessageDraft, ModelView, NoticePart, PanelSlotRow, PeerError, PromptRole,
+    PromptStatus, PromptView, SlashCommand, SlotBadge, ThinkingPart, TokenMeter, ToolDisplayStyle,
+    ToolPart, ToolSection, ToolStatus, VideoPart,
 };
 
 impl Record {

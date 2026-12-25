@@ -1,38 +1,18 @@
 import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
-import type { SystemInsets } from '@ride/sdk';
+import {
+  ZERO_SYSTEM_INSETS,
+  normalizeSystemInsets,
+  sameSystemInsets,
+  type SystemInsets,
+} from '@ride/sdk';
 import { hostApi, isTauriEnvironment } from './hostApi';
-
-const ZERO_INSETS: SystemInsets = { top: 0, right: 0, bottom: 0, left: 0, ime: 0 };
 
 interface RideAndroidInsetsGlobal {
   insetsJson?: () => string;
 }
 
-function toNonNegativeNumber(value: unknown): number {
-  const num = Number(value ?? 0);
-  return Number.isFinite(num) && num > 0 ? num : 0;
-}
-
 function normalizeInsets(raw: unknown): SystemInsets | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const detail = raw as Partial<SystemInsets>;
-  return {
-    top: toNonNegativeNumber(detail.top),
-    right: toNonNegativeNumber(detail.right),
-    bottom: toNonNegativeNumber(detail.bottom),
-    left: toNonNegativeNumber(detail.left),
-    ime: toNonNegativeNumber(detail.ime),
-  };
-}
-
-function sameInsets(a: SystemInsets, b: SystemInsets): boolean {
-  return (
-    a.top === b.top &&
-    a.right === b.right &&
-    a.bottom === b.bottom &&
-    a.left === b.left &&
-    a.ime === b.ime
-  );
+  return raw && typeof raw === 'object' ? normalizeSystemInsets(raw) : null;
 }
 
 function hasAnyAndroidBridge(): boolean {
@@ -74,7 +54,7 @@ function applyCssInsets(insets: SystemInsets) {
 
 // Shared store so ModuleFrame forwards settled & per-frame insets without
 // scraping getComputedStyle or installing a second MutationObserver.
-let currentInsets: SystemInsets = readAndroidBridgeInsets() ?? ZERO_INSETS;
+let currentInsets: SystemInsets = readAndroidBridgeInsets() ?? ZERO_SYSTEM_INSETS;
 let currentAnimating = false;
 const storeListeners = new Set<() => void>();
 const frameListeners = new Set<() => void>();
@@ -90,7 +70,7 @@ function notifyStore(settledChanged: boolean, frameChanged: boolean): void {
 }
 
 function publishInsets(next: SystemInsets, animating: boolean, applyDom: boolean): void {
-  const insetsChanged = !sameInsets(currentInsets, next);
+  const insetsChanged = !sameSystemInsets(currentInsets, next);
   const animatingChanged = currentAnimating !== animating;
   if (applyDom) {
     applyCssInsets(next);
@@ -112,13 +92,13 @@ function startObservingViewportInsets(): void {
   const bridgeInsets = readAndroidBridgeInsets();
   if (bridgeInsets) {
     nativeDriven = true;
-    if (!sameInsets(currentInsets, bridgeInsets)) {
+    if (!sameSystemInsets(currentInsets, bridgeInsets)) {
       currentInsets = bridgeInsets;
     }
     applyCssInsets(bridgeInsets);
     currentAnimating = false;
   } else {
-    currentInsets = ZERO_INSETS;
+    currentInsets = ZERO_SYSTEM_INSETS;
   }
 
   const updateFromVisualViewport = (notify = true) => {
@@ -209,7 +189,7 @@ function startObservingViewportInsets(): void {
       document.documentElement.removeAttribute('data-keyboard-animating');
     }
     currentAnimating = false;
-    currentInsets = ZERO_INSETS;
+    currentInsets = ZERO_SYSTEM_INSETS;
   };
 }
 
@@ -217,7 +197,7 @@ export function getViewportInsetsSnapshot(): SystemInsets {
   if (!stopObservers) {
     const bridge = readAndroidBridgeInsets();
     if (bridge) {
-      if (!sameInsets(currentInsets, bridge)) {
+      if (!sameSystemInsets(currentInsets, bridge)) {
         currentInsets = bridge;
       }
       return currentInsets;
@@ -252,7 +232,7 @@ function subscribeSettledViewportInsets(cb: () => void): () => void {
 }
 
 function getServerInsetsSnapshot(): SystemInsets {
-  return ZERO_INSETS;
+  return ZERO_SYSTEM_INSETS;
 }
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -268,7 +248,7 @@ export function useViewportInsets(): SystemInsets {
     const bridgeInsets = readAndroidBridgeInsets();
     if (bridgeInsets) {
       applyCssInsets(bridgeInsets);
-      if (!sameInsets(currentInsets, bridgeInsets)) {
+      if (!sameSystemInsets(currentInsets, bridgeInsets)) {
         currentInsets = bridgeInsets;
       }
     }

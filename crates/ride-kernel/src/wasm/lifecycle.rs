@@ -15,7 +15,6 @@ use super::bus::{
     DrainingEntry, ModuleEntry, PatternDecl, check_authority_conflict, module_key_of,
     next_instance_id, spawn_observer_queue,
 };
-use super::dispatch::is_local_only_channel;
 use super::{
     Bus, BusModule, DRAIN_TIMEOUT, Delivery, DeliveryMeta, Lifecycle, ModuleKey, ModuleManifest,
     NodeRole, TEARDOWN_TIMEOUT,
@@ -429,7 +428,15 @@ async fn declare_one_pattern(
     let (Ok(bk), Ok(nk)) = (bus_pub_key(&pat), node_pub_key(&node_seg, &pat)) else {
         return None;
     };
-    let local_only = is_local_only_channel(&pat);
+    let local_only = bus.effective_channel_locality(&pat)
+        == crate::asyncapi::ChannelLocality::Local
+        || module.manifest().compiled_asyncapi().is_some_and(|spec| {
+            spec.operations.iter().any(|op| {
+                op.action == crate::asyncapi::OperationAction::Receive
+                    && op.locality == crate::asyncapi::ChannelLocality::Local
+                    && crate::identity::channel_pattern_matches(&op.pattern, &pat)
+            })
+        });
     let origin = if local_only {
         Locality::SessionLocal
     } else {

@@ -18,12 +18,12 @@ import {
   TextField,
   cn,
 } from '@ride/ui';
+import { resolveI18nLabel } from '../shared/types';
 import {
   createEmptyNamedEntry,
   formatCjkSpacing,
   isFieldVisible,
   nextDraftId,
-  pickSchemaText,
   summarizeNamedEntry,
   type ConfigField,
   type ConfigNode,
@@ -101,7 +101,7 @@ export function ConfigSchemaForm({
     case 'secret':
       return (
         <SecretEditor
-          placeholder={pickSchemaText(node.placeholder, node.placeholder_i18n, language)}
+          placeholder={resolveI18nLabel(node.placeholder, node.placeholder_i18n, language)}
           value={typeof value === 'string' ? value : ''}
           onChange={onChange}
         />
@@ -139,7 +139,7 @@ export function ConfigSchemaForm({
           <SelectTrigger>
             <SelectValue>
               {selectedOpt
-                ? pickSchemaText(selectedOpt.label, selectedOpt.label_i18n, language)
+                ? resolveI18nLabel(selectedOpt.label, selectedOpt.label_i18n, language)
                 : cur}
             </SelectValue>
           </SelectTrigger>
@@ -148,7 +148,7 @@ export function ConfigSchemaForm({
               const optKey = opt.value === '' ? EMPTY_SELECT_SENTINEL : opt.value;
               return (
                 <SelectItem key={optKey} value={optKey}>
-                  {pickSchemaText(opt.label, opt.label_i18n, language)}
+                  {resolveI18nLabel(opt.label, opt.label_i18n, language)}
                 </SelectItem>
               );
             })}
@@ -176,7 +176,7 @@ export function ConfigSchemaForm({
                   onChange(next);
                 }}
               >
-                {pickSchemaText(opt.label, opt.label_i18n, language)}
+                {resolveI18nLabel(opt.label, opt.label_i18n, language)}
               </Chip>
             );
           })}
@@ -188,7 +188,7 @@ export function ConfigSchemaForm({
       return (
         <StringListEditor
           items={items}
-          placeholder={pickSchemaText(
+          placeholder={resolveI18nLabel(
             node.item_placeholder,
             node.item_placeholder_i18n,
             language,
@@ -231,10 +231,10 @@ function ConfigFieldsGrid({
     <div className="flex flex-col gap-3.5">
       {visible.map((field) => {
         const label = formatCjkSpacing(
-          pickSchemaText(field.label, field.label_i18n, language),
+          resolveI18nLabel(field.label, field.label_i18n, language),
         );
         const description = formatCjkSpacing(
-          pickSchemaText(field.description, field.description_i18n, language),
+          resolveI18nLabel(field.description, field.description_i18n, language),
         );
         if (field.schema.kind === 'named_map') {
           return (
@@ -327,7 +327,7 @@ function ConfigFieldsGrid({
                 )}
                 {isSecret && field.schema.kind === 'secret' ? (
                   <SecretEditor
-                    placeholder={pickSchemaText(
+                    placeholder={resolveI18nLabel(
                       field.schema.placeholder,
                       field.schema.placeholder_i18n,
                       language,
@@ -374,12 +374,12 @@ function NamedMapEditor({
   const { t } = useTranslation();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const itemLabel = formatCjkSpacing(
-    pickSchemaText(node.item_label, node.item_label_i18n, language),
+    resolveI18nLabel(node.item_label, node.item_label_i18n, language),
   );
   const keyLabel = formatCjkSpacing(
-    pickSchemaText(node.key_label, node.key_label_i18n, language),
+    resolveI18nLabel(node.key_label, node.key_label_i18n, language),
   );
-  const keyPlaceholder = pickSchemaText(
+  const keyPlaceholder = resolveI18nLabel(
     node.key_placeholder,
     node.key_placeholder_i18n,
     language,
@@ -543,7 +543,7 @@ function StringEditor({
   onChange: (next: string) => void;
   language: string;
 }) {
-  const placeholder = pickSchemaText(node.placeholder, node.placeholder_i18n, language);
+  const placeholder = resolveI18nLabel(node.placeholder, node.placeholder_i18n, language);
   if (node.multiline) {
     return (
       <Textarea

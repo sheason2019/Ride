@@ -18,8 +18,8 @@ Copy a starter from `templates/` next to this file, set its canonical `id` in `m
 
 | Form | Manifest shape | Runs where | Build needed |
 | --- | --- | --- | --- |
-| **ESM UI** (`mode: "esm"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `host/tauri#ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Desktop GUI, remote Linux central, **Android embedded central** | None for plain JS/CSS UI assets + tiny guest WASM |
-| **iframe UI** (`mode: "iframe"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `host/tauri#ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
+| **ESM UI** (`mode: "esm"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `tauri/ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Desktop GUI, remote Linux central, **Android embedded central** | None for plain JS/CSS UI assets + tiny guest WASM |
+| **iframe UI** (`mode: "iframe"`) | `wasm` exposes HTTP (`wasi:http/handler@0.3.0`) and optionally subscribes to `tauri/ext/entries` to advertise a top-level shell entry, paired with `assets: "ui"` | Same as ESM UI | None for static HTML/JS; Node + Vite only if you choose a framework build |
 | **Isomorphic WASM** | `wasm: "*.wasm"`, optional `assets`, plus `asyncapi` (`channels` + `operations`) | Runs on Central (`NodeRole::Central`) and Peer (`NodeRole::Peer`) nodes from one component via `module-guest::start(ctx)` + `stream<delivery>` subscriptions over AsyncAPI slash-delimited channels (e.g. `provider/llm/stream`, `agent/events/bus`) | Rust + `wasm32-wasip3` target, built on a desktop/Linux machine |
 | **Ratatui view** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.has_extension("ride:ratatui@0.1.2")` on `NodeRole::Peer` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3`, vendoring `wit/deps/ratatui.wit` from `crates/ride-ratatui/wit/ratatui.wit` (no Cargo dependency on `ride-ratatui`) |
 
@@ -47,8 +47,6 @@ Single-module schema (`protocol: "0.1.2"`):
     "channels": {
       "rpc": {
         "address": "my-module/rpc",
-        "x-mode": "request",
-        "x-locality": "local",
         "x-default-permissions": "approve",
         "x-allow-list": [],
         "messages": {
@@ -60,6 +58,8 @@ Single-module schema (`protocol: "0.1.2"`):
     "operations": {
       "handle_rpc": {
         "action": "receive",
+        "x-mode": "request",
+        "x-locality": "local",
         "channel": { "$ref": "#/channels/rpc" },
         "messages": [{ "$ref": "#/channels/rpc/messages/request" }],
         "reply": {
@@ -100,11 +100,11 @@ export function mount(container, sdk) {
 
 ### iframe UI (zero build or framework build)
 
-The page receives a one-time `ride:init` message carrying a `MessagePort` (`event.ports[0]`). Either use `@ride/sdk`'s `createSandboxGuestSdk()` (the normal path when you build with Vite/React), or speak the same port protocol directly — requests are `{ id, kind, payload }`, replies are `{ id, ok, result | error }`, with kinds such as `storage:get`, `ui:toast`, `module:rpc`, `ext:http`. `templates/iframe-ui/ui/index.html` (with its external `main.js`) is a complete zero-build example of the direct protocol. **Never inline `<script>` in the iframe HTML**: the L2 CSP `script-src` has no `'unsafe-inline'`, so inline blocks are blocked by the host — reference same-directory `.js` files with `<script type="module" src="./...">` instead. If you use Vite, set `build.modulePreload: { polyfill: false }` (the sandbox CSP blocks the preload polyfill's connections).
+The page receives a one-time `ride:init` message carrying a `MessagePort` (`event.ports[0]`). Either use `@ride/sdk`'s `connectHostBridge()` (the normal path when you build with Vite/React), or speak the same port protocol directly — requests are `{ id, kind, payload }`, replies are `{ id, ok, result | error }`, with kinds such as `storage:get`, `ui:toast`, `module:rpc`, `ext:http`. `templates/iframe-ui/ui/index.html` (with its external `main.js`) is a complete zero-build example of the direct protocol. **Never inline `<script>` in the iframe HTML**: the L2 CSP `script-src` has no `'unsafe-inline'`, so inline blocks are blocked by the host — reference same-directory `.js` files with `<script type="module" src="./...">` instead. If you use Vite, set `build.modulePreload: { polyfill: false }` (the sandbox CSP blocks the preload polyfill's connections).
 
 ### Isomorphic WASM (`ride:kernel/ride-module@0.1.2`)
 
-Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.1.2` from `wit/kernel.wit` (keep it byte-identical with `crates/ride-kernel/wit/kernel.wit`). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`central` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to semantic channels (`#rpc`, `<iface>#<path>`) via `ctx.subscribe(...)`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
+Rust + `wit-bindgen`, including `ride:kernel/ride-module@0.1.2` from `wit/kernel.wit` (keep it byte-identical with `crates/ride-kernel/wit/kernel.wit`). Export `module-guest::start(ctx)`, branch on `ctx.node-info().role` (`central` vs `peer`), check `ctx.has-extension(...)` for shell extensions, subscribe to slash-delimited AsyncAPI channels (e.g. `my-module/rpc`) via `ctx.subscribe(...)`, call `ctx.ready()`, and await `ctx.wait-teardown()`.
 
 ```sh
 rustup target add wasm32-wasip3
@@ -114,7 +114,7 @@ cp target/wasm32-wasip3/release/<lib_name>.wasm <dir named in module.json>
 
 ## 4. SDK surface and sandbox iron rules
 
-UI code talks to the host only through the injected `sdk` (ESM) / `createSandboxGuestSdk()` (iframe). Capability domains: `ext.http`, `rpc.call`, `stream.subscribe`, `slots.*`, `media.*`, `storage.*`, `topics.*`, `context.*`, `theme.*`, `navigation.*`, `ui.*` (toast, clipboard, open URL, pick files, preview), `layout.*` (insets, platform, locale, top bar). Declare what you use in `capabilities`; undeclared calls are denied.
+UI code talks to the host only through the injected `sdk` (ESM) / `connectHostBridge()` (iframe). Capability domains: `ext.http`, `rpc.call`, `stream.subscribe`, `slots.*`, `media.*`, `storage.*`, `topics.*`, `context.*`, `theme.*`, `navigation.*`, `ui.*` (toast, clipboard, open URL, pick files, preview), `layout.*` (insets, platform, locale, top bar). Declare what you use in `asyncapi` operations (`x-default-permissions` / `x-allow-list` on channels); undeclared calls are denied.
 
 - The guest iframe runs `sandbox="allow-scripts"` under `connect-src 'none'`: **never `fetch()` the network or localhost from UI code.** Route HTTP through `sdk.ext.http` and backend calls through `sdk.rpc.call` / `sdk.stream.subscribe` to a WASM module holding the dangerous permission.
 - **No inline `<script>` in iframe HTML**: L2 `script-src` allows only the module's own `ride-mod://` origin and has no `'unsafe-inline'`. Ship scripts as external files in `assets` and reference them (`<script type="module" src="./main.js">`); a framework build satisfies this by emitting external JS bundles.
@@ -181,8 +181,8 @@ Offline sharing: attach the `.oci.tar` to a GitHub Release or send the file; rec
 
 - [ ] `id` matches canonical ID format; `protocol` is exactly `"0.1.2"`; `version` is the tag you will push.
 - [ ] No `"essential": true`, no attempt to overwrite `ride-std`; module `id` does not collide with another installed module.
-- [ ] Dangerous permissions are the minimum; pure-UI/sandbox-only modules omit `permissions` or declare `"dangerous": []`.
-- [ ] Every capability the module or its UI calls is declared in `capabilities` using canonical `rpc:` / `stream:` prefixes; `assets` contains all static assets.
+- [ ] Channel permissions follow least privilege: authority channels set `x-default-permissions` (`"allow"` | `"approve"` | `"reject"`) and explicit `x-allow-list` where appropriate; pure-UI/sandbox-only modules omit `kernel/host/*` operations.
+- [ ] Every outbound channel call or subscription is declared under `asyncapi.operations` (`send` / `receive` with `x-mode` and `x-locality`); `assets` contains all static assets.
 - [ ] No `fetch()`/network access from UI code; backend traffic goes through `sdk.ext.http` / `sdk.rpc.call` / `sdk.stream.subscribe`.
 - [ ] iframe HTML contains no inline `<script>` (L2 `script-src` has no `'unsafe-inline'`); scripts are external files inside `assets`.
 - [ ] WASM files named in the manifest actually exist beside `module.json` (pack fails loudly otherwise).

@@ -1,6 +1,7 @@
 //! Shared declarative `HostVNode` helpers for Layer 1 Meta screens (`CentralScreen`,
 //! `EmptyWorkspaceScreen`) rendered via `crate::engine`.
 
+use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 use crate::engine::widgets::text::{fit_ellipsis, wrap_chunks};
@@ -166,13 +167,8 @@ pub fn keybar_vnode(width: u16, items: &[(&str, &str)]) -> h::HostVNode {
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "two-tone page builder takes body geometry, card sections, footer keybar, and optional modal"
-)]
 pub fn two_tone_page_vnode(
-    area_w: u16,
-    area_h: u16,
+    area: Rect,
     card_w: u16,
     h_pad: u16,
     header_rows: Vec<h::HostVNode>,
@@ -180,6 +176,8 @@ pub fn two_tone_page_vnode(
     keybar: &[(&str, &str)],
     modal: Option<h::HostVNode>,
 ) -> h::HostVNode {
+    let area_w = area.width;
+    let area_h = area.height;
     let has_footer = area_h > 1;
     let body_h = area_h.saturating_sub(u16::from(has_footer));
     let mut root_children = Vec::new();

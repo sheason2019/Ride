@@ -41,10 +41,26 @@ impl PendingTable {
 
     fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let entries = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
+        let entries = match std::fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    eprintln!(
+                        "warning: corrupt mcp pending state `{}`: {err}",
+                        path.display()
+                    );
+                    VecDeque::new()
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => VecDeque::new(),
+            Err(err) => {
+                eprintln!(
+                    "warning: failed to read mcp pending state `{}`: {err}",
+                    path.display()
+                );
+                VecDeque::new()
+            }
+        };
         Self {
             path: Some(path),
             entries,

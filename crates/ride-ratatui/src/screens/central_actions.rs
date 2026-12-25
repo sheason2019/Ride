@@ -207,7 +207,7 @@ impl CentralScreen {
             KeyCode::Char('c' | 'C') => self.trigger_enter_or_reconnect(ready),
             _ => match self.detail_zone {
                 DetailZone::Node => self.handle_node_zone_key(key, ready),
-                DetailZone::Modules => self.handle_modules_zone_key(key, ready),
+                DetailZone::Modules => self.handle_modules_zone_key(key),
             },
         }
     }
@@ -274,7 +274,7 @@ impl CentralScreen {
         }
     }
 
-    fn handle_modules_zone_key(&mut self, key: KeyEvent, _ready: bool) -> CentralAction {
+    fn handle_modules_zone_key(&mut self, key: KeyEvent) -> CentralAction {
         let count = self.filtered_modules().len();
         if count == 0 {
             if matches!(key.code, KeyCode::Up | KeyCode::Tab | KeyCode::BackTab) {

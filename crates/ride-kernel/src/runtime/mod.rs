@@ -448,7 +448,7 @@ impl KernelRuntime {
             runtime.spawn(async move {
                 for id in orch.mounted_modules() {
                     if !id.starts_with("host/") {
-                        let _ = orch.unmount_module(&id).await;
+                        let _ = orch.unmount(&id).await;
                     }
                 }
                 if let Some(p) = zpeer {
@@ -583,15 +583,6 @@ impl KernelRuntime {
         &self,
     ) -> Result<Vec<crate::permissions::PendingApprovalRequest>, KernelError> {
         self.permission_channel()?.list_pending().await
-    }
-
-    pub async fn permission_definitions(
-        &self,
-    ) -> Result<Vec<crate::permissions::PermissionDefinitionView>, KernelError> {
-        use crate::permission_broker::PermissionRpcExt;
-        self.permission_channel()?
-            .list_permission_definitions()
-            .await
     }
 
     pub async fn resolve_permission(
@@ -1008,13 +999,22 @@ mod tests {
                 "protocol": "0.1.2",
                 "wasm": "notes_peer.wasm",
                 "assets": "ui",
-                "permissions": {
-                    "uses": ["local/notes-central:rpc"]
-                },
-                "listens": [
-                    "local/notes-peer#rpc",
-                    KERNEL_FLUSH_CHANNEL
-                ]
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "notes-peer", "version": "0.4.0" },
+                    "channels": {
+                        "centralRpc": { "address": "notes/central/rpc" },
+                        "centralUpdates": { "address": "notes/central/updates" },
+                        "peerRpc": { "address": "notes/peer/rpc" },
+                        "flush": { "address": KERNEL_FLUSH_CHANNEL }
+                    },
+                    "operations": {
+                        "callCentral": { "action": "send", "channel": { "$ref": "#/channels/centralRpc" }, "x-mode": "request" },
+                        "callUpdates": { "action": "send", "channel": { "$ref": "#/channels/centralUpdates" }, "x-mode": "request_stream" },
+                        "servePeer": { "action": "receive", "channel": { "$ref": "#/channels/peerRpc" }, "x-mode": "request" },
+                        "onFlush": { "action": "receive", "channel": { "$ref": "#/channels/flush" }, "x-mode": "publish" }
+                    }
+                }
             }),
             &[
                 ("notes_peer.wasm", &wasm),
@@ -1030,7 +1030,7 @@ mod tests {
             RidePaths::new(env.central_home.path()).module_sandbox("local/notes-central");
         env.server
             .orchestrator()
-            .mount_and_start(prepare_central_notes_wasm(&central_sandbox))
+            .mount(prepare_central_notes_wasm(&central_sandbox))
             .await
             .expect("central notes wasm mounts");
 
@@ -1096,7 +1096,7 @@ mod tests {
             .request_typed(
                 caller.clone(),
                 Some("local".to_string()),
-                "local/notes-central#rpc",
+                "notes/central/rpc",
                 serde_json::to_vec(&serde_json::json!({ "ping": 42 })).unwrap(),
                 opts(central_target.clone()),
                 false,
@@ -1114,7 +1114,7 @@ mod tests {
             .request_typed(
                 crate::wasm::ModuleKey::new("local/unprivileged"),
                 Some("local".to_string()),
-                "local/notes-central#rpc",
+                "notes/central/rpc",
                 serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
                 opts(central_target.clone()),
                 false,
@@ -1128,7 +1128,7 @@ mod tests {
             .request_stream_typed(
                 caller,
                 Some("local".to_string()),
-                "local/notes-central#updates",
+                "notes/central/updates",
                 Vec::new(),
                 opts(central_target),
                 false,

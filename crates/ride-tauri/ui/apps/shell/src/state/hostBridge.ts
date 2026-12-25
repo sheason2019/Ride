@@ -12,7 +12,6 @@ import type {
   HostFailure,
   PendingApprovalRequest,
   PermissionDecision,
-  PermissionDefinitionView,
   RemoteModulePreview,
   RuntimeApprovalDecision,
   SharedStateMap,
@@ -26,7 +25,6 @@ export interface HostBridge {
   bootStatus(): Promise<BootStatus>;
   bootRetry?(): Promise<BootStatus>;
   centralSwitch(url: string, secret?: string | null): Promise<BootStatus>;
-  centralReconnect?(): Promise<void>;
   centralForget(url: string): Promise<CentralPrefsSnapshot['centrals']>;
   moduleInstallUrl(spec: string, approve?: string[]): Promise<ModuleReport>;
   moduleInstallBatch?(specs: string[]): Promise<BatchInstallReport>;
@@ -38,7 +36,6 @@ export interface HostBridge {
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
   permissionsPending?(): Promise<PendingApprovalRequest[]>;
-  permissionDefinitions?(): Promise<PermissionDefinitionView[]>;
   permissionResolve?(requestId: string, decision: RuntimeApprovalDecision): Promise<boolean>;
   permissionSetGrant?(
     packageId: string,
@@ -94,7 +91,6 @@ function createBrowserDevStub(): HostBridge {
     moduleInstallBytes: async () => ({ id: '', version: '0.0.0', enabled: false, pending: [] }),
     moduleSetEnabled: async (id, enabled) => ({ id, version: '0.0.0', enabled, pending: [] }),
     permissionsPending: async () => [],
-    permissionDefinitions: async () => [],
     permissionResolve: async () => false,
     permissionSetGrant: async (packageId) => ({
       id: packageId,

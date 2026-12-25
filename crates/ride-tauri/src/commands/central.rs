@@ -54,12 +54,6 @@ pub async fn central_switch(
 }
 
 #[tauri::command]
-pub fn central_reconnect(state: State<'_, HostState>) -> Result<(), Failure> {
-    state.peer()?.reconnect();
-    Ok(())
-}
-
-#[tauri::command]
 pub fn central_forget(
     state: State<'_, HostState>,
     url: String,

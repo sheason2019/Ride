@@ -89,11 +89,6 @@ export function describeModulePermission(
   }
 }
 
-export function looksLikeLiveUrl(raw: string): boolean {
-  const s = raw.trim();
-  return /^(?:https?|live):\/\/[^\s/]+/i.test(s);
-}
-
 export function looksLikeOciSpec(raw: string): boolean {
   const s = raw.trim();
   if (!s) return false;
@@ -195,7 +190,7 @@ export function useModuleManager({
     setInstallError('');
     setBusyName('__install__');
     try {
-      if (bridge.moduleInspectRemote && (looksLikeOciSpec(spec) || looksLikeLiveUrl(spec))) {
+      if (bridge.moduleInspectRemote && looksLikeOciSpec(spec)) {
         const preview = await bridge.moduleInspectRemote(spec);
         const perms = preview.permissions ?? [];
         if (perms.length > 0) {

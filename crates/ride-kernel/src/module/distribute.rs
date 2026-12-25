@@ -485,8 +485,7 @@ mod tests {
             "version": "0.2.0",
             "protocol": crate::wasm::PROTOCOL_VERSION,
             "wasm": "demo.wasm",
-            "assets": "assets",
-            "capabilities": []
+            "assets": "assets"
         });
         let loader = loader_for_test_module(paths, &dirs, "local/demo-mod", manifest);
 

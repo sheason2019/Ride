@@ -14,7 +14,7 @@ use wasmparser::{Encoding, Parser, Payload};
 
 use super::archive::{self, MAX_MODULE_ARTIFACT_BYTES};
 use super::{is_valid_sha256_hex, sha256_hex};
-use crate::wasm::{ModuleManifest, PROTOCOL_VERSION};
+use crate::wasm::ModuleManifest;
 
 pub const OCI_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
 pub const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
@@ -362,7 +362,6 @@ pub fn validate_wasm_config(
 
 pub fn validate_module_package(
     validated: &ValidatedOciManifest,
-    _wasm_config: &WasmOciConfig,
     metadata_bytes: Option<&[u8]>,
 ) -> Result<ModuleManifest, String> {
     let Some(metadata_bytes) = metadata_bytes else {
@@ -373,12 +372,6 @@ pub fn validate_module_package(
     let raw = std::str::from_utf8(metadata_bytes)
         .map_err(|err| format!("module metadata is not utf-8: {err}"))?;
     let manifest = ModuleManifest::parse(raw)?;
-    if manifest.protocol != PROTOCOL_VERSION {
-        return Err(format!(
-            "module `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
-            manifest.id, manifest.protocol
-        ));
-    }
     match (manifest.wasm.as_deref(), validated.wasm_layer()) {
         (Some(_), Some(_)) | (None, None) => {}
         (Some(path), None) => {
@@ -562,8 +555,8 @@ mod tests {
         });
         let manifest_bytes = serde_json::to_vec(&manifest_json).unwrap();
         let validated = parse_and_validate_manifest(&manifest_bytes, None).unwrap();
-        let wasm_cfg = validate_wasm_config(&validated, &cfg_bytes).unwrap();
-        let err = validate_module_package(&validated, &wasm_cfg, None).unwrap_err();
+        validate_wasm_config(&validated, &cfg_bytes).unwrap();
+        let err = validate_module_package(&validated, None).unwrap_err();
         assert!(err.contains("application/vnd.ride.module.v1+json"), "{err}");
     }
 

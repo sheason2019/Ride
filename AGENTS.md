@@ -53,16 +53,16 @@
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配进入 `main`」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
   0. `cargo fmt --check`（Rust 格式化校验）
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 4 个纯安全 `ride-std` + 4 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
+  2. 4 个纯安全 `ride-std` + 5 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
+     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time` / `ride-std-ext-counter`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust（含 `crates/ride-contract/src`）、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
   4. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
-  5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 10 个 `module.json` 的 `version` 一致，且 `"protocol"` 未漂移）
+  5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）的 `version` 一致，且 `"protocol"` 未漂移）
   6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
   合入 `main` 前的代码改动严禁跳过门禁（纯文档/脚本改动允许 `--no-verify`）。在 `.worktrees/<task>` 内执行正式提交或跑门禁时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`（或直接运行 `sh .githooks/pre-commit`），确保跑的是当前分支自己的钩子。
-- **内核不含引擎，module 全走磁盘**：仓库里没有 `build.rs`，`ride-kernel` 零内嵌 wasm；它启动时只从
+- **内核不含引擎，module 全走磁盘**：`crates/ride-kernel/build.rs` 仅注入 `RIDE_GIT_SHA` / `RIDE_BUILD_TIME`，`ride-kernel` 零内嵌 wasm；它启动时只从
   `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Central 并同步到Peer 端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-module`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI module 安装到目标 home 的 `modules/ride-std/`，再分发原生程序。
@@ -110,7 +110,7 @@
 | `crates/ride-tauri/gen/android/` 源码骨架（`MainActivity.kt` 等） | 同目录源码 | 直接维护源码，构建产物与 `.so` 已在 `.gitignore` 中忽略 |
 
 ### 3. 单一事实源与单一端口通信架构 (One truth, one port)
-- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`ghcr.io/sheason2019/ride-std-agent#events/stream` / `ghcr.io/sheason2019/ride-std-peer#stream`）增量同步给Peer 端副本**：
+- **会话的所有状态都保存在唯一的一个 `Conversation` 文档中，由服务端单写者通过 `AgentEvent` 投影维护，并通过唯一的一条 Zenoh `request_stream`（`agent/events/stream` / `peer/stream`）增量同步给Peer 端副本**：
   - 聊天记录与流式增量（`records`）、待处理收件箱（`inbox`）、运行状态（`state`）、模型与推理强度（`config`）、Token 消耗累计（`spent`）、扩展命名空间（`extensions`）**全部在这个 `Conversation` 文档里**。
   - **严禁**新建旁路日志文件（如 `updates.log`）、**严禁**引入 `EphemeralStore` / `LiveState` 旁路状态、**严禁**用 HTTP 轮询或 SSE 旁路同步会话业务状态。
 - **单端口 HTTP(S) 承载静态分发 + `/zenoh` WebSocket 承载纯 Zenoh 消息总线（`http(s)://<host>:17433`）**：
@@ -118,12 +118,12 @@
     - `GET /zenoh`（WebSocket 升级）：桥接回环 Zenoh 路由器，承载所有跨节点调用、事件流（`WireQueryMode::{Unary, Stream, Gather}`）与原生 Zenoh Session liveliness 活跃探测；
     - `GET /blobs/{sha256}`（Bearer Token 鉴权）：下发 `.wasm` CAS 构件；
     - `GET/HEAD /mods/<ticket>/<storage_key>/*`（每次启动随机不透明访问令牌 + 严格每模块 CSP）：直接为Peer 端 WebView `<iframe>` 提供模块静态资源，Peer 端不再本地缓存或注册 `ride-mod://` 自定义协议。
-  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `host/kernel#module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化 `<origin>#<path>` 通道（如 `ghcr.io/sheason2019/ride-std-peer#rpc`、`ghcr.io/sheason2019/ride-std-provider#rpc`）。
+  - **严禁**添加 HTTP `/ping` 路由、手动 `last_seen` 定时清扫协程（sweeper）、SSE 流或通用的 `kernel/module/rpc` 复用通道——每个业务服务一律在 Zenoh 总线上暴露语义化斜杠分隔的 AsyncAPI 3.0 通道（如 `peer/rpc`、`provider/rpc`、`kernel/modules`、`kernel/host/*`）。
 - **视图语义统一在 wasm 侧 `crates/ride-std/ride-std-peer/src/view/row.rs` 计算**：
   - 一条记录如何变成 `PromptView`、它的内容如何拆成 `ChatPart`、工具调用显示什么动词（`verb`）、摘要（`summary`）和位置（`location`）、耗时如何计算，统一由 `ride_std_peer::view::row::row` 决定；类型契约以 `crates/ride-std/ride-std-peer/wit/peer.wit` 为唯一源并 vendor 至 `ride-std-chat/wit/deps/peer.wit`。TUI（`ride-ratatui` / `ride-std-chat`）和 GUI（`ride-tauri`）只负责把 `PromptView` 画出来，**严禁在Peer 端各自解析工具 JSON 参数去猜视图状态**。
 
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
-- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 10 个 `module.json` 共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
+- **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
 - **以远端 Tag 为唯一演进锚点，杜绝本地多轮合入版本膨胀**：版本基线只认远端实际状态（`git ls-remote --tags origin` / `node scripts/version.mjs status`），绝不依赖对话历史或上下文压缩后的记忆。只要本地 `version` 已高于远端最新 Tag（处于尚未推送打 Tag 的本地开发周期，例如远端最新为 `0.1.2-dev` 而本地为 `0.1.2-dev.1`），后续本地无论连续合入多少个 worktree、经历多少轮上下文压缩，**默认一律保持当前开发版本号不变**；仅当该版本已在远端打 Tag 发布后开启新周期，或用户明确要求切版/转正式版时才 bump。
 
 ---

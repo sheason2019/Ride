@@ -6,6 +6,7 @@ import {
   Badge,
   Button,
   DRILL_SLIDE_VARIANTS,
+  GlassSection,
   IconButton,
   Tooltip,
   TooltipContent,
@@ -279,10 +280,10 @@ export function ModuleDetailView({
         </header>
       </div>
 
-      <section
+      <GlassSection
+        variant="card"
         aria-label={module.id}
         data-testid="module-detail-card"
-        className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
       >
         <div className="flex min-w-0 flex-col gap-3 px-4 py-3.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -400,7 +401,7 @@ export function ModuleDetailView({
             )}
           </div>
         )}
-      </section>
+      </GlassSection>
 
       <div className="flex flex-col items-center justify-start pt-4" />
     </m.section>

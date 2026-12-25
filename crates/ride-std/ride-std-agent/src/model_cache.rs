@@ -47,11 +47,13 @@ pub(crate) async fn refresh() {
         timeout_ms: None,
         trace_id: None,
     };
-    if let Ok(raw) = bus::request(CATALOG_CHANNEL.to_string(), Vec::new(), opts).await
-        && !raw.is_empty()
-        && let Ok(catalog) = serde_json::from_slice::<CatalogResponse>(&raw)
-    {
-        update(catalog);
+    match bus::request(CATALOG_CHANNEL.to_string(), b"{}".to_vec(), opts).await {
+        Ok(raw) if !raw.is_empty() => match serde_json::from_slice::<CatalogResponse>(&raw) {
+            Ok(catalog) => update(catalog),
+            Err(err) => eprintln!("warning: invalid provider catalog response: {err}"),
+        },
+        Ok(_) => {}
+        Err(err) => eprintln!("warning: failed to refresh provider catalog: {err}"),
     }
 }
 

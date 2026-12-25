@@ -218,7 +218,7 @@ async fn fetch_and_validate_manifest(
         MAX_CONFIG_BYTES,
     )
     .await?;
-    let wasm_config = validate_wasm_config(&validated, &config_bytes)?;
+    validate_wasm_config(&validated, &config_bytes)?;
 
     let (metadata_digest, metadata_bytes) = if let Some(meta_layer) = validated.metadata_layer() {
         let bytes = pull_small_verified_blob(
@@ -236,7 +236,7 @@ async fn fetch_and_validate_manifest(
         (String::new(), None)
     };
 
-    let manifest = validate_module_package(&validated, &wasm_config, metadata_bytes.as_deref())?;
+    let manifest = validate_module_package(&validated, metadata_bytes.as_deref())?;
     if manifest.id != expected_origin_id {
         return Err(format!(
             "OCI origin binding mismatch: pulled from `{expected_origin_id}`, but package declares id `{}`",
@@ -314,7 +314,7 @@ pub async fn inspect_remote(
     let blank_state =
         super::state::ModuleState::new(&fetched.manifest.id, &fetched.manifest.version);
     let permissions = super::module_pending_permissions(&fetched.manifest, &blank_state, &all_defs);
-    let provides_channels = fetched.manifest.provides_channels();
+    let provides_channels = fetched.manifest.authority_patterns();
     Ok(RemoteModulePreview {
         id: fetched.manifest.id.clone(),
         version: fetched.manifest.version.clone(),

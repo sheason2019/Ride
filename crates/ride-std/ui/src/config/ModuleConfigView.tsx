@@ -16,12 +16,12 @@ import type { RideModuleSdk } from '@ride/sdk';
 import { configRpc } from '../shared/api';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ConfigSchemaForm } from './ConfigSchemaForm';
+import { resolveI18nLabel } from '../shared/types';
 import {
   collectDraftIssues,
   draftToValue,
   fieldValueToDraft,
   formatCjkSpacing,
-  pickSchemaText,
   type ConfigApplyResponse,
   type ModuleConfigEntry,
 } from './schemaTypes';
@@ -299,7 +299,7 @@ export function ModuleConfigView({
           nextDraftUpdates[key] = freshDraft;
           nextSnapUpdates[key] = JSON.stringify(draftToValue(mod.root, freshDraft));
           savedTitles.push(
-            formatCjkSpacing(pickSchemaText(mod.title, mod.title_i18n, i18n.language)),
+            formatCjkSpacing(resolveI18nLabel(mod.title, mod.title_i18n, i18n.language)),
           );
           onSaved?.(mod.section);
         } catch (err) {
@@ -373,7 +373,7 @@ export function ModuleConfigView({
     ? formatCjkSpacing(t('agentConfigTitle', { name: agentName?.trim() || agentId }))
     : modules.length === 1
       ? formatCjkSpacing(
-          pickSchemaText(modules[0].title, modules[0].title_i18n, i18n.language),
+          resolveI18nLabel(modules[0].title, modules[0].title_i18n, i18n.language),
         )
       : t('moduleConfigTitle');
 
@@ -408,7 +408,7 @@ export function ModuleConfigView({
       const key = entryKey(mod);
       return {
         key,
-        label: formatCjkSpacing(pickSchemaText(mod.title, mod.title_i18n, i18n.language)),
+        label: formatCjkSpacing(resolveI18nLabel(mod.title, mod.title_i18n, i18n.language)),
         active: currentActive === key,
         dirty: dirtyKeys.has(key),
         dirtyLabel: t('unsavedChanges'),
@@ -481,11 +481,11 @@ export function ModuleConfigView({
                     const dirty = dirtyKeys.has(key);
                     const modIssues = sectionIssues[key] ?? [];
                     const title = formatCjkSpacing(
-                      pickSchemaText(mod.title, mod.title_i18n, i18n.language),
+                      resolveI18nLabel(mod.title, mod.title_i18n, i18n.language),
                     );
                     const description = mod.description
                       ? formatCjkSpacing(
-                          pickSchemaText(mod.description, mod.description_i18n, i18n.language),
+                          resolveI18nLabel(mod.description, mod.description_i18n, i18n.language),
                         )
                       : undefined;
                     const dirtyBadge = dirty ? (

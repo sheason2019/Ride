@@ -64,7 +64,6 @@ pub fn run() {
         commands::boot::get_system_insets,
         commands::central::centrals_load,
         commands::central::central_switch,
-        commands::central::central_reconnect,
         commands::central::central_forget,
         commands::modules::sync_modules,
         commands::modules::modules_list,
@@ -86,7 +85,6 @@ pub fn run() {
         commands::modules::ui_modules_list,
         commands::modules::module_web_target,
         commands::modules::permissions_pending,
-        commands::modules::permission_definitions,
         commands::modules::permission_resolve,
         commands::modules::permission_set_grant,
     ]);

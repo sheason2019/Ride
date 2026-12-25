@@ -13,9 +13,6 @@ use sha2::{Digest, Sha256};
 /// The WIT protocol version of `ride:kernel`.
 pub const PROTOCOL_VERSION: &str = "0.1.2";
 
-/// The raw WIT source defining `ride:kernel@0.1.2` (WASIp3).
-pub const WIT_DEFINITION: &str = include_str!("../wit/kernel.wit");
-
 /// The WIT interface every isomorphic module implements as its entry point.
 pub const MODULE_GUEST_IFACE: &str = "ride:kernel/module-guest@0.1.2";
 

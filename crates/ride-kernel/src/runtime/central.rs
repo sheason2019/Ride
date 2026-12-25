@@ -153,7 +153,7 @@ pub(crate) async fn start_central(
         None,
         BootSession {
             session: opened.session.clone(),
-            node_seg: crate::zenoh_net::protocol::CENTRAL_NODE_SEG.to_string(),
+            node_seg: crate::zenoh_proto::CENTRAL_NODE_SEG.to_string(),
             connect_id,
             network_attached: true,
         },
@@ -370,7 +370,6 @@ mod tests {
             "version": "0.4.0",
             "protocol": "0.1.2",
             "wasm": "demo_ui.wasm",
-            "listens": [],
         });
         let h =
             start_module_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
@@ -639,7 +638,6 @@ mod tests {
             "version": "0.4.0",
             "protocol": "0.1.2",
             "wasm": "demo_ui.wasm",
-            "listens": [],
         });
         let h =
             start_module_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])
@@ -651,7 +649,7 @@ mod tests {
             .gather_from(
                 ModuleKey::host("host"),
                 None,
-                "local/test#ext/probe",
+                "test/ext/probe",
                 b"cold-boot".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Local,
@@ -680,7 +678,7 @@ mod tests {
             .gather_from(
                 ModuleKey::host("host"),
                 None,
-                "local/test#ext/probe",
+                "test/ext/probe",
                 b"from-peer".to_vec(),
                 crate::wasm::GatherOptions {
                     scope: crate::wasm::GatherScope::Central,

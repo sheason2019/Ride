@@ -155,10 +155,6 @@ fn validate_mcp_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>,
 
 const SECRET_MASK: &str = "••••••••";
 
-fn is_trusted_config_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
-}
-
 fn mask_secret_map(map: &mut BTreeMap<String, String>) {
     for val in map.values_mut() {
         if !val.is_empty() {
@@ -258,12 +254,6 @@ pub(crate) async fn handle_apply(d: &Delivery) -> Result<Vec<u8>, String> {
             Err(issues) => json!({ "ok": false, "issues": issues }),
         },
         McpConfigOp::Save { value } => {
-            let caller = d.meta().caller;
-            if !is_trusted_config_caller(&caller) {
-                return Err(format!(
-                    "forbidden: caller `{caller}` cannot modify mcp config"
-                ));
-            }
             let mut servers = match validate_mcp_value(value) {
                 Ok(s) => s,
                 Err(issues) => {
@@ -387,18 +377,5 @@ mod tests {
         let issues = merge_masked_secrets(&mut unknown_mask, &existing)
             .expect_err("mask without stored value must fail");
         assert!(issues[0].contains("X-New"), "{issues:?}");
-    }
-
-    #[test]
-    fn trusted_config_caller_allows_only_chat_and_host() {
-        assert!(is_trusted_config_caller(
-            "ghcr.io/sheason2019/ride-std-chat"
-        ));
-        assert!(is_trusted_config_caller("host/host"));
-        assert!(is_trusted_config_caller("host/cli"));
-        assert!(!is_trusted_config_caller("local/untrusted"));
-        assert!(!is_trusted_config_caller(
-            "ghcr.io/sheason2019/ride-std-ext-time"
-        ));
     }
 }

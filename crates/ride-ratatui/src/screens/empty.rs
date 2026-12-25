@@ -103,16 +103,7 @@ impl EmptyWorkspaceScreen {
             (Vec::new(), Vec::new())
         };
 
-        let tree = two_tone_page_vnode(
-            area.width,
-            area.height,
-            card_w,
-            h_pad,
-            header_rows,
-            body_rows,
-            keys,
-            None,
-        );
+        let tree = two_tone_page_vnode(area, card_w, h_pad, header_rows, body_rows, keys, None);
         h::render_vnode(frame, area, theme, tree);
     }
 }

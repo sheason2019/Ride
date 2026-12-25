@@ -23,7 +23,7 @@ pub struct HostSurface {
 
 impl Drop for HostSurface {
     fn drop(&mut self) {
-        self.session.close_from_guest();
+        self.session.close();
     }
 }
 

@@ -359,12 +359,14 @@ mod tests {
             request_id: "req-esc-1".into(),
             caller: "ghcr.io/sheason2019/ride-std-agent".into(),
             provider: "ghcr.io/sheason2019/ride-std-ext-dispatch".into(),
-            permission: "ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec".into(),
+            permission: "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch".into(),
             description: "Execute bash".into(),
             reason: "Run command".into(),
             detail: Some("bash: pwd".into()),
             call_chain: vec!["ghcr.io/sheason2019/ride-std-agent".into()],
-            channel: Some("ghcr.io/sheason2019/ride-std-ext-dispatch#tools/exec".into()),
+            channel: Some(
+                "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch".into(),
+            ),
             created_at_ms: 0,
             expires_at_ms: 0,
         });

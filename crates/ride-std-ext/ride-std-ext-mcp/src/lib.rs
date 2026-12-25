@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -33,7 +33,6 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-mcp/mcp-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
 pub struct McpComponent;
@@ -105,13 +104,9 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                                 instruction(&d).await
                             }
                             crate::contract::channels::AGENT_EVENTS_BUS => {
-                                if !is_trusted_agent_caller(&d.meta().caller) {
-                                    Ok(Vec::new())
-                                } else {
-                                    inbox::on_agent_event(&d.payload())
-                                        .await
-                                        .map(|()| Vec::new())
-                                }
+                                inbox::on_agent_event(&d.payload())
+                                    .await
+                                    .map(|()| Vec::new())
                             }
                             schema::SCHEMA_CHANNEL => schema::handle_schema().await,
                             schema::APPLY_SELF_CHANNEL => schema::handle_apply(&d).await,
@@ -262,17 +257,7 @@ async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-fn is_trusted_agent_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
-}
-
 async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
-    let caller = d.meta().caller;
-    if !is_trusted_agent_caller(&caller) {
-        return Err(format!(
-            "forbidden: caller `{caller}` cannot invoke mcp tool-execute"
-        ));
-    }
     let request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let (blocks, is_error) = if request.tool_name == MCP_TOOL {

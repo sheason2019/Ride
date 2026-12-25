@@ -82,7 +82,7 @@ async fn boot_http_echo_server() -> HttpEchoHarness {
     );
     server
         .orchestrator()
-        .mount_and_start(Arc::clone(&module) as Arc<dyn ride_kernel::wasm::BusModule>)
+        .mount(Arc::clone(&module) as Arc<dyn ride_kernel::wasm::BusModule>)
         .await
         .expect("mount and start http-echo");
 
@@ -257,7 +257,7 @@ async fn wasip3_http_handler_drains_inflight_requests_and_rejects_new_ones_durin
     let unmount_task = tokio::spawn({
         let orch = h.server.orchestrator().clone();
         let mod_id = h.mod_id;
-        async move { orch.unmount_module(mod_id).await }
+        async move { orch.unmount(mod_id).await }
     });
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
@@ -365,7 +365,7 @@ async fn wasip3_sse_disconnect_cleans_up_guest_task_and_unmount_drains_promptly(
     let started = std::time::Instant::now();
     h.server
         .orchestrator()
-        .unmount_module(h.mod_id)
+        .unmount(h.mod_id)
         .await
         .expect("unmount with open SSE");
     let elapsed = started.elapsed();

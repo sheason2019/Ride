@@ -10,19 +10,7 @@ mod stdio;
 pub use process::{HostProcessEvent, HostSpawnRequest, spawn_process};
 pub use stdio::StderrRedirect;
 
-static DECLARED_MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-pub fn declare_machine(identifier: impl Into<String>) {
-    let identifier = identifier.into().trim().to_string();
-    if !identifier.is_empty() {
-        let _ = DECLARED_MACHINE.set(identifier);
-    }
-}
-
 pub fn host_machine_code() -> String {
-    if let Some(declared) = DECLARED_MACHINE.get() {
-        return fold_machine_id(declared);
-    }
     #[cfg(target_os = "macos")]
     let raw = std::process::Command::new("ioreg")
         .args(["-rd1", "-c", "IOPlatformExpertDevice"])

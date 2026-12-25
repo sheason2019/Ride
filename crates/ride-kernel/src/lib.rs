@@ -35,14 +35,13 @@ pub use auth::{
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
-pub use host::{DEFAULT_PORT, RidePaths, central_url, declare_machine, is_loopback, local_url};
+pub use host::{DEFAULT_PORT, RidePaths, central_url, is_loopback, local_url};
 
 pub use module::{
     BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,
     CandidateInstallStatus, CandidateModuleEntry, CandidateModuleView, CandidateSourceConfig,
     CandidateSourceView, CanonicalId, ModuleReport, ModuleRpcExt, ModuleView, PackageDependency,
-    RemoteModulePreview, SemVer, bus_loader, mount_module_loader, storage_key,
-    valid_host_module_id, version_satisfies,
+    RemoteModulePreview, SemVer, bus_loader, mount_module_loader, storage_key, version_satisfies,
 };
 
 pub use permission_broker::{
@@ -77,8 +76,8 @@ pub use shared_state::{
 };
 pub use wasm::{
     Bus, BusModule, Delivery, DeliveryMeta, HostExtension, KernelError, ModuleContext, ModuleKey,
-    ModuleManifest, NodeRole, Orchestrator, PROTOCOL_VERSION, RequestOptions, WIT_DEFINITION,
-    WasmModule, WasmRuntime, bindings, wit_interface_matches,
+    ModuleManifest, NodeRole, Orchestrator, PROTOCOL_VERSION, RequestOptions, WasmModule,
+    WasmRuntime, bindings, wit_interface_matches,
 };
 
 /// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC

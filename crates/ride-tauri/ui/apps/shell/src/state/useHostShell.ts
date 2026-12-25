@@ -26,26 +26,6 @@ import {
 const EMPTY_MODULES: ModuleView[] = [];
 const EMPTY_PENDING_PERMISSIONS: PendingApprovalRequest[] = [];
 
-export interface HostShellState {
-  booting: boolean;
-  ready: boolean;
-  connectionReady: boolean;
-  centralPageOpen: boolean;
-  url: string;
-  remoteUrl: string;
-  centrals: CentralEntry[];
-  modules: ModuleView[];
-  modulesLoaded: boolean;
-  pendingPermissions: PendingApprovalRequest[];
-  uiModules: SyncedUiModule[];
-  moduleSync: ModuleSyncState;
-  lastModulesUpdate: (ModulesUpdatedEvent & { seq: number }) | null;
-  error: HostFailure | null;
-  theme: ThemePreference;
-  locale: LocalePreference;
-  workspaceLoc: { moduleId: string; pathOnly: string; subPath: string } | null;
-}
-
 function readInitialThemePreference(): ThemePreference {
   try {
     if (typeof localStorage !== 'undefined') {
@@ -122,11 +102,6 @@ export function useHostShell(customBridge?: HostBridge) {
     () => parseWorkspaceLocation(location.pathname, location.search),
     [location.pathname, location.search],
   );
-  const centralPageOpen =
-    location.pathname === '/' ||
-    location.pathname === '/central' ||
-    location.pathname === '/central/detail' ||
-    location.pathname.startsWith('/central/modules/');
 
   // Canonicalize bare root '/' to '/central'; unknown routes stay untouched so 404 renders cleanly.
   useEffect(() => {
@@ -212,9 +187,18 @@ export function useHostShell(customBridge?: HostBridge) {
   const syncUiAndModules = useCallback(async () => {
     const revBefore = uiModulesRevisionRef.current;
     const [list, uiMods, pending] = await Promise.all([
-      bridge.modulesList().catch(() => null),
-      bridge.uiModulesList?.().catch(() => null) ?? Promise.resolve(null),
-      bridge.permissionsPending?.().catch(() => null) ?? Promise.resolve(null),
+      bridge.modulesList().catch((err) => {
+        console.warn('[useHostShell] modulesList failed:', err);
+        return null;
+      }),
+      bridge.uiModulesList?.().catch((err) => {
+        console.warn('[useHostShell] uiModulesList failed:', err);
+        return null;
+      }) ?? Promise.resolve(null),
+      bridge.permissionsPending?.().catch((err) => {
+        console.warn('[useHostShell] permissionsPending failed:', err);
+        return null;
+      }) ?? Promise.resolve(null),
     ]);
     if (list) {
       setRawModules(list);
@@ -390,19 +374,6 @@ export function useHostShell(customBridge?: HostBridge) {
     }
   }, [ready, retryBoot, bridge, refreshModules]);
 
-  const reconnectCentral = useCallback(async () => {
-    if (!ready) {
-      await retryBoot();
-      return;
-    }
-    try {
-      await bridge.centralReconnect?.();
-    } catch {
-      // retrySync below surfaces connection state
-    }
-    await retrySync();
-  }, [ready, retryBoot, bridge, retrySync]);
-
   const switchCentral = useCallback(
     async (targetUrl: string, secret?: string | null): Promise<HostFailure | null> => {
       try {
@@ -451,7 +422,6 @@ export function useHostShell(customBridge?: HostBridge) {
     booting,
     ready,
     connectionReady,
-    centralPageOpen,
     url,
     remoteUrl,
     centrals,
@@ -470,7 +440,6 @@ export function useHostShell(customBridge?: HostBridge) {
     boot,
     retryBoot,
     retrySync,
-    reconnectCentral,
     setTheme,
     setLocale,
     switchCentral,

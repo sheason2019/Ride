@@ -536,14 +536,6 @@ impl BusModule for WasmModule {
             .collect()
     }
 
-    fn is_subscribed(&self, channel: &str) -> bool {
-        self.active_subs
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(channel)
-            .is_some_and(|list| list.iter().any(|(_, tx)| !tx.is_closed()))
-    }
-
     fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
         let bus = bus.clone();
         let key = crate::wasm::ModuleKey::new(&self.manifest.id);

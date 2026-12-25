@@ -10,6 +10,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
   Dialog,
+  GlassSection,
   ProgressRing,
   SPRING_DISCLOSURE,
   TextField,
@@ -161,10 +162,10 @@ export function CentralExtensionsSection({
 
   return (
     <>
-      <section
+      <GlassSection
+        variant="card"
         aria-label={t('modulesTitle')}
         data-testid="central-extensions-card"
-        className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
       >
         <div
           data-testid="central-extensions-header"
@@ -332,7 +333,7 @@ export function CentralExtensionsSection({
             )}
           </>
         )}
-      </section>
+      </GlassSection>
 
       <Dialog
         open={installOpen}

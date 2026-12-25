@@ -20,7 +20,7 @@ use state::{SUBAGENT_GROUP, SubagentState, relation_of_view};
 use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -31,13 +31,11 @@ const CHAT_EXT_PANEL_ACTION: &str = crate::contract::channels::PEER_EXT_PANEL_AC
 const CHAT_EXT_CHROME: &str = crate::contract::channels::PEER_EXT_CHROME;
 const CHAT_EXT_CHANGED: &str = crate::contract::channels::PEER_EXT_CHANGED;
 const PEER_RPC: &str = crate::contract::channels::PEER_SESSION_CONTROL;
-const PEER_TARGET: &str = "ghcr.io/sheason2019/ride-std-peer";
 
 wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-subagents/subagents-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
 pub struct SubagentsComponent;
@@ -129,10 +127,8 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                                 compaction_facts(&d).await
                             }
                             crate::contract::channels::AGENT_EVENTS_BUS => {
-                                if is_trusted_agent_caller(&d.meta().caller) {
-                                    let frame = d.payload();
-                                    on_agent_event(&frame).await;
-                                }
+                                let frame = d.payload();
+                                on_agent_event(&frame).await;
                                 Ok(Vec::new())
                             }
                             other => Err(format!(
@@ -357,7 +353,7 @@ async fn handle_panel_action(d: &Delivery) -> Result<Vec<u8>, String> {
         RequestOptions {
             node: bus::RequestNode::Local,
             allow_draining: false,
-            target: Some(PEER_TARGET.to_string()),
+            target: None,
             timeout_ms: None,
             trace_id: Some(d.trace_id()),
         },
@@ -400,17 +396,7 @@ async fn tool_catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 
-fn is_trusted_agent_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-agent" || caller.starts_with("host/")
-}
-
 async fn tool_execute(d: &Delivery) -> Result<Vec<u8>, String> {
-    let caller = d.meta().caller;
-    if !is_trusted_agent_caller(&caller) {
-        return Err(format!(
-            "forbidden: caller `{caller}` cannot invoke subagents tool-execute"
-        ));
-    }
     let request: ToolExecuteRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
     let response: ToolExecuteResponse = tools::execute(&request).await?;
@@ -636,17 +622,5 @@ mod tests {
         let (agents, delegations) = collect_subagent_facts(&entries);
         assert_eq!(agents, vec!["worker", "helper"]);
         assert_eq!(delegations, 1);
-    }
-
-    #[test]
-    fn trusted_agent_caller_allows_only_agent_and_host() {
-        assert!(is_trusted_agent_caller(
-            "ghcr.io/sheason2019/ride-std-agent"
-        ));
-        assert!(is_trusted_agent_caller("host/host"));
-        assert!(!is_trusted_agent_caller("local/attacker"));
-        assert!(!is_trusted_agent_caller(
-            "ghcr.io/sheason2019/ride-std-chat"
-        ));
     }
 }

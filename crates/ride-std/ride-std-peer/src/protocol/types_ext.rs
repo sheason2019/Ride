@@ -44,18 +44,3 @@ impl ToolCall {
         serde_json::from_str(&self.input_json).unwrap_or(Value::Null)
     }
 }
-
-#[cfg(test)]
-impl Prompt {
-    pub fn with_extra(
-        role: crate::contract::Role,
-        content: Vec<crate::contract::ContentBlock>,
-        extra: Extra,
-    ) -> Self {
-        Self {
-            role,
-            content,
-            extra_json: (!extra.is_empty()).then(|| serde_json::to_string(&extra).unwrap()),
-        }
-    }
-}

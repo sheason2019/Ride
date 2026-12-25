@@ -32,8 +32,7 @@ pub(super) fn render_list_page(
     };
     let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
     let tree = two_tone_page_vnode(
-        area.width,
-        area.height,
+        area,
         card_w,
         h_pad,
         header_rows,

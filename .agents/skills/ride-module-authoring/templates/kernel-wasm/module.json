@@ -12,8 +12,6 @@
     "channels": {
       "rpc": {
         "address": "example/rpc",
-        "x-mode": "request",
-        "x-locality": "local",
         "x-default-permissions": "approve",
         "x-allow-list": [],
         "messages": {
@@ -29,6 +27,8 @@
     "operations": {
       "handle_rpc": {
         "action": "receive",
+        "x-mode": "request",
+        "x-locality": "local",
         "channel": { "$ref": "#/channels/rpc" },
         "messages": [{ "$ref": "#/channels/rpc/messages/request" }],
         "reply": {

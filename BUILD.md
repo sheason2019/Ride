@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（4 个可选扩展模块：`dispatch` / `subagents` / `mcp` / `time`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
+**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（5 个可选扩展模块：`dispatch` / `subagents` / `mcp` / `time` / `counter`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
 
 ---
 
@@ -16,27 +16,27 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 ① cargo build --release -p ride-std-agent -p ride-std-provider \
        -p ride-std-peer -p ride-std-chat \
        -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-       -p ride-std-ext-mcp -p ride-std-ext-time \
+       -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
        --target wasm32-wasip3
-        →  target/wasm32-wasip3/release/ride_std_*.wasm（4 个核心 + 4 个扩展 wasm + module.json + ui/）
-           开发/测试热安装：运行 node scripts/package-ride-std.mjs --module all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（跑集成测试另可加 --stage-only）
+        →  target/wasm32-wasip3/release/ride_std_*.wasm（4 个核心 + 5 个扩展 wasm + module.json + ui/）
+           开发/测试热安装：运行 node scripts/package-ride-std.mjs --module all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（另可加 --stage-only 写出暂存目录）
         ↓   通过 OCI 热安装把 module 写入目标 home 的 modules/ride-std/（及按需安装的 modules/ride-std-ext/）
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri build)             桌面端 GUI（dmg/AppImage/deb/msi）
    (cd crates/ride-tauri && ./ui/node_modules/.bin/tauri android build)     Android APK
 ```
 
-`ride-kernel` 是**纯微内核**：没有 `build.rs`，不内嵌任何 wasm，也不知道
+`ride-kernel` 是**纯微内核**：`crates/ride-kernel/build.rs` 仅注入 `RIDE_GIT_SHA` / `RIDE_BUILD_TIME`，**零内嵌 wasm**，也不知道
 `ride-std`。它启动时扫描 `<home>/modules/*/`，挂载其中 `state.json` 标记为启用且
-危险权限全部批准的 module。所以「引擎」和第三方 module 完全平等，都靠磁盘分发。
+AsyncAPI 通道权限全部批准的 module。所以「引擎」和第三方 module 完全平等，都靠磁盘分发。
 
 这带来一条新纪律：**原生二进制不再自带引擎**。任何要跑 central 的 home 都必须先
 把 `module.json` 与核心 wasm + `ui/` 放进 `modules/ride-std/code/`，并写一份 `state.json`
 （启用、批准 manifest 声明的权限）。`ride module install ride-std`（或从 GHCR 拉取
-`ghcr.io/sheason2019/ride-std:protocol-0.3.0`）会替你完成 CAS 校验与安装；各壳层 0-UI 空工作区也提供外置推荐目录一键安装入口。
+`ghcr.io/sheason2019/ride-std:protocol-0.1.2`）会替你完成 CAS 校验与安装；各壳层 0-UI 空工作区也提供外置推荐目录一键安装入口。
 
 开发和正式环境走同一条磁盘与热安装路径：构建完 wasm 后运行 `node scripts/package-ride-std.mjs`
-产出 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar.gz`，通过 `ride module install ./dist/ride-std.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Central（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 module，没有任何环境变量旁路或 `target/` 回退。集成测试通过 `seed_module_from_dir` 从暂存目录（`--stage-only`）写入各自的临时测试 `home`。
+产出 `dist/ride-std.oci` 与 `dist/ride-std-<version>.oci.tar.gz`，通过 `ride module install ./dist/ride-std.oci` 或 GUI 扩展页「选择本地包…」直接热安装 `.oci.tar.gz` 到运行中的 Central（或提前安装到目标 home）；内核启动时只加载 home 里已安装的 module，没有任何环境变量旁路或 `target/` 回退。
 
 **实测**（Linux，本树）：
 
@@ -44,7 +44,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --format oci --tag dev
 ```
@@ -72,11 +72,11 @@ node scripts/package-ride-std.mjs --module all --format oci --tag dev
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 4 个纯安全核心 + 4 个扩展模块 + module.json + ui/
+# ① 4 个纯安全核心 + 5 个扩展模块 + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 
@@ -104,7 +104,7 @@ export ANDROID_NDK_HOME=$NDK_HOME
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 cargo build --release -p ride-cli
@@ -167,11 +167,11 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 标准行为。
 
 ```powershell
-# ① 4 个纯安全核心 + 4 个扩展模块 + module.json + ui/
+# ① 4 个纯安全核心 + 5 个扩展模块 + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider `
     -p ride-std-peer -p ride-std-chat `
     -p ride-std-ext-dispatch -p ride-std-ext-subagents `
-    -p ride-std-ext-mcp -p ride-std-ext-time `
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter `
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 
@@ -228,8 +228,7 @@ node scripts/package-ride-std.mjs --module all --format oci --verify-determinism
 ride module install ./dist/ride-std.oci --home "$home"
 # 如需文件/命令工具、外部输入源、时间戳、多子代理等扩展能力，按需安装 ride-std-ext：
 ride module install ./dist/ride-std-ext.oci --home "$home" \
-    --approve ride-std-ext-dispatch:host_fs,host_exec,host_env \
-    --approve ride-std-ext-mcp:host_exec
+    --approve kernel/host/fs --approve kernel/host/exec --approve kernel/host/env
 ```
 
 验证：`ride doctor --url <url> --home <home>` 的 `mounted` 列出模块、`modules` 列出
@@ -251,7 +250,7 @@ ride module install ./dist/ride-std-ext.oci --home "$home" \
 | 症状 | 原因 | 修法 |
 |---|---|---|
 | `no module handles \`ride:std-peer/session@0.1.0\``（启动 TUI 或跑测试时） | 目标 home 里没有安装 `ride-std`；或未执行 `--stage-only` | 按 §4 安装 `dist/ride-std.oci` 到 home（测试则先跑 `node scripts/package-ride-std.mjs --stage-only`） |
-| 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip3/release` 里缺声明的 wasm 或 `module.json` | 按 §1 把全部 8 个 wasm 编进 `target/wasm32-wasip3/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
+| 跑 `crates/ride-kernel/tests` / `crates/ride-ratatui/tests` 时 `missing staged ...` / `No such file or directory` | `target/wasm32-wasip3/release` 里缺声明的 wasm 或 `module.json` | 按 §1 把全部 9 个 wasm 编进 `target/wasm32-wasip3/release` 并运行 `node scripts/package-ride-std.mjs --stage-only` |
 | `declares \`ride:…\` in accepts but does not export it` / `no module handles \`ride:std/…\`` | 磁盘 `module.json` 与 wasm 来自不同构建 | 按 §4 重装同一批 |
 | `Toolchain installation '/usr/lib/jvm/java-21-openjdk' does not provide the required capabilities: [JAVA_COMPILER]` | `JAVA_HOME`/`javac` 指向 **JRE** | `export JAVA_HOME=<JDK 17+>`，确认 `$JAVA_HOME/bin/javac -version` |
 | `link.exe not found`（Windows） | 缺 MSVC C++ 生成工具 | 装 Visual Studio Build Tools |

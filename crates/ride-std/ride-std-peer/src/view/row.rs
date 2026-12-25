@@ -17,9 +17,9 @@ use crate::contract::{
 use crate::protocol::{InboxEntry, Record, State};
 
 pub use crate::protocol::{
-    BadgeTone, ChatPart, ContentPart, FilePart, FoldedPart, ImageAttachment, ImageDimension,
-    MessageDraft, NoticePart, PromptRole, PromptStatus, PromptView, SlotBadge, ThinkingPart,
-    ToolDisplayStyle, ToolPart, ToolSection, ToolStatus, VideoPart,
+    BadgeTone, ChatPart, ContentPart, FilePart, ImageAttachment, MessageDraft, NoticePart,
+    PromptRole, PromptStatus, PromptView, ThinkingPart, ToolDisplayStyle, ToolPart, ToolSection,
+    ToolStatus, VideoPart,
 };
 
 /// A message draft: its words, and the media it carries as URLs.

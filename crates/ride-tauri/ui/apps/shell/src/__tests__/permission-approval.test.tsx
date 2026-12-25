@@ -34,7 +34,6 @@ function makeRuntimeBridge(
     moduleInstallBytes: vi.fn().mockResolvedValue({ id: '', version: '0.1.0', enabled: true }),
     moduleSetEnabled: vi.fn().mockResolvedValue({ id: '', version: '0.1.0', enabled: true }),
     permissionsPending: vi.fn().mockResolvedValue([]),
-    permissionDefinitions: vi.fn().mockResolvedValue([]),
     permissionResolve: vi.fn().mockResolvedValue(true),
     permissionSetGrant: vi.fn().mockResolvedValue({
       id: 'ghcr.io/sheason2019/ride-std-agent',

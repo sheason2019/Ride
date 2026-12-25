@@ -45,6 +45,7 @@ impl<'de> Deserialize<'de> for ModuleManifest {
         D: serde::Deserializer<'de>,
     {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct RawManifest {
             id: String,
             #[serde(default = "default_protocol")]
@@ -113,10 +114,6 @@ impl ModuleManifest {
         }
     }
 
-    pub fn host(name: impl AsRef<str>) -> Self {
-        Self::new(format!("host/{}", name.as_ref()))
-    }
-
     pub fn with_version(mut self, version: impl Into<String>) -> Self {
         self.version = version.into();
         self
@@ -175,17 +172,6 @@ impl ModuleManifest {
             .filter(|(pat, _)| self.declares_external_channel(pat))
             .map(|(pat, decision)| (pat.clone(), *decision))
             .collect()
-    }
-
-    /// Deduplicated list of channel patterns for which this module is the authority.
-    pub fn provides_channels(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for pat in self.authority_patterns() {
-            if !out.contains(&pat) {
-                out.push(pat);
-            }
-        }
-        out
     }
 
     /// Whether this package is a zero-WASM meta-package (preset of `packages`).
@@ -527,5 +513,26 @@ mod tests {
             crate::asyncapi::DefaultPermission::Reject
         );
         assert!(views[0].pending);
+    }
+
+    #[test]
+    fn raw_manifest_rejects_legacy_unknown_fields() {
+        let with_perms = r#"{
+            "id": "ghcr.io/alice/old",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "old.wasm",
+            "permissions": { "uses": [] }
+        }"#;
+        assert!(ModuleManifest::parse(with_perms).is_err());
+
+        let with_listens = r#"{
+            "id": "ghcr.io/alice/old",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "old.wasm",
+            "listens": ["old/rpc"]
+        }"#;
+        assert!(ModuleManifest::parse(with_listens).is_err());
     }
 }

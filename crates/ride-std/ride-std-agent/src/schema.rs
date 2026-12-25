@@ -11,7 +11,19 @@ use serde_json::{Value, json};
 pub(crate) const SCHEMA_CHANNEL: &str = crate::contract::channels::AGENT_EXT_CONFIG_SCHEMA;
 pub(crate) const APPLY_SELF_CHANNEL: &str = crate::contract::channels::AGENT_EXT_CONFIG_APPLY_SELF;
 
-const SELF_CALLER: &str = "ghcr.io/sheason2019/ride-std-agent";
+static MODULE_ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn init_identity(origin: String) {
+    let _ = MODULE_ORIGIN.set(origin);
+}
+
+fn self_caller() -> Result<&'static str, String> {
+    MODULE_ORIGIN
+        .get()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "agent module identity is not initialized".to_string())
+}
 const SYSTEM_PROMPT_NAMESPACE: &str = "system_prompt";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +124,7 @@ pub(crate) fn parse_profile_value(value: Value) -> Result<AgentProfileConfig, Ve
 
 pub(crate) async fn read_system_prompt(agent_id: &str) -> Result<Option<String>, String> {
     let raw = storage::ext_state_get(
-        SELF_CALLER,
+        self_caller()?,
         ExtStateKey {
             agent_id: agent_id.to_string(),
             namespace: SYSTEM_PROMPT_NAMESPACE.to_string(),
@@ -136,7 +148,7 @@ async fn write_system_prompt(agent_id: &str, prompt: Option<&str>) -> Result<(),
         None => "null".to_string(),
     };
     storage::ext_state_set(
-        SELF_CALLER,
+        self_caller()?,
         ExtStateWrite {
             agent_id: agent_id.to_string(),
             namespace: SYSTEM_PROMPT_NAMESPACE.to_string(),
@@ -165,10 +177,6 @@ pub(crate) async fn handle_schema(payload: &[u8]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&agent_schema_json(&current)).map_err(|err| err.to_string())
 }
 
-fn is_trusted_config_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
-}
-
 pub(crate) async fn handle_apply(
     d: &crate::ride::kernel::bus::Delivery,
 ) -> Result<Vec<u8>, String> {
@@ -193,42 +201,32 @@ pub(crate) async fn handle_apply(
                 }
             }
         },
-        "save" => {
-            let caller = d.meta().caller;
-            if !is_trusted_config_caller(&caller) {
-                return Err(format!(
-                    "forbidden: caller `{caller}` cannot modify agent config"
-                ));
-            }
-            match parse_profile_value(req.value) {
-                Err(issues) => json!({ "ok": false, "issues": issues }),
-                Ok(mut cfg) => {
-                    let _naming = reg.store().naming().await;
-                    let _ = reg.record(agent_id).await.map_err(|e| e.to_string())?;
-                    match reg.validate_name_change(agent_id, &cfg.name).await {
-                        Ok(valid_name) => cfg.name = valid_name,
-                        Err(AgentError::Agent { message, .. }) => {
-                            return serde_json::to_vec(
-                                &json!({ "ok": false, "issues": [message] }),
-                            )
+        "save" => match parse_profile_value(req.value) {
+            Err(issues) => json!({ "ok": false, "issues": issues }),
+            Ok(mut cfg) => {
+                let _naming = reg.store().naming().await;
+                let _ = reg.record(agent_id).await.map_err(|e| e.to_string())?;
+                match reg.validate_name_change(agent_id, &cfg.name).await {
+                    Ok(valid_name) => cfg.name = valid_name,
+                    Err(AgentError::Agent { message, .. }) => {
+                        return serde_json::to_vec(&json!({ "ok": false, "issues": [message] }))
                             .map_err(|err| err.to_string());
-                        }
-                        Err(err) => return Err(err.to_string()),
                     }
-                    let next_name = cfg.name.clone();
-                    let next_desc = cfg.description.clone();
-                    write_system_prompt(agent_id, cfg.system_prompt.as_deref()).await?;
-                    reg.update(agent_id, move |row| {
-                        row.name = next_name;
-                        row.description = next_desc;
-                        Ok(())
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?;
-                    json!({ "ok": true, "issues": [], "value": cfg })
+                    Err(err) => return Err(err.to_string()),
                 }
+                let next_name = cfg.name.clone();
+                let next_desc = cfg.description.clone();
+                write_system_prompt(agent_id, cfg.system_prompt.as_deref()).await?;
+                reg.update(agent_id, move |row| {
+                    row.name = next_name;
+                    row.description = next_desc;
+                    Ok(())
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                json!({ "ok": true, "issues": [], "value": cfg })
             }
-        }
+        },
         other => return Err(format!("unsupported agent config-apply op `{other}`")),
     };
     serde_json::to_vec(&reply).map_err(|err| err.to_string())
@@ -292,5 +290,12 @@ mod tests {
         assert!(parse_profile_value(json!({ "name": "   " })).is_err());
         assert!(parse_profile_value(json!("not-an-object")).is_err());
         assert!(parse_profile_value(json!({ "name": "a", "bogus": 1 })).is_err());
+    }
+
+    #[test]
+    fn self_caller_returns_initialized_origin() {
+        let origin = "ghcr.io/sheason2019/ride-std-agent";
+        init_identity(origin.to_string());
+        assert_eq!(self_caller().unwrap(), origin);
     }
 }

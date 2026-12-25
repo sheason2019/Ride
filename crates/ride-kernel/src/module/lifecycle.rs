@@ -821,7 +821,7 @@ impl ModuleLoader {
                     validated.config_digest
                 )
             })?;
-        let wasm_config = validate_wasm_config(&validated, &config_bytes)?;
+        validate_wasm_config(&validated, &config_bytes)?;
         let mut metadata_digest = String::new();
         let mut metadata_bytes = None;
         for layer in &validated.layers {
@@ -842,8 +842,7 @@ impl ModuleLoader {
                 metadata_bytes = Some(bytes);
             }
         }
-        let manifest =
-            validate_module_package(&validated, &wasm_config, metadata_bytes.as_deref())?;
+        let manifest = validate_module_package(&validated, metadata_bytes.as_deref())?;
         let staging = stage_from_cas(&self.context.paths, &cas, &validated, &manifest)?;
         let source = ModuleSource::Oci {
             reference,

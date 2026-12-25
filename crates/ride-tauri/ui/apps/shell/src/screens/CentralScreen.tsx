@@ -21,6 +21,7 @@ import {
   Button,
   DRILL_SLIDE_VARIANTS,
   EASE_OUT_QUINT,
+  GlassSection,
   IconButton,
   ProgressRing,
   SPRING_DISCLOSURE,
@@ -500,11 +501,12 @@ export function CentralScreen({
                 </h1>
               </div>
 
-              <div
+              <GlassSection
+                variant="card"
+                as="div"
                 role="region"
                 aria-label={t('centralConnectionsTitle')}
                 data-testid="central-server-card"
-                className="glass-pane-card min-w-0 divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl"
               >
                 <div data-testid="central-add-item" className="flex flex-col">
                   <button
@@ -742,7 +744,7 @@ export function CentralScreen({
                     </div>
                   );
                 })}
-              </div>
+              </GlassSection>
 
               <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>

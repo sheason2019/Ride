@@ -15,7 +15,7 @@ mod runtime;
 mod schema;
 mod storage;
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -23,7 +23,6 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-agent/agent-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
 use crate::contract::{
@@ -44,6 +43,7 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
             return Ok(());
         }
         foundation::set_retiring(false);
+        schema::init_identity(ctx.origin());
         entities::init()?;
 
         let channels: &[&str] = &[

@@ -145,9 +145,11 @@ impl Harness {
         ride_kernel::mount_module_loader(&orchestrator, Arc::clone(&loader));
         let bus = orchestrator.bus();
         let proofs = Arc::new(std::sync::Mutex::new(Vec::new()));
-        orchestrator.mount_module(Arc::new(ProofObserver {
-            sink: Arc::clone(&proofs),
-        }));
+        orchestrator
+            .mount_local(Arc::new(ProofObserver {
+                sink: Arc::clone(&proofs),
+            }))
+            .unwrap();
         Self {
             home,
             _orchestrator: orchestrator,
@@ -677,7 +679,7 @@ async fn enabling_a_module_whose_permissions_were_never_approved_is_refused() {
         .await
         .expect_err("enable is refused");
     assert!(err.contains("nobody approved"), "{err}");
-    assert!(err.contains("host/kernel:fs"), "{err}");
+    assert!(err.contains("kernel/host/fs"), "{err}");
     hello(&harness.bus).await.expect_err("still not mounted");
 }
 

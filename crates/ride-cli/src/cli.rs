@@ -130,12 +130,11 @@ impl Cli {
     async fn reload() -> Result<(), Box<dyn std::error::Error>> {
         let paths = ride_kernel::host::RidePaths::default();
         let peer = ride_kernel::ZenohRpc::for_home(None, &paths)?;
-        let payload = serde_json::to_vec(&serde_json::json!({ "op": "reload" }))?;
         let raw = peer
             .request_targeted(
-                "host/kernel#config",
+                ride_kernel::KERNEL_CONFIG_RELOAD_CHANNEL,
                 None,
-                payload,
+                b"{}".to_vec(),
                 std::time::Duration::from_secs(30),
             )
             .await?;

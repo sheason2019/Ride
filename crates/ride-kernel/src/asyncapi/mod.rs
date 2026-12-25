@@ -237,15 +237,30 @@ impl CompiledAsyncApi {
                 ));
             };
             let ch = &spec.channels[ch_key];
-            let req_pending =
-                resolve_message_validator(spec, ch, &op.messages, &mut compiler, true, name)?;
+            let has_reply_binding = op.reply.as_ref().is_some_and(|r| !r.messages.is_empty());
+            let req_pending = resolve_message_validator(
+                spec,
+                ch,
+                &op.messages,
+                &mut compiler,
+                true,
+                has_reply_binding,
+                name,
+            )?;
             let reply_refs = op
                 .reply
                 .as_ref()
                 .map(|r| r.messages.as_slice())
                 .unwrap_or(&[]);
-            let reply_pending =
-                resolve_message_validator(spec, ch, reply_refs, &mut compiler, false, name)?;
+            let reply_pending = resolve_message_validator(
+                spec,
+                ch,
+                reply_refs,
+                &mut compiler,
+                false,
+                has_reply_binding,
+                name,
+            )?;
             pending_ops.push((name, op, channel_idx, req_pending, reply_pending));
         }
 
@@ -398,11 +413,16 @@ fn resolve_message_validator(
     explicit_refs: &[RefObject],
     compiler: &mut SchemaCompiler<'_>,
     is_request: bool,
+    has_reply_binding: bool,
     op_name: &str,
 ) -> Result<PendingValidator, String> {
     let target_ref = if let Some(first) = explicit_refs.first() {
         first.ref_path.clone()
-    } else if is_request && channel.messages.len() == 1 {
+    } else if is_request
+        && !has_reply_binding
+        && channel.messages.len() == 1
+        && !channel.messages.contains_key("reply")
+    {
         let only = channel.messages.values().next().expect("len == 1");
         let Some(r) = only.get("$ref").and_then(Value::as_str) else {
             return compile_message_object(only, compiler, op_name);
@@ -464,4 +484,54 @@ fn compile_message_object(
 /// Validates a concrete runtime channel name and rejects wildcards.
 pub fn validate_concrete_channel(raw: &str) -> Result<String, String> {
     canonicalize_channel(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reply_only_channel_never_compiles_reply_schema_as_request_validator() {
+        let spec: AsyncApiSpec = serde_json::from_value(json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": "t", "version": "0.1.0" },
+            "channels": {
+                "catalog": {
+                    "address": "provider/catalog/read",
+                    "messages": {
+                        "reply": {
+                            "payload": {
+                                "type": "object",
+                                "required": ["models"],
+                                "properties": { "models": { "type": "array" } }
+                            }
+                        }
+                    }
+                }
+            },
+            "operations": {
+                "readCatalog": {
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/catalog" },
+                    "x-mode": "request",
+                    "reply": {
+                        "channel": { "$ref": "#/channels/catalog" },
+                        "messages": [{ "$ref": "#/channels/catalog/messages/reply" }]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let compiled = CompiledAsyncApi::compile(&spec).unwrap();
+        let op = &compiled.operations[0];
+        assert!(matches!(op.request_validator, PayloadValidator::Any));
+        assert!(matches!(op.reply_validator, PayloadValidator::Json { .. }));
+        assert!(op.reply_validator.validate_bytes(b"{}").is_err());
+        assert!(
+            op.reply_validator
+                .validate_bytes(br#"{"models":[]}"#)
+                .is_ok()
+        );
+    }
 }

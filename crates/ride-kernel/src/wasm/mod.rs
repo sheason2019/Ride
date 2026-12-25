@@ -16,7 +16,6 @@ pub use crate::asyncapi::{
 };
 pub use crate::foundation::{
     KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE, ModuleKey, NodeRole, PROTOCOL_VERSION,
-    WIT_DEFINITION,
 };
 pub use crate::permissions::{
     PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
@@ -135,10 +134,6 @@ pub trait BusModule: Send + Sync + 'static {
 
     fn subscriptions(&self) -> Vec<String> {
         Vec::new()
-    }
-
-    fn is_subscribed(&self, channel: &str) -> bool {
-        self.subscriptions().iter().any(|ch| ch == channel)
     }
 
     fn start(&self, _bus: &Bus) -> BoxFuture<'_, Result<(), String>> {

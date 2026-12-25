@@ -96,7 +96,7 @@ fn verify_layout_store(store: BTreeMap<String, Vec<u8>>) -> Result<VerifiedOciPa
     let config_bytes = store
         .get(&config_key)
         .ok_or_else(|| format!("OCI layout missing config blob `{config_key}`"))?;
-    let wasm_config = validate_wasm_config(&validated, config_bytes)?;
+    validate_wasm_config(&validated, config_bytes)?;
 
     let mut blobs = BTreeMap::new();
     blobs.insert(validated.manifest_digest.clone(), manifest_bytes);
@@ -130,7 +130,7 @@ fn verify_layout_store(store: BTreeMap<String, Vec<u8>>) -> Result<VerifiedOciPa
         blobs.insert(layer.digest_hex.clone(), bytes.clone());
     }
 
-    let manifest = validate_module_package(&validated, &wasm_config, metadata_bytes.as_deref())?;
+    let manifest = validate_module_package(&validated, metadata_bytes.as_deref())?;
 
     Ok(VerifiedOciPackage {
         manifest_digest: format!("sha256:{}", validated.manifest_digest),

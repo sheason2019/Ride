@@ -44,12 +44,36 @@ pub(crate) fn generate_module_contract(
     Ok(out)
 }
 
+fn validate_channel_address(key: &str, address: &str) -> Result<(), String> {
+    if address.is_empty()
+        || address.contains('#')
+        || address.starts_with('/')
+        || address.ends_with('/')
+    {
+        return Err(format!("channel `{key}` has invalid address `{address}`"));
+    }
+    for seg in address.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!(
+                "channel `{key}` has invalid segment `{seg}` in `{address}`"
+            ));
+        }
+        if seg.contains("**") && seg != "**" {
+            return Err(format!(
+                "channel `{key}` combines `**` with text in `{address}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn generate_channels_module(channels: &Map<String, Value>) -> Result<TokenStream, String> {
     let mut items = TokenStream::new();
     for (key, channel) in channels {
         let Some(address) = channel.get("address").and_then(Value::as_str) else {
             return Err(format!("channel `{key}` missing string `address`"));
         };
+        validate_channel_address(key, address)?;
         let params = extract_template_params(address);
         let const_base = to_screaming_snake(key);
         if params.is_empty() {
@@ -69,6 +93,13 @@ fn generate_channels_module(channels: &Map<String, Value>) -> Result<TokenStream
                     quote!(#p_ident: &str)
                 })
                 .collect();
+            let asserts: Vec<TokenStream> = params
+                .iter()
+                .map(|p| {
+                    let p_ident = make_safe_ident(&to_snake_case(p));
+                    quote!(debug_assert!(!#p_ident.is_empty() && !#p_ident.contains('/') && !#p_ident.contains('*'), "invalid channel segment param");)
+                })
+                .collect();
             let fmt_args: Vec<Ident> = params
                 .iter()
                 .map(|p| make_safe_ident(&to_snake_case(p)))
@@ -76,6 +107,7 @@ fn generate_channels_module(channels: &Map<String, Value>) -> Result<TokenStream
             items.extend(quote! {
                 pub const #pat_ident: &str = #pattern;
                 pub fn #fn_ident(#(#fn_params),*) -> String {
+                    #(#asserts)*
                     format!(#fmt_str, #(#fmt_args),*)
                 }
             });
@@ -248,22 +280,34 @@ fn generate_struct(
         });
     }
 
-    let derives = if obj.get("x-copy").and_then(Value::as_bool).unwrap_or(false)
-        || props.values().all(|v| {
-            v.as_object().is_some_and(|po| {
-                let ty = po.get("type").and_then(|t| {
-                    t.as_str().or_else(|| {
-                        t.as_array().and_then(|arr| {
-                            arr.iter().filter_map(Value::as_str).find(|s| *s != "null")
-                        })
-                    })
-                });
-                matches!(ty, Some("boolean" | "integer" | "number"))
-            })
-        }) {
-        quote!(#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)])
-    } else {
-        quote!(#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)])
+    fn field_type_kind(v: &Value) -> Option<&str> {
+        let po = v.as_object()?;
+        let t = po.get("type")?;
+        t.as_str().or_else(|| {
+            t.as_array()
+                .and_then(|arr| arr.iter().filter_map(Value::as_str).find(|s| *s != "null"))
+        })
+    }
+    let all_copy = obj.get("x-copy").and_then(Value::as_bool).unwrap_or(false)
+        || props
+            .values()
+            .all(|v| matches!(field_type_kind(v), Some("boolean" | "integer" | "number")));
+    let all_eq = all_copy
+        && props
+            .values()
+            .all(|v| matches!(field_type_kind(v), Some("boolean" | "integer")));
+    let derive_default = all_eq && required.is_empty();
+    let derives = match (all_copy, all_eq, derive_default) {
+        (true, true, true) => {
+            quote!(#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)])
+        }
+        (true, true, false) => {
+            quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)])
+        }
+        (true, false, _) => {
+            quote!(#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)])
+        }
+        _ => quote!(#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]),
     };
 
     Ok(quote! {

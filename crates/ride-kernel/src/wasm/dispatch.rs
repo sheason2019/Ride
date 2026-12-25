@@ -8,7 +8,6 @@ use std::time::Duration;
 use zenoh::query::{ConsolidationMode, QueryTarget};
 use zenoh::sample::Locality;
 
-use crate::asyncapi::kernel_spec::is_local_only_builtin;
 use crate::asyncapi::{ChannelLocality, OperationAction, OperationMode};
 use crate::identity::{channel_pattern_matches, is_wildcard_channel, pattern_specificity_key};
 use crate::zenoh_proto::{
@@ -41,10 +40,6 @@ enum DispatchTarget {
     },
     RemoteCentral,
     Local(MatchedHandler),
-}
-
-pub(super) fn is_local_only_channel(channel: &str) -> bool {
-    is_local_only_builtin(channel)
 }
 
 use super::authz::check_call_chain_depth;
@@ -749,32 +744,31 @@ impl Bus {
         } else {
             None
         };
+        let make_att = |peer_uid: Option<String>, local: bool| -> Result<Vec<u8>, String> {
+            serde_json::to_vec(&WireQueryMeta {
+                peer_uid,
+                caller: Some(caller.as_str().to_string()),
+                call_chain: call_chain_raw.clone(),
+                timeout_ms: opts.timeout_ms,
+                local,
+                ..Default::default()
+            })
+            .map_err(|err| err.to_string())
+        };
         let mut items = match (want_local, remote_peer) {
             (true, Some(zpeer)) => {
-                let selector = gather_selector(node_seg, channel)?;
-                let local_att = serde_json::to_vec(&WireQueryMeta {
-                    peer_uid: peer,
-                    caller: Some(caller.as_str().to_string()),
-                    call_chain: call_chain_raw.clone(),
-                    timeout_ms: opts.timeout_ms,
-                    local: true,
-                    ..Default::default()
-                })
-                .map_err(|err| err.to_string())?;
-                let remote_sel = gather_selector(CENTRAL_NODE_SEG, channel)?;
-                let remote_att = serde_json::to_vec(&WireQueryMeta {
-                    peer_uid: zpeer.peer_uid().map(str::to_string),
-                    caller: Some(caller.as_str().to_string()),
-                    call_chain: call_chain_raw,
-                    timeout_ms: opts.timeout_ms,
-                    local: false,
-                    ..Default::default()
-                })
-                .map_err(|err| err.to_string())?;
+                let (sel, remote_sel) = (
+                    gather_selector(node_seg, channel)?,
+                    gather_selector(CENTRAL_NODE_SEG, channel)?,
+                );
+                let (local_att, remote_att) = (
+                    make_att(peer, true)?,
+                    make_att(zpeer.peer_uid().map(str::to_string), false)?,
+                );
                 let (local_res, remote_res) = futures::join!(
                     collect_gather(
                         session,
-                        &selector,
+                        &sel,
                         Locality::SessionLocal,
                         query_timeout,
                         local_att,
@@ -794,43 +788,25 @@ impl Bus {
                 merged
             }
             (true, None) => {
-                let selector = gather_selector(node_seg, channel)?;
-                let local_att = serde_json::to_vec(&WireQueryMeta {
-                    peer_uid: peer,
-                    caller: Some(caller.as_str().to_string()),
-                    call_chain: call_chain_raw,
-                    timeout_ms: opts.timeout_ms,
-                    local: true,
-                    ..Default::default()
-                })
-                .map_err(|err| err.to_string())?;
+                let sel = gather_selector(node_seg, channel)?;
                 collect_gather(
                     session,
-                    &selector,
+                    &sel,
                     Locality::SessionLocal,
                     query_timeout,
-                    local_att,
+                    make_att(peer, true)?,
                     payload,
                 )
                 .await?
             }
             (false, Some(zpeer)) => {
-                let remote_sel = gather_selector(CENTRAL_NODE_SEG, channel)?;
-                let remote_att = serde_json::to_vec(&WireQueryMeta {
-                    peer_uid: zpeer.peer_uid().map(str::to_string),
-                    caller: Some(caller.as_str().to_string()),
-                    call_chain: call_chain_raw,
-                    timeout_ms: opts.timeout_ms,
-                    local: false,
-                    ..Default::default()
-                })
-                .map_err(|err| err.to_string())?;
+                let sel = gather_selector(CENTRAL_NODE_SEG, channel)?;
                 collect_gather(
                     session,
-                    &remote_sel,
+                    &sel,
                     Locality::Remote,
                     query_timeout,
-                    remote_att,
+                    make_att(zpeer.peer_uid().map(str::to_string), false)?,
                     payload,
                 )
                 .await?

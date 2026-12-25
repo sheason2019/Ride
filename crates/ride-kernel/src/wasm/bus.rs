@@ -15,7 +15,7 @@ use zenoh::query::Queryable;
 use super::lifecycle::{declare_node_queryable, declare_patterns, declare_patterns_async};
 use super::*;
 use crate::asyncapi::CompiledAsyncApi;
-use crate::identity::{canonicalize_channel, decode_channel_tail, is_wildcard_channel};
+use crate::identity::{canonicalize_channel, decode_channel_tail};
 use crate::permission_broker::ApprovalBroker;
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, NetworkLink, WirePubMeta, build_local_session_config, format_peer_uid,
@@ -208,55 +208,18 @@ impl Orchestrator {
         Self { bus }
     }
 
-    pub fn with_module(self, module: impl BusModule) -> Self {
-        self.mount_module(Arc::new(module));
-        self
-    }
-
-    pub fn mount_module(&self, module: Arc<dyn BusModule>) {
-        if let Err(err) = self.try_mount_module(module) {
-            panic!("{err}");
-        }
-    }
-
-    pub fn try_mount_module(&self, module: Arc<dyn BusModule>) -> Result<(), String> {
-        self.mount_local(module).map(drop)
-    }
-
-    pub async fn mount_and_start(&self, module: Arc<dyn BusModule>) -> Result<ModuleKey, String> {
-        self.mount(module).await
-    }
-
-    pub async fn swap_module(&self, name: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
-        self.swap(name, module).await
-    }
-
-    pub async fn unmount_module(&self, name: &str) -> Result<(), String> {
-        self.unmount(name).await
-    }
-
     pub fn bus(&self) -> Bus {
         self.bus.clone()
-    }
-
-    pub(crate) fn attach_link(&self, link: Weak<dyn NetworkLink>) {
-        let _ = self.0.link.set(link);
     }
 }
 
 pub(crate) fn patterns_overlap(a: &str, b: &str) -> bool {
-    let mut sa = a.split('/');
-    let mut sb = b.split('/');
-    loop {
-        match (sa.next(), sb.next()) {
-            (Some(pa), Some(pb)) => {
-                if pa != pb && pa != "*" && pb != "*" {
-                    return false;
-                }
-            }
-            (None, None) => return true,
-            _ => return false,
-        }
+    match (
+        zenoh::key_expr::keyexpr::new(a),
+        zenoh::key_expr::keyexpr::new(b),
+    ) {
+        (Ok(ka), Ok(kb)) => ka.intersects(kb),
+        _ => a == b,
     }
 }
 
@@ -271,13 +234,7 @@ pub(super) fn check_authority_conflict(
     let new_auths: Vec<_> = new_spec
         .operations
         .iter()
-        .filter(|op| {
-            op.is_authority()
-                && matches!(
-                    op.mode,
-                    OperationMode::Request | OperationMode::RequestStream
-                )
-        })
+        .filter(|op| op.is_authority())
         .collect();
     if new_auths.is_empty() {
         return Ok(());
@@ -290,12 +247,7 @@ pub(super) fn check_authority_conflict(
             continue;
         };
         for ex_op in &ex_spec.operations {
-            if !ex_op.is_authority()
-                || !matches!(
-                    ex_op.mode,
-                    OperationMode::Request | OperationMode::RequestStream
-                )
-            {
+            if !ex_op.is_authority() {
                 continue;
             }
             for new_op in &new_auths {
@@ -512,16 +464,10 @@ impl Bus {
 
     pub(crate) async fn declare_liveliness(
         &self,
-        _manifest: &ModuleManifest,
         caller: &ModuleKey,
         raw_channel: &str,
     ) -> Result<LivelinessToken, String> {
         let channel = canonicalize_channel(raw_channel)?;
-        if is_wildcard_channel(&channel) {
-            return Err(format!(
-                "liveliness token channel `{channel}` must not contain wildcards"
-            ));
-        }
         self.authorize_liveliness(caller, crate::asyncapi::OperationAction::Send, &channel)
             .await
             .map_err(|err| err.guest_error())?;
@@ -584,17 +530,6 @@ impl Bus {
             .modules
             .iter()
             .any(|entry| entry.key == key && entry.module.is_active())
-    }
-
-    pub fn has_module_listener(&self, id: &str, channel: &str) -> bool {
-        let key = ModuleKey::new(id);
-        self.0
-            .table
-            .read()
-            .expect("orchestrator lock")
-            .modules
-            .iter()
-            .any(|entry| entry.key == key && entry.module.is_subscribed(channel))
     }
 
     pub(crate) fn central_link(&self) -> Option<Arc<dyn NetworkLink>> {
@@ -974,5 +909,14 @@ mod tests {
             bus.http_handler_by_storage_key(&crate::identity::storage_key("local/active-http"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn patterns_overlap_handles_multi_segment_wildcards() {
+        assert!(patterns_overlap("agent/ext/**", "agent/ext/tool/run"));
+        assert!(patterns_overlap("agent/ext/tool/run", "agent/ext/**"));
+        assert!(patterns_overlap("agent/*/live", "agent/foo/live"));
+        assert!(!patterns_overlap("agent/ext/*", "peer/ext/*"));
+        assert!(!patterns_overlap("agent/ext/*", "agent/ext/a/b"));
     }
 }

@@ -48,7 +48,7 @@ pub use channel::{MODULES_CHANNEL, ModuleChangeNotice, ModuleRpcExt};
 pub use identity::{
     CanonicalId, KERNEL_ORIGIN, PackageDependency, SemVer, canonicalize_channel,
     channel_pattern_matches, compile_address_template, is_wildcard_channel, parse_channel_pattern,
-    pattern_specificity_key, storage_key, valid_host_module_id, version_satisfies,
+    pattern_specificity_key, storage_key, version_satisfies,
 };
 pub use install::{BatchInstallItem, BatchInstallReport, ModuleLoader, ModuleReport};
 pub use layout::{is_oci_layout_path, is_oci_tar_path};

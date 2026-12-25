@@ -7,9 +7,6 @@ import {
   DialogTitle,
   ImageLightbox,
   RideMotionProvider,
-  Sheet,
-  SheetContent,
-  SheetTitle,
   ToastProvider,
   useToast,
 } from '@ride/ui';
@@ -257,12 +254,6 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
       return (
         <>
           <Button onClick={() => showToast('Safe toast')}>Toast</Button>
-          <Sheet open onOpenChange={() => {}}>
-            <SheetContent side="bottom">
-              <SheetTitle>Bottom Sheet</SheetTitle>
-              <div>Sheet Body</div>
-            </SheetContent>
-          </Sheet>
           <Dialog open onOpenChange={() => {}}>
             <DialogContent>
               <DialogTitle>Dialog Title</DialogTitle>
@@ -318,14 +309,6 @@ describe('useViewportInsets & mobile safe-area / overflow resilience', () => {
     expect(frameHost.className).not.toContain('min-h-80');
     expect(frameIframe.className).toContain('min-h-0');
     expect(frameIframe.className).not.toContain('min-h-80');
-
-    const sheetEl = document.querySelector('[data-slot="sheet-content"]') as HTMLElement;
-    expect(sheetEl.className).toContain('ride-sheet-bottom-bounds');
-    // The bounds class (ui.css) carries the inset/keyboard paddings; the
-    // consumed edges are zeroed for the sheet content subtree.
-    expect(sheetEl.className).not.toContain('--keyboard-height');
-    expect(sheetEl.querySelector('.ride-consume-bottom')).not.toBeNull();
-    expect(sheetEl.querySelector('.ride-consume-keyboard')).not.toBeNull();
 
     // Dialog viewport padding lives in the ride-dialog-viewport class and
     // the motion surface zeroes every consumed edge for its children.

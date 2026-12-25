@@ -2,13 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import {
-  DARK_TOKENS,
-  getThemeTokenSnapshot,
-  LIGHT_TOKENS,
-  SEED_COLOR,
-  STATIC_TOKENS,
-} from '@ride/tokens';
+import { SEED_COLOR } from '@ride/tokens';
 import { useTheme } from '../state/useTheme';
 
 function ThemeProbe({ pref }: { pref: 'system' | 'light' | 'dark' }) {
@@ -17,22 +11,19 @@ function ThemeProbe({ pref }: { pref: 'system' | 'light' | 'dark' }) {
 }
 
 describe('M3 tokens & theme switching', () => {
-  it('locks #2563EB seed and emits complete light/dark token maps without unused M3 bloat', () => {
+  it('locks #2563EB seed and defines light/dark tokens in tokens.css', () => {
+    const tokensDir = path.resolve(import.meta.dirname, '../../../../packages/tokens/src');
+    const css = fs.readFileSync(path.join(tokensDir, 'tokens.css'), 'utf8');
     expect(SEED_COLOR).toBe('#2563EB');
-    expect(LIGHT_TOKENS['--primary']).toBe('#2563eb');
-    expect(DARK_TOKENS['--primary']).toBe('#60a5fa');
-    expect(LIGHT_TOKENS['--md-sys-color-primary']).toBe('#004AC6');
-    expect(DARK_TOKENS['--md-sys-color-primary']).toBe('#b4c5ff');
-    expect(LIGHT_TOKENS['--ride-semantic-success']).toBe('#1B6B3A');
-    expect(DARK_TOKENS['--ride-semantic-success']).toBe('#7FD9A1');
-    const snap = getThemeTokenSnapshot('dark');
-    expect(DARK_TOKENS['--foreground']).toBe('#eef2fb');
-    expect(DARK_TOKENS['--muted-foreground']).toBe('#b8c2d8');
-    expect(snap['--muted-foreground']).toBe('#b8c2d8');
-    expect(snap['--md-sys-color-surface']).toBe(DARK_TOKENS['--md-sys-color-surface']);
-    expect(STATIC_TOKENS['--font-mono']).toBeTruthy();
-    expect(snap['--md-sys-color-primary-container']).toBeUndefined();
-    expect(snap['--md-sys-shape-corner-extra-large']).toBeUndefined();
+    expect(css).toContain('--primary: #2563eb');
+    expect(css).toContain('--primary: #60a5fa');
+    expect(css).toContain('--md-sys-color-primary: #004AC6');
+    expect(css).toContain('--md-sys-color-primary: #b4c5ff');
+    expect(css).toContain('--ride-semantic-success: #1B6B3A');
+    expect(css).toContain('--ride-semantic-success: #7FD9A1');
+    expect(css).toContain('--foreground: #eef2fb');
+    expect(css).toContain('--muted-foreground: #b8c2d8');
+    expect(css).toContain('--font-mono:');
   });
 
   it('uses CJK zero tracking, 14px/16px body scale, and avoids font-weight 600', () => {

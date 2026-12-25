@@ -1,19 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import {
   Button,
-  Card,
   Chip,
   Dialog,
   IconButton,
   LinearProgress,
-  List,
-  ListItem,
-  PopupMenu,
   ProgressRing,
-  Segmented,
   TextField,
   ToastProvider,
   useToast,
@@ -27,7 +22,6 @@ function ToastTrigger() {
 }
 
 function InteractiveHarness() {
-  const [segment, setSegment] = useState<'a' | 'b'>('a');
   const [chipSelected, setChipSelected] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [text, setText] = useState('');
@@ -40,32 +34,15 @@ function InteractiveHarness() {
       <IconButton label="Toggle Star" selected={chipSelected} onClick={() => setChipSelected((v) => !v)}>
         <span>*</span>
       </IconButton>
-      <Segmented
-        ariaLabel="Mode"
-        value={segment}
-        onValueChange={setSegment}
-        options={[
-          { value: 'a', label: 'Alpha' },
-          { value: 'b', label: 'Beta' },
-        ]}
-      />
       <Chip variant="filter" selected={chipSelected} onClick={() => setChipSelected((v) => !v)}>
         Filter Tag
       </Chip>
-      <Card variant="elevated">Card Body</Card>
       <TextField
         label="Endpoint"
         value={text}
         onChange={(e) => setText(e.target.value)}
         errorText={text === 'bad' ? 'Invalid URL' : undefined}
       />
-      <PopupMenu
-        trigger={<Button variant="outlined">Menu</Button>}
-        items={[{ id: 'm1', label: 'Action One', onSelect: vi.fn() }]}
-      />
-      <List>
-        <ListItem title="Row One" supporting="Detail" selected onPress={() => {}} />
-      </List>
       <LinearProgress value={42} label="Download" />
       <ProgressRing label="Busy" />
       <ToastTrigger />
@@ -80,9 +57,6 @@ describe('@ride/ui M3 Expressive components', () => {
   it('supports basic interaction across all core M3 components', async () => {
     const user = userEvent.setup();
     render(<InteractiveHarness />);
-
-    await user.click(screen.getByRole('radio', { name: 'Beta' }));
-    expect(screen.getByRole('radio', { name: 'Beta' })).toHaveAttribute('aria-checked', 'true');
 
     const chip = screen.getByRole('button', { name: 'Filter Tag' });
     expect(chip).toHaveAttribute('data-selected', 'false');

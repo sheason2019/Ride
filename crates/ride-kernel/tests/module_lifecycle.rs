@@ -99,7 +99,7 @@ impl BusModule for ProofObserver {
     }
 
     fn subscriptions(&self) -> Vec<String> {
-        vec!["local/test#ext/proof".to_string()]
+        vec!["test/ext/proof".to_string()]
     }
 
     fn deliver(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
@@ -144,18 +144,18 @@ async fn a_swap_routes_new_calls_to_the_new_instance() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "local/worker", "old");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.module.clone()).await.unwrap();
+    orch.mount(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
-    let reply = call(&bus, "local/test#ext/work", Vec::new()).await.unwrap();
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
     assert_eq!(json_field(&reply, "who").as_deref(), Some("old"));
 
     let new = instance(&runtime, "local/worker", "new");
-    orch.swap_module("local/worker", new.module.clone())
+    orch.swap("local/worker", new.module.clone())
         .await
         .expect("swap succeeds");
 
-    let reply = call(&bus, "local/test#ext/work", Vec::new()).await.unwrap();
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
     assert_eq!(json_field(&reply, "who").as_deref(), Some("new"));
     assert_eq!(json_field(&reply, "done:new").as_deref(), Some("yes"));
     eventually("old instance retired", || old.module.is_finished()).await;
@@ -166,12 +166,12 @@ async fn a_failed_init_keeps_the_old_instance_serving() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "local/worker", "old");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.module.clone()).await.unwrap();
+    orch.mount(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
     let bad = instance(&runtime, "local/worker", "fail-init");
     let err = orch
-        .swap_module("local/worker", bad.module.clone())
+        .swap("local/worker", bad.module.clone())
         .await
         .expect_err("init refuses the replacement");
     assert!(
@@ -179,7 +179,7 @@ async fn a_failed_init_keeps_the_old_instance_serving() {
         "error names the probe: {err}"
     );
 
-    let reply = call(&bus, "local/test#ext/work", Vec::new()).await.unwrap();
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
     assert_eq!(json_field(&reply, "who").as_deref(), Some("old"));
 }
 
@@ -188,23 +188,23 @@ async fn a_running_chain_finishes_before_the_old_instance_retires() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "local/worker", "old");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.module.clone()).await.unwrap();
+    orch.mount(old.module.clone()).await.unwrap();
     let bus = orch.bus();
 
     // Pin the timing: the slow handler sleeps 400ms mid-call.
     let inflight = {
         let bus = bus.clone();
-        tokio::spawn(async move { call(&bus, "local/test#ext/slow", Vec::new()).await })
+        tokio::spawn(async move { call(&bus, "test/ext/slow", Vec::new()).await })
     };
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     let new = instance(&runtime, "local/worker", "new");
-    orch.swap_module("local/worker", new.module.clone())
+    orch.swap("local/worker", new.module.clone())
         .await
         .expect("swap succeeds while the old call runs");
 
     // New calls go to the new instance immediately.
-    let reply = call(&bus, "local/test#ext/work", Vec::new()).await.unwrap();
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
     assert_eq!(json_field(&reply, "who").as_deref(), Some("new"));
 
     // The in-flight call completes on the OLD instance, unharmed.
@@ -225,16 +225,17 @@ async fn init_and_teardown_run_and_leave_proof() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "local/worker", "old");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.module.clone()).await.unwrap();
+    orch.mount(old.module.clone()).await.unwrap();
 
     let sink: Arc<Mutex<Vec<String>>> = Arc::default();
-    orch.mount_module(Arc::new(ProofObserver { sink: sink.clone() }));
-    call(&orch.bus(), "local/test#ext/work", Vec::new())
+    orch.mount_local(Arc::new(ProofObserver { sink: sink.clone() }))
+        .unwrap();
+    call(&orch.bus(), "test/ext/work", Vec::new())
         .await
         .unwrap();
 
     let new = instance(&runtime, "local/worker", "new");
-    orch.swap_module("local/worker", new.module.clone())
+    orch.swap("local/worker", new.module.clone())
         .await
         .expect("swap succeeds");
     eventually("old instance retired", || old.module.is_finished()).await;
@@ -255,12 +256,12 @@ async fn an_unmounted_module_answers_not_found() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "local/worker", "old");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.module.clone()).await.unwrap();
+    orch.mount(old.module.clone()).await.unwrap();
     let bus = orch.bus();
-    call(&bus, "local/test#ext/work", Vec::new()).await.unwrap();
+    call(&bus, "test/ext/work", Vec::new()).await.unwrap();
 
-    orch.unmount_module("local/worker").await.expect("unmount");
-    let err = call(&bus, "local/test#ext/work", Vec::new())
+    orch.unmount("local/worker").await.expect("unmount");
+    let err = call(&bus, "test/ext/work", Vec::new())
         .await
         .expect_err("no listener remains");
     assert!(err.contains("no listener"), "{err}");
@@ -313,7 +314,7 @@ async fn a_swap_during_init_is_refused() {
     let runtime = WasmRuntime::new().unwrap();
     let old = instance(&runtime, "local/worker", "old");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.module.clone()).await.unwrap();
+    orch.mount(old.module.clone()).await.unwrap();
 
     let gate = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(Mutex::new(false));
@@ -323,17 +324,17 @@ async fn a_swap_during_init_is_refused() {
         entered: entered.clone(),
     });
     let orch2 = orch.clone();
-    let first = tokio::spawn(async move { orch2.swap_module("local/worker", blocker).await });
+    let first = tokio::spawn(async move { orch2.swap("local/worker", blocker).await });
     eventually("first swap reached its init", || *entered.lock().unwrap()).await;
 
     let probe = instance(&runtime, "local/worker", "probe");
     let err = orch
-        .swap_module("local/worker", probe.module.clone())
+        .swap("local/worker", probe.module.clone())
         .await
         .expect_err("reentrant swap is refused");
     assert!(err.contains("installing"), "{err}");
     let err = orch
-        .unmount_module("local/worker")
+        .unmount("local/worker")
         .await
         .expect_err("reentrant unmount is refused");
     assert!(err.contains("installing"), "{err}");
@@ -342,7 +343,7 @@ async fn a_swap_during_init_is_refused() {
     first.await.unwrap().expect("first swap finishes");
     // And after it settles the name is free again.
     eventually("old instance retired", || old.module.is_finished()).await;
-    orch.unmount_module("local/worker")
+    orch.unmount("local/worker")
         .await
         .expect("unmount after settle");
 }
@@ -387,16 +388,16 @@ async fn a_module_without_hooks_swaps_as_before() {
     };
     let old = prepare("local/hookless");
     let orch = Orchestrator::new();
-    orch.mount_and_start(old.clone()).await.unwrap();
+    orch.mount(old.clone()).await.unwrap();
     let bus = orch.bus();
-    let reply = call(&bus, "local/test#ext/probe", "seed").await.unwrap();
+    let reply = call(&bus, "test/ext/probe", "seed").await.unwrap();
     assert!(String::from_utf8_lossy(&reply).contains("seed=seed"));
 
     let new = prepare("local/hookless");
-    orch.swap_module("local/hookless", new)
+    orch.swap("local/hookless", new)
         .await
         .expect("hookless swap");
-    let reply = call(&bus, "local/test#ext/probe", "again").await.unwrap();
+    let reply = call(&bus, "test/ext/probe", "again").await.unwrap();
     assert!(String::from_utf8_lossy(&reply).contains("seed=again"));
     eventually("hookless old retired", || old.is_finished()).await;
 }

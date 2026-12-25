@@ -190,23 +190,6 @@ pub fn storage_key(canonical_id: &str) -> String {
     format!("{tail}--{}", &digest[..12])
 }
 
-/// Returns true for reserved kernel-native module IDs (`host/<name>`).
-pub fn valid_host_module_id(raw: &str) -> bool {
-    let Some(name) = raw.strip_prefix("host/") else {
-        return false;
-    };
-    !name.is_empty()
-        && name.len() <= 64
-        && !name.contains('/')
-        && name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
-}
-
 /// Strict `MAJOR.MINOR.PATCH` semantic version (`semver::Version`).
 pub use semver::Version as SemVer;
 
@@ -296,15 +279,6 @@ impl PackageDependency {
             Some(req) => version_satisfies(installed_version, req),
         }
     }
-}
-
-/// Canonicalizes a module or host origin (`<registry>/<repo>`, `local/<name>`, or `host/<name>`).
-pub fn canonicalize_origin(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if valid_host_module_id(trimmed) {
-        return Ok(trimmed.to_string());
-    }
-    CanonicalId::parse(trimmed).map(CanonicalId::into_string)
 }
 
 fn validate_channel_segment(seg: &str) -> bool {
@@ -521,11 +495,6 @@ pub fn decode_seg(seg: &str) -> Result<String, String> {
         .decode(seg)
         .map_err(|err| format!("invalid key segment `{seg}`: {err}"))?;
     String::from_utf8(bytes).map_err(|err| format!("non-utf8 key segment `{seg}`: {err}"))
-}
-
-/// Encodes a validated `<namespace>/<path>` channel directly as a Zenoh KeyExpr tail.
-pub fn encode_channel_tail(channel: &str) -> Result<String, String> {
-    parse_channel_pattern(channel)
 }
 
 /// Decodes `<prefix><namespace>/<path>` back into a canonical `<namespace>/<path>` channel.

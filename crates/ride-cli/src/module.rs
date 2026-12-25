@@ -181,7 +181,13 @@ enum MirrorCommand {
 }
 
 fn parse_approval_token(raw: &str) -> Result<String, String> {
-    ride_kernel::identity::canonicalize_channel(raw)
+    let token = ride_kernel::identity::parse_channel_pattern(raw)?;
+    if token.starts_with("host/") && token.contains(':') {
+        return Err(format!(
+            "legacy permission token `{token}` is no longer supported; use slash-delimited channel paths like `kernel/host/fs`"
+        ));
+    }
+    Ok(token)
 }
 
 fn parse_approve_specs(spec: &str) -> Result<Vec<String>, String> {
@@ -790,10 +796,12 @@ fn print_modules(modules: &[ModuleView]) {
         println!("no modules installed");
         return;
     }
-    let all_defs: Vec<PermissionDefinitionView> = modules
-        .iter()
-        .flat_map(|m| m.defined_permissions.iter().cloned())
-        .collect();
+    let mut all_defs: Vec<PermissionDefinitionView> = ride_kernel::builtin_kernel_definitions();
+    all_defs.extend(
+        modules
+            .iter()
+            .flat_map(|m| m.defined_permissions.iter().cloned()),
+    );
     for module in modules {
         let status = if module.disabled {
             "disabled"
@@ -906,13 +914,13 @@ mod tests {
             "version": "0.1.0",
             "installed": true,
             "enabled": false,
-            "pending": ["host/kernel:fs", "host/kernel:exec"],
+            "pending": ["kernel/host/fs", "kernel/host/exec"],
             "warnings": [],
         }))
         .expect("report decodes");
         assert_eq!(
             report.pending,
-            vec!["host/kernel:fs".to_string(), "host/kernel:exec".to_string()]
+            vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()]
         );
         let empty: ModuleReport = serde_json::from_value(serde_json::json!({
             "id": "local/x",
@@ -941,13 +949,22 @@ mod tests {
             "owner/repo@v0.1.0",
             "--approve",
             "host/kernel:exec",
+        ]);
+        assert!(parsed.is_err(), "legacy colon permission must be rejected");
+
+        let parsed = Cli::try_parse_from([
+            "ride-module",
+            "install",
+            "owner/repo@v0.1.0",
+            "--approve",
+            "kernel/host/exec",
         ])
         .expect("parses install");
         assert!(matches!(
             parsed.module.command,
             ModuleCommand::Install { source, approve, .. }
                 if source == "owner/repo@v0.1.0"
-                    && approve == vec![vec!["host/kernel:exec".to_string()]]
+                    && approve == vec![vec!["kernel/host/exec".to_string()]]
         ));
 
         let module_enable = Cli::try_parse_from([
@@ -955,13 +972,13 @@ mod tests {
             "enable",
             "local/notes",
             "--approve",
-            "host/kernel:fs",
+            "kernel/config/*",
         ])
         .expect("parses module enable");
         assert!(matches!(
             module_enable.module.command,
             ModuleCommand::Enable { id, approve }
-                if id == "local/notes" && approve == vec![vec!["host/kernel:fs".to_string()]]
+                if id == "local/notes" && approve == vec![vec!["kernel/config/*".to_string()]]
         ));
         let module_disable = Cli::try_parse_from(["ride-module", "disable", "local/notes"])
             .expect("parses module disable");

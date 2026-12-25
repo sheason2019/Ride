@@ -27,32 +27,37 @@ impl ConversationStore {
         true
     }
 
-    fn find_writing_visible(&self) -> Option<(u64, Record)> {
-        if let Some((&idx, (_, rec))) = self
+    fn ensure_writing_visible_mut(&mut self) -> Option<(u64, &mut (u64, Record))> {
+        let dirty_idx = self
             .dirty_records
             .iter()
             .rev()
             .find(|(_, (_, r))| r.state == State::Writing && is_visible_row(r))
-        {
-            return Some((idx, rec.clone()));
-        }
-        let (rows, _) = self
-            .conn
-            .execute(
-                "SELECT idx, payload FROM records WHERE state = 1 AND role != 2 ORDER BY idx DESC LIMIT 1",
-                &[],
-            )
-            .ok()?;
-        let row = rows.first()?;
-        let idx = u64::try_from(row.first()?.as_i64()?).ok()?;
-        if self.dirty_records.contains_key(&idx) {
-            return None;
-        }
-        let rec: Record = serde_json::from_str(row.get(1)?.as_text()?).ok()?;
-        Some((idx, rec))
+            .map(|(&idx, _)| idx);
+        let idx = if let Some(idx) = dirty_idx {
+            idx
+        } else {
+            let (rows, _) = self
+                .conn
+                .execute(
+                    "SELECT idx, payload FROM records WHERE state = 1 AND role != 2 ORDER BY idx DESC LIMIT 1",
+                    &[],
+                )
+                .ok()?;
+            let row = rows.first()?;
+            let idx = u64::try_from(row.first()?.as_i64()?).ok()?;
+            if self.dirty_records.contains_key(&idx) {
+                return None;
+            }
+            let rec: Record = serde_json::from_str(row.get(1)?.as_text()?).ok()?;
+            let seq = self.meta.seq;
+            self.dirty_records.insert(idx, (seq, rec));
+            idx
+        };
+        self.dirty_records.get_mut(&idx).map(|entry| (idx, entry))
     }
 
-    fn find_writing_tool(&self, call_id: &str) -> Option<(u64, Record)> {
+    fn ensure_writing_tool_mut(&mut self, call_id: &str) -> Option<(u64, &mut (u64, Record))> {
         let matches_call = |r: &Record| {
             r.state == State::Writing
                 && matches!(
@@ -60,40 +65,47 @@ impl ConversationStore {
                     Some(ContentBlock::ToolResult(tr)) if tr.tool_use_id == call_id
                 )
         };
-        if let Some((&idx, (_, rec))) = self
+        let dirty_idx = self
             .dirty_records
             .iter()
             .rev()
             .find(|(_, (_, r))| matches_call(r))
-        {
-            return Some((idx, rec.clone()));
-        }
-        let (rows, _) = self
-            .conn
-            .execute(
-                "SELECT idx, payload FROM records WHERE state = 1 AND role = 2 ORDER BY idx DESC LIMIT 32",
-                &[],
-            )
-            .ok()?;
-        for row in rows {
-            let Some(idx) = row
-                .first()
-                .and_then(SqlVal::as_i64)
-                .and_then(|v| u64::try_from(v).ok())
-            else {
-                continue;
-            };
-            if self.dirty_records.contains_key(&idx) {
-                continue;
+            .map(|(&idx, _)| idx);
+        let idx = if let Some(idx) = dirty_idx {
+            idx
+        } else {
+            let (rows, _) = self
+                .conn
+                .execute(
+                    "SELECT idx, payload FROM records WHERE state = 1 AND role = 2 ORDER BY idx DESC LIMIT 32",
+                    &[],
+                )
+                .ok()?;
+            let mut found = None;
+            for row in rows {
+                let Some(idx) = row
+                    .first()
+                    .and_then(SqlVal::as_i64)
+                    .and_then(|v| u64::try_from(v).ok())
+                else {
+                    continue;
+                };
+                if self.dirty_records.contains_key(&idx) {
+                    continue;
+                }
+                if let Some(raw) = row.get(1).and_then(SqlVal::as_text)
+                    && let Ok(rec) = serde_json::from_str::<Record>(raw)
+                    && matches_call(&rec)
+                {
+                    let seq = self.meta.seq;
+                    self.dirty_records.insert(idx, (seq, rec));
+                    found = Some(idx);
+                    break;
+                }
             }
-            if let Some(raw) = row.get(1).and_then(SqlVal::as_text)
-                && let Ok(rec) = serde_json::from_str::<Record>(raw)
-                && matches_call(&rec)
-            {
-                return Some((idx, rec));
-            }
-        }
-        None
+            found?
+        };
+        self.dirty_records.get_mut(&idx).map(|entry| (idx, entry))
     }
 
     pub fn apply_event(&mut self, event: &AgentEvent) -> bool {
@@ -363,7 +375,7 @@ impl ConversationStore {
     }
 
     fn apply_draft_delta(&mut self, delta: &PromptDelta, seq: u64) -> bool {
-        let Some((idx, mut rec)) = self.find_writing_visible() else {
+        let Some((_, (entry_seq, rec))) = self.ensure_writing_visible_mut() else {
             return false;
         };
         let blocks = &mut rec.prompt.content;
@@ -388,7 +400,7 @@ impl ConversationStore {
                 return false;
             }
         }
-        self.dirty_records.insert(idx, (seq, rec));
+        *entry_seq = seq;
         true
     }
 
@@ -396,7 +408,7 @@ impl ConversationStore {
         if chunk.is_empty() {
             return false;
         }
-        let Some((idx, mut rec)) = self.find_writing_tool(call_id) else {
+        let Some((_, (entry_seq, rec))) = self.ensure_writing_tool_mut(call_id) else {
             return false;
         };
         let Some(ContentBlock::ToolResult(tr)) = rec.prompt.content.first_mut() else {
@@ -406,12 +418,12 @@ impl ConversationStore {
             Some(ToolResultBlock::Text(text)) => text.push_str(chunk),
             _ => tr.content.push(ToolResultBlock::Text(chunk.to_string())),
         }
-        self.dirty_records.insert(idx, (seq, rec));
+        *entry_seq = seq;
         true
     }
 
     fn apply_thinking_marked(&mut self, ended: bool, seq: u64) -> bool {
-        let Some((idx, mut rec)) = self.find_writing_visible() else {
+        let Some((_, (entry_seq, rec))) = self.ensure_writing_visible_mut() else {
             return false;
         };
         let next = ended.then_some(true);
@@ -419,7 +431,7 @@ impl ConversationStore {
             return false;
         }
         rec.thinking_ended = next;
-        self.dirty_records.insert(idx, (seq, rec));
+        *entry_seq = seq;
         true
     }
 }

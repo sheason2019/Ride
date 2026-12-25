@@ -110,7 +110,7 @@ async fn a_real_component_listener_reads_payload_and_replies() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/listener")))
+    orch.mount(Arc::new(listener_module(&runtime, "local/listener")))
         .await
         .unwrap();
     let bus = orch.bus();
@@ -128,7 +128,7 @@ async fn a_listener_can_reenter_itself_on_the_bus() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/solo")))
+    orch.mount(Arc::new(listener_module(&runtime, "local/solo")))
         .await
         .unwrap();
     let bus = orch.bus();
@@ -150,7 +150,7 @@ async fn dropping_delivery_without_reply_returns_error() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/drop-probe")))
+    orch.mount(Arc::new(listener_module(&runtime, "local/drop-probe")))
         .await
         .unwrap();
     let err = super::deliver_host(&orch.bus(), "test/ext/reply-drop", "peer", Vec::new())
@@ -164,7 +164,7 @@ async fn runtime_subscription_routing_ignores_unsubscribed_channels() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/partial-sub")))
+    orch.mount(Arc::new(listener_module(&runtime, "local/partial-sub")))
         .await
         .unwrap();
     let bus = orch.bus();
@@ -185,7 +185,7 @@ async fn real_component_exposes_host_origin_and_resolves_relative_channels() {
     let Some(_) = listener_wasm() else { return };
     let runtime = WasmRuntime::new().unwrap();
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/origin-probe")))
+    orch.mount(Arc::new(listener_module(&runtime, "local/origin-probe")))
         .await
         .unwrap();
     let reply = super::deliver_host(&orch.bus(), "test/ext/origin", "peer", Vec::new())
@@ -223,11 +223,8 @@ async fn runtime_tracks_registered_host_extensions() {
     assert_eq!(runtime.extensions()[0].name(), "ride:test/ext@0.2.0");
 
     let orch = Orchestrator::new();
-    orch.mount_and_start(Arc::new(listener_module(&runtime, "local/ext-mod")))
+    orch.mount(Arc::new(listener_module(&runtime, "local/ext-mod")))
         .await
         .unwrap();
-    assert!(
-        orch.bus()
-            .has_module_listener("local/ext-mod", "test/ext/probe")
-    );
+    assert!(orch.bus().is_active("local/ext-mod"));
 }

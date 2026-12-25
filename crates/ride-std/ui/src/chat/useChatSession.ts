@@ -37,37 +37,38 @@ export function useChatSession(
   const selectedAgentRef = useRef<string | null>(null);
   selectedAgentRef.current = selectedAgentId;
 
+  const prevAgentCountRef = useRef<{ agentId: string | null; count: number }>({
+    agentId: null,
+    count: 0,
+  });
   const rowCount = selectedAgentId ? liveState.row_count : 0;
   const rowSlots = rowCache.agentId === selectedAgentId ? rowCache.slots : EMPTY_ROW_SLOTS;
 
-  const rpc = useCallback(<T = unknown,>(request: unknown) => peerRpc<T>(request), []);
-
-  const selectAgent = useCallback(
-    async (agentId: string | null) => {
-      if (agentId === null) {
-        await rpc({ op: 'unselect' });
-        setSelectedAgentId(null);
-        setLiveState(EMPTY_LIVE_STATE);
-        setRowCache({ agentId: null, slots: EMPTY_ROW_SLOTS });
-        inFlightRef.current.clear();
-        queuedRef.current.clear();
-        setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
-        return;
-      }
-      await rpc({ op: 'select', agent_id: agentId });
-      setSelectedAgentId(agentId);
-      setRowCache({ agentId, slots: EMPTY_ROW_SLOTS });
+  const selectAgent = useCallback(async (agentId: string | null) => {
+    if (agentId === null) {
+      await peerRpc({ op: 'unselect' });
+      prevAgentCountRef.current = { agentId: null, count: 0 };
+      setSelectedAgentId(null);
+      setLiveState(EMPTY_LIVE_STATE);
+      setRowCache({ agentId: null, slots: EMPTY_ROW_SLOTS });
       inFlightRef.current.clear();
       queuedRef.current.clear();
       setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
-    },
-    [rpc],
-  );
+      return;
+    }
+    await peerRpc({ op: 'select', agent_id: agentId });
+    prevAgentCountRef.current = { agentId, count: 0 };
+    setSelectedAgentId(agentId);
+    setRowCache({ agentId, slots: EMPTY_ROW_SLOTS });
+    inFlightRef.current.clear();
+    queuedRef.current.clear();
+    setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
+  }, []);
 
   const deleteAgent = useCallback(
     async (agent: AgentView) => {
       try {
-        const removed = await rpc<string>({ op: 'delete_agent', id: agent.id });
+        const removed = await peerRpc<string>({ op: 'delete_agent', id: agent.id });
         const currentId = selectedAgentRef.current;
         if (currentId && (currentId === agent.id || currentId === removed)) {
           await selectAgent(null);
@@ -77,7 +78,7 @@ export function useChatSession(
         throw err;
       }
     },
-    [rpc, selectAgent, showToast],
+    [selectAgent, showToast],
   );
 
   useEffect(() => {
@@ -157,7 +158,7 @@ export function useChatSession(
         return;
       }
       inFlightRef.current.add(idx);
-      void rpc<PromptView | null>({ op: 'prompt_at', agent_id: targetAgent, index: idx })
+      void peerRpc<PromptView | null>({ op: 'prompt_at', agent_id: targetAgent, index: idx })
         .then((row) => {
           inFlightRef.current.delete(idx);
           if (selectedAgentRef.current !== targetAgent) {
@@ -176,8 +177,9 @@ export function useChatSession(
             fetchRow(targetAgent, idx);
           }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           inFlightRef.current.delete(idx);
+          console.warn('prompt_at failed', { agentId: targetAgent, index: idx, err });
           if (selectedAgentRef.current !== targetAgent) {
             queuedRef.current.delete(idx);
             return;
@@ -187,7 +189,7 @@ export function useChatSession(
           }
         });
     },
-    [rpc],
+    [],
   );
 
   useEffect(() => {
@@ -200,20 +202,25 @@ export function useChatSession(
       if (!selectedAgentId) return;
       const step = tick.step;
       const isMoved = typeof step === 'object' && 'Rows' in step;
-      setRowCache((prev) => {
-        const currentSlots = prev.agentId === selectedAgentId ? prev.slots : EMPTY_ROW_SLOTS;
-        let pruned = prev.agentId !== selectedAgentId;
-        const next: Record<number, PromptView | null> = {};
-        for (const [k, v] of Object.entries(currentSlots)) {
-          const idx = Number(k);
-          if (idx < rowCount) {
-            next[idx] = v;
-          } else {
-            pruned = true;
+      const prevMeta = prevAgentCountRef.current;
+      const needsPrune = prevMeta.agentId !== selectedAgentId || rowCount < prevMeta.count;
+      prevAgentCountRef.current = { agentId: selectedAgentId, count: rowCount };
+      if (needsPrune) {
+        setRowCache((prev) => {
+          const currentSlots = prev.agentId === selectedAgentId ? prev.slots : EMPTY_ROW_SLOTS;
+          let pruned = prev.agentId !== selectedAgentId;
+          const next: Record<number, PromptView | null> = {};
+          for (const [k, v] of Object.entries(currentSlots)) {
+            const idx = Number(k);
+            if (idx < rowCount) {
+              next[idx] = v;
+            } else {
+              pruned = true;
+            }
           }
-        }
-        return pruned ? { agentId: selectedAgentId, slots: next } : prev;
-      });
+          return pruned ? { agentId: selectedAgentId, slots: next } : prev;
+        });
+      }
       if (rowCount <= 0) return;
 
       if (step === 'Whole') {
@@ -262,7 +269,7 @@ export function useChatSession(
   );
 
   return {
-    rpc,
+    rpc: peerRpc,
     agents,
     models,
     commands,

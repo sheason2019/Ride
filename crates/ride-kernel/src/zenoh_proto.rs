@@ -14,7 +14,7 @@ use zenoh::sample::SampleKind;
 use crate::auth::{PeerAuth, RouterAuth};
 use crate::foundation::{KernelError, ModuleKey, ensure_rustls_provider};
 use crate::host::host_machine_code;
-use crate::identity::{decode_channel_tail, decode_seg, encode_channel_tail, encode_seg};
+use crate::identity::{decode_channel_tail, decode_seg, encode_seg, parse_channel_pattern};
 
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -148,14 +148,14 @@ pub fn node_query_key(node_seg: &str, channel: &str) -> Result<String, String> {
     Ok(format!(
         "{}{}",
         node_query_prefix(node_seg),
-        encode_channel_tail(channel)?
+        parse_channel_pattern(channel)?
     ))
 }
 
 pub fn bus_pub_key(channel: &str) -> Result<String, String> {
     Ok(format!(
         "{KEY_BUS_PUB_PREFIX}{}",
-        encode_channel_tail(channel)?
+        parse_channel_pattern(channel)?
     ))
 }
 
@@ -167,7 +167,7 @@ pub fn node_pub_key(node_seg: &str, channel: &str) -> Result<String, String> {
     Ok(format!(
         "{}{}",
         node_pub_prefix(node_seg),
-        encode_channel_tail(channel)?
+        parse_channel_pattern(channel)?
     ))
 }
 
@@ -175,14 +175,14 @@ pub fn gather_decl_key(node_seg: &str, module_id: &str, pattern: &str) -> Result
     Ok(format!(
         "ride/v1/g/{node_seg}/{}/{}",
         encode_seg(module_id),
-        encode_channel_tail(pattern)?
+        parse_channel_pattern(pattern)?
     ))
 }
 
 pub fn gather_selector(node_seg: &str, channel: &str) -> Result<String, String> {
     Ok(format!(
         "ride/v1/g/{node_seg}/*/{}",
-        encode_channel_tail(channel)?
+        parse_channel_pattern(channel)?
     ))
 }
 
@@ -191,14 +191,14 @@ pub fn guest_liveliness_key(node_id: &str, caller: &str, channel: &str) -> Resul
         "{KEY_LIVELINESS_PREFIX}{}/{}/{}",
         encode_seg(node_id),
         encode_seg(caller),
-        encode_channel_tail(channel)?
+        parse_channel_pattern(channel)?
     ))
 }
 
 pub fn guest_liveliness_sub_key(pattern: &str) -> Result<String, String> {
     Ok(format!(
         "{KEY_LIVELINESS_PREFIX}*/*/{}",
-        encode_channel_tail(pattern)?
+        parse_channel_pattern(pattern)?
     ))
 }
 

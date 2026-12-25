@@ -43,15 +43,37 @@ fn build_peer_module_tar(
     permissions: &[&str],
     assets_body: &str,
 ) -> Vec<u8> {
+    let channels: serde_json::Map<String, serde_json::Value> = permissions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (format!("p{i}"), json!({ "address": p })))
+        .collect();
+    let operations: serde_json::Map<String, serde_json::Value> = permissions
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            (
+                format!("op{i}"),
+                json!({
+                    "action": "send",
+                    "channel": { "$ref": format!("#/channels/p{i}") },
+                    "x-mode": "virtual"
+                }),
+            )
+        })
+        .collect();
     let manifest = json!({
         "id": id,
         "version": version,
         "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-        "permissions": {
-            "uses": permissions
-        },
         "wasm": "mod.wasm",
-        "assets": "ui"
+        "assets": "ui",
+        "asyncapi": {
+            "asyncapi": "3.0.0",
+            "info": { "title": id, "version": version },
+            "channels": channels,
+            "operations": operations
+        }
     })
     .to_string();
     oci_tar_bytes(
@@ -73,7 +95,7 @@ impl BusModule for StreamProducer {
     }
 
     fn subscriptions(&self) -> Vec<String> {
-        vec![format!("{}#stream", self.id)]
+        vec![format!("{}/stream", self.id)]
     }
 
     fn deliver_stream(
@@ -129,7 +151,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
     let archive_v1 = build_peer_module_tar(
         "local/hot-test",
         "0.2.0",
-        &["host/kernel:fs"],
+        &["kernel/host/fs"],
         "export function mount() { return () => {}; }",
     );
     let report = channel.install(archive_v1.clone(), &[]).await.unwrap();
@@ -158,7 +180,7 @@ async fn generation_only_bumps_on_success_and_caches_peer_manifest() {
 
     // 4. Approved enable -> generation bumps to 3, Changed fires, manifest + blob cache works.
     let enabled = channel
-        .set_enabled("local/hot-test", true, &["host/kernel:fs".to_string()])
+        .set_enabled("local/hot-test", true, &["kernel/host/fs".to_string()])
         .await
         .unwrap();
     assert!(enabled.enabled);
@@ -215,7 +237,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
     .expect("central boots");
     server
         .orchestrator()
-        .mount_and_start(std::sync::Arc::new(StreamProducer {
+        .mount(std::sync::Arc::new(StreamProducer {
             id: "local/hot-stream-producer".to_string(),
         }))
         .await
@@ -246,7 +268,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .request_stream_typed(
             caller.clone(),
             Some("local".to_string()),
-            "local/hot-stream-producer#stream",
+            "local/hot-stream-producer/stream",
             Vec::new(),
             opts(),
             false,
@@ -255,7 +277,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .expect("subscribe succeeds");
     server
         .orchestrator()
-        .swap_module(
+        .swap(
             "local/hot-stream-producer",
             std::sync::Arc::new(StreamProducer {
                 id: "local/hot-stream-producer".to_string(),
@@ -277,7 +299,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .request_stream_typed(
             caller.clone(),
             Some("local".to_string()),
-            "local/hot-stream-producer#stream",
+            "local/hot-stream-producer/stream",
             Vec::new(),
             opts(),
             false,
@@ -286,7 +308,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .expect("resubscribe succeeds");
     server
         .orchestrator()
-        .unmount_module("local/hot-stream-producer")
+        .unmount("local/hot-stream-producer")
         .await
         .expect("unmount succeeds");
     let closed2 = tokio::time::timeout(
@@ -301,7 +323,7 @@ async fn swap_and_unmount_close_active_remote_module_streams() {
         .request_typed(
             caller,
             Some("local".to_string()),
-            "local/hot-stream-producer#stream",
+            "local/hot-stream-producer/stream",
             serde_json::to_vec(&json!({})).unwrap(),
             opts(),
             false,

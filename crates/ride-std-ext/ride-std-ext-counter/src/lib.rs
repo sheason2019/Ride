@@ -17,10 +17,9 @@ wit_bindgen::generate!({
     path: "wit",
     world: "ride:std-ext-counter/counter-guest@0.1.0",
     generate_all,
-    generate_unused_types: true,
 });
 
-pub mod contract {
+pub(crate) mod contract {
     ride_contract::generate!("module.json");
 }
 
@@ -284,8 +283,31 @@ fn mime_for_asset(path: &Path) -> &'static str {
     }
 }
 
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn serve_asset(root: &Path, raw_path: &str, head_only: bool) -> Result<Response, ErrorCode> {
-    let Some(file_path) = safe_asset_path(root, raw_path) else {
+    let decoded = percent_decode(raw_path);
+    let Some(file_path) = safe_asset_path(root, &decoded) else {
         return send_response(
             403,
             "text/plain; charset=utf-8",

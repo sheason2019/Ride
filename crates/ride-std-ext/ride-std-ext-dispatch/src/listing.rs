@@ -147,17 +147,7 @@ pub(crate) fn chat_chrome() -> Result<Vec<u8>, String> {
     serde_json::to_vec(&json!({ "items": items })).map_err(|err| err.to_string())
 }
 
-pub(crate) fn is_trusted_paste_caller(caller: &str) -> bool {
-    caller == "ghcr.io/sheason2019/ride-std-chat" || caller.starts_with("host/")
-}
-
 pub(crate) fn chat_paste(d: &Delivery) -> Result<Vec<u8>, String> {
-    let caller = d.meta().caller;
-    if !is_trusted_paste_caller(&caller) {
-        return Err(format!(
-            "forbidden: caller `{caller}` cannot invoke host image paste"
-        ));
-    }
     #[derive(Deserialize)]
     struct PasteReq {
         text: String,
@@ -349,15 +339,5 @@ mod tests {
         assert!(read_host_image(txt.to_str().unwrap(), |p| p.to_string()).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn trusted_paste_caller_allows_only_chat_and_host() {
-        assert!(is_trusted_paste_caller("ghcr.io/sheason2019/ride-std-chat"));
-        assert!(is_trusted_paste_caller("host/host"));
-        assert!(!is_trusted_paste_caller("local/attacker"));
-        assert!(!is_trusted_paste_caller(
-            "ghcr.io/sheason2019/ride-std-ext-dispatch"
-        ));
     }
 }
