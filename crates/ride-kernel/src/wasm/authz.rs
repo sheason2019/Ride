@@ -15,6 +15,16 @@ use super::{
     Bus, ModuleKey, ModulePermissions, NodeRole, PermissionGrants, RequestNode, RequestOptions,
 };
 
+pub(super) fn check_call_chain_depth(call_chain: &[ModuleKey]) -> Result<(), KernelError> {
+    if call_chain.len() > MAX_CALL_CHAIN_DEPTH {
+        return Err(KernelError::Forbidden(format!(
+            "call chain depth {} exceeds limit ({MAX_CALL_CHAIN_DEPTH})",
+            call_chain.len()
+        )));
+    }
+    Ok(())
+}
+
 impl Bus {
     /// Returns the effective `(permissions, grants)` snapshot for `key`.
     ///
@@ -121,12 +131,7 @@ impl Bus {
         call_chain: &[ModuleKey],
         timeout: Option<Duration>,
     ) -> Result<(), KernelError> {
-        if call_chain.len() > MAX_CALL_CHAIN_DEPTH {
-            return Err(KernelError::Forbidden(format!(
-                "call chain depth {} exceeds limit ({MAX_CALL_CHAIN_DEPTH})",
-                call_chain.len()
-            )));
-        }
+        check_call_chain_depth(call_chain)?;
         if caller.is_host() {
             return Ok(());
         }
@@ -202,28 +207,32 @@ impl Bus {
     }
 
     /// Enforces all channel-bound permissions declared by `channel`'s owner.
-    pub async fn authorize_channel(
-        &self,
-        caller: &ModuleKey,
-        channel: &str,
-        call_chain: &[ModuleKey],
+    pub fn authorize_channel<'a>(
+        &'a self,
+        caller: &'a ModuleKey,
+        channel: &'a str,
+        call_chain: &'a [ModuleKey],
         timeout: Option<Duration>,
-    ) -> Result<(), KernelError> {
-        if call_chain.len() > MAX_CALL_CHAIN_DEPTH {
-            return Err(KernelError::Forbidden(format!(
-                "call chain depth {} exceeds limit ({MAX_CALL_CHAIN_DEPTH})",
-                call_chain.len()
-            )));
-        }
-        if caller.is_host() {
-            return Ok(());
-        }
-        let required = self.channel_required_permissions(channel);
-        for perm_id in required {
-            self.authorize_permission(caller, &perm_id, Some(channel), None, call_chain, timeout)
+    ) -> futures::future::BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            check_call_chain_depth(call_chain)?;
+            if caller.is_host() {
+                return Ok(());
+            }
+            let required = self.channel_required_permissions(channel);
+            for perm_id in required {
+                self.authorize_permission(
+                    caller,
+                    &perm_id,
+                    Some(channel),
+                    None,
+                    call_chain,
+                    timeout,
+                )
                 .await?;
-        }
-        Ok(())
+            }
+            Ok(())
+        })
     }
 
     /// Synchronously checks whether `caller` holds relative permission `relative_perm`

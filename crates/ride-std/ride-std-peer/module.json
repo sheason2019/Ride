@@ -19,7 +19,11 @@
       {
         "name": "session/read",
         "description": "Read peer chat sessions, snapshots, and conversation rows",
-        "approval": "install"
+        "approval": "install",
+        "channels": [
+          "#stream",
+          "#media"
+        ]
       },
       {
         "name": "session/control",

@@ -777,6 +777,7 @@ impl Bus {
             channel,
             payload,
             timeout_ms: att.timeout_ms,
+            local: att.local,
         })
     }
 }
@@ -795,6 +796,7 @@ pub(super) struct DecodedGather {
     pub(super) channel: String,
     pub(super) payload: Vec<u8>,
     pub(super) timeout_ms: Option<u64>,
+    pub(super) local: bool,
 }
 
 fn decode_gather_channel(key_expr: &str) -> Result<String, String> {

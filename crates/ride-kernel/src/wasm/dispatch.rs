@@ -61,6 +61,8 @@ pub(super) fn is_local_only_channel(channel: &str) -> bool {
     )
 }
 
+use super::authz::check_call_chain_depth;
+
 fn owns_origin(module: &dyn BusModule, origin: &str) -> bool {
     let m = module.manifest();
     m.id == origin || m.id.starts_with("host/")
@@ -435,9 +437,8 @@ impl Bus {
         from_network: bool,
     ) -> Result<Vec<u8>, KernelError> {
         meta.call_chain = normalize_call_chain(&meta.caller, meta.call_chain);
+        check_call_chain_depth(&meta.call_chain)?;
         let timeout = opts.timeout_ms.map(Duration::from_millis);
-        self.authorize_channel(&meta.caller, &meta.channel, &meta.call_chain, timeout)
-            .await?;
         match self.prepare_dispatch(&meta.channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
                 central,
@@ -468,22 +469,19 @@ impl Bus {
                 .await
             }
             DispatchTarget::Local((instance_id, key, module, subscription, _retired)) => {
-                let channel = meta.channel.clone();
-                let delivery = Delivery {
-                    meta,
-                    subscription,
-                    payload,
-                };
-                let target_bus = if key.is_host() {
-                    self.clone()
-                } else {
-                    self.scoped_for_module(
+                let (channel, delivery, target_bus) = self
+                    .prepare_local_delivery(
+                        instance_id,
                         &key,
-                        (instance_id > 0).then_some(instance_id),
-                        &module.manifest().permissions,
-                        &module.grants(),
+                        &module,
+                        Delivery {
+                            meta,
+                            subscription,
+                            payload,
+                        },
+                        timeout,
                     )
-                };
+                    .await?;
                 let call = module.deliver_kernel(&target_bus, delivery);
                 match timeout {
                     Some(dur) => tokio::time::timeout(dur, call).await.map_err(|_| {
@@ -496,6 +494,35 @@ impl Bus {
                 }
             }
         }
+    }
+
+    async fn prepare_local_delivery(
+        &self,
+        instance_id: u64,
+        key: &ModuleKey,
+        module: &Arc<dyn BusModule>,
+        delivery: Delivery,
+        timeout: Option<Duration>,
+    ) -> Result<(String, Delivery, Bus), KernelError> {
+        self.authorize_channel(
+            &delivery.meta.caller,
+            &delivery.meta.channel,
+            &delivery.meta.call_chain,
+            timeout,
+        )
+        .await?;
+        let channel = delivery.meta.channel.clone();
+        let target_bus = if key.is_host() {
+            self.clone()
+        } else {
+            self.scoped_for_module(
+                key,
+                (instance_id > 0).then_some(instance_id),
+                &module.manifest().permissions,
+                &module.grants(),
+            )
+        };
+        Ok((channel, delivery, target_bus))
     }
 
     pub async fn request_stream_typed(
@@ -524,9 +551,8 @@ impl Bus {
         from_network: bool,
     ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
         meta.call_chain = normalize_call_chain(&meta.caller, meta.call_chain);
+        check_call_chain_depth(&meta.call_chain)?;
         let timeout = opts.timeout_ms.map(Duration::from_millis);
-        self.authorize_channel(&meta.caller, &meta.channel, &meta.call_chain, timeout)
-            .await?;
         match self.prepare_dispatch(&meta.channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
                 central,
@@ -557,22 +583,19 @@ impl Bus {
                 .await
             }
             DispatchTarget::Local((instance_id, key, module, subscription, retired)) => {
-                let channel = meta.channel.clone();
-                let delivery = Delivery {
-                    meta,
-                    subscription,
-                    payload,
-                };
-                let target_bus = if key.is_host() {
-                    self.clone()
-                } else {
-                    self.scoped_for_module(
+                let (channel, delivery, target_bus) = self
+                    .prepare_local_delivery(
+                        instance_id,
                         &key,
-                        (instance_id > 0).then_some(instance_id),
-                        &module.manifest().permissions,
-                        &module.grants(),
+                        &module,
+                        Delivery {
+                            meta,
+                            subscription,
+                            payload,
+                        },
+                        timeout,
                     )
-                };
+                    .await?;
                 let open = module.deliver_stream(&target_bus, delivery);
                 let stream = match timeout {
                     Some(dur) => tokio::time::timeout(dur, open)
@@ -630,20 +653,7 @@ impl Bus {
             ));
         }
         let call_chain = normalize_call_chain(&caller, call_chain);
-        self.authorize_channel(
-            &caller,
-            channel,
-            &call_chain,
-            opts.timeout_ms.map(Duration::from_millis),
-        )
-        .await
-        .map_err(|err| err.guest_error())?;
-        let call_chain_raw: Vec<String> = call_chain.iter().map(|k| k.0.clone()).collect();
-        let (session, node_seg) = self.session_and_node();
-        let query_timeout = opts
-            .timeout_ms
-            .map(|ms| Duration::from_millis(ms.saturating_add(500)))
-            .unwrap_or(DEFAULT_RPC_TIMEOUT);
+        check_call_chain_depth(&call_chain).map_err(|err| err.guest_error())?;
         let (want_local, want_remote) = match opts.scope {
             GatherScope::Local => (true, false),
             GatherScope::Central if self.role() == NodeRole::Central => (true, false),
@@ -658,6 +668,22 @@ impl Bus {
                 self.role() == NodeRole::Peer && !is_local_only_channel(channel),
             ),
         };
+        if want_local {
+            self.authorize_channel(
+                &caller,
+                channel,
+                &call_chain,
+                opts.timeout_ms.map(Duration::from_millis),
+            )
+            .await
+            .map_err(|err| err.guest_error())?;
+        }
+        let call_chain_raw: Vec<String> = call_chain.iter().map(|k| k.0.clone()).collect();
+        let (session, node_seg) = self.session_and_node();
+        let query_timeout = opts
+            .timeout_ms
+            .map(|ms| Duration::from_millis(ms.saturating_add(500)))
+            .unwrap_or(DEFAULT_RPC_TIMEOUT);
         let remote_peer = if want_remote {
             match self.peer_link().filter(|p| p.is_linked()) {
                 Some(zpeer) => Some(zpeer),

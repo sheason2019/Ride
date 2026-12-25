@@ -241,7 +241,8 @@ impl ModuleLoader {
                 "`{spec}` is not an OCI reference (expected e.g. `ghcr.io/owner/repo`)"
             ));
         }
-        super::oci::inspect_remote(&self.context.paths, trimmed).await
+        let known_defs = self.list_permission_definitions()?;
+        super::oci::inspect_remote(&self.context.paths, trimmed, &known_defs).await
     }
 
     pub async fn install_remote(

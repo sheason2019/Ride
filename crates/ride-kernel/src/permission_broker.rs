@@ -23,7 +23,7 @@ use crate::wasm::{
     PublishOptions, RequestNode, RequestOptions, WeakBus, ZenohGuard, run_zenoh_sync,
     wasm_executor,
 };
-use crate::zenoh_proto::bus_pub_key;
+use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
 
 /// Default timeout for an interactive runtime permission prompt (2 minutes).
 pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -199,10 +199,21 @@ impl ApprovalBroker {
         match decision {
             RuntimeApprovalDecision::AllowAlways => {
                 persist_runtime_decision(bus, &caller, &permission, PermissionDecision::Allow)
-                    .await;
+                    .await
+                    .map_err(|err| {
+                        KernelError::internal(format!(
+                            "failed to persist `AllowAlways` for `{caller}` on `{permission}`: {err}"
+                        ))
+                    })?;
             }
             RuntimeApprovalDecision::DenyAlways => {
-                persist_runtime_decision(bus, &caller, &permission, PermissionDecision::Deny).await;
+                persist_runtime_decision(bus, &caller, &permission, PermissionDecision::Deny)
+                    .await
+                    .map_err(|err| {
+                        KernelError::internal(format!(
+                            "failed to persist `DenyAlways` for `{caller}` on `{permission}`: {err}"
+                        ))
+                    })?;
             }
             RuntimeApprovalDecision::AllowOnce | RuntimeApprovalDecision::DenyOnce => {}
         }
@@ -261,14 +272,14 @@ async fn persist_runtime_decision(
     caller: &str,
     permission: &str,
     decision: PermissionDecision,
-) {
-    bus.update_module_grant(&ModuleKey::new(caller), permission, decision);
+) -> Result<(), String> {
     if let Some(loader) = bus_loader(bus) {
-        let _ = loader
-            .set_permission_grant(bus, caller, permission, decision)
-            .await;
+        Box::pin(loader.set_permission_grant(bus, caller, permission, decision)).await?;
         crate::module::channel::notify_modules_changed(bus, vec![caller.to_string()]);
+    } else {
+        bus.update_module_grant(&ModuleKey::new(caller), permission, decision);
     }
+    Ok(())
 }
 
 pub(crate) fn collect_all_definitions(bus: &Bus) -> Vec<PermissionDefinitionView> {
@@ -403,12 +414,26 @@ impl PermissionChannelState {
             .ok()
             .and_then(|key| {
                 let session = bus.session().clone();
+                let allowed_origin = match bus.role() {
+                    NodeRole::Central => Locality::SessionLocal,
+                    NodeRole::Peer => Locality::Any,
+                };
                 let pending_tx = pending.clone();
                 run_zenoh_sync(async move {
                     session
                         .declare_subscriber(&key)
-                        .allowed_origin(Locality::Any)
+                        .allowed_origin(allowed_origin)
                         .callback(move |sample| {
+                            let Some(att) = sample.attachment() else {
+                                return;
+                            };
+                            let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes())
+                            else {
+                                return;
+                            };
+                            if !ModuleKey::new(&meta.caller).is_host() {
+                                return;
+                            }
                             let Ok(items) = serde_json::from_slice::<Vec<PendingApprovalRequest>>(
                                 &sample.payload().to_bytes(),
                             ) else {
@@ -558,5 +583,143 @@ pub trait PermissionRpcExt {
         Self: Sync,
     {
         self.call_permission_typed(PermissionOp::ListDefinitions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::RidePaths;
+    use crate::module::{LoaderContext, ModuleLoader, mount_module_loader};
+    use crate::permissions::PermissionUse;
+    use crate::wasm::{ModulePermissions, Orchestrator, WasmRuntime};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn permission_channel_state_drops_non_host_pending_publication() {
+        let orch = Orchestrator::default();
+        let bus = orch.bus();
+        let state = PermissionChannelState::new(&bus);
+        let rx = state.pending.subscribe();
+
+        let forged = vec![PendingApprovalRequest {
+            request_id: "forged-1".into(),
+            caller: "local/evil".into(),
+            provider: "local/victim".into(),
+            permission: "local/victim:op".into(),
+            description: String::new(),
+            reason: String::new(),
+            detail: None,
+            call_chain: vec!["local/evil".into()],
+            channel: None,
+            created_at_ms: 0,
+            expires_at_ms: 0,
+        }];
+        let payload = serde_json::to_vec(&forged).unwrap();
+        let key = bus_pub_key(PERMISSIONS_PENDING_CHANNEL).unwrap();
+        let bad_att = serde_json::to_vec(&WirePubMeta {
+            caller: "local/evil".into(),
+            call_chain: vec!["local/evil".into()],
+            peer: None,
+            local: true,
+        })
+        .unwrap();
+        bus.session()
+            .put(&key, payload.clone())
+            .attachment(bad_att)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            rx.borrow().is_empty(),
+            "non-host publication on PERMISSIONS_PENDING_CHANNEL must be dropped"
+        );
+
+        let host_att = serde_json::to_vec(&WirePubMeta {
+            caller: "host/kernel".into(),
+            call_chain: vec!["host/kernel".into()],
+            peer: None,
+            local: true,
+        })
+        .unwrap();
+        bus.session()
+            .put(&key, payload)
+            .attachment(host_att)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut watch = rx.clone();
+            loop {
+                if watch.borrow().len() == 1 {
+                    break;
+                }
+                watch.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("host publication must update PermissionChannelState");
+        assert_eq!(rx.borrow()[0].request_id, "forged-1");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn persist_runtime_decision_updates_live_grants_without_loader_and_fails_closed_with_uninstalled_caller()
+     {
+        // 1. Bus without attached loader: AllowAlways updates live Bus grants directly.
+        let orch = Orchestrator::default();
+        let caller_key = ModuleKey::new("local/mem-caller");
+        let mut perms = ModulePermissions::default();
+        perms.uses.push(PermissionUse::required("local/prov:exec"));
+        let mut manifest = ModuleManifest::new("local/mem-caller");
+        manifest.permissions = perms.clone();
+        crate::wasm::tests::mount_stub_manifest(&orch, manifest, Default::default());
+        persist_runtime_decision(
+            &orch.bus(),
+            "local/mem-caller",
+            "local/prov:exec",
+            PermissionDecision::Allow,
+        )
+        .await
+        .expect("without loader, live grant update succeeds");
+        assert_eq!(
+            orch.bus()
+                .module_permission_snapshot(&caller_key)
+                .and_then(|(_, g)| g.get("local/prov:exec").copied()),
+            Some(PermissionDecision::Allow)
+        );
+
+        // 2. Bus with attached loader: uninstalled caller fails closed without mutating live grants.
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path().to_path_buf());
+        let loader = Arc::new(ModuleLoader::new(LoaderContext {
+            paths,
+            runtime: WasmRuntime::new().unwrap(),
+            role: NodeRole::Central,
+        }));
+        let orch_with_loader = Orchestrator::default();
+        mount_module_loader(&orch_with_loader, Arc::clone(&loader));
+        let mut ghost_manifest = ModuleManifest::new("local/ghost");
+        ghost_manifest.permissions = perms;
+        crate::wasm::tests::mount_stub_manifest(
+            &orch_with_loader,
+            ghost_manifest,
+            Default::default(),
+        );
+        let err = persist_runtime_decision(
+            &orch_with_loader.bus(),
+            "local/ghost",
+            "local/prov:exec",
+            PermissionDecision::Allow,
+        )
+        .await
+        .expect_err("uninstalled caller with attached loader must return Err");
+        assert!(err.contains("not installed"), "{err}");
+        assert!(
+            orch_with_loader
+                .bus()
+                .module_permission_snapshot(&ModuleKey::new("local/ghost"))
+                .unwrap()
+                .1
+                .is_empty(),
+            "failed persistence must not mutate live Bus grants"
+        );
     }
 }

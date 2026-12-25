@@ -54,8 +54,9 @@ impl TuiAppHost {
         rects: ShellRects,
         content_size: Size,
     ) -> bool {
-        if let Some(l0) = match_l0(&key) {
-            return self.handle_l0(l0, key, content_size).await;
+        let l0 = match_l0(&key);
+        if matches!(l0, Some(L0Action::Quit)) {
+            return true;
         }
         if let Some(req) = self.pending_permissions.first().cloned() {
             use crossterm::event::KeyCode;
@@ -79,11 +80,24 @@ impl TuiAppHost {
                 let peer = self.peer.clone();
                 let req_id = req.request_id.clone();
                 self.pending_permissions.retain(|r| r.request_id != req_id);
-                tokio::spawn(async move {
-                    let _ = peer.resolve_permission(&req_id, decision).await;
-                });
+                self.jobs.push(Box::pin(async move {
+                    match peer.resolve_permission(&req_id, decision).await {
+                        Ok(_) => super::central::CentralJobResult::PermissionResolved(Ok(())),
+                        Err(err) => {
+                            let refreshed = peer.permissions_pending().await.ok();
+                            super::central::CentralJobResult::PermissionResolved(Err((
+                                err.to_string(),
+                                req,
+                                refreshed,
+                            )))
+                        }
+                    }
+                }));
             }
             return false;
+        }
+        if let Some(l0) = l0 {
+            return self.handle_l0(l0, key, content_size).await;
         }
         if self.palette.is_open() {
             if let Some(action) = self.palette.handle_key(key) {

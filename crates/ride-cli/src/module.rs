@@ -2,7 +2,7 @@
 //!
 //! This is the primary door for the install surface, because it is the one
 //! place that can ask a question and wait for an answer: a module that declares
-//! `host_fs` must be approved item by item, and approval is the user's, not a
+//! `host/kernel:fs` must be approved item by item, and approval is the user's, not a
 //! default. The `/module` slash command reaches the same endpoints from inside
 //! a conversation; the CLI is what covers the case where no conversation is
 //! open.
@@ -11,9 +11,12 @@
 //! directly: the central's routing, authentication, and reconnection are what a
 //! peer here already has.
 
+#[path = "module_permissions.rs"]
+mod permissions;
+
 use std::io::{IsTerminal, Write};
 
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 use ride_kernel::module::{
     LocalModulePayload, ModuleReport, ModuleSource, ModuleView, RemoteModulePreview, is_oci_spec,
     oci_auth, pack_module_dir_to_oci_tar_with_digest, prepare_local_install,
@@ -21,10 +24,11 @@ use ride_kernel::module::{
 use ride_kernel::permissions::resolve_permission_definition;
 use ride_kernel::{
     ModuleManifest, ModuleRpcExt, PackageDependency, PermissionDecision, PermissionDefinitionView,
-    PermissionRpcExt, RidePaths, RuntimeApprovalDecision, ZenohRpc, canonicalize_permission_id,
-    storage_key,
+    PermissionRpcExt, RidePaths, ZenohRpc, canonicalize_permission_id, storage_key,
 };
 use serde_json::Value;
+
+use permissions::{GrantDecisionArg, RuntimeDecisionArg, run_permissions};
 
 #[derive(Debug, Args)]
 pub struct ModuleArgs {
@@ -40,42 +44,6 @@ pub struct ModuleArgs {
 
     #[command(subcommand)]
     command: ModuleCommand,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum GrantDecisionArg {
-    Allow,
-    Ask,
-    Deny,
-}
-
-impl From<GrantDecisionArg> for PermissionDecision {
-    fn from(value: GrantDecisionArg) -> Self {
-        match value {
-            GrantDecisionArg::Allow => PermissionDecision::Allow,
-            GrantDecisionArg::Ask => PermissionDecision::Ask,
-            GrantDecisionArg::Deny => PermissionDecision::Deny,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum RuntimeDecisionArg {
-    AllowOnce,
-    AllowAlways,
-    DenyOnce,
-    DenyAlways,
-}
-
-impl From<RuntimeDecisionArg> for RuntimeApprovalDecision {
-    fn from(value: RuntimeDecisionArg) -> Self {
-        match value {
-            RuntimeDecisionArg::AllowOnce => RuntimeApprovalDecision::AllowOnce,
-            RuntimeDecisionArg::AllowAlways => RuntimeApprovalDecision::AllowAlways,
-            RuntimeDecisionArg::DenyOnce => RuntimeApprovalDecision::DenyOnce,
-            RuntimeDecisionArg::DenyAlways => RuntimeApprovalDecision::DenyAlways,
-        }
-    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -423,100 +391,6 @@ async fn run_central_command(
     }
 }
 
-async fn run_permissions(
-    peer: &ZenohRpc,
-    filter_id: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let pending = peer.list_pending().await?;
-    if !pending.is_empty() {
-        println!("pending runtime approval requests:");
-        for req in &pending {
-            if let Some(id) = filter_id
-                && req.caller != id
-                && req.provider != id
-            {
-                continue;
-            }
-            let chain = if req.call_chain.len() > 1 {
-                format!(" [chain: {}]", req.call_chain.join(" -> "))
-            } else {
-                String::new()
-            };
-            println!(
-                "  {}  caller={}  perm={}{chain}",
-                req.request_id, req.caller, req.permission
-            );
-            if !req.description.is_empty() {
-                println!("    {}", req.description);
-            }
-            if let Some(detail) = &req.detail {
-                println!("    detail: {detail}");
-            }
-            println!(
-                "    `ride module approve {} allow-once|allow-always|deny-once|deny-always`",
-                req.request_id
-            );
-        }
-        println!();
-    }
-    let modules = peer.list().await?;
-    let mut matched = false;
-    for module in &modules {
-        if let Some(id) = filter_id
-            && module.id != id
-        {
-            continue;
-        }
-        matched = true;
-        if module.defined_permissions.is_empty() && module.required_permissions.is_empty() {
-            if filter_id.is_some() {
-                println!("{}: no defined or requested permissions", module.id);
-            }
-            continue;
-        }
-        println!("{} {}", module.id, module.version);
-        if !module.defined_permissions.is_empty() {
-            println!("  defines:");
-            for def in &module.defined_permissions {
-                let ch = if def.channels.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [channels: {}]", def.channels.join(", "))
-                };
-                println!(
-                    "    {} ({:?}){ch} — {}",
-                    def.id, def.approval, def.description
-                );
-            }
-        }
-        if !module.required_permissions.is_empty() {
-            println!("  uses:");
-            for grant in &module.required_permissions {
-                let decision = grant
-                    .decision
-                    .map(|d| format!("{d:?}").to_lowercase())
-                    .unwrap_or_else(|| "unset".to_string());
-                let opt = if grant.optional { " (optional)" } else { "" };
-                let desc = if !grant.reason.is_empty() {
-                    &grant.reason
-                } else {
-                    &grant.description
-                };
-                println!(
-                    "    {} [{decision}, {:?}]{opt} — {desc}",
-                    grant.permission, grant.approval
-                );
-            }
-        }
-    }
-    if let Some(id) = filter_id
-        && !matched
-    {
-        return Err(format!("module `{id}` is not installed").into());
-    }
-    Ok(())
-}
-
 fn run_mirror(paths: &RidePaths, action: &MirrorCommand) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         MirrorCommand::List => {
@@ -861,8 +735,21 @@ fn print_preview(preview: &RemoteModulePreview, defs: &[PermissionDefinitionView
             );
         }
     }
+    if !preview.uses.is_empty() {
+        println!("  declared permissions:");
+        for u in &preview.uses {
+            let def = ride_kernel::permissions::resolve_permission_definition(&u.permission, defs);
+            let opt = if u.optional { ", optional" } else { "" };
+            let desc = if !u.reason.is_empty() {
+                u.reason.as_str()
+            } else {
+                def.description.as_str()
+            };
+            println!("    {} ({:?}{opt}) — {desc}", u.permission, def.approval);
+        }
+    }
     if !preview.permissions.is_empty() {
-        println!("  declared approvals:");
+        println!("  install-time approvals required:");
         print_pending(&preview.permissions, defs);
     }
 }

@@ -331,3 +331,63 @@ impl TuiAppHost {
         self.enqueue_probe_centrals();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::MemoryClipboard;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ride_kernel::{KernelConfig, RidePaths};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn esc_denies_pending_permission_without_leaking_to_underlying_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path().to_path_buf());
+        let peer = KernelRuntime::start(KernelConfig::peer("http://127.0.0.1:1").with_paths(paths))
+            .await
+            .expect("start peer");
+        let registry = Arc::new(TuiRouteRegistry::new());
+        let clipboard = Arc::new(MemoryClipboard::default());
+        let mut host =
+            TuiAppHost::new(peer.clone(), registry, clipboard, SandboxLimits::default()).unwrap();
+
+        // Open the command palette underneath so leaking L0Action::Escape would close it.
+        host.palette.open(Vec::new());
+        assert!(host.palette.is_open());
+
+        host.pending_permissions.push(PendingApprovalRequest {
+            request_id: "req-esc-1".into(),
+            caller: "ghcr.io/sheason2019/ride-std-agent".into(),
+            provider: "ghcr.io/sheason2019/ride-std-ext-dispatch".into(),
+            permission: "ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec".into(),
+            description: "Execute bash".into(),
+            reason: "Run command".into(),
+            detail: Some("bash: pwd".into()),
+            call_chain: vec!["ghcr.io/sheason2019/ride-std-agent".into()],
+            channel: Some("ghcr.io/sheason2019/ride-std-ext-dispatch#tools/exec".into()),
+            created_at_ms: 0,
+            expires_at_ms: 0,
+        });
+
+        let quit = host
+            .handle_input(
+                HostInput::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                Rect::new(0, 0, 100, 30),
+            )
+            .await;
+        assert!(!quit);
+        assert!(
+            host.pending_permissions.is_empty(),
+            "Esc must consume and dismiss the pending permission prompt"
+        );
+        assert!(
+            host.palette.is_open(),
+            "Esc must NOT leak to underlying L0Action::Escape while permission modal is active"
+        );
+        assert!(
+            !host.jobs.is_empty(),
+            "Esc must enqueue the DenyOnce resolve_permission job"
+        );
+        peer.shutdown();
+    }
+}

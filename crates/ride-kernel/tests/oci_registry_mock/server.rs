@@ -101,13 +101,31 @@ pub fn publish_module_with_perms(
     ui_js: &[u8],
     uses_perms: &[&str],
 ) -> ModuleRevision {
+    publish_module_with_permissions_json(
+        state,
+        repo,
+        module_id,
+        (tag, version, protocol),
+        ui_js,
+        json!({ "uses": uses_perms }),
+    )
+}
+
+pub fn publish_module_with_permissions_json(
+    state: &MockState,
+    repo: &str,
+    module_id: &str,
+    (tag, version, protocol): (&str, &str, &str),
+    ui_js: &[u8],
+    permissions: serde_json::Value,
+) -> ModuleRevision {
     let wasm = fixture_wasm();
     let assets_gz = build_assets_tar_gz(ui_js);
     let metadata = json!({
         "id": module_id,
         "version": version,
         "protocol": protocol,
-        "permissions": { "uses": uses_perms },
+        "permissions": permissions,
         "wasm": "hello.wasm",
         "assets": "ui/hello"
     });

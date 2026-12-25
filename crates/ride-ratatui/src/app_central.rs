@@ -34,6 +34,16 @@ pub(crate) enum CentralJobResult {
         result: Result<Option<(KernelRuntime, Arc<TuiRouteRegistry>)>, String>,
         need_secret: bool,
     },
+    PermissionResolved(
+        Result<
+            (),
+            (
+                String,
+                ride_kernel::PendingApprovalRequest,
+                Option<Vec<ride_kernel::PendingApprovalRequest>>,
+            ),
+        >,
+    ),
 }
 
 pub(crate) type CentralJob = BoxFuture<'static, CentralJobResult>;
@@ -271,6 +281,23 @@ impl TuiAppHost {
                     self.central_screen.prompt_secret(url, Some(err));
                 } else {
                     self.central_screen.finish_err(err);
+                }
+            }
+            CentralJobResult::PermissionResolved(Ok(())) => {}
+            CentralJobResult::PermissionResolved(Err((err, req, refreshed))) => {
+                self.toast.push(
+                    crate::types::LogLevel::Error,
+                    format!("权限审批提交失败：{err}"),
+                    Instant::now(),
+                );
+                if let Some(list) = refreshed {
+                    self.pending_permissions = list;
+                } else if !self
+                    .pending_permissions
+                    .iter()
+                    .any(|r| r.request_id == req.request_id)
+                {
+                    self.pending_permissions.insert(0, req);
                 }
             }
         }

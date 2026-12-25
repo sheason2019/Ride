@@ -761,12 +761,6 @@ mod tests {
             approval: ApprovalPolicy::Install,
             channels: vec!["#rpc".into(), "#updates".into()],
         });
-        manifest.permissions.defines.push(PermissionDefinition {
-            name: "admin".into(),
-            description: "Call notes-central admin channel".into(),
-            approval: ApprovalPolicy::Install,
-            channels: vec!["#admin".into()],
-        });
         let ctx = ModuleContext::new(
             "local/notes-central",
             sandbox.to_path_buf(),
@@ -1089,13 +1083,13 @@ mod tests {
         assert_eq!(rpc_reply["caller"], "local/notes-peer");
         assert_eq!(rpc_reply["request"]["ping"], 42);
 
-        // Permission denial when module calls a protected channel without declaring its permission.
+        // Permission denial when an unprivileged module calls a protected subscribed channel.
         let denied = peer
             .bus()
             .request_typed(
-                caller.clone(),
+                crate::wasm::ModuleKey::new("local/unprivileged"),
                 Some("local".to_string()),
-                "local/notes-central#admin",
+                "local/notes-central#rpc",
                 serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
                 opts(central_target.clone()),
                 false,

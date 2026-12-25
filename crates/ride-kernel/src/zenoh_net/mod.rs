@@ -618,4 +618,184 @@ mod tests {
 
         central.shutdown().await;
     }
+
+    struct GatedProvider;
+
+    impl crate::wasm::BusModule for GatedProvider {
+        fn manifest(&self) -> ModuleManifest {
+            let mut m = ModuleManifest::new("local/gated");
+            m.permissions = crate::permissions::ModulePermissions {
+                defines: vec![
+                    crate::permissions::PermissionDefinition {
+                        name: "exec".into(),
+                        description: "Run gated exec".into(),
+                        approval: crate::permissions::ApprovalPolicy::Prompt,
+                        channels: vec!["#exec".into()],
+                    },
+                    crate::permissions::PermissionDefinition {
+                        name: "peek".into(),
+                        description: "Read gated peek".into(),
+                        approval: crate::permissions::ApprovalPolicy::Install,
+                        channels: vec!["#ext/peek".into()],
+                    },
+                ],
+                uses: Vec::new(),
+            };
+            m
+        }
+        fn subscriptions(&self) -> Vec<String> {
+            vec!["local/gated#exec".into(), "local/gated#ext/peek".into()]
+        }
+        fn deliver(
+            &self,
+            _bus: &Bus,
+            _delivery: crate::wasm::Delivery,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, String>> {
+            Box::pin(async { Ok(b"gated-ok".to_vec()) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cross_node_prompt_authorizes_once_and_remote_gather_enforces_channel_permission() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::permission_broker::mount_permission_control;
+        use crate::permissions::{
+            ModulePermissions, PermissionGrants, PermissionUse, RuntimeApprovalDecision,
+        };
+        use crate::wasm::{GatherOptions, GatherScope, RequestNode};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path().to_path_buf());
+        let gate = AuthGate::open(&paths).unwrap();
+        let opened_central = ZenohCentral::open_router("127.0.0.1:0".parse().unwrap(), &gate)
+            .await
+            .unwrap();
+        let central_orch = Orchestrator::with_session(
+            NodeRole::Central,
+            opened_central.session.clone(),
+            protocol::CENTRAL_NODE_SEG.into(),
+            "central-perm".into(),
+            true,
+        );
+        mount_permission_control(&central_orch);
+        central_orch
+            .bus()
+            .mount_local(Arc::new(GatedProvider))
+            .unwrap();
+
+        let mut caller_manifest = ModuleManifest::new("local/caller");
+        caller_manifest.permissions = ModulePermissions {
+            defines: Vec::new(),
+            uses: vec![PermissionUse::required("local/gated:exec")],
+        };
+        crate::wasm::tests::mount_stub_manifest(
+            &central_orch,
+            caller_manifest.clone(),
+            PermissionGrants::new(),
+        );
+        let central = ZenohCentral::attach(central_orch.clone(), opened_central)
+            .await
+            .unwrap();
+
+        let peer_cred = PeerCredential::key(&paths).unwrap();
+        let opened_peer = ZenohPeer::open_session(central.locator(), &peer_cred)
+            .await
+            .unwrap();
+        let peer_orch = Orchestrator::with_session(
+            NodeRole::Peer,
+            opened_peer.session.clone().unwrap(),
+            protocol::peer_node_seg("node-perm@11112222"),
+            "11112222".into(),
+            true,
+        );
+        // Mount isomorphic copies on Peer too so double-prompt would trigger if Peer also authorized remote hops.
+        peer_orch
+            .bus()
+            .mount_local(Arc::new(GatedProvider))
+            .unwrap();
+        crate::wasm::tests::mount_stub_manifest(
+            &peer_orch,
+            caller_manifest,
+            PermissionGrants::new(),
+        );
+        let peer = ZenohPeer::attach(
+            peer_orch.bus(),
+            opened_peer,
+            "node-perm@11112222".into(),
+            None,
+        )
+        .await;
+        peer.wait_linked(Duration::from_secs(5)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        // 1. Cross-node unary request to Central with Prompt policy triggers EXACTLY 1 prompt on AllowOnce.
+        let broker = central_orch.approval_broker();
+        let prompt_count = Arc::new(AtomicUsize::new(0));
+        let count_c = Arc::clone(&prompt_count);
+        let resolver = tokio::spawn(async move {
+            for _ in 0..80 {
+                let pending = broker.list_pending();
+                for req in pending {
+                    count_c.fetch_add(1, Ordering::SeqCst);
+                    assert!(broker.resolve(&req.request_id, RuntimeApprovalDecision::AllowOnce));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        let resp = peer_orch
+            .bus()
+            .request_typed(
+                ModuleKey::new("local/caller"),
+                None,
+                "local/gated#exec",
+                b"hi".to_vec(),
+                RequestOptions {
+                    node: RequestNode::Central,
+                    timeout_ms: Some(5_000),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .expect("AllowOnce must permit cross-node call");
+        assert_eq!(resp, b"gated-ok");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        resolver.abort();
+        assert_eq!(
+            prompt_count.load(Ordering::SeqCst),
+            1,
+            "cross-node Prompt request must trigger exactly 1 runtime prompt, not 2"
+        );
+
+        // 2. Remote Central gather from unprivileged caller on Install-gated channel is rejected by Central.
+        let contributions = peer_orch
+            .bus()
+            .gather_from(
+                ModuleKey::new("local/caller"),
+                None,
+                "local/gated#ext/peek",
+                b"peek".to_vec(),
+                GatherOptions {
+                    scope: GatherScope::Central,
+                    timeout_ms: Some(3_000),
+                    trace_id: None,
+                },
+            )
+            .await
+            .expect("gather completes with per-subscriber outcome");
+        assert_eq!(contributions.len(), 1);
+        let err = contributions[0]
+            .outcome
+            .as_ref()
+            .expect_err("Central gather must reject unprivileged remote caller");
+        assert!(
+            err.contains("local/gated:peek") || err.contains("did not declare"),
+            "unexpected gather error: {err}"
+        );
+
+        peer.shutdown().await;
+        central.shutdown().await;
+    }
 }

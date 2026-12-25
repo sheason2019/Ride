@@ -292,7 +292,11 @@ async fn fetch_remote(
 }
 
 /// Inspect a remote OCI module package without downloading `.wasm` or `assets` layers.
-pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteModulePreview, String> {
+pub async fn inspect_remote(
+    paths: &RidePaths,
+    spec: &str,
+    known_defs: &[crate::permissions::PermissionDefinitionView],
+) -> Result<RemoteModulePreview, String> {
     let (session, cas, fetched) = fetch_remote(paths, spec).await?;
     let mut total_layer_bytes = 0u64;
     let mut missing_layer_bytes = 0u64;
@@ -304,6 +308,17 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteModul
             missing_layer_count += 1;
         }
     }
+    let defines = crate::permissions::definitions_for_module(
+        &fetched.manifest.id,
+        &fetched.manifest.permissions,
+    );
+    let mut all_defs = known_defs.to_vec();
+    all_defs.extend(defines.iter().cloned());
+    let permissions = crate::permissions::compute_pending_permissions(
+        &fetched.manifest.permissions,
+        &crate::permissions::PermissionGrants::new(),
+        &all_defs,
+    );
     Ok(RemoteModulePreview {
         id: fetched.manifest.id.clone(),
         version: fetched.manifest.version.clone(),
@@ -311,12 +326,9 @@ pub async fn inspect_remote(paths: &RidePaths, spec: &str) -> Result<RemoteModul
         reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),
-        permissions: fetched.manifest.permissions.used_ids(),
+        permissions,
         uses: fetched.manifest.permissions.uses.clone(),
-        defines: crate::permissions::definitions_for_module(
-            &fetched.manifest.id,
-            &fetched.manifest.permissions,
-        ),
+        defines,
         is_meta: fetched.manifest.is_meta_package(),
         total_layer_bytes,
         missing_layer_bytes,

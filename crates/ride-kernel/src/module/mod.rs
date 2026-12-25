@@ -3,7 +3,7 @@
 //!
 //! Each installed package lives at `<home>/modules/<storage_key>/`:
 //! - `code/module.json` (+ optional `.wasm`, unpacked `assets/`, `.oci-assets.json`)
-//! - `state.json` (`STATE_FORMAT = 2`, host-owned approvals/disabled/source)
+//! - `state.json` (`STATE_FORMAT = 3`, host-owned approvals/disabled/source)
 //!
 //! Guest persistent sandbox data lives separately at `<home>/sandboxes/<storage_key>/`
 //! and outlives uninstalls unless `--purge`.

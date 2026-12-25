@@ -124,7 +124,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
             "name": "Hello OCI",
             "version": "0.1.1",
             "protocol": ride_kernel::wasm::PROTOCOL_VERSION,
-            "permissions": ["host_fs"]
+            "permissions": [PERM_HOST_FS]
         }]
     });
     server::publish_candidate_catalog(&state, "org/catalog", &default_tag, &catalog_v2);
@@ -138,7 +138,7 @@ async fn mock_oci_e2e_auth_redirect_429_incremental_head_pin_rollback_gc() {
     assert_eq!(report2.version, "0.1.1");
     assert!(
         report2.enabled,
-        "upgrade inherits previously approved host_fs"
+        "upgrade inherits previously approved host/kernel:fs"
     );
     assert_eq!(
         state.blob_cdn_hits.lock().unwrap().get(&rev1.wasm_digest),
@@ -646,4 +646,43 @@ async fn mock_oci_candidate_upgrade_preserves_transitive_dep_explicit_flag() {
         !dep_after.explicit,
         "candidate_upgrade must preserve explicit == false on transitive dependencies"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_remote_excludes_optional_and_prompt_permissions() {
+    let (state, reg_addr, _reg_handle, _cdn_handle) = start_mock_servers().await;
+    let id = format!("{reg_addr}/acme/agent-preview");
+    let perm_prompt = format!("{id}:tools/exec");
+    server::publish_module_with_permissions_json(
+        &state,
+        "acme/agent-preview",
+        &id,
+        ("v0.1.0", "0.1.0", ride_kernel::wasm::PROTOCOL_VERSION),
+        b"export function mount() { return () => {}; }",
+        json!({
+            "defines": [
+                {
+                    "name": "tools/exec",
+                    "description": "Execute tools",
+                    "approval": "prompt"
+                }
+            ],
+            "uses": [
+                PERM_HOST_FS,
+                { "permission": "host/kernel:env", "optional": true, "reason": "optional env" },
+                { "permission": perm_prompt, "reason": "runtime tool execution" }
+            ]
+        }),
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (_orch, loader) = new_harness(tmp.path());
+    let preview = loader
+        .inspect_remote(&format!("{id}:v0.1.0"))
+        .await
+        .expect("inspect_remote");
+
+    assert_eq!(preview.permissions, vec![PERM_HOST_FS.to_string()]);
+    assert_eq!(preview.uses.len(), 3);
+    assert_eq!(preview.defines.len(), 1);
 }

@@ -419,7 +419,8 @@ pub fn grants_allow(grants: &PermissionGrants, perm_id: &str) -> bool {
 }
 
 /// Intersects declared `uses` with `grants`, keeping only decisions for
-/// permissions actually declared by the module.
+/// permissions actually declared by the module (including narrower exact
+/// overrides covered by a declared wildcard).
 pub fn effective_grants(
     permissions: &ModulePermissions,
     grants: &PermissionGrants,
@@ -428,6 +429,11 @@ pub fn effective_grants(
     for u in &permissions.uses {
         if let Some(decision) = lookup_grant(grants, &u.permission) {
             out.insert(u.permission.clone(), decision);
+        }
+    }
+    for (perm_id, &decision) in grants {
+        if permissions.declares_use(perm_id) {
+            out.entry(perm_id.clone()).or_insert(decision);
         }
     }
     out
@@ -796,5 +802,51 @@ mod tests {
         };
         let pending = compute_pending_permissions(&perms, &PermissionGrants::new(), &defs);
         assert_eq!(pending, vec!["host/kernel:fs"]);
+    }
+
+    #[test]
+    fn effective_grants_preserves_narrower_wildcard_overrides() {
+        let perms = ModulePermissions {
+            defines: Vec::new(),
+            uses: vec![PermissionUse::required("host/kernel:config/*")],
+        };
+        let mut grants = PermissionGrants::new();
+        grants.insert("host/kernel:config/*".into(), PermissionDecision::Allow);
+        grants.insert(
+            "host/kernel:config/providers".into(),
+            PermissionDecision::Deny,
+        );
+        grants.insert("host/kernel:exec".into(), PermissionDecision::Allow);
+
+        let eff = effective_grants(&perms, &grants);
+        assert_eq!(
+            lookup_grant(&eff, "host/kernel:config/mcp"),
+            Some(PermissionDecision::Allow)
+        );
+        assert_eq!(
+            lookup_grant(&eff, "host/kernel:config/providers"),
+            Some(PermissionDecision::Deny)
+        );
+        assert_eq!(lookup_grant(&eff, "host/kernel:exec"), None);
+    }
+
+    #[test]
+    fn ride_std_peer_manifest_guards_stream_and_media_with_session_read() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ride-std/ride-std-peer/module.json");
+        let raw = std::fs::read_to_string(&path).expect("read ride-std-peer/module.json");
+        let manifest = crate::wasm::ModuleManifest::parse(&raw).expect("parse ride-std-peer");
+        let orch = crate::wasm::Orchestrator::default();
+        crate::wasm::tests::mount_stub_manifest(&orch, manifest, PermissionGrants::new());
+        assert_eq!(
+            orch.bus()
+                .channel_required_permissions("ghcr.io/sheason2019/ride-std-peer#stream"),
+            vec!["ghcr.io/sheason2019/ride-std-peer:session/read"]
+        );
+        assert_eq!(
+            orch.bus()
+                .channel_required_permissions("ghcr.io/sheason2019/ride-std-peer#media"),
+            vec!["ghcr.io/sheason2019/ride-std-peer:session/read"]
+        );
     }
 }

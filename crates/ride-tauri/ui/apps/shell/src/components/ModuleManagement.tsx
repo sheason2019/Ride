@@ -44,7 +44,8 @@ export function getModuleStatus(
   return { dotClass, badgeVariant, label, hasError };
 }
 
-const DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'ask', 'deny'];
+const PROMPT_DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'ask', 'deny'];
+const INSTALL_DECISION_OPTIONS: readonly PermissionDecision[] = ['allow', 'deny'];
 
 export function ModuleExpandedDetails({
   requiredPermissions,
@@ -88,6 +89,10 @@ export function ModuleExpandedDetails({
               const summary = describeModulePermission(t, grant.permission, grant.description);
               const effectiveDecision: PermissionDecision =
                 grant.decision ?? (grant.approval === 'prompt' ? 'ask' : 'deny');
+              const decisionOptions =
+                grant.approval === 'prompt' || grant.decision === 'ask'
+                  ? PROMPT_DECISION_OPTIONS
+                  : INSTALL_DECISION_OPTIONS;
               return (
                 <li
                   key={grant.permission}
@@ -117,8 +122,12 @@ export function ModuleExpandedDetails({
                     </div>
                     {onSetGrant && (
                       <div className="flex shrink-0 items-center gap-1">
-                        {DECISION_OPTIONS.map((option) => {
-                          const active = grant.decision === option || (!grant.decision && option === effectiveDecision && grant.approval === 'prompt');
+                        {decisionOptions.map((option) => {
+                          const active =
+                            grant.decision === option ||
+                            (!grant.decision &&
+                              option === effectiveDecision &&
+                              grant.approval === 'prompt');
                           const variant = active
                             ? option === 'deny'
                               ? 'destructive'

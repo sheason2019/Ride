@@ -131,6 +131,14 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
             approval: 'install',
             decision: 'allow',
           },
+          {
+            permission: 'ghcr.io/sheason2019/ride-std-ext-mcp:tools/call',
+            provider: 'ghcr.io/sheason2019/ride-std-ext-mcp',
+            description: 'Invoke external MCP tools',
+            reason: 'Delegate tool calls to MCP servers',
+            approval: 'prompt',
+            optional: true,
+          },
         ],
         pending_permissions: [],
         has_wasm: true,
@@ -155,6 +163,22 @@ describe('Unified permission model UI (runtime approval & grant controls)', () =
       'ghcr.io/sheason2019/ride-std-ext-dispatch:tools/exec',
     );
     expect(screen.getByTestId('module-defined-permissions-list')).toHaveTextContent('#tools/exec');
+
+    // Install-policy permission exposes only Allow and Deny (no Ask).
+    expect(screen.getByTestId('module-perm-host/kernel:exec-allow')).toBeInTheDocument();
+    expect(screen.getByTestId('module-perm-host/kernel:exec-deny')).toBeInTheDocument();
+    expect(screen.queryByTestId('module-perm-host/kernel:exec-ask')).not.toBeInTheDocument();
+
+    // Prompt-policy permission exposes Allow, Ask, and Deny.
+    expect(
+      screen.getByTestId('module-perm-ghcr.io/sheason2019/ride-std-ext-mcp:tools/call-allow'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('module-perm-ghcr.io/sheason2019/ride-std-ext-mcp:tools/call-ask'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('module-perm-ghcr.io/sheason2019/ride-std-ext-mcp:tools/call-deny'),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByTestId('module-perm-host/kernel:exec-deny'));
     await waitFor(() => {

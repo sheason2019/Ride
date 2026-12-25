@@ -410,6 +410,23 @@ async fn declare_one_pattern(
                     let Some(g) = bus.decode_gather_query(&query) else {
                         return;
                     };
+                    if !g.local
+                        && let Err(err) = bus
+                            .authorize_channel(
+                                &g.caller,
+                                &g.channel,
+                                &g.call_chain,
+                                g.timeout_ms.map(Duration::from_millis),
+                            )
+                            .await
+                    {
+                        let _ = query
+                            .reply(query.key_expr().clone(), err.guest_error().into_bytes())
+                            .encoding(zenoh::bytes::Encoding::TEXT_PLAIN)
+                            .attachment(key.as_str().as_bytes())
+                            .await;
+                        return;
+                    }
                     let delivery = Delivery {
                         meta: DeliveryMeta {
                             channel: g.channel,

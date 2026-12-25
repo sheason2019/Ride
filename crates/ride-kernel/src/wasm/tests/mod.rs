@@ -25,6 +25,16 @@ impl BusModule for StubPermModule {
     }
 }
 
+pub(crate) fn mount_stub_manifest(
+    orch: &Orchestrator,
+    manifest: ModuleManifest,
+    grants: PermissionGrants,
+) -> ModuleKey {
+    orch.bus()
+        .mount_local(Arc::new(StubPermModule { manifest, grants }))
+        .unwrap()
+}
+
 pub(crate) fn mount_stub_with_perms(orch: &Orchestrator, id: &str, perms: &[&str]) -> ModuleKey {
     let mut manifest = ModuleManifest::new(id);
     manifest.permissions = ModulePermissions::with_uses(perms.iter().copied());
@@ -32,9 +42,7 @@ pub(crate) fn mount_stub_with_perms(orch: &Orchestrator, id: &str, perms: &[&str
     for &p in perms {
         grants.insert(p.to_string(), PermissionDecision::Allow);
     }
-    orch.bus()
-        .mount_local(Arc::new(StubPermModule { manifest, grants }))
-        .unwrap()
+    mount_stub_manifest(orch, manifest, grants)
 }
 
 #[test]
