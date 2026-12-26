@@ -110,20 +110,24 @@ pub async fn ensure_booted(state: &HostState) -> BootStatus {
     }
 }
 
-#[tauri::command]
-pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failure> {
+pub async fn boot_retry_inner(state: &HostState) -> Result<BootStatus, Failure> {
     let _guard = state.lock_boot().await;
     if state.optional_peer().is_some() {
         return Ok(state.boot_status().await);
     }
-    let (url, token) = central_target(&state)?;
-    match connect_peer_locked(&state, url, token).await {
+    let (url, token) = central_target(state)?;
+    match connect_peer_locked(state, url, token).await {
         Ok(status) => Ok(status),
         Err(err) => {
             state.record_boot_failure(err.clone());
             Err(err)
         }
     }
+}
+
+#[tauri::command]
+pub async fn boot_retry(state: State<'_, HostState>) -> Result<BootStatus, Failure> {
+    boot_retry_inner(&state).await
 }
 
 #[tauri::command]
@@ -146,9 +150,8 @@ pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
 
 const SHELL_STATE_KEYS: &[&str] = &["theme", "locale", "glass_tier"];
 
-#[tauri::command]
-pub async fn state_patch(
-    state: State<'_, HostState>,
+pub async fn patch_shell_state(
+    state: &HostState,
     patch: BTreeMap<String, Value>,
 ) -> Result<SharedStateMap, Failure> {
     for key in patch.keys() {
@@ -164,6 +167,14 @@ pub async fn state_patch(
         .await
         .map_err(Failure::from)?;
     Ok(updated.state)
+}
+
+#[tauri::command]
+pub async fn state_patch(
+    state: State<'_, HostState>,
+    patch: BTreeMap<String, Value>,
+) -> Result<SharedStateMap, Failure> {
+    patch_shell_state(&state, patch).await
 }
 
 #[tauri::command]

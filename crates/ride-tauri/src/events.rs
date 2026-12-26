@@ -29,8 +29,25 @@ pub fn spawn_host_event_stream(
     peer: KernelRuntime,
     shared_state: Arc<SharedStateStore>,
     channel: Channel<Value>,
-    mut stopped: watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
 ) -> Vec<tauri::async_runtime::JoinHandle<()>> {
+    spawn_host_event_stream_with_sink(
+        peer,
+        shared_state,
+        move |frame| channel.send(frame).is_ok(),
+        stopped,
+    )
+}
+
+pub fn spawn_host_event_stream_with_sink<F>(
+    peer: KernelRuntime,
+    shared_state: Arc<SharedStateStore>,
+    send_frame: F,
+    mut stopped: watch::Receiver<bool>,
+) -> Vec<tauri::async_runtime::JoinHandle<()>>
+where
+    F: Fn(Value) -> bool + Send + 'static,
+{
     let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Value>();
     let mut handles = vec![
         spawn_watch_forwarder(
@@ -85,14 +102,14 @@ pub fn spawn_host_event_stream(
                     let Some(frame) = maybe else {
                         break "completed";
                     };
-                    if channel.send(frame).is_err() {
+                    if !send_frame(frame) {
                         return;
                     }
                 }
             }
         };
         let end_frame = json!({ "type": "stream_end", "reason": reason });
-        let _ = channel.send(end_frame);
+        let _ = send_frame(end_frame);
     });
     handles.push(writer);
     handles
@@ -229,5 +246,38 @@ mod tests {
                 panic!("host event channel must send Json rather than Raw bytes")
             }
         }
+    }
+
+    #[tokio::test]
+    async fn multiple_event_sinks_receive_frames_independently() {
+        let (tx, rx) = watch::channel(0u32);
+        let (stop1_tx, stop1_rx) = watch::channel(false);
+        let (_stop2_tx, stop2_rx) = watch::channel(false);
+        let (out1_tx, mut out1_rx) = mpsc::unbounded_channel::<Value>();
+        let (out2_tx, mut out2_rx) = mpsc::unbounded_channel::<Value>();
+
+        let h1 = spawn_watch_forwarder(rx.clone(), "tick", out1_tx, stop1_rx, |v| json!(v));
+        let h2 = spawn_watch_forwarder(rx, "tick", out2_tx, stop2_rx, |v| json!(v));
+
+        assert_eq!(
+            out1_rx.recv().await.unwrap(),
+            json!({ "type": "tick", "data": 0 })
+        );
+        assert_eq!(
+            out2_rx.recv().await.unwrap(),
+            json!({ "type": "tick", "data": 0 })
+        );
+
+        let _ = stop1_tx.send(true);
+        let _ = h1.await;
+
+        tx.send(1).unwrap();
+        assert_eq!(
+            out2_rx.recv().await.unwrap(),
+            json!({ "type": "tick", "data": 1 })
+        );
+        assert!(out1_rx.try_recv().is_err());
+
+        h2.abort();
     }
 }

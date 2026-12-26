@@ -5170,6 +5170,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "chrono",
  "futures",
+ "jni 0.21.1",
  "ride-kernel",
  "serde",
  "serde_json",

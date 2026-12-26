@@ -4,6 +4,10 @@ import { AnimatePresence, useIsPresent } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
+  Button,
+  GlassSection,
+  GlassSectionEmpty,
+  ProgressRing,
   RideMotionProvider,
   ToastProvider,
   TooltipProvider,
@@ -25,6 +29,13 @@ import {
 import { ResponsiveScaffold } from './layout/ResponsiveScaffold';
 import { CentralScreen } from './screens/CentralScreen';
 import { NotFoundScreen } from './screens/NotFoundScreen';
+import {
+  closeAndroidEntryTask,
+  focusAndroidMainActivity,
+  getDedicatedEntryContext,
+  moveAndroidEntryToBack,
+  syncAndroidEntryTaskTitle,
+} from './state/androidEntryBridge';
 import { resolveModuleEntryUrl } from './state/hostApi';
 import type { HostBridge } from './state/hostBridge';
 import { resolveUiModuleTitle, type SyncedUiModule } from './state/hostTypes';
@@ -116,6 +127,13 @@ function clearPersistedStack(): void {
   }
 }
 
+function parseAppPathLocation(appPath: string) {
+  const qIdx = appPath.indexOf('?');
+  const pathPart = qIdx < 0 ? appPath : appPath.slice(0, qIdx);
+  const searchPart = qIdx < 0 ? '' : appPath.slice(qIdx);
+  return parseWorkspaceLocation(pathPart, searchPart);
+}
+
 function TierLayer({ children }: { children: ReactNode }) {
   const isPresent = useIsPresent();
   return (
@@ -150,6 +168,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   useViewportInsets();
   const desktopChrome = useDesktopWindowChrome();
   const windowChromeTopPx = desktopChrome.windowChromeTopPx;
+  const dedicatedEntry = useMemo(() => getDedicatedEntryContext(), []);
 
   const [pushedStack, setPushedStack] = useState<StackedWorkspaceFrame[]>([]);
   const stackSeqRef = useRef(0);
@@ -436,9 +455,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => installRideBackHandler(), []);
 
-  // Bottom of the back stack: pop pushed stacked routes first, then leave
-  // workspace back to the central page. At CentralScreen or NotFoundScreen
-  // this yields to their own registered handlers.
+  // Bottom of the back stack: pop pushed stacked routes first. In a dedicated
+  // Android entry window, returning false yields back to the native
+  // EntryHostActivity so it moves the sub-app task to back instead of switching
+  // to CentralScreen inside the sub-app process.
   useBackHandler(() => {
     if (viewKind !== 'workspace') {
       return false;
@@ -446,9 +466,67 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (popWorkspaceStack()) {
       return true;
     }
+    if (dedicatedEntry) {
+      return false;
+    }
     shell.openCentralPage(true);
     return true;
   });
+
+  useEffect(() => {
+    if (!dedicatedEntry || !routeBaseModule) return;
+    syncAndroidEntryTaskTitle(resolveUiModuleTitle(routeBaseModule, i18n.language));
+  }, [dedicatedEntry, routeBaseModule, i18n.language]);
+
+  useEffect(() => {
+    if (!dedicatedEntry || typeof window === 'undefined') return undefined;
+    const win = window as Window & {
+      __rideOnEntryNavigate?: (moduleId: string, subPath: string) => void;
+    };
+    win.__rideOnEntryNavigate = (moduleId: string, subPath: string) => {
+      clearWorkspaceStack();
+      navigate(makeModuleAppPath(moduleId, subPath), { replace: true });
+    };
+    return () => {
+      delete win.__rideOnEntryNavigate;
+    };
+  }, [dedicatedEntry, clearWorkspaceStack, navigate]);
+
+  const entryRemovalCheckedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!dedicatedEntry) return;
+    if (!shell.ready || !shell.connectionReady || !shell.modulesLoaded || routeBaseModule) {
+      entryRemovalCheckedRef.current = null;
+      return;
+    }
+    const checkKey = `${shell.url}::${dedicatedEntry.moduleId}::${shell.lastModulesUpdate?.seq ?? 0}`;
+    if (entryRemovalCheckedRef.current === checkKey) return;
+    entryRemovalCheckedRef.current = checkKey;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const target = await shell.bridge.moduleWebTarget?.(dedicatedEntry.moduleId);
+        if (cancelled) return;
+        if (!target) {
+          closeAndroidEntryTask();
+        }
+      } catch (err) {
+        console.warn('[App] failed to check dedicated entry module target:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    dedicatedEntry,
+    shell.ready,
+    shell.connectionReady,
+    shell.modulesLoaded,
+    shell.url,
+    shell.lastModulesUpdate?.seq,
+    shell.bridge,
+    routeBaseModule,
+  ]);
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
     () => ({
@@ -541,15 +619,21 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           return;
         }
         if (resolved.kind === 'central') {
+          if (dedicatedEntry) {
+            const targetCentralPath = resolved.moduleId
+              ? `/central/modules/${encodeURIComponent(resolved.moduleId)}`
+              : resolved.openDetail
+                ? '/central/detail'
+                : '/central';
+            focusAndroidMainActivity(targetCentralPath);
+            return;
+          }
           clearWorkspaceStack();
           shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
           return;
         }
         if (options?.push) {
-          const qIdx = resolved.appPath.indexOf('?');
-          const pathPart = qIdx < 0 ? resolved.appPath : resolved.appPath.slice(0, qIdx);
-          const searchPart = qIdx < 0 ? '' : resolved.appPath.slice(qIdx);
-          const parsed = parseWorkspaceLocation(pathPart, searchPart);
+          const parsed = parseAppPathLocation(resolved.appPath);
           if (!parsed) {
             throw new Error(`Invalid module route: ${targetRoute}`);
           }
@@ -574,6 +658,24 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             return;
           }
         }
+        if (dedicatedEntry) {
+          const parsed = parseAppPathLocation(resolved.appPath);
+          if (parsed && parsed.moduleId !== dedicatedEntry.moduleId) {
+            const targetMod =
+              shell.uiModules.find((m) => m.id === parsed.moduleId) ??
+              (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
+              null;
+            const opened = await shell.bridge.openEntryWindow?.({
+              centralKey: shell.remoteUrl,
+              moduleId: parsed.moduleId,
+              subPath: parsed.subPath,
+              title: targetMod ? resolveUiModuleTitle(targetMod, i18n.language) : parsed.moduleId,
+            });
+            if (opened) {
+              return;
+            }
+          }
+        }
         clearWorkspaceStack();
         navigate(resolved.appPath);
       },
@@ -581,20 +683,73 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         if (popWorkspaceStack()) {
           return;
         }
+        if (dedicatedEntry) {
+          moveAndroidEntryToBack();
+          return;
+        }
         shell.openCentralPage(true);
       },
       setTheme: shell.setTheme,
       setLocale: shell.setLocale,
     }),
-    [shell, navigate, baseFrame, clearWorkspaceStack, popWorkspaceStack],
+    [shell, navigate, baseFrame, clearWorkspaceStack, popWorkspaceStack, dedicatedEntry, i18n.language],
   );
+
+  const showDedicatedEntryBoot =
+    Boolean(dedicatedEntry) &&
+    viewKind !== 'workspace' &&
+    (shell.booting ||
+      (!shell.ready && !shell.error) ||
+      (shell.ready && !routeBaseModule && !shell.modulesLoaded));
+
+  const showDedicatedEntryError =
+    Boolean(dedicatedEntry) && !shell.ready && Boolean(shell.error) && !shell.booting;
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
       {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
 
       <AnimatePresence initial={false}>
-        {viewKind === 'central' ? (
+        {showDedicatedEntryError ? (
+          <TierLayer key="tier-entry-error">
+            <div
+              data-testid="entry-window-error"
+              className="flex h-full w-full items-center justify-center p-6"
+            >
+              <GlassSection variant="card" className="w-full max-w-sm">
+                <GlassSectionEmpty
+                  action={
+                    <Button variant="cobalt" size="sm" onClick={() => void shell.retryBoot()}>
+                      {t('retry')}
+                    </Button>
+                  }
+                >
+                  {shell.error?.message || t('failureTransport')}
+                </GlassSectionEmpty>
+              </GlassSection>
+            </div>
+          </TierLayer>
+        ) : showDedicatedEntryBoot ? (
+          <TierLayer key="tier-entry-booting">
+            <div
+              data-testid="entry-window-booting"
+              className="flex h-full w-full items-center justify-center p-6"
+            >
+              <div className="flex flex-col items-center gap-3">
+                <ProgressRing size={22} />
+                <p
+                  className={
+                    dedicatedEntry?.title === dedicatedEntry?.moduleId
+                      ? 'font-mono text-xs text-muted-foreground'
+                      : 'text-xs text-muted-foreground'
+                  }
+                >
+                  {dedicatedEntry?.title}
+                </p>
+              </div>
+            </div>
+          </TierLayer>
+        ) : viewKind === 'central' ? (
           <TierLayer key="tier-1-central">
             <CentralScreen
               bridge={shell.bridge}

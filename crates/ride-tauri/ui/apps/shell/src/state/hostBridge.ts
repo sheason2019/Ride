@@ -1,3 +1,8 @@
+import {
+  createAndroidEntryHostBridge,
+  isAndroidEntryEnvironment,
+  type OpenEntryWindowOptions,
+} from './androidEntryBridge';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
   BatchInstallReport,
@@ -55,6 +60,7 @@ export interface HostBridge {
   syncModules(): Promise<ModuleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
   subscribeCentralStatuses?(onUpdate: (statuses: CentralStatusMap) => void): Promise<void>;
+  openEntryWindow?(opts: OpenEntryWindowOptions): Promise<boolean>;
   pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
 }
 
@@ -110,6 +116,9 @@ function createBrowserDevStub(): HostBridge {
 }
 
 export function getDefaultHostBridge(): HostBridge {
+  if (isAndroidEntryEnvironment()) {
+    return createAndroidEntryHostBridge();
+  }
   return isTauriEnvironment() ? hostApi : createBrowserDevStub();
 }
 

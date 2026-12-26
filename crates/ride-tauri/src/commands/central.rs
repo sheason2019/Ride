@@ -11,7 +11,7 @@ use tauri::ipc::Channel;
 use crate::error::Failure;
 
 use super::boot::connect_peer;
-use super::{BootStatus, HostState};
+use super::{BootStatus, CentralLifecycleNotice, HostState};
 
 fn io_failure(err: std::io::Error) -> Failure {
     Failure {
@@ -71,6 +71,9 @@ pub async fn central_switch(
         let status = connect_peer(&state, None, None).await?;
         set_current_central(root, "").map_err(io_failure)?;
         state.presence().sync_from_prefs();
+        state.notify_central_lifecycle(CentralLifecycleNotice::Switched {
+            active_central_key: String::new(),
+        });
         return Ok(status);
     }
 
@@ -88,6 +91,9 @@ pub async fn central_switch(
     remember_central(root, &normalized, token.as_deref()).map_err(io_failure)?;
     set_current_central(root, &normalized).map_err(io_failure)?;
     state.presence().sync_from_prefs();
+    state.notify_central_lifecycle(CentralLifecycleNotice::Switched {
+        active_central_key: normalized,
+    });
     Ok(status)
 }
 
@@ -99,5 +105,12 @@ pub fn central_forget(
     let root = state.paths().root();
     forget_central(root, &url).map_err(io_failure)?;
     state.presence().sync_from_prefs();
+    let forgotten_url =
+        ride_kernel::normalize_locator(url.trim()).unwrap_or_else(|_| url.trim().to_string());
+    let active_central_key = state.active_central_key()?;
+    state.notify_central_lifecycle(CentralLifecycleNotice::Forgotten {
+        forgotten_url,
+        active_central_key,
+    });
     Ok(list_centrals(root))
 }

@@ -2,16 +2,31 @@ pub mod boot;
 pub mod central;
 pub mod modules;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use ride_kernel::auth::load_central_prefs;
 use ride_kernel::module::ModuleView;
 use ride_kernel::{KernelRuntime, ModuleSyncState, RidePaths, SharedStateStore};
 use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::error::Failure;
 use crate::ext_host::{TauriUiModuleDto, gather_tauri_ui_modules};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CentralLifecycleNotice {
+    Switched {
+        active_central_key: String,
+    },
+    Forgotten {
+        forgotten_url: String,
+        active_central_key: String,
+    },
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootStatus {
@@ -26,18 +41,20 @@ pub struct BootStatus {
     pub error: Option<Failure>,
 }
 
-pub struct HostState {
-    paths: RidePaths,
-    shared_state: Arc<SharedStateStore>,
-    peer: RwLock<Option<KernelRuntime>>,
-    boot_lock: tokio::sync::Mutex<()>,
-    boot_attempted: AtomicBool,
-    boot_error: RwLock<Option<Failure>>,
-    stream_stop: Mutex<Option<watch::Sender<bool>>>,
-    stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
-    presence: ride_kernel::CentralPresenceWatcher,
-    presence_stream_stop: Mutex<Option<watch::Sender<bool>>>,
-    last_window_state: Mutex<Option<(bool, bool)>>,
+type StreamEntry = (
+    watch::Sender<bool>,
+    Vec<tauri::async_runtime::JoinHandle<()>>,
+);
+
+#[derive(Clone)]
+pub struct HostState(Arc<HostStateInner>);
+
+impl Deref for HostState {
+    type Target = HostStateInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Default for HostState {
@@ -48,6 +65,34 @@ impl Default for HostState {
 
 impl HostState {
     pub fn new(paths: RidePaths) -> Self {
+        Self(Arc::new(HostStateInner::new(paths)))
+    }
+
+    pub fn shared() -> Self {
+        static SHARED_HOST_STATE: OnceLock<HostState> = OnceLock::new();
+        SHARED_HOST_STATE.get_or_init(Self::default).clone()
+    }
+}
+
+pub struct HostStateInner {
+    paths: RidePaths,
+    shared_state: Arc<SharedStateStore>,
+    peer: RwLock<Option<KernelRuntime>>,
+    boot_lock: tokio::sync::Mutex<()>,
+    boot_attempted: AtomicBool,
+    boot_error: RwLock<Option<Failure>>,
+    stream_stop: Mutex<Option<watch::Sender<bool>>>,
+    stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    aux_streams: Mutex<BTreeMap<u64, StreamEntry>>,
+    next_aux_stream_id: AtomicU64,
+    central_lifecycle_tx: broadcast::Sender<CentralLifecycleNotice>,
+    presence: ride_kernel::CentralPresenceWatcher,
+    presence_stream_stop: Mutex<Option<watch::Sender<bool>>>,
+    last_window_state: Mutex<Option<(bool, bool)>>,
+}
+
+impl HostStateInner {
+    pub fn new(paths: RidePaths) -> Self {
         let shared_state = SharedStateStore::open(paths.state_file()).unwrap_or_else(|err| {
             eprintln!("warning: failed to load shared state: {err}");
             SharedStateStore::open(
@@ -57,6 +102,7 @@ impl HostState {
             .expect("empty fallback state store")
         });
         let presence = ride_kernel::CentralPresenceWatcher::new(paths.clone());
+        let (central_lifecycle_tx, _) = broadcast::channel(16);
         Self {
             paths,
             shared_state,
@@ -66,6 +112,9 @@ impl HostState {
             boot_error: RwLock::new(None),
             stream_stop: Mutex::new(None),
             stream_handles: Mutex::new(Vec::new()),
+            aux_streams: Mutex::new(BTreeMap::new()),
+            next_aux_stream_id: AtomicU64::new(1),
+            central_lifecycle_tx,
             presence,
             presence_stream_stop: Mutex::new(None),
             last_window_state: Mutex::new(None),
@@ -74,6 +123,24 @@ impl HostState {
 
     pub fn paths(&self) -> &RidePaths {
         &self.paths
+    }
+
+    pub fn active_central_key(&self) -> Result<String, Failure> {
+        load_central_prefs(self.paths.root())
+            .map(|p| p.current.trim().to_string())
+            .map_err(|err| Failure {
+                code: "pref_io".into(),
+                message: err.to_string(),
+                detail: None,
+            })
+    }
+
+    pub fn subscribe_central_lifecycle(&self) -> broadcast::Receiver<CentralLifecycleNotice> {
+        self.central_lifecycle_tx.subscribe()
+    }
+
+    pub fn notify_central_lifecycle(&self, notice: CentralLifecycleNotice) {
+        let _ = self.central_lifecycle_tx.send(notice);
     }
 
     pub fn presence(&self) -> &ride_kernel::CentralPresenceWatcher {
@@ -217,6 +284,55 @@ impl HostState {
         for handle in handles {
             handle.abort();
         }
+        let aux = std::mem::take(&mut *self.aux_streams.lock().unwrap_or_else(|e| e.into_inner()));
+        for (_id, (stop, handles)) in aux {
+            let _ = stop.send(true);
+            for handle in handles {
+                handle.abort();
+            }
+        }
+    }
+
+    pub fn insert_aux_event_stream(
+        &self,
+        stop: watch::Sender<bool>,
+        handles: Vec<tauri::async_runtime::JoinHandle<()>>,
+    ) -> u64 {
+        let id = self.next_aux_stream_id.fetch_add(1, Ordering::Relaxed);
+        self.aux_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (stop, handles));
+        id
+    }
+
+    pub fn attach_aux_event_stream_handles(
+        &self,
+        sub_id: u64,
+        handles: Vec<tauri::async_runtime::JoinHandle<()>>,
+    ) {
+        let mut guard = self.aux_streams.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_stop, existing)) = guard.get_mut(&sub_id) {
+            existing.extend(handles);
+        } else {
+            for handle in handles {
+                handle.abort();
+            }
+        }
+    }
+
+    pub fn remove_aux_event_stream(&self, sub_id: u64) {
+        if let Some((stop, handles)) = self
+            .aux_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&sub_id)
+        {
+            let _ = stop.send(true);
+            for handle in handles {
+                handle.abort();
+            }
+        }
     }
 
     pub fn set_event_stream(
@@ -309,5 +425,79 @@ mod tests {
         assert!(state.record_window_state(false, true));
         assert!(!state.record_window_state(false, true));
         assert!(state.record_window_state(true, true));
+    }
+
+    #[test]
+    fn host_state_clone_shares_aux_streams_and_lifecycle_broadcast() {
+        let state = HostState::default();
+        let cloned = state.clone();
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let sub_id = state.insert_aux_event_stream(stop_tx, Vec::new());
+        assert!(!*stop_rx.borrow());
+        cloned.remove_aux_event_stream(sub_id);
+        assert!(*stop_rx.borrow());
+
+        let (stop_tx2, stop_rx2) = watch::channel(false);
+        let _ = cloned.insert_aux_event_stream(stop_tx2, Vec::new());
+        state.stop_event_stream();
+        assert!(*stop_rx2.borrow());
+
+        let mut rx = cloned.subscribe_central_lifecycle();
+        state.notify_central_lifecycle(CentralLifecycleNotice::Switched {
+            active_central_key: "http://127.0.0.1:17433".into(),
+        });
+        match rx.try_recv().expect("switched notice") {
+            CentralLifecycleNotice::Switched { active_central_key } => {
+                assert_eq!(active_central_key, "http://127.0.0.1:17433");
+            }
+            other => panic!("unexpected notice: {other:?}"),
+        }
+
+        state.notify_central_lifecycle(CentralLifecycleNotice::Forgotten {
+            forgotten_url: "http://192.168.1.5:17433".into(),
+            active_central_key: String::new(),
+        });
+        match rx.try_recv().expect("forgotten notice") {
+            CentralLifecycleNotice::Forgotten {
+                forgotten_url,
+                active_central_key,
+            } => {
+                assert_eq!(forgotten_url, "http://192.168.1.5:17433");
+                assert!(active_central_key.is_empty());
+            }
+            other => panic!("unexpected notice: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn aux_stream_attaches_and_aborts_task_handles_on_remove() {
+        let state = HostState::default();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        let sub_id = state.insert_aux_event_stream(stop_tx, Vec::new());
+        let handle = tauri::async_runtime::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        });
+        state.attach_aux_event_stream_handles(sub_id, vec![handle]);
+        state.remove_aux_event_stream(sub_id);
+
+        // Attaching after removal immediately aborts orphan handles.
+        let orphan = tauri::async_runtime::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        });
+        state.attach_aux_event_stream_handles(sub_id, vec![orphan]);
+    }
+
+    #[test]
+    fn active_central_key_returns_err_on_corrupt_prefs_json() {
+        let dir = std::env::temp_dir().join(format!("ride-prefs-err-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("centrals.json"), "{not-json").unwrap();
+        let state = HostState::new(RidePaths::new(dir.clone()));
+        let err = state
+            .active_central_key()
+            .expect_err("corrupt prefs must fail");
+        assert_eq!(err.code, "pref_io");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

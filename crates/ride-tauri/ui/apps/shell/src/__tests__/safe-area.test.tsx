@@ -150,15 +150,15 @@ describe('SafeArea', () => {
     // only CSS layer — they zero classic-bar layout (verified on device)
     // but cannot stop the native Android overlay paint over content
     // edges. The View-level flags are the remaining switch.
-    const mainActivity = readFileSync(
+    const supportSource = readFileSync(
       path.resolve(
         import.meta.dirname,
-        '../../../../../gen/android/app/src/main/java/com/ride/app/MainActivity.kt',
+        '../../../../../gen/android/app/src/main/java/com/ride/app/RideWebViewSupport.kt',
       ),
       'utf8',
     );
-    expect(mainActivity).toContain('webView.isVerticalScrollBarEnabled = false');
-    expect(mainActivity).toContain('webView.isHorizontalScrollBarEnabled = false');
+    expect(supportSource).toContain('target.isVerticalScrollBarEnabled = false');
+    expect(supportSource).toContain('target.isHorizontalScrollBarEnabled = false');
   });
 
   it('forwards className and style to the outer node', () => {

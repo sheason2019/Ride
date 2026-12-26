@@ -222,8 +222,7 @@ pub async fn module_remove(
         .map_err(Failure::from)
 }
 
-#[tauri::command]
-pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failure> {
+pub async fn module_version_json(state: &HostState) -> Value {
     let central = match state.optional_peer() {
         Some(peer) => match peer.module_channel() {
             Ok(ch) => ch.version().await.ok(),
@@ -231,20 +230,35 @@ pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failur
         },
         None => None,
     };
-    Ok(json!({
+    json!({
         "peer": ride_kernel::BUILD_INFO,
         "central": central,
-    }))
+    })
+}
+
+#[tauri::command]
+pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failure> {
+    Ok(module_version_json(&state).await)
+}
+
+pub async fn ui_modules_list_inner(state: &HostState) -> Vec<TauriUiModuleDto> {
+    let Some(peer) = state.optional_peer() else {
+        return Vec::new();
+    };
+    gather_tauri_ui_modules(&peer, &peer.current_modules()).await
 }
 
 #[tauri::command]
 pub async fn ui_modules_list(
     state: State<'_, HostState>,
 ) -> Result<Vec<TauriUiModuleDto>, Failure> {
-    let Some(peer) = state.optional_peer() else {
-        return Ok(Vec::new());
-    };
-    Ok(gather_tauri_ui_modules(&peer, &peer.current_modules()).await)
+    Ok(ui_modules_list_inner(&state).await)
+}
+
+pub fn module_web_target_inner(state: &HostState, id: &str) -> Option<TauriUiModuleDto> {
+    let peer = state.optional_peer()?;
+    let synced = peer.current_modules();
+    resolve_tauri_web_module(&synced, id)
 }
 
 #[tauri::command]
@@ -252,11 +266,7 @@ pub async fn module_web_target(
     state: State<'_, HostState>,
     id: String,
 ) -> Result<Option<TauriUiModuleDto>, Failure> {
-    let Some(peer) = state.optional_peer() else {
-        return Ok(None);
-    };
-    let synced = peer.current_modules();
-    Ok(resolve_tauri_web_module(&synced, &id))
+    Ok(module_web_target_inner(&state, &id))
 }
 
 #[tauri::command]

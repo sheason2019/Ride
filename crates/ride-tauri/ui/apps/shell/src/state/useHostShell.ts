@@ -1,23 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import type {
-  BootStatus,
-  ModulesUpdatedEvent,
-  ModuleSyncState,
-  ModuleView,
-  ConnectionState,
-  CentralEntry,
-  CentralStatusMap,
-  HostEventFrame,
-  HostFailure,
-  PendingApprovalRequest,
-  RuntimeApprovalDecision,
-  SharedStateMap,
-  SyncedUiModule,
+import {
+  resolveUiModuleTitle,
+  type BootStatus,
+  type ModulesUpdatedEvent,
+  type ModuleSyncState,
+  type ModuleView,
+  type ConnectionState,
+  type CentralEntry,
+  type CentralStatusMap,
+  type HostEventFrame,
+  type HostFailure,
+  type PendingApprovalRequest,
+  type RuntimeApprovalDecision,
+  type SharedStateMap,
+  type SyncedUiModule,
 } from './hostTypes';
 import type { RideShellPreferences } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
 import i18n, { resolveLocale, type LocalePreference } from '../i18n';
+import {
+  consumeAndroidInitialHashRoute,
+  getDedicatedEntryContext,
+} from './androidEntryBridge';
 import { asHostFailure, getDefaultHostBridge, type HostBridge } from './hostBridge';
 import {
   makeModuleAppPath,
@@ -57,7 +62,10 @@ function deriveConnectionReady(status: BootStatus): boolean {
 }
 
 export function useHostShell(customBridge?: HostBridge) {
-  const bridgeRef = useRef<HostBridge>(customBridge ?? getDefaultHostBridge());
+  const bridgeRef = useRef<HostBridge | null>(null);
+  if (bridgeRef.current === null) {
+    bridgeRef.current = customBridge ?? getDefaultHostBridge();
+  }
   const bridge = bridgeRef.current;
   const location = useLocation();
   const navigate = useNavigate();
@@ -124,12 +132,26 @@ export function useHostShell(customBridge?: HostBridge) {
     [location.pathname, location.search],
   );
 
-  // Canonicalize bare root '/' to '/central'; unknown routes stay untouched so 404 renders cleanly.
+  const dedicatedEntry = useMemo(() => getDedicatedEntryContext(), []);
+
+  // Canonicalize bare root '/' to '/central' (or consume a pending Android
+  // hash route / dedicated entry module path); unknown routes stay untouched so
+  // 404 renders cleanly.
   useEffect(() => {
-    if (location.pathname === '/') {
-      navigateRef.current('/central', { replace: true });
+    if (!dedicatedEntry) {
+      const pendingRoute = consumeAndroidInitialHashRoute();
+      if (pendingRoute) {
+        navigateRef.current(pendingRoute, { replace: true });
+        return;
+      }
     }
-  }, [location.pathname]);
+    if (location.pathname === '/') {
+      const target = dedicatedEntry
+        ? makeModuleAppPath(dedicatedEntry.moduleId, dedicatedEntry.initialSubPath || '/')
+        : '/central';
+      navigateRef.current(target, { replace: true });
+    }
+  }, [location.pathname, dedicatedEntry]);
 
   const openCentralPage = useCallback((detail = false, moduleId?: string) => {
     if (moduleId) {
@@ -142,10 +164,30 @@ export function useHostShell(customBridge?: HostBridge) {
   const openEntry = useCallback(
     (moduleId: string) => {
       if (!connectionReady) return;
-      if (!uiModules.some((m) => m.id === moduleId)) return;
+      const targetMod = uiModules.find((m) => m.id === moduleId);
+      if (!targetMod) return;
+      if (bridge.openEntryWindow) {
+        void bridge
+          .openEntryWindow({
+            centralKey: remoteUrl,
+            moduleId: targetMod.id,
+            subPath: '/',
+            title: resolveUiModuleTitle(targetMod, i18n.language),
+          })
+          .then((opened) => {
+            if (!opened) {
+              navigateRef.current(makeModuleAppPath(moduleId, '/'));
+            }
+          })
+          .catch((err) => {
+            console.warn('[useHostShell] openEntryWindow failed:', err);
+            navigateRef.current(makeModuleAppPath(moduleId, '/'));
+          });
+        return;
+      }
       navigateRef.current(makeModuleAppPath(moduleId, '/'));
     },
-    [connectionReady, uiModules],
+    [bridge, connectionReady, remoteUrl, uiModules],
   );
 
   const handleEvent = useCallback((frame: HostEventFrame) => {
@@ -201,9 +243,11 @@ export function useHostShell(customBridge?: HostBridge) {
         setError(frame.error);
         break;
       case 'stream_end':
-        if (frame.reason !== 'replaced') {
+        if (frame.reason !== 'replaced' && frame.reason !== 'boot_failed') {
           subscribedBridgeRef.current = null;
           resubscribeRef.current?.();
+        } else if (frame.reason === 'boot_failed') {
+          subscribedBridgeRef.current = null;
         }
         break;
       default:
@@ -334,6 +378,16 @@ export function useHostShell(customBridge?: HostBridge) {
     bootedRef.current = true;
     void boot();
   }, [boot]);
+
+  useEffect(() => {
+    if (!dedicatedEntry || typeof window === 'undefined') return undefined;
+    const onReconnected = () => {
+      subscribedBridgeRef.current = null;
+      void boot();
+    };
+    window.addEventListener('ride:entry-host-reconnected', onReconnected);
+    return () => window.removeEventListener('ride:entry-host-reconnected', onReconnected);
+  }, [dedicatedEntry, boot]);
 
   const retryBoot = useCallback(
     () => runBootAttempt(() => (bridge.bootRetry ? bridge.bootRetry() : bridge.bootStatus())),

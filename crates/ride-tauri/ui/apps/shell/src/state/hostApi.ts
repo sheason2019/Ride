@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { SystemInsets } from '@ride/sdk';
+import { openAndroidEntryWindow, type OpenEntryWindowOptions } from './androidEntryBridge';
 import type {
   BatchInstallReport,
   BootStatus,
@@ -198,6 +199,9 @@ export const hostApi = {
     channel.onmessage = onUpdate;
     await invoke<void>('subscribe_central_statuses', { onEvent: channel });
   },
+
+  openEntryWindow: async (opts: OpenEntryWindowOptions): Promise<boolean> =>
+    openAndroidEntryWindow(opts),
 
   async pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null> {
     const selected = await open({

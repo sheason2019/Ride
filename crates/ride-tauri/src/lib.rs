@@ -1,7 +1,10 @@
+#[cfg(target_os = "android")]
+mod android_entry;
 pub mod commands;
 pub mod error;
 pub mod events;
 pub mod ext_host;
+mod shell_assets;
 pub mod vibrancy;
 
 use commands::HostState;
@@ -27,7 +30,7 @@ pub fn run() {
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_opener::init())
-            .manage(HostState::default()),
+            .manage(HostState::shared()),
     )
     .setup(|app| {
         // tauri.conf.json declares the main window with `create: false` because Android
@@ -91,7 +94,7 @@ pub fn run() {
     ]);
 
     let app = builder
-        .build(tauri::generate_context!())
+        .build(shell_assets::take_tauri_context())
         .expect("error while building Ride Tauri application");
 
     app.run(handle_run_event);
