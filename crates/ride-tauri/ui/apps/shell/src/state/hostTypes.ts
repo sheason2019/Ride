@@ -297,6 +297,9 @@ export interface ModulesUpdatedEvent {
   warning?: string | null;
 }
 
+export type CentralPresence = 'checking' | 'online' | 'auth_required' | 'offline';
+export type CentralStatusMap = Record<string, CentralPresence>;
+
 export type HostEventFrame =
   | { type: 'shared_state'; data: SharedStateUpdatePayload }
   | { type: 'modules'; data: ModuleView[] | null }

@@ -604,6 +604,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               url={shell.url}
               remoteUrl={shell.remoteUrl}
               centrals={shell.centrals}
+              centralStatuses={shell.centralStatuses}
               modules={shell.modules}
               entries={shell.uiModules}
               moduleSync={shell.moduleSync}

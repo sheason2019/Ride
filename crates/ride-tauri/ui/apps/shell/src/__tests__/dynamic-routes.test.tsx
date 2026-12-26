@@ -109,6 +109,12 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
       });
       await user.click(screen.getByTestId('central-item-__local__'));
       await waitFor(() => {
+        expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
+      });
+      await user.click(screen.getByTestId('central-enter-server-btn'));
+      await waitFor(() => {
+        expect(screen.getByTestId('central-entries-dialog')).toBeInTheDocument();
+        expect(screen.getByText('选择一个入口')).toBeInTheDocument();
         expect(screen.getByTestId('central-entry-beta-shared-name')).toBeInTheDocument();
         expect(screen.getByTestId('central-entry-alpha-shared-name')).toBeInTheDocument();
       });
@@ -118,6 +124,9 @@ describe('Dynamic micro-frontend entries & origin isolation', () => {
       expect(screen.getByTestId('central-entry-alpha-shared-name')).toHaveTextContent(
         'alpha/shared-name',
       );
+      expect(screen.getByTestId('central-entry-alpha-shared-name')).not.toHaveTextContent('Peer');
+      expect(screen.getByTestId('central-entry-beta-shared-name')).not.toHaveTextContent('Central');
+      expect(screen.getByTestId('central-entry-alpha-shared-name')).not.toHaveTextContent('0.1.0');
       expect(screen.queryByTestId('central-enter-workspace-btn')).not.toBeInTheDocument();
       await user.click(screen.getByTestId('central-entry-beta-shared-name'));
 

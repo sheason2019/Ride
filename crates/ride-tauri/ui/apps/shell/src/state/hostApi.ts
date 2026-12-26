@@ -11,6 +11,7 @@ import type {
   CandidateCatalogSnapshot,
   CandidateSourceView,
   CentralPrefsSnapshot,
+  CentralStatusMap,
   HostEventFrame,
   PendingApprovalRequest,
   PermissionDecision,
@@ -190,6 +191,12 @@ export const hostApi = {
     const channel = new Channel<Frame>();
     channel.onmessage = onFrame;
     await invoke<void>('subscribe_host_events', { onEvent: channel });
+  },
+
+  subscribeCentralStatuses: async (onUpdate: (statuses: CentralStatusMap) => void) => {
+    const channel = new Channel<CentralStatusMap>();
+    channel.onmessage = onUpdate;
+    await invoke<void>('subscribe_central_statuses', { onEvent: channel });
   },
 
   async pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null> {

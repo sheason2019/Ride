@@ -52,8 +52,8 @@ impl Guest for ChatComponent {
         }
         let mut entries_rx = bus::subscribe(TAURI_EXT_ENTRIES.to_string()).await?;
         let entry_payload = serde_json::json!({
-            "title": "Chat",
-            "title_i18n": { "zh": "对话" },
+            "title": "Ride Standard AI Suite",
+            "title_i18n": { "zh": "Ride 标准 AI 套件" },
             "order": 10
         })
         .to_string()

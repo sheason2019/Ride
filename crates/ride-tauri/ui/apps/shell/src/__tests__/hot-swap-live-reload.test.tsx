@@ -168,9 +168,10 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('central-entry-alpha'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-alpha'));
 
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
@@ -271,9 +272,10 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('central-entry-alpha'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-alpha'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
@@ -330,7 +332,8 @@ describe('UI hot-swap & cache busting', () => {
         },
       });
     });
-    await user.click(screen.getByTestId('central-entry-alpha'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-alpha'));
     const nextAlphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
@@ -384,9 +387,10 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('central-entry-alpha'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-alpha'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );
@@ -437,9 +441,10 @@ describe('UI hot-swap & cache busting', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-alpha')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('central-entry-alpha'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-alpha'));
     const alphaIframe = await waitFor(() =>
       screen.getByTestId('module-frame-iframe-alpha') as HTMLIFrameElement,
     );

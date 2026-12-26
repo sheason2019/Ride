@@ -49,7 +49,7 @@ describe('shell text-selection contract (RID-75)', () => {
     expect(centralScreen).toContain('tabular-nums select-text');
     expect(centralScreen).toContain('dark:text-amber-400 select-text');
     const statusSpan = centralScreen.match(
-      /className="shrink-0 text-\[12px\] text-muted-foreground">\s*\{activeStatusShort\}/,
+      /className="shrink-0 text-\[12px\] text-muted-foreground">\s*\{rowStatusLabel\}/,
     );
     expect(statusSpan).not.toBeNull();
     expect(statusSpan![0]).not.toContain('select-text');

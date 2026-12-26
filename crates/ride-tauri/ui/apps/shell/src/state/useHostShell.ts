@@ -7,6 +7,7 @@ import type {
   ModuleView,
   ConnectionState,
   CentralEntry,
+  CentralStatusMap,
   HostEventFrame,
   HostFailure,
   PendingApprovalRequest,
@@ -71,6 +72,7 @@ export function useHostShell(customBridge?: HostBridge) {
   const [url, setUrl] = useState('');
   const [remoteUrl, setRemoteUrl] = useState('');
   const [centrals, setCentrals] = useState<CentralEntry[]>([]);
+  const [centralStatuses, setCentralStatuses] = useState<CentralStatusMap>({});
   const [rawModules, setRawModules] = useState<ModuleView[] | null>(null);
   const [pendingPermissions, setPendingPermissions] = useState<PendingApprovalRequest[]>(
     EMPTY_PENDING_PERMISSIONS,
@@ -99,6 +101,23 @@ export function useHostShell(customBridge?: HostBridge) {
     if (rawSharedState === null) return;
     void i18n.changeLanguage(resolveLocale(locale));
   }, [rawSharedState, locale]);
+
+  useEffect(() => {
+    if (!bridge.subscribeCentralStatuses) return;
+    let alive = true;
+    void bridge
+      .subscribeCentralStatuses((statuses) => {
+        if (alive && statuses) {
+          setCentralStatuses(statuses);
+        }
+      })
+      .catch((err) => {
+        console.warn('[useHostShell] subscribeCentralStatuses failed:', err);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
 
   const workspaceLoc = useMemo(
     () => parseWorkspaceLocation(location.pathname, location.search),
@@ -446,6 +465,7 @@ export function useHostShell(customBridge?: HostBridge) {
     url,
     remoteUrl,
     centrals,
+    centralStatuses,
     modules,
     modulesLoaded,
     pendingPermissions,

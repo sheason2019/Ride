@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use ride_kernel::auth::{
     CentralEntry, CentralPrefsSnapshot, forget_central, list_centrals, load_central_prefs,
     remember_central, set_current_central, stored_token,
 };
-use ride_kernel::{login, probe};
+use ride_kernel::{CentralPresence, login, probe};
 use tauri::State;
+use tauri::ipc::Channel;
 
 use crate::error::Failure;
 
@@ -20,7 +23,40 @@ fn io_failure(err: std::io::Error) -> Failure {
 
 #[tauri::command]
 pub fn centrals_load(state: State<'_, HostState>) -> Result<CentralPrefsSnapshot, Failure> {
-    load_central_prefs(state.paths().root()).map_err(io_failure)
+    let snapshot = load_central_prefs(state.paths().root()).map_err(io_failure)?;
+    state.presence().sync_from_prefs();
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn subscribe_central_statuses(
+    state: State<'_, HostState>,
+    on_event: Channel<BTreeMap<String, CentralPresence>>,
+) -> Result<(), Failure> {
+    state.presence().sync_from_prefs();
+    let mut rx = state.presence().subscribe();
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    state.set_presence_stream(stop_tx);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if *stop_rx.borrow() {
+                break;
+            }
+            let snapshot = rx.borrow_and_update().clone();
+            if on_event.send(snapshot).is_err() {
+                break;
+            }
+            tokio::select! {
+                _ = stop_rx.changed() => break,
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -34,6 +70,7 @@ pub async fn central_switch(
     if clean.is_empty() {
         let status = connect_peer(&state, None, None).await?;
         set_current_central(root, "").map_err(io_failure)?;
+        state.presence().sync_from_prefs();
         return Ok(status);
     }
 
@@ -50,6 +87,7 @@ pub async fn central_switch(
     let status = connect_peer(&state, Some(normalized.clone()), token.clone()).await?;
     remember_central(root, &normalized, token.as_deref()).map_err(io_failure)?;
     set_current_central(root, &normalized).map_err(io_failure)?;
+    state.presence().sync_from_prefs();
     Ok(status)
 }
 
@@ -60,5 +98,6 @@ pub fn central_forget(
 ) -> Result<Vec<CentralEntry>, Failure> {
     let root = state.paths().root();
     forget_central(root, &url).map_err(io_failure)?;
+    state.presence().sync_from_prefs();
     Ok(list_centrals(root))
 }

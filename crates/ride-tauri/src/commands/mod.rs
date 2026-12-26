@@ -35,6 +35,8 @@ pub struct HostState {
     boot_error: RwLock<Option<Failure>>,
     stream_stop: Mutex<Option<watch::Sender<bool>>>,
     stream_handles: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    presence: ride_kernel::CentralPresenceWatcher,
+    presence_stream_stop: Mutex<Option<watch::Sender<bool>>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
 }
 
@@ -54,6 +56,7 @@ impl HostState {
             )
             .expect("empty fallback state store")
         });
+        let presence = ride_kernel::CentralPresenceWatcher::new(paths.clone());
         Self {
             paths,
             shared_state,
@@ -63,12 +66,29 @@ impl HostState {
             boot_error: RwLock::new(None),
             stream_stop: Mutex::new(None),
             stream_handles: Mutex::new(Vec::new()),
+            presence,
+            presence_stream_stop: Mutex::new(None),
             last_window_state: Mutex::new(None),
         }
     }
 
     pub fn paths(&self) -> &RidePaths {
         &self.paths
+    }
+
+    pub fn presence(&self) -> &ride_kernel::CentralPresenceWatcher {
+        &self.presence
+    }
+
+    pub fn set_presence_stream(&self, stop: watch::Sender<bool>) {
+        if let Some(prev) = self
+            .presence_stream_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(stop)
+        {
+            let _ = prev.send(true);
+        }
     }
 
     pub fn shared_state(&self) -> &Arc<SharedStateStore> {
@@ -213,6 +233,7 @@ impl HostState {
     }
 
     pub fn reconnect_if_ready(&self) {
+        self.presence.reconnect_all();
         if let Some(peer) = self.optional_peer() {
             peer.reconnect();
         }

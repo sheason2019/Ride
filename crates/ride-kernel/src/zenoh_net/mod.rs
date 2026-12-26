@@ -5,6 +5,7 @@
 
 pub mod central;
 pub mod http_server;
+pub mod presence;
 pub mod rpc;
 pub use crate::locator;
 pub mod peer;
@@ -18,6 +19,7 @@ pub use crate::locator::{
 pub use crate::zenoh_proto::{ProbeReply, format_peer_uid, fresh_connect_id};
 pub use central::ZenohCentral;
 pub use peer::ZenohPeer;
+pub use presence::{CentralPresence, CentralPresenceWatcher};
 pub use rpc::{ZenohRpc, login, open_oneshot_peer, probe};
 pub use ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
 

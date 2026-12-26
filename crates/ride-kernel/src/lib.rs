@@ -56,7 +56,8 @@ pub use permissions::{
     is_channel_allowed, lookup_grant, requires_wasi_reinstantiate, resolve_channel_definition,
 };
 pub use zenoh_net::{
-    ProbeReply, ZenohRpc, local_locator, locator_is_loopback, login, normalize_locator, probe,
+    CentralPresence, CentralPresenceWatcher, ProbeReply, ZenohRpc, local_locator,
+    locator_is_loopback, login, normalize_locator, probe,
 };
 
 pub use runtime::{

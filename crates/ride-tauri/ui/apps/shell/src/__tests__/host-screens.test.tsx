@@ -9,7 +9,12 @@ import { App } from '../App';
 import { CentralConnectDialog } from '../components/CentralConnectDialog';
 import { looksLikeOciSpec } from '../state/useModuleManager';
 import type { HostBridge } from '../state/hostBridge';
-import type { ModuleView, HostEventFrame, SyncedUiModule } from '../state/hostTypes';
+import type {
+  CentralStatusMap,
+  HostEventFrame,
+  ModuleView,
+  SyncedUiModule,
+} from '../state/hostTypes';
 
 const sampleRideStdUiModules: SyncedUiModule[] = [
   {
@@ -192,6 +197,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(serverCard.firstElementChild?.contains(addBtn)).toBe(true);
 
     expect(screen.getByTestId('central-item-__local__')).toBeInTheDocument();
+    expect(screen.getByTestId('central-item-__local__')).not.toHaveTextContent('127.0.0.1');
     const remoteBtn = screen.getByTestId('central-item-https://central.example');
     expect(remoteBtn).toBeInTheDocument();
 
@@ -278,14 +284,15 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(detailView.children[1].contains(extensionsCard)).toBe(true);
     expect(screen.queryByTestId('central-detail-actions')).not.toBeInTheDocument();
     expect(screen.queryByTestId('central-enter-workspace-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('central-enter-server-btn')).toHaveAttribute('data-variant', 'default');
+    expect(screen.getByTestId('central-enter-server-btn')).toBeDisabled();
 
     const backBtn = screen.getByTestId('central-back-btn');
-    const endpointMeta = screen.getByTestId('central-endpoint-meta');
     expect(centralHeader.className).toContain('flex');
     expect(centralHeader.className).toContain('items-center');
     expect(centralHeader.children[0]).toBe(backBtn);
-    expect(centralHeader.children[1].contains(endpointMeta)).toBe(true);
-    expect(endpointMeta.className).toContain('truncate');
+    expect(centralHeader).not.toHaveTextContent('127.0.0.1');
+    expect(screen.queryByTestId('central-endpoint-meta')).not.toBeInTheDocument();
     expect(backBtn).toHaveTextContent('');
     expect(backBtn).toHaveAccessibleName('Back');
     expect(backBtn.querySelector('svg')).not.toBeNull();
@@ -316,12 +323,21 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.getByTestId('central-header')).toHaveTextContent('central.example');
       expect(screen.getByTestId('central-header')).not.toHaveTextContent('Ready');
-      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('central-header').textContent?.match(/central\.example/g),
+      ).toHaveLength(1);
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
       expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
       expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
     });
+    expect(screen.queryByTestId('central-entry-ride-std-chat')).not.toBeInTheDocument();
 
-    // Clicking an entry opens Tier-2 workspace under LazyMotion strict and mounts L2 iframe.
+    // Clicking "Enter server" opens the entries dialog; clicking an entry opens Tier-2 workspace under LazyMotion strict and mounts L2 iframe.
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-entries-dialog')).toBeInTheDocument();
+      expect(screen.getByText('Choose an entry')).toBeInTheDocument();
+    });
     await user.click(screen.getByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -478,6 +494,8 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
 
     const header = screen.getByTestId('central-header');
     expect(header).toHaveTextContent('本机');
+    expect(header).not.toHaveTextContent('127.0.0.1');
+    expect(screen.getByTestId('central-endpoint-meta')).toHaveTextContent('Central 版本 0.1.1');
     expect(header).not.toHaveTextContent('cafe0101');
     expect(header).not.toHaveTextContent('beef0202');
     expect(header).not.toHaveTextContent('0.1.1-debug');
@@ -593,7 +611,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.getByText('Not connected to a Central')).toBeInTheDocument();
-      expect(screen.getByTestId('central-entries-empty')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeDisabled();
       expect(screen.getByTestId('central-status-banner').className).toContain('glass-mosaic-rose');
     });
     expect(screen.queryByTestId('central-identity-card')).not.toBeInTheDocument();
@@ -605,7 +623,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
       expect(screen.getByText('No modules are installed yet.')).toBeInTheDocument();
       expect(screen.getByTestId('central-install-toggle-btn')).toBeInTheDocument();
-      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
   });
 
@@ -680,10 +698,11 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
 
-    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1030,9 +1049,10 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     // Explicit drill-down + clicking an entry enters Tier-2 ResponsiveScaffold
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-ride-std-chat'));
 
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
@@ -1070,10 +1090,11 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
 
-    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
@@ -1162,7 +1183,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.getByTestId('central-status-banner')).toBeInTheDocument();
-      expect(screen.getByTestId('central-entries-empty')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeDisabled();
     });
 
     act(() => {
@@ -1186,12 +1207,13 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
 
     // Remains on Detail view with entry ready; does not auto-jump before explicit click
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-ride-std-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
       expect(screen.queryByTestId('central-status-banner')).not.toBeInTheDocument();
     });
     expect(screen.queryByTestId('host-ready-screen')).not.toBeInTheDocument();
 
-    await user.click(screen.getByTestId('central-entry-ride-std-chat'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-ride-std-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.getByTestId('module-frame-iframe-ride-std-chat')).toBeInTheDocument();
@@ -1406,24 +1428,29 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
 
     try {
       let centrals = [{ url: 'https://studio-m4.local', token: '', last_used: '2026-12-08T00:00:00Z' }];
+      let current = '';
       const bridge = makeBridge({
         stateLoad: vi.fn().mockResolvedValue({ theme: 'system', locale: 'zh' }),
         centralsLoad: vi.fn().mockImplementation(async () => ({
           centrals,
-          current: '',
+          current,
           token: '',
         })),
         centralForget: vi.fn().mockImplementation(async (targetUrl: string) => {
           centrals = centrals.filter((d) => d.url !== targetUrl);
+          if (current === targetUrl) current = '';
           return centrals;
         }),
-        centralSwitch: vi.fn().mockImplementation(async (targetUrl: string) => ({
-          ready: true,
-          connection_ready: true,
-          ui_module_count: 1,
-          url: targetUrl || 'http://127.0.0.1:17433',
-          module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
-        })),
+        centralSwitch: vi.fn().mockImplementation(async (targetUrl: string) => {
+          current = targetUrl;
+          return {
+            ready: true,
+            connection_ready: true,
+            ui_module_count: 1,
+            url: targetUrl || 'http://127.0.0.1:17433',
+            module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+          };
+        }),
       });
 
       render(<App bridge={bridge} />);
@@ -1457,6 +1484,20 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       await waitFor(() => {
         expect(bridge.centralSwitch).toHaveBeenCalledWith('https://mac-mini.local', null);
         expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      });
+
+      const forgetBtn = screen.getByTestId('central-forget-btn');
+      expect(forgetBtn).toHaveAttribute('data-variant', 'destructive');
+      expect(screen.getByTestId('central-header').contains(forgetBtn)).toBe(false);
+      expect(
+        screen.getByTestId('central-extensions-card').compareDocumentPosition(forgetBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      await user.click(forgetBtn);
+      await waitFor(() => {
+        expect(bridge.centralForget).toHaveBeenCalledWith('https://mac-mini.local');
+        expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
       });
     } finally {
       window.innerWidth = prevWidth;
@@ -1776,10 +1817,11 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(moduleInstallUrl).toHaveBeenCalledWith('ghcr.io/example/starter-pack', ['kernel/host/fs']);
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
-      expect(screen.getByTestId('central-entry-starter-chat')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
 
-    await user.click(screen.getByTestId('central-entry-starter-chat'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-starter-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
       expect(screen.queryByTestId('empty-workspace-screen')).not.toBeInTheDocument();
@@ -1942,6 +1984,73 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     await waitFor(() => {
       expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
       expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
+    });
+  });
+
+  it('tracks live presence concurrently across local and all saved remote centrals on the list view', async () => {
+    await i18n.changeLanguage('zh');
+    let emitStatuses: ((statuses: CentralStatusMap) => void) | null = null;
+    const bridge = makeBridge({
+      stateLoad: vi.fn().mockResolvedValue({ theme: 'light', locale: 'zh' }),
+      centralsLoad: vi.fn().mockResolvedValue({
+        centrals: [
+          { url: 'http://active.local:17433', token: '', last_used: '2026-12-09T00:00:00Z' },
+          { url: 'http://peer-online.local:17433', token: '', last_used: '2026-12-09T00:00:00Z' },
+          { url: 'http://needs-auth.local:17433', token: '', last_used: '2026-12-09T00:00:00Z' },
+          { url: 'http://offline.local:17433', token: '', last_used: '2026-12-09T00:00:00Z' },
+        ],
+        current: 'http://active.local:17433',
+        token: '',
+      }),
+      bootStatus: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 1,
+        url: 'http://active.local:17433',
+        module_sync: { phase: 'ready', module_count: 1, ui_module_count: 1 },
+      }),
+      subscribeCentralStatuses: vi.fn().mockImplementation(async (cb) => {
+        emitStatuses = cb;
+        cb({
+          __local__: 'online',
+          'http://active.local:17433': 'online',
+          'http://peer-online.local:17433': 'online',
+          'http://needs-auth.local:17433': 'auth_required',
+          'http://offline.local:17433': 'offline',
+        });
+      }),
+    });
+
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
+      expect(screen.getByTestId('central-item-__local__')).toHaveTextContent('在线');
+      expect(screen.getByTestId('central-item-http://active.local:17433')).toHaveTextContent('已就绪');
+      expect(screen.getByTestId('central-item-http://peer-online.local:17433')).toHaveTextContent('在线');
+      expect(screen.getByTestId('central-item-http://needs-auth.local:17433')).toHaveTextContent('需鉴权');
+      expect(screen.getByTestId('central-item-http://offline.local:17433')).toHaveTextContent('离线');
+    });
+
+    expect(screen.getByTestId('central-item-__local__').querySelector('.bg-emerald-500')).not.toBeNull();
+    expect(screen.getByTestId('central-item-http://peer-online.local:17433').querySelector('.bg-emerald-500')).not.toBeNull();
+    expect(screen.getByTestId('central-item-http://needs-auth.local:17433').querySelector('.bg-amber-500')).not.toBeNull();
+    expect(screen.getByTestId('central-item-http://offline.local:17433').querySelector('.bg-slate-400')).not.toBeNull();
+
+    // Reactively update when offline server comes online
+    act(() => {
+      emitStatuses?.({
+        __local__: 'online',
+        'http://active.local:17433': 'online',
+        'http://peer-online.local:17433': 'online',
+        'http://needs-auth.local:17433': 'auth_required',
+        'http://offline.local:17433': 'online',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('central-item-http://offline.local:17433')).toHaveTextContent('在线');
+      expect(screen.getByTestId('central-item-http://offline.local:17433').querySelector('.bg-emerald-500')).not.toBeNull();
     });
   });
 });

@@ -309,9 +309,22 @@ describe('Android back through the shell', () => {
     });
     await user.click(screen.getByTestId('central-item-__local__'));
     await waitFor(() => {
-      expect(screen.getByTestId('central-entry-local_chat-mod')).toBeInTheDocument();
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
     });
-    await user.click(screen.getByTestId('central-entry-local_chat-mod'));
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-entries-dialog')).toBeInTheDocument();
+    });
+    // Back while entries dialog is open closes the dialog without popping central-detail-view
+    act(() => {
+      expect(rideBack()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('central-entries-dialog')).not.toBeInTheDocument();
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-local_chat-mod'));
     await waitFor(() => {
       expect(screen.getByTestId('host-ready-screen')).toBeInTheDocument();
     });
@@ -372,6 +385,10 @@ describe('Android back through the shell', () => {
       expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('central-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('central-enter-server-btn'));
     await user.click(await screen.findByTestId('central-entry-local_chat-mod'));
     await waitFor(() => {
       expect(screen.getByTestId('module-frame-iframe-local_chat-mod')).toBeInTheDocument();
@@ -494,6 +511,10 @@ describe('Android back through the shell', () => {
       expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('central-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('central-enter-server-btn'));
     await user.click(await screen.findByTestId('central-entry-local_chat-mod'));
     const chatIframe = (await screen.findByTestId(
       'module-frame-iframe-local_chat-mod',
@@ -617,6 +638,10 @@ describe('Android back through the shell', () => {
       expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
     });
     await user.click(screen.getByTestId('central-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('central-enter-server-btn'));
     await user.click(await screen.findByTestId('central-entry-local_chat-mod'));
     const chatIframe = (await screen.findByTestId(
       'module-frame-iframe-local_chat-mod',

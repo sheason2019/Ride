@@ -8,6 +8,7 @@ import type {
   CandidateCatalogSnapshot,
   CandidateSourceView,
   CentralPrefsSnapshot,
+  CentralStatusMap,
   HostEventFrame,
   HostFailure,
   PendingApprovalRequest,
@@ -53,6 +54,7 @@ export interface HostBridge {
   moduleWebTarget?(id: string): Promise<SyncedUiModule | null>;
   syncModules(): Promise<ModuleSyncState>;
   subscribeHostEvents(onFrame: (frame: HostEventFrame) => void): Promise<void>;
+  subscribeCentralStatuses?(onUpdate: (statuses: CentralStatusMap) => void): Promise<void>;
   pickModuleArchive(): Promise<{ path?: string; bytes?: Uint8Array } | null>;
 }
 

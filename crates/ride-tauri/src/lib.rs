@@ -63,6 +63,7 @@ pub fn run() {
         commands::boot::window_set_theme,
         commands::boot::get_system_insets,
         commands::central::centrals_load,
+        commands::central::subscribe_central_statuses,
         commands::central::central_switch,
         commands::central::central_forget,
         commands::modules::sync_modules,

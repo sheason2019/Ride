@@ -2,7 +2,6 @@
 //! via rustls) and authenticated HTTP `/blobs/{sha256}` download helper.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -105,7 +104,7 @@ pub async fn fetch_verified_http_blob(
 #[derive(Debug)]
 pub struct WsZenohTunnel {
     local_locator: String,
-    last_http_status: Arc<AtomicU16>,
+    dial_tx: tokio::sync::watch::Sender<Option<u16>>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     accept_task: AbortHandle,
 }
@@ -121,7 +120,7 @@ impl WsZenohTunnel {
     pub async fn start(base_http_url: &str, bearer_token: String) -> Result<Self, String> {
         let remote_ws_url = zenoh_ws_url(base_http_url)?;
         let bearer_token: Arc<str> = Arc::from(bearer_token);
-        let last_http_status = Arc::new(AtomicU16::new(0));
+        let (dial_tx, _) = tokio::sync::watch::channel(None);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
@@ -130,12 +129,12 @@ impl WsZenohTunnel {
             .local_addr()
             .map_err(|err| format!("local zenoh ws tunnel addr: {err}"))?;
         let local_locator = format!("ws/{local_addr}");
-        let status_sink = Arc::clone(&last_http_status);
+        let status_sink = dial_tx.clone();
         let accept_task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let target = remote_ws_url.clone();
                 let token = Arc::clone(&bearer_token);
-                let status = Arc::clone(&status_sink);
+                let status = status_sink.clone();
                 let mut rx = shutdown_rx.clone();
                 tokio::spawn(async move {
                     tokio::select! {
@@ -148,7 +147,7 @@ impl WsZenohTunnel {
         .abort_handle();
         Ok(Self {
             local_locator,
-            last_http_status,
+            dial_tx,
             shutdown_tx,
             accept_task,
         })
@@ -159,10 +158,14 @@ impl WsZenohTunnel {
     }
 
     pub(crate) fn last_http_status(&self) -> Option<u16> {
-        match self.last_http_status.load(Ordering::Acquire) {
-            0 => None,
-            code => Some(code),
+        match *self.dial_tx.borrow() {
+            Some(0 | 101) | None => None,
+            Some(code) => Some(code),
         }
+    }
+
+    pub fn dial_status_watch(&self) -> tokio::sync::watch::Receiver<Option<u16>> {
+        self.dial_tx.subscribe()
     }
 }
 
@@ -237,19 +240,19 @@ fn ws_client_request(
 
 fn record_ws_connect_result<T>(
     res: Result<T, TungsteniteError>,
-    last_http_status: &AtomicU16,
+    dial_tx: &tokio::sync::watch::Sender<Option<u16>>,
 ) -> Result<T, String> {
     match res {
         Ok(value) => {
-            last_http_status.store(0, Ordering::Release);
+            let _ = dial_tx.send_replace(Some(101));
             Ok(value)
         }
         Err(TungsteniteError::Http(resp)) => {
-            last_http_status.store(resp.status().as_u16(), Ordering::Release);
+            let _ = dial_tx.send_replace(Some(resp.status().as_u16()));
             Err(format!("remote ws rejected with HTTP {}", resp.status()))
         }
         Err(err) => {
-            last_http_status.store(0, Ordering::Release);
+            let _ = dial_tx.send_replace(Some(0));
             Err(err.to_string())
         }
     }
@@ -259,7 +262,7 @@ async fn handle_local_conn(
     local_tcp: TcpStream,
     remote_ws_url: &str,
     bearer_token: &str,
-    last_http_status: &AtomicU16,
+    dial_tx: &tokio::sync::watch::Sender<Option<u16>>,
 ) -> Result<(), String> {
     let _ = local_tcp.set_nodelay(true);
     let parsed = Url::parse(remote_ws_url).map_err(|err| err.to_string())?;
@@ -269,10 +272,10 @@ async fn handle_local_conn(
             let connect_res = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_async(req))
                 .await
                 .map_err(|_| {
-                    last_http_status.store(0, Ordering::Release);
+                    let _ = dial_tx.send_replace(Some(0));
                     "remote ws connect timed out".to_string()
                 })?;
-            let (remote_ws, _) = record_ws_connect_result(connect_res, last_http_status)?;
+            let (remote_ws, _) = record_ws_connect_result(connect_res, dial_tx)?;
             let local_ws = accept_async(local_tcp)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -282,28 +285,30 @@ async fn handle_local_conn(
         "wss" => {
             let tcp = connect_url_tcp(&parsed, WS_CONNECT_TIMEOUT)
                 .await
-                .inspect_err(|_| last_http_status.store(0, Ordering::Release))?;
+                .inspect_err(|_| {
+                    let _ = dial_tx.send_replace(Some(0));
+                })?;
             let _ = tcp.set_nodelay(true);
             let connector = tls_connector()?;
             let server_name = resolve_tls_server_name(&parsed)?;
             let tls = tokio::time::timeout(WS_CONNECT_TIMEOUT, connector.connect(server_name, tcp))
                 .await
                 .map_err(|_| {
-                    last_http_status.store(0, Ordering::Release);
+                    let _ = dial_tx.send_replace(Some(0));
                     "remote wss tls handshake timed out".to_string()
                 })?
                 .map_err(|err| {
-                    last_http_status.store(0, Ordering::Release);
+                    let _ = dial_tx.send_replace(Some(0));
                     err.to_string()
                 })?;
             let req = ws_client_request(remote_ws_url, bearer_token)?;
             let connect_res = tokio::time::timeout(WS_CONNECT_TIMEOUT, client_async(req, tls))
                 .await
                 .map_err(|_| {
-                    last_http_status.store(0, Ordering::Release);
+                    let _ = dial_tx.send_replace(Some(0));
                     "remote wss handshake timed out".to_string()
                 })?;
-            let (remote_ws, _) = record_ws_connect_result(connect_res, last_http_status)?;
+            let (remote_ws, _) = record_ws_connect_result(connect_res, dial_tx)?;
             let local_ws = accept_async(local_tcp)
                 .await
                 .map_err(|err| err.to_string())?;

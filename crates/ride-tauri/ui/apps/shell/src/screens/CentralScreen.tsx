@@ -13,6 +13,7 @@ import type {
   ModuleSyncState,
   ModuleView,
   CentralEntry,
+  CentralStatusMap,
   HostFailure,
   SyncedUiModule,
 } from '../state/hostTypes';
@@ -61,6 +62,7 @@ export interface CentralScreenProps {
   url: string;
   remoteUrl: string;
   centrals: CentralEntry[];
+  centralStatuses?: CentralStatusMap;
   modules: ModuleView[];
   entries: SyncedUiModule[];
   moduleSync: ModuleSyncState;
@@ -103,6 +105,7 @@ export function CentralScreen({
   url,
   remoteUrl,
   centrals,
+  centralStatuses = {},
   modules,
   entries,
   moduleSync,
@@ -244,21 +247,18 @@ export function CentralScreen({
 
   const selectedCentralKey = remoteUrl || '__local__';
   const selectedCentralName = remoteUrl ? formatEndpoint(remoteUrl) : t('centralLocal');
-  const displayEndpoint = formatEndpoint(url || remoteUrl);
 
   const centralItems = useMemo(() => {
     const items: Array<{
       key: string;
       url: string;
       name: string;
-      endpoint: string;
       isLocal: boolean;
     }> = [
       {
         key: '__local__',
         url: '',
         name: t('centralLocal'),
-        endpoint: remoteUrl === '' && url ? formatEndpoint(url) : '127.0.0.1',
         isLocal: true,
       },
     ];
@@ -267,12 +267,11 @@ export function CentralScreen({
         key: d.url,
         url: d.url,
         name: formatEndpoint(d.url),
-        endpoint: d.url,
         isLocal: false,
       });
     }
     return items;
-  }, [centrals, remoteUrl, t, url]);
+  }, [centrals, t]);
 
   const runAction = async (task: () => Promise<void>) => {
     if (actionBusy) return;
@@ -671,6 +670,27 @@ export function CentralScreen({
                   const isSelected = item.url === remoteUrl;
                   const isSwitching = switchingUrl === item.url;
                   const canForget = !item.isLocal && !isSelected;
+                  const presence = item.isLocal
+                    ? (centralStatuses['__local__'] ?? 'online')
+                    : centralStatuses[item.url];
+                  let rowDotTone: 'green' | 'amber' | 'amber-pulse' | 'slate' = 'slate';
+                  let rowStatusLabel: string | null = null;
+                  if (isSelected) {
+                    rowDotTone = activeDotTone;
+                    rowStatusLabel = activeStatusShort;
+                  } else if (presence === 'online') {
+                    rowDotTone = 'green';
+                    rowStatusLabel = t('centralStatusOnline');
+                  } else if (presence === 'auth_required') {
+                    rowDotTone = 'amber';
+                    rowStatusLabel = t('centralStatusAuthRequired');
+                  } else if (presence === 'checking') {
+                    rowDotTone = 'amber-pulse';
+                    rowStatusLabel = t('centralStatusChecking');
+                  } else if (presence === 'offline') {
+                    rowDotTone = 'slate';
+                    rowStatusLabel = t('centralOfflineShort');
+                  }
 
                   return (
                     <div
@@ -694,7 +714,7 @@ export function CentralScreen({
                           {isSwitching ? (
                             <ProgressRing size={13} className="text-primary" />
                           ) : (
-                            renderStatusDot(isSelected ? activeDotTone : 'slate')
+                            renderStatusDot(rowDotTone)
                           )}
                         </span>
 
@@ -702,14 +722,11 @@ export function CentralScreen({
                           <div className="truncate text-[14px] font-medium text-foreground">
                             {item.name}
                           </div>
-                          <div className="mt-0.5 truncate font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                            {item.endpoint}
-                          </div>
                         </div>
 
-                        {isSelected && (
+                        {rowStatusLabel && (
                           <span className="shrink-0 text-[12px] text-muted-foreground">
-                            {activeStatusShort}
+                            {rowStatusLabel}
                           </span>
                         )}
 
@@ -807,20 +824,15 @@ export function CentralScreen({
                     <h1 className="m-0 truncate text-[22px] leading-snug font-medium tracking-tight text-foreground sm:text-[24px]">
                       {selectedCentralName}
                     </h1>
-                    {(() => {
-                      const endpointMetaText = mgr.centralVersion
-                        ? `${displayEndpoint} · ${t('centralVersionLabel', { version: mgr.centralVersion })}`
-                        : displayEndpoint;
-                      return (
-                        <div
-                          data-testid="central-endpoint-meta"
-                          title={endpointMetaText}
-                          className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground tabular-nums select-text"
-                        >
-                          {endpointMetaText}
-                        </div>
-                      );
-                    })()}
+                    {mgr.centralVersion && (
+                      <div
+                        data-testid="central-endpoint-meta"
+                        title={t('centralVersionLabel', { version: mgr.centralVersion })}
+                        className="mt-0.5 truncate font-mono text-[12px] text-muted-foreground tabular-nums select-text"
+                      >
+                        {t('centralVersionLabel', { version: mgr.centralVersion })}
+                      </div>
+                    )}
                     {mgr.versionMismatch && mgr.centralVersion && mgr.peerVersion && (
                       <p
                         data-testid="central-version-mismatch"
@@ -833,22 +845,6 @@ export function CentralScreen({
                       </p>
                     )}
                   </div>
-
-                  {remoteUrl !== '' && (
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Button
-                        variant="tonal"
-                        size="sm"
-                        data-testid="central-forget-btn"
-                        disabled={actionBusy}
-                        className="text-muted-foreground"
-                        leadingIcon={<Trash2 size={13} />}
-                        onClick={() => void handleForgetActive()}
-                      >
-                        {t('centralForget')}
-                      </Button>
-                    </div>
-                  )}
                 </header>
 
                 <AnimatePresence initial={false}>
@@ -911,7 +907,21 @@ export function CentralScreen({
                 />
               </div>
 
-              <div className="flex flex-col items-center justify-start pt-4" />
+              <div className="flex flex-col items-stretch justify-start pt-5">
+                {remoteUrl !== '' && (
+                  <Button
+                    variant="destructive"
+                    size="lg"
+                    data-testid="central-forget-btn"
+                    disabled={actionBusy}
+                    className="w-full"
+                    leadingIcon={<Trash2 size={14} />}
+                    onClick={() => void handleForgetActive()}
+                  >
+                    {t('centralForget')}
+                  </Button>
+                )}
+              </div>
             </m.section>
           )}
         </AnimatePresence>
