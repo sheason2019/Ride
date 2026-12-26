@@ -76,20 +76,21 @@
   涉及 Rust crate 改动时同步运行变更 crate 的 `cargo test`，涉及 UI 改动时同步构建 `@ride/shell` 与 `ride-std/ui`。
 - **阶段 B — 独立只读 Subagent 对抗评审（仅在阶段 A 后、合入 `main` 前执行一次，详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
   - **严禁写代码的 Agent 自己审自己放行！** 仅当用户确认准备合入 `main` 并完成阶段 A 后，拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
-  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
-- **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与合入 `main` 权限边界**：
+  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交（可 amend 或在阶段 C 统一 squash）并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
+- **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与默认 Squash 合入 `main`**：
   - 核对 `node scripts/version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
   - **默认模式（免人工读代码，一键确认合入）**：向用户展示精简《Agent 评审裁决单》（分支/净代码量、门禁状态、7 维裁决证据、版本结论），停下来等待用户回复一句“合入”。
   - **预授权自动合入模式**：仅当用户在本轮指令或 `/goal` 中**明确事先授权**（如“审过直接合”/“通过后自动合入 main”），且同时满足 ① 分支本地门禁与变更测试全部通过、② 独立 Reviewer Subagent `VERDICT: APPROVE`、③ 无宿主 `"protocol"` 变更且本地版本已领先远端 Tag 无需 bump 时，才允许直接执行合入命令并汇报裁决单：
+  - **默认强制 Squash 合入（1 个 worktree = `main` 上唯一 1 个 commit）**：除非用户明确要求保留多条 commit 历史，合入 `main` 时**一律采用 Squash 合入**（严禁把多个 WIP / review 返工 commit 直接 fast-forward 进 `main`），提交信息使用单句全小写英文祈使句：
   ```bash
-  # 仅在获准合入（一键确认或满足上述预授权三条件）后执行：
+  # 仅在获准合入（一键确认或满足上述预授权三条件）后，默认以单个 Squash Commit 合入 main：
   old_main=$(git rev-parse main)
-  new_head=$(git rev-parse HEAD)
-  git update-ref refs/heads/main "$new_head" "$old_main"
+  squashed=$(git commit-tree HEAD^{tree} -p "$old_main" -m "<all-lowercase imperative sentence>")
+  git update-ref refs/heads/main "$squashed" "$old_main"
   cd /path/to/ride   # 或服务器上的 /path/to/ride
   git reset --hard main
   git worktree remove .worktrees/<task>
-  git branch -d <task>
+  git branch -D <task>
   ```
 
 ---

@@ -92,4 +92,4 @@ Keep it under 25 lines with clickable `file://` links:
 2. **本地门禁与测试**：`.githooks/pre-commit` + 变更 crate 单测 + UI 构建（若涉及）通过情况
 3. **独立 Reviewer 7 维裁决 (`VERDICT: APPROVE`)**：实测抽检的关键契约对账、视觉一致性（若含 UI）、删减证据与（若有）自动返工轮次
 4. **远端版本锚定 (`version.mjs status`)**：本地版本 vs 远端 Tag 及建议（保持现值 / 候选 bump）
-5. **合入状态**：默认停下等待用户一句“合入”；仅当用户本轮明确授权“审过直接合”且无 `"protocol"` 变更与版本分歧时直接合入并汇报结果。
+5. **合入状态**：默认停下等待用户一句“合入”；仅当用户本轮明确授权“审过直接合”且无 `"protocol"` 变更与版本分歧时直接合入并汇报结果。合入 `main` 默认一律采用 **Squash 合入**（通过 `git commit-tree HEAD^{tree} -p "$old_main" -m "<all-lowercase imperative sentence>"` 生成单个 commit，严禁直接 fast-forward 多 commit 分支，除非用户明确要求保留多条历史）。
