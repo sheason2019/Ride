@@ -17,11 +17,11 @@ import {
   Textarea,
   TextField,
   cn,
+  formatCjkSpacing,
 } from '@ride/ui';
 import { resolveI18nLabel } from '../shared/types';
 import {
   createEmptyNamedEntry,
-  formatCjkSpacing,
   isFieldVisible,
   nextDraftId,
   summarizeNamedEntry,

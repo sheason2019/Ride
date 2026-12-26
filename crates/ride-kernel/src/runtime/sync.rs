@@ -461,11 +461,11 @@ impl KernelRuntime {
             .ok()?
             .mounted_entry(id)
             .map(|m| SyncedModule {
-                id: m.id,
-                storage_key: m.storage_key,
-                version: m.version,
-                wasm_sha256: m.wasm_sha256,
-                assets_sha256: m.assets_sha256,
+                id: m.id.clone(),
+                storage_key: m.storage_key.clone(),
+                version: m.version.clone(),
+                wasm_sha256: m.wasm_sha256.clone(),
+                assets_sha256: m.assets_sha256.clone(),
                 peer_origin_url: m.peer_origin_url,
                 central_origin_url: m.central_origin_url,
                 sandbox_dir: m.sandbox_dir,
@@ -554,7 +554,7 @@ impl KernelRuntime {
             .mounted_entries()
             .into_iter()
             .filter(|entry| !desired_keys.contains(entry.id.as_str()))
-            .map(|entry| entry.id)
+            .map(|entry| entry.id.clone())
             .collect();
         if !stale.is_empty() {
             // Unmount stale modules in reverse dependency order so dependents stop before dependencies.

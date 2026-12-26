@@ -279,16 +279,27 @@ impl SurfaceMux {
                 }
             });
         }
-        if peer_stream && let Ok(mut rx) = open_peer_stream().await {
+        if peer_stream {
             let weak = Rc::downgrade(&state);
             spawn_local(async move {
-                while let Some(chunk) = rx.next().await {
-                    let Some(rc) = weak.upgrade() else { break };
-                    if let Ok(bytes) = chunk
-                        && let Ok(text) = String::from_utf8(bytes)
-                    {
-                        rc.borrow_mut().push(SurfaceWake::PeerStream(text));
+                loop {
+                    if weak.upgrade().is_none() {
+                        break;
                     }
+                    if let Ok(mut rx) = open_peer_stream().await {
+                        while let Some(chunk) = rx.next().await {
+                            let Some(rc) = weak.upgrade() else { return };
+                            if let Ok(bytes) = chunk
+                                && let Ok(text) = String::from_utf8(bytes)
+                            {
+                                rc.borrow_mut().push(SurfaceWake::PeerStream(text));
+                            }
+                        }
+                    }
+                    if weak.upgrade().is_none() {
+                        break;
+                    }
+                    crate::wasi::clocks::monotonic_clock::wait_for(500_000_000).await;
                 }
             });
         }

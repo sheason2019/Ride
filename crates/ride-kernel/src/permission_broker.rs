@@ -184,6 +184,15 @@ impl ApprovalBroker {
         let (tx, rx) = oneshot::channel();
         {
             let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let caller_count = guard
+                .values()
+                .filter(|entry| entry.request.caller == caller)
+                .count();
+            if caller_count >= 32 {
+                return Err(KernelError::Unavailable(format!(
+                    "too many pending permission approvals for `{caller}`"
+                )));
+            }
             guard.insert(request_id.clone(), PendingEntry { request, tx });
         }
         let _cleanup = PendingCleanupGuard {
@@ -631,7 +640,6 @@ mod tests {
             caller: "local/evil".into(),
             call_chain: vec!["local/evil".into()],
             peer: None,
-            local: true,
         })
         .unwrap();
         bus.session()
@@ -649,7 +657,6 @@ mod tests {
             caller: "host/kernel".into(),
             call_chain: vec!["host/kernel".into()],
             peer: None,
-            local: true,
         })
         .unwrap();
         bus.session()

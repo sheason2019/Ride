@@ -74,7 +74,7 @@ impl TuiAppHost {
         let pending_permissions = pending_permissions_rx.borrow().clone();
         let modules_updated_rx = peer.modules_updated();
 
-        let active_is_local = ride_kernel::is_loopback(peer.url());
+        let active_is_local = ride_kernel::locator_is_loopback(peer.url());
         let paths = peer.paths().clone();
         let theme = SurfaceTheme::from_env();
         let router = Router::default();

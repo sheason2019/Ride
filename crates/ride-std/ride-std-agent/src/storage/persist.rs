@@ -29,7 +29,7 @@ impl PersistPolicy {
 enum PersistMsg {
     Immediate,
     Windowed,
-    Flush(tokio::sync::oneshot::Sender<()>),
+    Flush(tokio::sync::oneshot::Sender<Result<(), String>>),
 }
 
 pub struct Persister {
@@ -57,7 +57,7 @@ pub(crate) fn start_persisting_with(
         let mut dirty = false;
         let mut written: Option<Instant> = None;
         let mut immediate: Option<Instant> = None;
-        let mut flushes: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
+        let mut flushes: Vec<tokio::sync::oneshot::Sender<Result<(), String>>> = Vec::new();
         let mut spent = Duration::ZERO;
         loop {
             let window = policy.window.max((spent * 4).min(policy.cap));
@@ -98,6 +98,7 @@ pub(crate) fn start_persisting_with(
             if !write_now {
                 continue;
             }
+            let mut flush_res = Ok(());
             if dirty {
                 dirty = false;
                 let started = Instant::now();
@@ -112,13 +113,14 @@ pub(crate) fn start_persisting_with(
                     }
                     Err(err) => {
                         eprintln!("warning: a conversation sqlite write failed: {err}");
+                        flush_res = Err(err);
                         dirty = true;
                     }
                 }
                 immediate = None;
             }
             for done in flushes.drain(..) {
-                let _ = done.send(());
+                let _ = done.send(flush_res.clone());
             }
         }
     }));
@@ -135,10 +137,12 @@ impl Persister {
         let _ = self.tx.send(msg);
     }
 
-    pub async fn persisted(&self) {
+    pub async fn persisted(&self) -> Result<(), String> {
         let (done, wait) = tokio::sync::oneshot::channel();
-        if self.tx.send(PersistMsg::Flush(done)).is_ok() {
-            let _ = wait.await;
+        if self.tx.send(PersistMsg::Flush(done)).is_err() {
+            return Err("persister task closed".to_string());
         }
+        wait.await
+            .map_err(|_| "persister dropped flush reply".to_string())?
     }
 }

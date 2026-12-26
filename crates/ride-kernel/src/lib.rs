@@ -35,7 +35,7 @@ pub use auth::{
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
 
-pub use host::{DEFAULT_PORT, RidePaths, central_url, is_loopback, local_url};
+pub use host::{DEFAULT_PORT, RidePaths};
 
 pub use module::{
     BatchInstallItem, BatchInstallReport, CandidateCatalog, CandidateCatalogSnapshot,

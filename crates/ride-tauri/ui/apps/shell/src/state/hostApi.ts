@@ -26,9 +26,12 @@ export function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+const PEER_CAPABILITY_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.localhost$/;
+
 export function isAllowedRemoteUiUrl(
   raw: string | null | undefined,
   pageOrigin?: string,
+  allowedCentralUrl?: string | null,
 ): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
@@ -52,6 +55,29 @@ export function isAllowedRemoteUiUrl(
     if (currentOrigin && currentOrigin !== 'null' && parsed.origin === currentOrigin) {
       return false;
     }
+    const centralRaw = allowedCentralUrl?.trim();
+    if (centralRaw) {
+      let central: URL;
+      try {
+        central = new URL(centralRaw);
+      } catch {
+        return false;
+      }
+      if (central.protocol !== 'http:' && central.protocol !== 'https:') {
+        return false;
+      }
+      const isPeerCapabilityOrigin =
+        parsed.protocol === 'http:' && parsed.port !== '' && PEER_CAPABILITY_HOST_RE.test(host);
+      const centralHost = central.hostname.toLowerCase();
+      if (
+        !isPeerCapabilityOrigin &&
+        (parsed.protocol !== central.protocol ||
+          parsed.port !== central.port ||
+          host !== centralHost)
+      ) {
+        return false;
+      }
+    }
     return true;
   } catch {
     return false;
@@ -62,9 +88,10 @@ export function resolveModuleEntryUrl(
   mod: SyncedUiModule,
   pageOrigin?: string,
   subPath?: string,
+  allowedCentralUrl?: string | null,
 ): string {
   const baseUrl = mod.origin_url?.trim().replace(/\/+$/, '');
-  if (!baseUrl || !isAllowedRemoteUiUrl(baseUrl, pageOrigin)) {
+  if (!baseUrl || !isAllowedRemoteUiUrl(baseUrl, pageOrigin, allowedCentralUrl)) {
     return '';
   }
   const rawSub = subPath?.trim() ?? '';

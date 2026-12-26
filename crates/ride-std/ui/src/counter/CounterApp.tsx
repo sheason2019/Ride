@@ -19,7 +19,17 @@ type CounterOp = 'increment' | 'decrement' | 'reset';
 
 async function readCounterJson(resp: Response): Promise<number> {
   const text = await resp.text();
-  const parsed = text ? (JSON.parse(text) as { count?: unknown; error?: unknown }) : null;
+  let parsed: { count?: unknown; error?: unknown } | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as { count?: unknown; error?: unknown };
+    } catch {
+      if (!resp.ok) {
+        throw new Error(text || `HTTP ${resp.status}`);
+      }
+      throw new Error('Invalid counter response');
+    }
+  }
   if (!resp.ok) {
     const message =
       parsed && typeof parsed.error === 'string' && parsed.error

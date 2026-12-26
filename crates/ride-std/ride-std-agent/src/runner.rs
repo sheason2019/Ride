@@ -169,6 +169,7 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
                                             summary,
                                         )
                                         .await;
+                                        compact::replace_summary_prompt(&mut messages, &content);
                                         crate::bus::emit_event(&AgentEvent::Compacted(
                                             CompactedEvent {
                                                 agent_id: agent_id.clone(),

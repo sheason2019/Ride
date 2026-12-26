@@ -368,6 +368,7 @@ impl DbConn {
             );
             CREATE INDEX IF NOT EXISTS idx_records_seq ON records(seq);
             CREATE INDEX IF NOT EXISTS idx_records_compaction ON records(is_compaction, state, idx);
+            CREATE INDEX IF NOT EXISTS idx_records_writing ON records(role, idx) WHERE state = 1;
             CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
                 body,
                 content='',
@@ -513,14 +514,20 @@ impl DbConn {
                     "SELECT idx, payload FROM records WHERE idx >= ?1 AND idx < ?2 ORDER BY idx ASC",
                     &[SqlVal::Int(s), SqlVal::Int(e_i)],
                 )
-                .unwrap_or_default()
+                .unwrap_or_else(|err| {
+                    eprintln!("warning: records_range_asc query failed: {err}");
+                    Default::default()
+                })
             }
             None => self
                 .execute(
                     "SELECT idx, payload FROM records WHERE idx >= ?1 ORDER BY idx ASC",
                     &[SqlVal::Int(s)],
                 )
-                .unwrap_or_default(),
+                .unwrap_or_else(|err| {
+                    eprintln!("warning: records_range_asc query failed: {err}");
+                    Default::default()
+                }),
         };
         rows.into_iter()
             .filter_map(|row| {
@@ -565,7 +572,10 @@ impl DbConn {
                     "SELECT payload FROM records WHERE idx >= ?1 AND idx < ?2 AND is_compaction = 0 ORDER BY idx ASC",
                     &[SqlVal::Int(kept as i64), SqlVal::Int(summary_idx)],
                 )
-                .unwrap_or_default();
+                .unwrap_or_else(|err| {
+                    eprintln!("warning: context_records kept query failed: {err}");
+                    Default::default()
+                });
             for row in kept_rows {
                 if let Some(raw) = row.first().and_then(SqlVal::as_text)
                     && let Ok(rec) = serde_json::from_str(raw)
@@ -629,7 +639,10 @@ impl DbConn {
                 "SELECT idx, payload FROM records WHERE seq > ?1 ORDER BY idx ASC",
                 &[SqlVal::Int(seq_i)],
             )
-            .unwrap_or_default();
+            .unwrap_or_else(|err| {
+                eprintln!("warning: records_since_seq query failed: {err}");
+                Default::default()
+            });
         rows.into_iter()
             .filter_map(|row| {
                 let idx = usize::try_from(row.first()?.as_i64()?).ok()?;

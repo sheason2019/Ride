@@ -198,16 +198,21 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         )
         .await
         .map_err(|err| err.guest_error())?;
+        let local_only =
+            bus.effective_channel_locality(&resolved) == crate::asyncapi::ChannelLocality::Local;
         let stream = bus
             .subscribe_liveliness(&resolved, history)
             .await?
-            .map(|ev| {
-                Ok(bindings::ride::kernel::bus::LivelinessEvent {
-                    channel: ev.channel,
-                    caller: ev.caller.0,
-                    peer: ev.peer,
-                    alive: ev.alive,
-                })
+            .filter_map(move |ev| {
+                let drop_remote = local_only && ev.peer.is_some();
+                std::future::ready((!drop_remote).then_some(Ok(
+                    bindings::ride::kernel::bus::LivelinessEvent {
+                        channel: ev.channel,
+                        caller: ev.caller.0,
+                        peer: ev.peer,
+                        alive: ev.alive,
+                    },
+                )))
             })
             .boxed();
         accessor

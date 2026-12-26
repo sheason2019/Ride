@@ -173,8 +173,7 @@ pub fn resolve(machine_code: &str, cwd: &str) -> Result<Route, String> {
         .ok_or_else(|| format!("machine `{machine_code}` is not online"))
 }
 
-/// Reads `<machine-code>:<directory>` (also tolerating legacy
-/// `<machine-code>@<connect-id>:<directory>`) as the physical machine code
+/// Reads `<machine-code>:<directory>` as the physical machine code
 /// and the directory it works in. Everything after the first `:` is the
 /// directory, so a drive letter or a colon inside one is not a separator.
 pub fn parse_machine_url(text: &str) -> Result<(String, String), String> {
@@ -182,25 +181,12 @@ pub fn parse_machine_url(text: &str) -> Result<(String, String), String> {
     let (head, cwd) = text
         .split_once(':')
         .ok_or_else(|| format!("`{text}` names no directory: `<machine-code>:<directory>`"))?;
-    let code = match head.split_once('@') {
-        Some((code, connect)) => {
-            if code.trim().is_empty() || connect.trim().is_empty() {
-                return Err(format!(
-                    "`{text}` names no machine: `<machine-code>:<directory>`"
-                ));
-            }
-            code.trim()
-        }
-        None => {
-            let trimmed = head.trim();
-            if trimmed.is_empty() {
-                return Err(format!(
-                    "`{text}` names no machine: `<machine-code>:<directory>`"
-                ));
-            }
-            trimmed
-        }
-    };
+    let code = head.trim();
+    if code.is_empty() || code.contains('@') {
+        return Err(format!(
+            "`{text}` names no machine: `<machine-code>:<directory>`"
+        ));
+    }
     if cwd.trim().is_empty() {
         return Err(format!("`{text}` names no directory after `:`"));
     }

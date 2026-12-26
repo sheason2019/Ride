@@ -46,8 +46,15 @@ impl Cache {
     }
 
     /// One file of `owner`'s media, as the conversation names it; none when
-    /// the name climbs out of the media directory or is not a path below it.
+    /// the owner or relative name climbs out of the media directory.
     pub fn media(&self, owner: &str, relative: &str) -> Option<PathBuf> {
+        if owner.is_empty()
+            || owner == "."
+            || owner == ".."
+            || owner.contains(['/', '\\', ':', '\0'])
+        {
+            return None;
+        }
         let mut path = self.owner(owner).join(MEDIA);
         for part in relative.split('/') {
             if part.is_empty() || part == "." || part == ".." || part.contains('\\') {

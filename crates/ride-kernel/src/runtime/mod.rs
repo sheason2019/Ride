@@ -23,7 +23,8 @@ pub use peer::MountedModule;
 pub use sync::{ModuleSyncState, ModulesUpdated, SyncReason};
 
 use crate::auth::PeerCredential;
-use crate::host::{DEFAULT_PORT, RidePaths, local_url};
+use crate::host::{DEFAULT_PORT, RidePaths};
+use crate::locator::local_locator;
 use crate::module::channel::ModuleChannel;
 use crate::module::{LoaderContext, ModuleLoader, ModuleReport, ModuleRpcExt};
 use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
@@ -116,7 +117,7 @@ impl KernelConfig {
     pub fn peer_local(paths: RidePaths, url: Option<String>) -> Self {
         let resolved = url
             .or_else(|| KernelRuntime::running_central_url(&paths))
-            .unwrap_or_else(|| local_url(DEFAULT_PORT));
+            .unwrap_or_else(|| local_locator(DEFAULT_PORT));
         Self::peer(resolved).with_paths(paths)
     }
 

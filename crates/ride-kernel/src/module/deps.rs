@@ -676,7 +676,16 @@ impl ModuleLoader {
             .into_iter()
             .filter_map(|state| {
                 let dirs = ModuleDirs::new(&self.context.paths, &state.id);
-                self.installed_manifest(&dirs).ok()
+                match self.installed_manifest(&dirs) {
+                    Ok(m) => Some(m),
+                    Err(err) => {
+                        eprintln!(
+                            "warning: skipping unreadable manifest for `{}`: {err}",
+                            state.id
+                        );
+                        None
+                    }
+                }
             })
             .collect()
     }

@@ -10,9 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::identity::{
-    CanonicalId, canonicalize_channel, channel_pattern_matches, compile_address_template,
-};
+use crate::identity::{CanonicalId, channel_pattern_matches, compile_address_template};
 pub use schema::{PayloadValidator, SchemaCompiler, are_payloads_compatible};
 
 /// Default channel access policy declared by the channel authority (`x-default-permissions`).
@@ -237,6 +235,11 @@ impl CompiledAsyncApi {
                 ));
             };
             let ch = &spec.channels[ch_key];
+            if op.mode == OperationMode::Virtual && op.action == OperationAction::Receive {
+                return Err(format!(
+                    "operation `{name}` cannot use action `receive` with mode `virtual`"
+                ));
+            }
             let has_reply_binding = op.reply.as_ref().is_some_and(|r| !r.messages.is_empty());
             let req_pending = resolve_message_validator(
                 spec,
@@ -416,7 +419,12 @@ fn resolve_message_validator(
     has_reply_binding: bool,
     op_name: &str,
 ) -> Result<PendingValidator, String> {
-    let target_ref = if let Some(first) = explicit_refs.first() {
+    let target_ref = if explicit_refs.len() > 1 {
+        return Err(format!(
+            "operation `{op_name}` declares {} message refs; only a single schema ref is supported",
+            explicit_refs.len()
+        ));
+    } else if let Some(first) = explicit_refs.first() {
         first.ref_path.clone()
     } else if is_request
         && !has_reply_binding
@@ -479,11 +487,6 @@ fn compile_message_object(
     };
     let root = compiler.compile_payload(payload, op_name)?;
     Ok(PendingValidator::Json { root, max_bytes })
-}
-
-/// Validates a concrete runtime channel name and rejects wildcards.
-pub fn validate_concrete_channel(raw: &str) -> Result<String, String> {
-    canonicalize_channel(raw)
 }
 
 #[cfg(test)]

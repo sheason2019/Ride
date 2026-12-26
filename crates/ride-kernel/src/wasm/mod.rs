@@ -188,6 +188,8 @@ pub trait BusModule: Send + Sync + 'static {
     fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
         Box::pin(async { None })
     }
+
+    fn abort_actor(&self) {}
 }
 
 mod authz;

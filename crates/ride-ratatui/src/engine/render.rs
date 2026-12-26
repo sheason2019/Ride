@@ -17,7 +17,6 @@ pub use super::render_card::{
 use super::style::{BorderStyle, Style, SurfaceTone, TextAlign, TextWrap};
 use super::theme::SurfaceTheme;
 use super::widgets::editor::{all_wrapped_rows, cursor_visual_pos};
-use super::widgets::markdown::render_lines_at;
 use super::widgets::text::{CONTENT_PAD, clip_display_width, fit_ellipsis, wrap_chunks};
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -146,12 +145,13 @@ fn paint_node(
         } => {
             let md_theme = ctx.theme.markdown_theme(Some(bg), *dimmed);
             let layout_w = inner_lrect.width.max(1) as usize;
-            let lines = dom
-                .widgets
-                .markdown_caches
-                .get_mut(&id)
-                .map(|c| c.render(content, layout_w, md_theme, CONTENT_PAD, false))
-                .unwrap_or_else(|| render_lines_at(content, layout_w, md_theme, CONTENT_PAD));
+            let lines = dom.widgets.markdown_caches.entry(id).or_default().render(
+                content,
+                layout_w,
+                md_theme,
+                CONTENT_PAD,
+                false,
+            );
             let start = skip_top.min(lines.len());
             let end = (start + inner.height as usize).min(lines.len());
             paint_lines_safe(ctx.buf, inner, &lines[start..end], bg);

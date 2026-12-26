@@ -103,14 +103,6 @@
     padding-top: max(14vh, calc(1rem + var(--inset-top, 0px)));
   }
 
-  .ride-sheet-top-bounds {
-    max-height: calc(100vh - 1rem - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
-    max-height: calc(100dvh - 1rem - var(--inset-bottom, 0px) - var(--keyboard-height, 0px));
-    padding-top: calc(1.25rem + var(--ride-window-chrome-top, 0px) + var(--inset-top, 0px));
-    padding-right: calc(1.25rem + var(--inset-right, 0px));
-    padding-left: calc(1.25rem + var(--inset-left, 0px));
-  }
-
   .ride-sheet-bottom-bounds {
     max-height: calc(100vh - 1rem - var(--inset-top, 0px));
     max-height: calc(100dvh - 1rem - var(--inset-top, 0px));

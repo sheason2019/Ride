@@ -238,19 +238,29 @@ async fn run_sync(agent_id: String, mut stop: watch::Receiver<()>) {
                         (cur_epoch, cur_seq) = next;
                     }
                     LiveDecision::Apply => {
-                        if let Err(err) = replica::apply_event(&agent_id, live.seq, &live.event) {
-                            replica::failed(&agent_id, err);
-                            let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
-                                return;
-                            };
-                            (cur_epoch, cur_seq) = next;
-                            continue;
+                        match replica::apply_event(&agent_id, live.seq, &live.event) {
+                            Ok(true) => cur_seq = live.seq,
+                            Ok(false) => {
+                                let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
+                                    return;
+                                };
+                                (cur_epoch, cur_seq) = next;
+                            }
+                            Err(err) => {
+                                replica::failed(&agent_id, err);
+                                let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
+                                    return;
+                                };
+                                (cur_epoch, cur_seq) = next;
+                            }
                         }
-                        cur_seq = live.seq;
                     }
                 }
             }
             _ = link.notified() => {
+                if sub.is_none() {
+                    sub = bus::subscribe(live_channel(&agent_id)).await.ok();
+                }
                 let Some(next) = catchup_until_ready(&agent_id, &link, &mut stop).await else {
                     return;
                 };

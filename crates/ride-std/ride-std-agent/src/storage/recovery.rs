@@ -532,4 +532,110 @@ mod tests {
             assert_eq!(d.last_assistant_usage(), None);
         });
     }
+
+    #[test]
+    fn last_assistant_usage_merges_dirty_and_sqlite_rows_descending() {
+        let conv = Conversation::new_empty();
+        conv.mutate(|d| {
+            let mut old_assistant = record(
+                "a_old",
+                Role::Assistant,
+                State::Done,
+                vec![ContentBlock::Text("old".into())],
+            );
+            old_assistant.input_tokens = Some(10);
+            old_assistant.output_tokens = Some(5);
+            d.push_record(old_assistant, 1);
+
+            let mut newer_assistant = record(
+                "a_new",
+                Role::Assistant,
+                State::Done,
+                vec![ContentBlock::Text("new".into())],
+            );
+            newer_assistant.input_tokens = Some(42);
+            newer_assistant.output_tokens = Some(7);
+            d.push_record(newer_assistant, 2);
+            d.flush_dirty().unwrap();
+
+            let mut compaction = record(
+                "c_boundary",
+                Role::System,
+                State::Done,
+                vec![ContentBlock::Text("summary".into())],
+            );
+            compaction.prompt.extra_json = Some(r#"{"kind":"compaction"}"#.into());
+            d.push_record(compaction, 3);
+            assert_eq!(d.last_assistant_usage(), None);
+
+            d.flush_dirty().unwrap();
+            let mut post_compact = record(
+                "a_post",
+                Role::Assistant,
+                State::Done,
+                vec![ContentBlock::Text("after".into())],
+            );
+            post_compact.input_tokens = Some(99);
+            post_compact.output_tokens = Some(11);
+            d.push_record(post_compact, 4);
+            assert_eq!(
+                d.last_assistant_usage().and_then(|u| u.input_tokens),
+                Some(99)
+            );
+        });
+    }
+
+    #[test]
+    fn last_assistant_usage_respects_sqlite_chunk_boundary_over_older_dirty_row() {
+        let conv = Conversation::new_empty();
+        conv.mutate(|d| {
+            for idx in 0u64..40 {
+                let mut rec = record(
+                    &format!("r{idx}"),
+                    if idx == 7 {
+                        Role::Assistant
+                    } else {
+                        Role::User
+                    },
+                    State::Done,
+                    vec![ContentBlock::Text(format!("msg-{idx}"))],
+                );
+                if idx == 7 {
+                    rec.input_tokens = Some(42);
+                    rec.output_tokens = Some(9);
+                }
+                d.push_record(rec, idx + 1);
+            }
+            d.flush_dirty().unwrap();
+
+            // Modify row 5 in dirty_records (older than flushed row 7, across the 32-row chunk boundary).
+            let mut older_dirty = record(
+                "r5",
+                Role::Assistant,
+                State::Done,
+                vec![ContentBlock::Text("dirty-older".into())],
+            );
+            older_dirty.input_tokens = Some(5);
+            older_dirty.output_tokens = Some(1);
+            d.dirty_records.insert(5, (41, older_dirty));
+            assert_eq!(
+                d.last_assistant_usage().and_then(|u| u.input_tokens),
+                Some(42)
+            );
+
+            // Even if dirty row 5 becomes a compaction boundary, flushed row 7 is newer and must win.
+            let mut older_compact = record(
+                "r5",
+                Role::System,
+                State::Done,
+                vec![ContentBlock::Text("older-compact".into())],
+            );
+            older_compact.prompt.extra_json = Some(r#"{"kind":"compaction"}"#.into());
+            d.dirty_records.insert(5, (42, older_compact));
+            assert_eq!(
+                d.last_assistant_usage().and_then(|u| u.input_tokens),
+                Some(42)
+            );
+        });
+    }
 }

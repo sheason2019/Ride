@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, memo } from 'react';
 import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -64,7 +64,7 @@ export function groupRowParts(parts: ChatPart[]): RenderSegment[] {
   return segments;
 }
 
-export function ChatRow({
+export const ChatRow = memo(function ChatRow({
   row,
   agentId,
   openState,
@@ -315,4 +315,4 @@ export function ChatRow({
       })}
     </div>
   );
-}
+});

@@ -93,13 +93,6 @@ impl StreamMarkdownCache {
         }
         out
     }
-
-    /// The wrap a settled answer keeps: none. It was rendered whole, and
-    /// nothing reads its incremental state again — a finished reply does
-    /// not carry a second copy of itself in the cache.
-    pub fn keep_while_streaming(self, streaming: bool) -> Self {
-        if streaming { self } else { Self::default() }
-    }
 }
 
 /// The reply's first line opens on the filled circle, the mark of an answer:

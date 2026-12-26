@@ -19,8 +19,8 @@ use crate::identity::{canonicalize_channel, decode_channel_tail};
 use crate::permission_broker::ApprovalBroker;
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, NetworkLink, WirePubMeta, build_local_session_config, format_peer_uid,
-    fresh_connect_id, guest_liveliness_key, peer_node_seg, read_attachment,
-    sanitize_remote_call_chain, sanitize_remote_caller, subscribe_guest_liveliness_stream,
+    fresh_connect_id, guest_liveliness_key, peer_node_seg, sanitize_remote_call_chain,
+    sanitize_remote_caller_for_role, subscribe_guest_liveliness_stream, try_read_attachment,
 };
 use crate::zenoh_proto::{ZenohGuard, run_zenoh_sync, wasm_executor};
 
@@ -31,9 +31,8 @@ pub(super) fn next_instance_id() -> u64 {
 }
 
 pub(super) struct PatternDecl {
-    pub(super) bcast_sub: ZenohGuard<Subscriber<()>>,
-    pub(super) node_sub: ZenohGuard<Subscriber<()>>,
-    pub(super) _gather_q: Option<ZenohGuard<Queryable<()>>>,
+    pub(super) subs: Vec<ZenohGuard<Subscriber<()>>>,
+    pub(super) _gather_qs: Vec<ZenohGuard<Queryable<()>>>,
 }
 
 pub(super) struct DrainingEntry {
@@ -603,10 +602,7 @@ impl Bus {
             module.subscriptions(),
             false,
         );
-        let pubsub_guards = decls
-            .into_values()
-            .flat_map(|d| [d.bcast_sub, d.node_sub])
-            .collect();
+        let pubsub_guards = decls.into_values().flat_map(|d| d.subs).collect();
         self.0
             .draining
             .lock()
@@ -703,12 +699,18 @@ impl Bus {
         &self,
         prefix: &str,
         sample: &zenoh::sample::Sample,
+        from_network: bool,
     ) -> Option<(String, WirePubMeta, Vec<u8>)> {
         let channel = decode_channel_tail(prefix, sample.key_expr().as_str()).ok()?;
+        if from_network
+            && self.effective_channel_locality(&channel) == crate::asyncapi::ChannelLocality::Local
+        {
+            return None;
+        }
         let att = sample.attachment()?;
         let mut meta = serde_json::from_slice::<WirePubMeta>(&att.to_bytes()).ok()?;
-        if self.role() == NodeRole::Central && !meta.local {
-            let caller = sanitize_remote_caller(Some(meta.caller));
+        if from_network {
+            let caller = sanitize_remote_caller_for_role(self.role(), Some(meta.caller));
             meta.call_chain = sanitize_remote_call_chain(meta.call_chain, &caller)
                 .into_iter()
                 .map(|k| k.0)
@@ -718,14 +720,18 @@ impl Bus {
         Some((channel, meta, sample.payload().to_bytes().into_owned()))
     }
 
-    pub(super) fn decode_gather_query(&self, query: &zenoh::query::Query) -> Option<DecodedGather> {
-        let att = read_attachment(query);
-        if !att.local && self.role() != NodeRole::Central {
+    pub(super) fn decode_gather_query(
+        &self,
+        query: &zenoh::query::Query,
+        from_network: bool,
+    ) -> Option<DecodedGather> {
+        let att = try_read_attachment(query).ok()?;
+        if from_network && self.role() != NodeRole::Central {
             return None;
         }
         let channel = decode_gather_channel(query.key_expr().as_str()).ok()?;
-        let (caller, call_chain) = if self.role() == NodeRole::Central && !att.local {
-            let c = sanitize_remote_caller(att.caller);
+        let (caller, call_chain) = if from_network {
+            let c = sanitize_remote_caller_for_role(self.role(), att.caller);
             let chain = sanitize_remote_call_chain(att.call_chain, &c);
             (c, chain)
         } else {
@@ -748,7 +754,7 @@ impl Bus {
             channel,
             payload,
             timeout_ms: att.timeout_ms,
-            local: att.local,
+            from_network,
         })
     }
 }
@@ -767,7 +773,7 @@ pub(super) struct DecodedGather {
     pub(super) channel: String,
     pub(super) payload: Vec<u8>,
     pub(super) timeout_ms: Option<u64>,
-    pub(super) local: bool,
+    pub(super) from_network: bool,
 }
 
 fn decode_gather_channel(key_expr: &str) -> Result<String, String> {

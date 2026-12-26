@@ -431,18 +431,19 @@ impl Bus {
                 key_expr,
                 opts: inner_opts,
             } => {
-                self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
-                    caller: &meta.caller,
-                    action: OperationAction::Send,
-                    mode: OperationMode::Request,
-                    channel: &meta.channel,
-                    payload: &payload,
-                    call_chain: &meta.call_chain,
-                    timeout,
-                    from_network,
-                })
-                .await?;
-                query_remote_unary(RemoteQuery {
+                let auth = self
+                    .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                        caller: &meta.caller,
+                        action: OperationAction::Send,
+                        mode: OperationMode::Request,
+                        channel: &meta.channel,
+                        payload: &payload,
+                        call_chain: &meta.call_chain,
+                        timeout,
+                        from_network,
+                    })
+                    .await?;
+                let reply = query_remote_unary(RemoteQuery {
                     session: &central
                         .session()
                         .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?,
@@ -453,28 +454,34 @@ impl Bus {
                     payload: &payload,
                     opts: &inner_opts,
                 })
-                .await
+                .await?;
+                Bus::validate_reply_payload(&auth, &meta.channel, &reply)?;
+                Ok(reply)
             }
             DispatchTarget::RemoteCentral => {
-                self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
-                    caller: &meta.caller,
-                    action: OperationAction::Send,
-                    mode: OperationMode::Request,
-                    channel: &meta.channel,
-                    payload: &payload,
-                    call_chain: &meta.call_chain,
-                    timeout,
-                    from_network,
-                })
-                .await?;
-                self.call_central_unary(
-                    &meta.caller,
-                    &meta.call_chain,
-                    &meta.channel,
-                    &payload,
-                    &opts,
-                )
-                .await
+                let auth = self
+                    .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                        caller: &meta.caller,
+                        action: OperationAction::Send,
+                        mode: OperationMode::Request,
+                        channel: &meta.channel,
+                        payload: &payload,
+                        call_chain: &meta.call_chain,
+                        timeout,
+                        from_network,
+                    })
+                    .await?;
+                let reply = self
+                    .call_central_unary(
+                        &meta.caller,
+                        &meta.call_chain,
+                        &meta.channel,
+                        &payload,
+                        &opts,
+                    )
+                    .await?;
+                Bus::validate_reply_payload(&auth, &meta.channel, &reply)?;
+                Ok(reply)
             }
             DispatchTarget::Local((instance_id, key, module, subscription, _retired)) => {
                 let (channel, delivery, target_bus, auth) = self
@@ -500,11 +507,7 @@ impl Bus {
                     })?,
                     None => call.await,
                 }?;
-                if let Some(auth) = auth {
-                    auth.reply_validator.validate_bytes(&reply).map_err(|err| {
-                        KernelError::invalid(format!("invalid reply payload on `{channel}`: {err}"))
-                    })?;
-                }
+                Bus::validate_reply_payload(&auth, &channel, &reply)?;
                 Ok(reply)
             }
         }
@@ -705,18 +708,19 @@ impl Bus {
         opts: GatherOptions,
     ) -> Result<Vec<ContributionData>, String> {
         let call_chain = normalize_call_chain(&caller, call_chain);
-        self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
-            caller: &caller,
-            action: OperationAction::Send,
-            mode: OperationMode::Gather,
-            channel,
-            payload: &payload,
-            call_chain: &call_chain,
-            timeout: opts.timeout_ms.map(Duration::from_millis),
-            from_network: false,
-        })
-        .await
-        .map_err(|err| err.guest_error())?;
+        let auth = self
+            .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
+                caller: &caller,
+                action: OperationAction::Send,
+                mode: OperationMode::Gather,
+                channel,
+                payload: &payload,
+                call_chain: &call_chain,
+                timeout: opts.timeout_ms.map(Duration::from_millis),
+                from_network: false,
+            })
+            .await
+            .map_err(|err| err.guest_error())?;
         let local_only = self.effective_channel_locality(channel) == ChannelLocality::Local;
         let (want_local, want_remote) = match opts.scope {
             GatherScope::Local => (true, false),
@@ -744,13 +748,12 @@ impl Bus {
         } else {
             None
         };
-        let make_att = |peer_uid: Option<String>, local: bool| -> Result<Vec<u8>, String> {
+        let make_att = |peer_uid: Option<String>| -> Result<Vec<u8>, String> {
             serde_json::to_vec(&WireQueryMeta {
                 peer_uid,
                 caller: Some(caller.as_str().to_string()),
                 call_chain: call_chain_raw.clone(),
                 timeout_ms: opts.timeout_ms,
-                local,
                 ..Default::default()
             })
             .map_err(|err| err.to_string())
@@ -762,8 +765,8 @@ impl Bus {
                     gather_selector(CENTRAL_NODE_SEG, channel)?,
                 );
                 let (local_att, remote_att) = (
-                    make_att(peer, true)?,
-                    make_att(zpeer.peer_uid().map(str::to_string), false)?,
+                    make_att(peer)?,
+                    make_att(zpeer.peer_uid().map(str::to_string))?,
                 );
                 let (local_res, remote_res) = futures::join!(
                     collect_gather(
@@ -794,7 +797,7 @@ impl Bus {
                     &sel,
                     Locality::SessionLocal,
                     query_timeout,
-                    make_att(peer, true)?,
+                    make_att(peer)?,
                     payload,
                 )
                 .await?
@@ -806,13 +809,22 @@ impl Bus {
                     &sel,
                     Locality::Remote,
                     query_timeout,
-                    make_att(zpeer.peer_uid().map(str::to_string), false)?,
+                    make_att(zpeer.peer_uid().map(str::to_string))?,
                     payload,
                 )
                 .await?
             }
             (false, None) => Vec::new(),
         };
+        if let Some(a) = &auth {
+            for item in &mut items {
+                if let Ok(bytes) = &item.outcome
+                    && let Err(err) = a.reply_validator.validate_bytes(bytes)
+                {
+                    item.outcome = Err(format!("invalid gather reply on `{channel}`: {err}"));
+                }
+            }
+        }
         items.sort_by(|a, b| a.source.cmp(&b.source));
         items.dedup_by(|a, b| a.source == b.source);
         Ok(items)
@@ -855,18 +867,13 @@ impl Bus {
         .map_err(|err| err.guest_error())?;
         let locality_rule = self.effective_channel_locality(channel);
         let (session, node_seg) = self.session_and_node();
-        let (key_expr, locality, is_local) = match opts.target {
-            PublishTarget::Local => (
-                node_pub_key(node_seg, channel)?,
-                Locality::SessionLocal,
-                true,
-            ),
+        let (key_expr, locality) = match opts.target {
+            PublishTarget::Local => (node_pub_key(node_seg, channel)?, Locality::SessionLocal),
             PublishTarget::Central => {
                 if self.role() == NodeRole::Central {
                     (
                         node_pub_key(CENTRAL_NODE_SEG, channel)?,
                         Locality::SessionLocal,
-                        true,
                     )
                 } else {
                     if locality_rule == ChannelLocality::Local {
@@ -875,11 +882,7 @@ impl Bus {
                     if !self.peer_link().is_some_and(|p| p.is_linked()) {
                         return Err("peer link is offline".to_string());
                     }
-                    (
-                        node_pub_key(CENTRAL_NODE_SEG, channel)?,
-                        Locality::Remote,
-                        false,
-                    )
+                    (node_pub_key(CENTRAL_NODE_SEG, channel)?, Locality::Remote)
                 }
             }
             PublishTarget::Peer(target_peer) => {
@@ -898,15 +901,14 @@ impl Bus {
                 (
                     node_pub_key(&peer_node_seg(&target_peer), channel)?,
                     Locality::Remote,
-                    false,
                 )
             }
             PublishTarget::Broadcast => {
                 let key = bus_pub_key(channel)?;
                 if locality_rule != ChannelLocality::Local {
-                    (key, Locality::Any, false)
+                    (key, Locality::Any)
                 } else {
-                    (key, Locality::SessionLocal, true)
+                    (key, Locality::SessionLocal)
                 }
             }
         };
@@ -914,7 +916,6 @@ impl Bus {
             caller: caller.as_str().to_string(),
             call_chain: call_chain.into_iter().map(|k| k.0).collect(),
             peer,
-            local: is_local,
         };
         let meta_bytes = serde_json::to_vec(&meta).map_err(|err| err.to_string())?;
         session

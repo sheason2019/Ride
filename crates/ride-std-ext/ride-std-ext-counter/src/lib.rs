@@ -143,7 +143,9 @@ impl HttpHandler for CounterComponent {
                 json_response(200, &snap)
             }
             (Method::Post, "/api/counter") => {
-                let body = consume_body(request).await?;
+                let Some(body) = consume_body(request).await? else {
+                    return json_response(413, &json!({ "error": "request body too large" }));
+                };
                 match serde_json::from_slice::<CounterCommand>(&body) {
                     Ok(cmd) => {
                         let count = apply_counter_command(&COUNTER_VALUE, cmd);
@@ -168,20 +170,30 @@ impl HttpHandler for CounterComponent {
     }
 }
 
-async fn consume_body(request: Request) -> Result<Vec<u8>, ErrorCode> {
+const MAX_BODY_BYTES: usize = 64 * 1024;
+
+async fn consume_body(request: Request) -> Result<Option<Vec<u8>>, ErrorCode> {
     let (done_tx, done_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
     let (mut stream, trailers_rx) = Request::consume_body(request, done_rx);
     let mut bytes = Vec::new();
+    let mut too_large = false;
     loop {
         let (status, chunk) = stream.read(Vec::with_capacity(4096)).await;
-        bytes.extend_from_slice(&chunk);
+        if !too_large {
+            if bytes.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
+                too_large = true;
+                bytes.clear();
+            } else {
+                bytes.extend_from_slice(&chunk);
+            }
+        }
         if matches!(status, StreamResult::Dropped) {
             break;
         }
     }
     let _ = done_tx.write(Ok(())).await;
     trailers_rx.await?;
-    Ok(bytes)
+    Ok((!too_large).then_some(bytes))
 }
 
 fn json_response<T: Serialize>(status: u16, value: &T) -> Result<Response, ErrorCode> {

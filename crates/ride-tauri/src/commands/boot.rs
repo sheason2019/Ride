@@ -49,7 +49,7 @@ async fn connect_peer_locked(
 ) -> Result<BootStatus, Failure> {
     let (base, clean_token) = resolve_target(url, token).await?;
     state.shutdown_peer();
-    let connect_id = if ride_kernel::is_loopback(&base)
+    let connect_id = if ride_kernel::locator_is_loopback(&base)
         && let Some(cid) = KernelRuntime::embedded_orchestrator().map(|o| o.connect_id())
     {
         cid

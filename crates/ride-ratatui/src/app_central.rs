@@ -116,7 +116,7 @@ impl TuiAppHost {
                 if !self.active_is_local && self.peer.url() == url {
                     let paths = self.paths.clone();
                     let local_url = KernelRuntime::running_central_url(&paths)
-                        .unwrap_or_else(|| ride_kernel::local_url(ride_kernel::DEFAULT_PORT));
+                        .unwrap_or_else(|| ride_kernel::local_locator(ride_kernel::DEFAULT_PORT));
                     self.jobs.push(Box::pin(connect_central_job(
                         paths, local_url, None, true, false,
                     )));
@@ -327,7 +327,7 @@ pub(crate) async fn install_module_job(peer: KernelRuntime, spec: String) -> Cen
     if local_path.exists() {
         let res = match ride_kernel::module::prepare_local_install(
             local_path,
-            ride_kernel::is_loopback(peer.url()),
+            ride_kernel::locator_is_loopback(peer.url()),
             true,
         ) {
             Ok(ride_kernel::module::LocalModulePayload::Path(abs)) => {
@@ -485,7 +485,7 @@ pub async fn run_connect(
     let cfg = match (url, token) {
         (Some(u), Some(t)) => KernelConfig::peer(u).with_token(t),
         (None, Some(t)) => {
-            KernelConfig::peer(ride_kernel::local_url(ride_kernel::DEFAULT_PORT)).with_token(t)
+            KernelConfig::peer(ride_kernel::local_locator(ride_kernel::DEFAULT_PORT)).with_token(t)
         }
         (u, None) => KernelConfig::peer_local(ride_kernel::RidePaths::default(), u),
     }

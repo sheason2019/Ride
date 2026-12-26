@@ -479,13 +479,14 @@ pub(crate) async fn push_local_module(
     path: &std::path::Path,
     approve: &[String],
 ) -> Result<ModuleReport, Box<dyn std::error::Error>> {
-    let report =
-        match prepare_local_install(path, ride_kernel::host::is_loopback(peer.locator()), true)? {
-            LocalModulePayload::Path(abs) => {
-                peer.install_path(&abs.to_string_lossy(), approve).await?
-            }
-            LocalModulePayload::Archive(archive) => peer.install(archive, approve).await?,
-        };
+    let report = match prepare_local_install(
+        path,
+        ride_kernel::locator_is_loopback(peer.locator()),
+        true,
+    )? {
+        LocalModulePayload::Path(abs) => peer.install_path(&abs.to_string_lossy(), approve).await?,
+        LocalModulePayload::Archive(archive) => peer.install(archive, approve).await?,
+    };
     Ok(report)
 }
 

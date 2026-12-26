@@ -134,30 +134,51 @@ impl ConversationStore {
                 cache_write_tokens: r.cache_write_tokens,
             })
         };
-        for (_, r) in self.dirty_records.values().rev() {
-            if r.is_compaction() {
-                return None;
-            }
-            if let Some(usage) = extract(r) {
-                return Some(usage);
-            }
-        }
+        let mut dirty_iter = self
+            .dirty_records
+            .iter()
+            .rev()
+            .map(|(&idx, (_, rec))| (idx, rec))
+            .peekable();
         let mut cursor = None;
         loop {
             let chunk = self.conn.trailing_rows(32, cursor);
+            let mut db_idx = 0usize;
+            while db_idx < chunk.len() || (chunk.is_empty() && dirty_iter.peek().is_some()) {
+                let take_dirty = match (dirty_iter.peek(), chunk.get(db_idx)) {
+                    (Some((d_idx, _)), Some((c_idx, _))) => *d_idx >= *c_idx,
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => break,
+                };
+                if take_dirty {
+                    let (d_idx, rec) = dirty_iter.next().expect("peeked dirty");
+                    if let Some((c_idx, _)) = chunk.get(db_idx)
+                        && *c_idx == d_idx
+                    {
+                        cursor = Some(*c_idx);
+                        db_idx += 1;
+                    }
+                    if rec.is_compaction() {
+                        return None;
+                    }
+                    if let Some(usage) = extract(rec) {
+                        return Some(usage);
+                    }
+                } else {
+                    let (c_idx, rec) = &chunk[db_idx];
+                    cursor = Some(*c_idx);
+                    db_idx += 1;
+                    if rec.is_compaction() {
+                        return None;
+                    }
+                    if let Some(usage) = extract(rec) {
+                        return Some(usage);
+                    }
+                }
+            }
             if chunk.is_empty() {
                 return None;
-            }
-            for (idx, rec) in chunk {
-                cursor = Some(idx);
-                if rec.is_compaction() {
-                    return None;
-                }
-                if !self.dirty_records.contains_key(&idx)
-                    && let Some(usage) = extract(&rec)
-                {
-                    return Some(usage);
-                }
             }
         }
     }
@@ -241,7 +262,9 @@ impl ConversationStore {
     }
 
     pub fn search(&mut self, query: &str, limit: u32) -> Vec<Record> {
-        let _ = self.flush_dirty();
+        if let Err(err) = self.flush_dirty() {
+            eprintln!("warning: flush_dirty failed in search: {err}");
+        }
         self.conn.search(query, limit)
     }
 
@@ -295,7 +318,9 @@ impl ConversationStore {
 
     pub fn snapshot_window(&mut self, window: usize) -> SnapshotData {
         self.ensure_invariants();
-        let _ = self.flush_dirty();
+        if let Err(err) = self.flush_dirty() {
+            eprintln!("warning: flush_dirty failed in snapshot_window: {err}");
+        }
         let records = if self.meta.row_count == 0 || window == 0 {
             Vec::new()
         } else {
@@ -320,7 +345,9 @@ impl ConversationStore {
 
     pub fn fetch_page(&mut self, start: u64, limit: usize) -> (String, Vec<(usize, Record)>) {
         self.ensure_invariants();
-        let _ = self.flush_dirty();
+        if let Err(err) = self.flush_dirty() {
+            eprintln!("warning: flush_dirty failed in fetch_page: {err}");
+        }
         (self.meta.epoch.clone(), self.conn.fetch_page(start, limit))
     }
 

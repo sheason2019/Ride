@@ -77,9 +77,19 @@ pub(super) async fn mount(bus: &Bus, module: Arc<dyn BusModule>) -> Result<Modul
     if let Err(err) = module.start(&scoped).await {
         return Err(format!("module `{key}` start failed: {err}"));
     }
-    let placed = insert_entry(bus, instance_id, module, manifest).await?;
-    drop(busy);
-    Ok(placed)
+    match insert_entry(bus, instance_id, Arc::clone(&module), manifest).await {
+        Ok(placed) => {
+            drop(busy);
+            Ok(placed)
+        }
+        Err(err) => {
+            drop(busy);
+            let _ = tokio::time::timeout(DRAIN_TIMEOUT, module.drain()).await;
+            let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, module.teardown()).await;
+            module.abort_actor();
+            Err(err)
+        }
+    }
 }
 
 async fn insert_entry(
@@ -166,8 +176,12 @@ async fn replace_entry(
     instance_id: u64,
     module: Arc<dyn BusModule>,
     busy: Busy<'_>,
-) -> Arc<dyn BusModule> {
+) -> Result<Arc<dyn BusModule>, String> {
     let manifest = module.manifest();
+    {
+        let table = bus.0.table.read().expect("orchestrator lock");
+        check_authority_conflict(&table, key, &manifest)?;
+    }
     let grants = module.grants();
     let new_pub_tx = spawn_observer_queue(bus, key.clone(), Some(instance_id), Arc::clone(&module));
     let new_subs = bus
@@ -176,6 +190,7 @@ async fn replace_entry(
     let (new_retired, _) = tokio::sync::watch::channel(false);
     let (old, old_retired, old_subs, old_pub_tx) = {
         let mut table = bus.0.table.write().expect("orchestrator lock");
+        check_authority_conflict(&table, key, &manifest)?;
         let entry = table
             .modules
             .iter_mut()
@@ -191,10 +206,7 @@ async fn replace_entry(
         entry.grants = grants;
         (old, old_retired, old_subs, old_pub_tx)
     };
-    let pubsub_guards = old_subs
-        .into_values()
-        .flat_map(|decl| [decl.bcast_sub, decl.node_sub])
-        .collect();
+    let pubsub_guards = old_subs.into_values().flat_map(|decl| decl.subs).collect();
     let _ = old_retired.send_replace(true);
     bus.0
         .draining
@@ -206,7 +218,7 @@ async fn replace_entry(
             _pub_tx: old_pub_tx,
         });
     drop(busy);
-    old
+    Ok(old)
 }
 
 async fn finish_swap(
@@ -216,7 +228,15 @@ async fn finish_swap(
     module: Arc<dyn BusModule>,
     busy: Busy<'_>,
 ) -> Result<(), String> {
-    let old = replace_entry(bus, key, instance_id, module, busy).await;
+    let old = match replace_entry(bus, key, instance_id, Arc::clone(&module), busy).await {
+        Ok(old) => old,
+        Err(err) => {
+            let _ = tokio::time::timeout(DRAIN_TIMEOUT, module.drain()).await;
+            let _ = tokio::time::timeout(TEARDOWN_TIMEOUT, module.teardown()).await;
+            module.abort_actor();
+            return Err(err);
+        }
+    };
     let bus_retire = bus.clone();
     let module_name = key.to_string();
     crate::zenoh_proto::wasm_executor()
@@ -284,8 +304,9 @@ async fn retire(bus: Bus, name: String, module: Arc<dyn BusModule>) {
         Ok(_) => {}
         Err(_) => {
             eprintln!(
-                "module `{name}` did not tear down within {TEARDOWN_TIMEOUT:?}; dropping store"
+                "module `{name}` did not tear down within {TEARDOWN_TIMEOUT:?}; aborting actor"
             );
+            module.abort_actor();
         }
     }
     let mut draining = bus
@@ -310,11 +331,14 @@ async fn declare_module_sub(
     pub_tx: mpsc::UnboundedSender<Delivery>,
     pattern: String,
 ) -> Result<Subscriber<()>, String> {
+    let from_network = matches!(origin, Locality::Remote);
     session
         .declare_subscriber(key_expr)
         .allowed_origin(origin)
         .callback(move |sample| {
-            let Some((channel, meta, payload)) = bus.decode_pub_sample(&prefix, &sample) else {
+            let Some((channel, meta, payload)) =
+                bus.decode_pub_sample(&prefix, &sample, from_network)
+            else {
                 return;
             };
             bus.0.observers_in_flight.fetch_add(1, Ordering::AcqRel);
@@ -349,12 +373,13 @@ async fn handle_gather_query(
     key: ModuleKey,
     module: Arc<dyn BusModule>,
     pattern: String,
+    from_network: bool,
     query: zenoh::query::Query,
 ) {
-    let Some(g) = bus.decode_gather_query(&query) else {
+    let Some(g) = bus.decode_gather_query(&query, from_network) else {
         return;
     };
-    if !g.local
+    if g.from_network
         && let Err(err) = bus
             .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
                 caller: &g.caller,
@@ -437,33 +462,72 @@ async fn declare_one_pattern(
                     && crate::identity::channel_pattern_matches(&op.pattern, &pat)
             })
         });
-    let origin = if local_only {
-        Locality::SessionLocal
-    } else {
-        Locality::Any
+    let mut subs = Vec::with_capacity(if local_only { 2 } else { 4 });
+    let (bcast_l, node_l) = futures::future::join(
+        declare_module_sub(
+            &session,
+            &bk,
+            KEY_BUS_PUB_PREFIX.to_string(),
+            Locality::SessionLocal,
+            bus.clone(),
+            pub_tx.clone(),
+            pat.clone(),
+        ),
+        declare_module_sub(
+            &session,
+            &nk,
+            node_pub_prefix(&node_seg),
+            Locality::SessionLocal,
+            bus.clone(),
+            pub_tx.clone(),
+            pat.clone(),
+        ),
+    )
+    .await;
+    let (Ok(b_local), Ok(n_local)) = (bcast_l, node_l) else {
+        return None;
     };
-    let bcast_fut = declare_module_sub(
-        &session,
-        &bk,
-        KEY_BUS_PUB_PREFIX.to_string(),
-        origin,
-        bus.clone(),
-        pub_tx.clone(),
-        pat.clone(),
-    );
-    let node_fut = declare_module_sub(
-        &session,
-        &nk,
-        node_pub_prefix(&node_seg),
-        origin,
-        bus.clone(),
-        pub_tx,
-        pat.clone(),
-    );
-    let gather_fut = async {
-        if !include_gather {
-            return None;
-        }
+    subs.push(ZenohGuard::new(b_local));
+    subs.push(ZenohGuard::new(n_local));
+    if !local_only {
+        let (bcast_r, node_r) = futures::future::join(
+            declare_module_sub(
+                &session,
+                &bk,
+                KEY_BUS_PUB_PREFIX.to_string(),
+                Locality::Remote,
+                bus.clone(),
+                pub_tx.clone(),
+                pat.clone(),
+            ),
+            declare_module_sub(
+                &session,
+                &nk,
+                node_pub_prefix(&node_seg),
+                Locality::Remote,
+                bus.clone(),
+                pub_tx,
+                pat.clone(),
+            ),
+        )
+        .await;
+        let (b_rem, n_rem) = match (bcast_r, node_r) {
+            (Ok(b), Ok(n)) => (b, n),
+            (b_res, n_res) => {
+                if let Err(err) = b_res {
+                    eprintln!("warning: remote broadcast subscribe failed for `{pat}`: {err}");
+                }
+                if let Err(err) = n_res {
+                    eprintln!("warning: remote node subscribe failed for `{pat}`: {err}");
+                }
+                return None;
+            }
+        };
+        subs.push(ZenohGuard::new(b_rem));
+        subs.push(ZenohGuard::new(n_rem));
+    }
+    let mut gather_qs = Vec::new();
+    if include_gather {
         let is_gather = key.is_host()
             || module.manifest().compiled_asyncapi().is_none_or(|spec| {
                 spec.operations.iter().any(|op| {
@@ -471,57 +535,56 @@ async fn declare_one_pattern(
                         && crate::identity::channel_pattern_matches(&op.pattern, &pat)
                 })
             });
-        if !is_gather {
-            return None;
+        if is_gather && let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) {
+            let bus_g = if key.is_host() {
+                bus.clone()
+            } else {
+                bus.scoped_for_module(
+                    &key,
+                    instance_id,
+                    module.manifest().compiled_asyncapi(),
+                    &module.grants(),
+                )
+            };
+            let origins: &[(_, bool)] = if role == NodeRole::Central && !local_only {
+                &[(Locality::SessionLocal, false), (Locality::Remote, true)]
+            } else {
+                &[(Locality::SessionLocal, false)]
+            };
+            for &(g_origin, from_net) in origins {
+                let (bg, kg, mg, pg) =
+                    (bus_g.clone(), key.clone(), Arc::clone(&module), pat.clone());
+                match session
+                    .declare_queryable(&gk)
+                    .allowed_origin(g_origin)
+                    .callback(move |query| {
+                        wasm_executor().spawn(handle_gather_query(
+                            bg.clone(),
+                            kg.clone(),
+                            Arc::clone(&mg),
+                            pg.clone(),
+                            from_net,
+                            query,
+                        ));
+                    })
+                    .await
+                {
+                    Ok(q) => gather_qs.push(ZenohGuard::new(q)),
+                    Err(err) => {
+                        eprintln!(
+                            "warning: gather queryable declaration failed for `{pat}` ({gk}): {err}"
+                        );
+                        return None;
+                    }
+                }
+            }
         }
-        let Ok(gk) = gather_decl_key(&node_seg, key.as_str(), &pat) else {
-            return None;
-        };
-        let gather_origin = if role == NodeRole::Central && !local_only {
-            Locality::Any
-        } else {
-            Locality::SessionLocal
-        };
-        let bus_g = if key.is_host() {
-            bus.clone()
-        } else {
-            bus.scoped_for_module(
-                &key,
-                instance_id,
-                module.manifest().compiled_asyncapi(),
-                &module.grants(),
-            )
-        };
-        let key_g = key.clone();
-        let mod_g = Arc::clone(&module);
-        let pat_g = pat.clone();
-        session
-            .declare_queryable(&gk)
-            .allowed_origin(gather_origin)
-            .callback(move |query| {
-                wasm_executor().spawn(handle_gather_query(
-                    bus_g.clone(),
-                    key_g.clone(),
-                    Arc::clone(&mod_g),
-                    pat_g.clone(),
-                    query,
-                ));
-            })
-            .await
-            .ok()
-            .map(ZenohGuard::new)
-    };
-    let (bcast_res, node_res, gather_q) =
-        futures::future::join3(bcast_fut, node_fut, gather_fut).await;
-    let (Ok(bcast_sub), Ok(node_sub)) = (bcast_res, node_res) else {
-        return None;
-    };
+    }
     Some((
         pat,
         PatternDecl {
-            bcast_sub: ZenohGuard::new(bcast_sub),
-            node_sub: ZenohGuard::new(node_sub),
-            _gather_q: gather_q,
+            subs,
+            _gather_qs: gather_qs,
         },
     ))
 }

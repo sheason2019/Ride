@@ -106,11 +106,13 @@ pub async fn fetch_verified_http_blob(
 pub struct WsZenohTunnel {
     local_locator: String,
     last_http_status: Arc<AtomicU16>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
     accept_task: AbortHandle,
 }
 
 impl Drop for WsZenohTunnel {
     fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
         self.accept_task.abort();
     }
 }
@@ -120,6 +122,7 @@ impl WsZenohTunnel {
         let remote_ws_url = zenoh_ws_url(base_http_url)?;
         let bearer_token: Arc<str> = Arc::from(bearer_token);
         let last_http_status = Arc::new(AtomicU16::new(0));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
             .map_err(|err| format!("bind local zenoh ws tunnel: {err}"))?;
@@ -133,8 +136,12 @@ impl WsZenohTunnel {
                 let target = remote_ws_url.clone();
                 let token = Arc::clone(&bearer_token);
                 let status = Arc::clone(&status_sink);
+                let mut rx = shutdown_rx.clone();
                 tokio::spawn(async move {
-                    let _ = handle_local_conn(stream, &target, &token, &status).await;
+                    tokio::select! {
+                        _ = handle_local_conn(stream, &target, &token, &status) => {}
+                        _ = rx.wait_for(|done| *done) => {}
+                    }
                 });
             }
         })
@@ -142,6 +149,7 @@ impl WsZenohTunnel {
         Ok(Self {
             local_locator,
             last_http_status,
+            shutdown_tx,
             accept_task,
         })
     }

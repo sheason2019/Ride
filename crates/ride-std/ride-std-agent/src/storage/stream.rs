@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::store::HeldDoc;
-use super::types::{AgentEvent, Failure, is_streaming_event};
+use super::types::{AgentEvent, Failure, Status, StatusChangedEvent, is_streaming_event};
 use super::wire::{
     CatchupDelta, CatchupReply, CatchupRequest, LiveAgentFrame, PageFetchReply, PageFetchRequest,
     SNAPSHOT_WINDOW,
@@ -147,7 +147,44 @@ pub(crate) fn spawn_doc_publisher(agent_id: String, held: Arc<HeldDoc>) {
                     seq,
                     event,
                 },
-                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Lagged(skipped)) => {
+                    eprintln!(
+                        "warning: live event stream lagged for {agent_id} (dropped {skipped}); nudging peer resync"
+                    );
+                    let (cur_epoch, cur_seq, cur_state) = held
+                        .conversation
+                        .read(|d| (d.meta.epoch.clone(), d.meta.seq, d.meta.state.clone()));
+                    if cur_epoch != sent_epoch || cur_seq > sent_seq {
+                        sent_epoch = cur_epoch.clone();
+                        sent_seq = cur_seq;
+                        let nudge = LiveAgentFrame {
+                            epoch: cur_epoch,
+                            prev_seq: cur_seq,
+                            seq: cur_seq,
+                            event: AgentEvent::StatusChanged(StatusChangedEvent {
+                                agent_id: agent_id.clone(),
+                                status: cur_state.unwrap_or(Status::Idle),
+                                inbox_id: None,
+                            }),
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&nudge) {
+                            let _ = bus::publish(
+                                channel.clone(),
+                                bytes,
+                                PublishOptions {
+                                    target: PublishTarget::Broadcast,
+                                    ordering_key: Some(agent_id.clone()),
+                                    congestion: CongestionControl::Block,
+                                    priority: Priority::InteractiveHigh,
+                                    express: true,
+                                    trace_id: None,
+                                },
+                            )
+                            .await;
+                        }
+                    }
+                    continue;
+                }
                 Err(RecvError::Closed) => break,
             };
             if first.epoch == sent_epoch && first.seq <= sent_seq {

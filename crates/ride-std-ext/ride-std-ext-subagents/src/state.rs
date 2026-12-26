@@ -171,15 +171,25 @@ impl StateStore {
         };
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
+            && let Err(err) = std::fs::create_dir_all(parent)
         {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec(&self.state) else {
+            eprintln!("warning: subagents state create_dir_all failed: {err}");
             return;
+        }
+        let bytes = match serde_json::to_vec(&self.state) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("warning: subagents state serialize failed: {err}");
+                return;
+            }
         };
         let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        if std::fs::write(&temp, &bytes).is_ok() {
-            let _ = std::fs::rename(&temp, path);
+        if let Err(err) = std::fs::write(&temp, &bytes) {
+            eprintln!("warning: subagents state temp write failed: {err}");
+            return;
+        }
+        if let Err(err) = std::fs::rename(&temp, path) {
+            eprintln!("warning: subagents state rename failed: {err}");
         }
     }
 }

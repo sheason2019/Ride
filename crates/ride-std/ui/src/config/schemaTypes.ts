@@ -118,8 +118,6 @@ export function nextDraftId(prefix: string): string {
   return `${prefix}-${draftSeq}`;
 }
 
-export { formatCjkSpacing } from '@ride/ui';
-
 function defaultForNode(node: ConfigNode, required = false): unknown {
   switch (node.kind) {
     case 'object':

@@ -90,8 +90,16 @@ function detectInitialTheme(): RideThemeSnapshot {
   return { mode: 'light' };
 }
 
-function isHttpOrigin(origin: string | null): origin is string {
-  return Boolean(origin && (origin.startsWith('http://') || origin.startsWith('https://')));
+const RPC_TIMEOUT_MS = 30_000;
+
+function isTargetableOrigin(origin: string | null): origin is string {
+  return Boolean(
+    origin &&
+      origin !== 'null' &&
+      (origin.startsWith('http://') ||
+        origin.startsWith('https://') ||
+        origin.startsWith('tauri://')),
+  );
 }
 
 /**
@@ -122,8 +130,13 @@ export function connectHostBridge(): RideModuleSdk {
 
   const pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (err: Error) => void }
+    {
+      resolve: (value: unknown) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
+  const queuedRpcs: Array<{ id: number; msg: ModuleToHostMessage }> = [];
   const themeListeners = new Set<(snap: RideThemeSnapshot) => void>();
   const localeListeners = new Set<(locale: string) => void>();
   const insetListeners = new Set<(insets: SystemInsets, meta: HostLayoutMeta) => void>();
@@ -214,8 +227,14 @@ export function connectHostBridge(): RideModuleSdk {
 
     switch (data.type) {
       case 'ride:env': {
-        if (event.origin && event.origin !== 'null') {
+        if (isTargetableOrigin(event.origin)) {
           hostOrigin = event.origin;
+          if (queuedRpcs.length > 0) {
+            const batch = queuedRpcs.splice(0, queuedRpcs.length);
+            for (const item of batch) {
+              hostSource.postMessage(item.msg, hostOrigin);
+            }
+          }
         }
         currentPlatform = data.platform;
         commitTheme(data.theme);
@@ -250,6 +269,7 @@ export function connectHostBridge(): RideModuleSdk {
         const entry = pending.get(data.id);
         if (!entry) return;
         pending.delete(data.id);
+        clearTimeout(entry.timer);
         if (data.ok) {
           entry.resolve(data.result);
         } else {
@@ -268,15 +288,23 @@ export function connectHostBridge(): RideModuleSdk {
     }
     return new Promise<T>((resolve, reject) => {
       const id = nextId++;
+      const msg: ModuleToHostMessage = { type: 'ride:rpc', id, kind, payload };
+      const timer = setTimeout(() => {
+        if (!pending.delete(id)) return;
+        const idx = queuedRpcs.findIndex((item) => item.id === id);
+        if (idx >= 0) queuedRpcs.splice(idx, 1);
+        reject(new Error('Host bridge call timed out'));
+      }, RPC_TIMEOUT_MS);
       pending.set(id, {
         resolve: (value) => resolve(value as T),
         reject,
+        timer,
       });
-      const targetOrigin = isHttpOrigin(hostOrigin) ? hostOrigin : '*';
-      hostSource.postMessage(
-        { type: 'ride:rpc', id, kind, payload } satisfies ModuleToHostMessage,
-        targetOrigin,
-      );
+      if (isTargetableOrigin(hostOrigin)) {
+        hostSource.postMessage(msg, hostOrigin);
+      } else {
+        queuedRpcs.push({ id, msg });
+      }
     });
   };
 

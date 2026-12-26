@@ -266,12 +266,18 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       }
       if (liveState.busy && selectedAgentRef.current) {
         e.preventDefault();
-        void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current });
+        void rpc({ op: 'interrupt', agent_id: selectedAgentRef.current }).catch((err) => {
+          showToast(err instanceof Error ? err.message : String(err), 'error');
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navDrawerOpen, agentDrawerOpen, subView, lightboxImage, liveState.busy, rpc]);
+  }, [navDrawerOpen, agentDrawerOpen, subView, lightboxImage, liveState.busy, rpc, showToast]);
+
+  const handlePreviewImage = useCallback((src: string, alt?: string) => {
+    setLightboxImage({ src, alt });
+  }, []);
 
   const handleToggleActivity = useCallback(
     (key: string) => {
@@ -327,9 +333,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     if (!text && mediaHandles.length === 0) return;
     setComposerText('');
     setAttachments([]);
-    for (const att of sentAttachments) {
-      revokeAttachmentUrl(att.previewUrl);
-    }
     sendBaseRowCountRef.current = selectedAgentId ? rowCount : 0;
     setSending(true);
     try {
@@ -353,12 +356,18 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           media: mediaHandles,
         });
       }
+      for (const att of sentAttachments) {
+        revokeAttachmentUrl(att.previewUrl);
+      }
       pinToBottom(true, true);
     } catch (err) {
       sendBaseRowCountRef.current = null;
       setSending(false);
       showToast(err instanceof Error ? err.message : String(err), 'error');
       setComposerText(text);
+      if (sentAttachments.length > 0) {
+        setAttachments((prev) => [...sentAttachments, ...prev]);
+      }
     }
   };
 
@@ -615,7 +624,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                         agentId={selectedAgentId}
                         openState={openActivity}
                         onToggleActivity={handleToggleActivity}
-                        onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
+                        onPreviewImage={handlePreviewImage}
                       />
                     ) : hasSlot || (activityPhase !== null && virtualRow.index === rowCount - 1) ? null : (
                       <div
@@ -698,7 +707,11 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           onSend={handleSend}
           onInterrupt={async () => {
             if (selectedAgentId) {
-              await rpc({ op: 'interrupt', agent_id: selectedAgentId });
+              try {
+                await rpc({ op: 'interrupt', agent_id: selectedAgentId });
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err), 'error');
+              }
             }
           }}
           onWithdraw={() => handleWithdraw()}
@@ -768,7 +781,11 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               }
             }
             if (selectedAgentId) {
-              await rpc({ op: 'run_slash', agent_id: selectedAgentId, line: ans?.line ?? trimmed });
+              try {
+                await rpc({ op: 'run_slash', agent_id: selectedAgentId, line: ans?.line ?? trimmed });
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err), 'error');
+              }
             }
           }}
           onResolveSlash={async (line, selected) => {

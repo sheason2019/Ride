@@ -22,17 +22,25 @@ use crate::wasm::{Bus, KernelError, NodeRole};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MountedModule {
-    pub id: String,
-    pub storage_key: String,
-    pub version: String,
-    pub wasm_sha256: String,
-    pub assets_sha256: Option<String>,
     pub assets_root: Option<PathBuf>,
-    pub grants: PermissionGrants,
     pub sandbox_dir: PathBuf,
     pub peer_origin_url: Option<String>,
     pub central_origin_url: Option<String>,
     pub peer_entry: PeerModuleEntry,
+}
+
+impl std::ops::Deref for MountedModule {
+    type Target = PeerModuleEntry;
+
+    fn deref(&self) -> &Self::Target {
+        &self.peer_entry
+    }
+}
+
+impl std::ops::DerefMut for MountedModule {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.peer_entry
+    }
 }
 
 pub(crate) struct PeerState {
@@ -242,13 +250,7 @@ impl PeerState {
             .insert(
                 entry.id.clone(),
                 MountedModule {
-                    id: entry.id.clone(),
-                    storage_key: sk,
-                    version: entry.version.clone(),
-                    wasm_sha256: entry.wasm_sha256.clone(),
-                    assets_sha256: entry.assets_sha256.clone(),
                     assets_root,
-                    grants: entry.grants.clone(),
                     sandbox_dir: resolved_sandbox.clone(),
                     peer_origin_url,
                     central_origin_url,
@@ -412,13 +414,7 @@ mod tests {
         peer_state.mounted.lock().unwrap().insert(
             id.to_string(),
             MountedModule {
-                id: id.to_string(),
-                storage_key: sk,
-                version: entry.version.clone(),
-                wasm_sha256: entry.wasm_sha256.clone(),
-                assets_sha256: None,
                 assets_root: None,
-                grants: PermissionGrants::new(),
                 sandbox_dir: paths.module_sandbox(id),
                 peer_origin_url: None,
                 central_origin_url: Some(central_origin.clone()),

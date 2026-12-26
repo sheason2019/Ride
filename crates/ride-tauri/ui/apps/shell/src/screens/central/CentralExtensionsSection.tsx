@@ -11,6 +11,8 @@ import {
   ContextMenuTrigger,
   Dialog,
   GlassSection,
+  GlassSectionEmpty,
+  GlassSectionHeader,
   ProgressRing,
   SPRING_DISCLOSURE,
   TextField,
@@ -167,63 +169,59 @@ export function CentralExtensionsSection({
         aria-label={t('modulesTitle')}
         data-testid="central-extensions-card"
       >
-        <div
-          data-testid="central-extensions-header"
-          className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4 py-3"
-        >
-          <div className="flex min-w-0 items-baseline gap-2">
-            <h2 className="m-0 text-sm font-medium text-foreground">{t('modulesTitle')}</h2>
-            {ready && (
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                {explicitModules.length}
-              </span>
-            )}
-          </div>
-          {ready && (
-            <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-3">
-              {onOpenCandidates && (
-                <Button
-                  variant="tonal"
-                  size="sm"
-                  data-testid="central-candidates-open-btn"
-                  onClick={onOpenCandidates}
-                >
-                  <Store size={13} />
-                  <span>{t('candidateStoreTrigger')}</span>
-                </Button>
-              )}
-              <Button
-                variant="cobalt"
-                size="sm"
-                data-testid="central-install-toggle-btn"
-                onClick={openInstallDialog}
-              >
-                <Plus size={13} />
-                <span>{t('moduleInstallTrigger')}</span>
-              </Button>
-            </div>
-          )}
+        <div data-testid="central-extensions-header">
+          <GlassSectionHeader
+            title={t('modulesTitle')}
+            count={ready ? explicitModules.length : undefined}
+            actions={
+              ready ? (
+                <>
+                  {onOpenCandidates && (
+                    <Button
+                      variant="tonal"
+                      size="sm"
+                      data-testid="central-candidates-open-btn"
+                      onClick={onOpenCandidates}
+                    >
+                      <Store size={13} />
+                      <span>{t('candidateStoreTrigger')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    variant="cobalt"
+                    size="sm"
+                    data-testid="central-install-toggle-btn"
+                    onClick={openInstallDialog}
+                  >
+                    <Plus size={13} />
+                    <span>{t('moduleInstallTrigger')}</span>
+                  </Button>
+                </>
+              ) : undefined
+            }
+          />
         </div>
 
         {!ready ? (
-          <div className="px-4 py-6 text-xs text-muted-foreground">
-            {t('centralConnectModulesHint')}
-          </div>
+          <GlassSectionEmpty>{t('centralConnectModulesHint')}</GlassSectionEmpty>
         ) : (
           <>
             {explicitModules.length === 0 ? (
-              <div className="flex flex-col items-center gap-3 px-4 py-7 text-center">
-                <span className="text-xs text-muted-foreground">{t('modulesEmpty')}</span>
-                <Button
-                  variant="cobalt"
-                  size="sm"
-                  data-testid="central-install-empty-btn"
-                  onClick={openInstallDialog}
-                >
-                  <Plus size={13} />
-                  <span>{t('moduleInstallTrigger')}</span>
-                </Button>
-              </div>
+              <GlassSectionEmpty
+                action={
+                  <Button
+                    variant="cobalt"
+                    size="sm"
+                    data-testid="central-install-empty-btn"
+                    onClick={openInstallDialog}
+                  >
+                    <Plus size={13} />
+                    <span>{t('moduleInstallTrigger')}</span>
+                  </Button>
+                }
+              >
+                {t('modulesEmpty')}
+              </GlassSectionEmpty>
             ) : (
               explicitModules.map((module) => {
                 const isBusy = manager.busyName === module.id;

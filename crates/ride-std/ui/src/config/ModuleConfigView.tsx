@@ -10,6 +10,7 @@ import {
   SafeArea,
   TopFab,
   cn,
+  formatCjkSpacing,
   useToast,
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
@@ -21,7 +22,6 @@ import {
   collectDraftIssues,
   draftToValue,
   fieldValueToDraft,
-  formatCjkSpacing,
   type ConfigApplyResponse,
   type ModuleConfigEntry,
 } from './schemaTypes';

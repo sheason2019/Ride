@@ -136,7 +136,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
                 return PanelOutcome::Close;
             }
             if key.code == KeyCode::Enter {
-                return match ride_kernel::central_url(&editor.input) {
+                return match ride_kernel::normalize_locator(&editor.input) {
                     Ok(url) => PanelOutcome::Connect { url, secret: None },
                     Err(msg) => {
                         *error = Some(msg);
@@ -251,7 +251,7 @@ fn handle_add_central_key(
             *focus_secret = !*focus_secret;
             PanelOutcome::Stay
         }
-        KeyCode::Enter => match ride_kernel::central_url(&url_editor.input) {
+        KeyCode::Enter => match ride_kernel::normalize_locator(&url_editor.input) {
             Ok(url) => {
                 let tok = secret.trim().to_string();
                 PanelOutcome::AddCentral {

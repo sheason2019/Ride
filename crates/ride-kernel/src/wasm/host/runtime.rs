@@ -271,10 +271,26 @@ impl WasmRuntime {
             return Ok(comp);
         }
         let comp = self.compile_component(cache_key, load_bytes)?;
-        self.component_cache
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(cache_key.to_string(), comp.clone());
+        {
+            let mut cache = self
+                .component_cache
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if cache.len() >= 64
+                && let Some(evict_key) = cache.keys().find(|k| *k != cache_key).cloned()
+            {
+                cache.remove(&evict_key);
+                self.instance_pre_cache
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&evict_key);
+                self.compile_locks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&evict_key);
+            }
+            cache.insert(cache_key.to_string(), comp.clone());
+        }
         Ok(comp)
     }
 

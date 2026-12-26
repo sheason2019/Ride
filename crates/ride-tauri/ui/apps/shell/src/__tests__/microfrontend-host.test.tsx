@@ -5,7 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import * as rideSdk from '@ride/sdk';
 import { connectHostBridge } from '@ride/sdk';
 import { ModuleFrame } from '../components/ModuleFrame';
-import type { SyncedUiModule } from '../state/hostApi';
+import { isAllowedRemoteUiUrl, type SyncedUiModule } from '../state/hostApi';
 import { installMockParentWindow } from './fixtures/moduleFrameHarness';
 
 function makeMod(module: string): SyncedUiModule {
@@ -181,5 +181,29 @@ describe('Cross-Origin ModuleFrame & Thin @ride/sdk postMessage Bridge', () => {
     ]) {
       expect(forbidden in rideSdk).toBe(false);
     }
+  });
+
+  it('pins isAllowedRemoteUiUrl to the active central origin or local peer capability subdomain and fails closed on invalid central URLs', () => {
+    const remoteCentral = 'https://central.example.com:8443';
+    expect(isAllowedRemoteUiUrl('https://central.example.com:8443/mods/t/app', 'http://tauri.localhost', remoteCentral)).toBe(true);
+    expect(isAllowedRemoteUiUrl('http://ride-std-chat.localhost:41000', 'http://tauri.localhost', remoteCentral)).toBe(true);
+    expect(isAllowedRemoteUiUrl('http://127.0.0.1:9999/evil', 'http://tauri.localhost', remoteCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('http://localhost:9999/evil', 'http://tauri.localhost', remoteCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://ride-std-chat.localhost:41000', 'http://tauri.localhost', remoteCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('http://ride-std-chat.localhost', 'http://tauri.localhost', remoteCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://evil.central.example.com:8443/mods/t/app', 'http://tauri.localhost', remoteCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://central.example.com:9443/mods/t/app', 'http://tauri.localhost', remoteCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('http://central.example.com:8443/mods/t/app', 'http://tauri.localhost', remoteCentral)).toBe(false);
+
+    const localCentral = 'http://127.0.0.1:17433';
+    expect(isAllowedRemoteUiUrl('http://chat.localhost:17433', 'http://tauri.localhost', localCentral)).toBe(true);
+    expect(isAllowedRemoteUiUrl('http://chat.localhost:41000', 'http://tauri.localhost', localCentral)).toBe(true);
+    expect(isAllowedRemoteUiUrl('http://127.0.0.1:17433', 'http://tauri.localhost', localCentral)).toBe(true);
+    expect(isAllowedRemoteUiUrl('http://127.0.0.1:9999', 'http://tauri.localhost', localCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('http://localhost:17433', 'http://tauri.localhost', localCentral)).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://localhost:17433', 'http://tauri.localhost', localCentral)).toBe(false);
+
+    expect(isAllowedRemoteUiUrl('https://central.example.com:8443', 'http://tauri.localhost', 'not-a-valid-url')).toBe(false);
+    expect(isAllowedRemoteUiUrl('https://central.example.com:8443', 'http://tauri.localhost', 'ftp://central.example.com')).toBe(false);
   });
 });

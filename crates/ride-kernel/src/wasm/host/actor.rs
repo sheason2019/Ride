@@ -34,6 +34,7 @@ enum WasmCommand {
 
 pub(super) struct ActorHandle {
     tx: UnboundedSender<WasmCommand>,
+    abort: tokio::task::AbortHandle,
 }
 
 struct AbortOnDrop(tokio::task::AbortHandle);
@@ -193,8 +194,12 @@ impl WasmModule {
                 finish_actor(&active_subs, &finished, &finished_notify);
             })
             .abort_handle();
+        let abort_for_handle = abort.clone();
         let _ = abort_tx.send(abort);
-        *guard = Some(ActorHandle { tx: tx.clone() });
+        *guard = Some(ActorHandle {
+            tx: tx.clone(),
+            abort: abort_for_handle,
+        });
         Ok((tx, Some(startup_rx)))
     }
 }
@@ -676,5 +681,11 @@ impl BusModule for WasmModule {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         })
+    }
+
+    fn abort_actor(&self) {
+        if let Some(handle) = self.actor.lock().expect("wasm actor lock").take() {
+            handle.abort.abort();
+        }
     }
 }

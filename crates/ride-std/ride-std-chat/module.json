@@ -25,10 +25,10 @@
       "peerMediaRead": { "address": "peer/media/read" },
       "peerExtPaste": { "address": "peer/ext/paste" },
       "providerConfigRpc": { "address": "provider/config/rpc", "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProvidersRequest" } } } },
-      "agentExtConfigSchema": { "address": "agent/ext/config-schema", "description": "Gather agent-scoped configuration schemas", "x-default-permissions": "allow" },
+      "agentExtConfigSchema": { "address": "agent/ext/config-schema", "description": "Gather agent-scoped configuration schemas", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"] },
       "agentExtConfigApply": { "address": "agent/ext/config-apply/**" },
       "chatConfigRpc": { "address": "chat/config/rpc", "description": "Central configuration coordination RPC", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-chat"] },
-      "chatConfigSchema": { "address": "chat/config/schema", "description": "Gather declarative configuration schemas from modules", "x-default-permissions": "allow" },
+      "chatConfigSchema": { "address": "chat/config/schema", "description": "Gather declarative configuration schemas from modules", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-ext-mcp"] },
       "chatConfigApply": { "address": "chat/config/apply/**" },
       "chatExtMiniapps": { "address": "chat/ext/miniapps", "description": "Gather MiniApp entries for ride-std-chat", "x-default-permissions": "allow", "messages": { "reply": { "payload": { "type": "object", "required": ["miniapps"], "properties": { "miniapps": { "type": "array", "items": { "type": "object" } } } } } } }
     },

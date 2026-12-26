@@ -116,7 +116,7 @@ pub struct CentralScreen {
 
 impl Default for CentralScreen {
     fn default() -> Self {
-        let local_url = ride_kernel::local_url(ride_kernel::DEFAULT_PORT);
+        let local_url = ride_kernel::local_locator(ride_kernel::DEFAULT_PORT);
         Self {
             sub_view: CentralSubView::List,
             local_url: local_url.clone(),

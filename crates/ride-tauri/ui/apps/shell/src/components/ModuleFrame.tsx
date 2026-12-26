@@ -45,6 +45,7 @@ export interface ModuleFrameProps {
   navigationState?: NavigationStateSnapshot;
   preferences?: RideShellPreferences;
   windowChromeTopPx?: number;
+  allowedCentralUrl?: string | null;
   className?: string;
 }
 
@@ -113,10 +114,11 @@ export function ModuleFrame({
   navigationState,
   preferences,
   windowChromeTopPx,
+  allowedCentralUrl,
   className,
 }: ModuleFrameProps) {
   const platform = detectPlatform();
-  const src = mod ? resolveModuleEntryUrl(mod, undefined, subPath) : '';
+  const src = mod ? resolveModuleEntryUrl(mod, undefined, subPath, allowedCentralUrl) : '';
   const targetOrigin = resolveModuleOrigin(src);
   const frameKey = mod
     ? `${mod.id}:${src}:${mod.version}:${mod.ui_sha256 ?? ''}:${mod.host_role}`
@@ -346,6 +348,20 @@ export function ModuleFrame({
 
   if (!mod || !frameKey) {
     return null;
+  }
+
+  if (!src) {
+    return (
+      <div
+        data-testid="module-frame-invalid-url"
+        className={cn(
+          'flex min-h-0 min-w-0 flex-1 items-center justify-center p-6 text-center text-sm text-destructive',
+          className,
+        )}
+      >
+        <span>Blocked disallowed or invalid module URL for {mod.id}</span>
+      </div>
+    );
   }
 
   const loaded = loadedFrameKey === frameKey;

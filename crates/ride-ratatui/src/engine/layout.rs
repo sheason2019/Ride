@@ -13,7 +13,6 @@ use super::dom::{NodeEntry, NodeId, NodeKind, SurfaceDom, WidgetRuntimeState};
 use super::style::{Align, Dimension, FlexDirection, Justify, Overflow, Spacing, Style, TextWrap};
 use super::theme::SurfaceTheme;
 use super::widgets::editor::all_wrapped_rows;
-use super::widgets::markdown::render_lines_at;
 use super::widgets::text::{CONTENT_PAD, visual_row_count};
 
 /// Signed layout rectangle before viewport/overflow clipping.
@@ -501,11 +500,13 @@ fn measure_leaf_node(
         } => {
             let bg = theme.resolve_bg(entry.style.bg);
             let md_theme = theme.markdown_theme(bg, *dimmed);
-            let lines = widgets
-                .markdown_caches
-                .get_mut(&dom_id)
-                .map(|c| c.render(content, inner_w, md_theme, CONTENT_PAD, false))
-                .unwrap_or_else(|| render_lines_at(content, inner_w, md_theme, CONTENT_PAD));
+            let lines = widgets.markdown_caches.entry(dom_id).or_default().render(
+                content,
+                inner_w,
+                md_theme,
+                CONTENT_PAD,
+                false,
+            );
             (inner_w, lines.len().max(1))
         }
         NodeKind::Input(props) => {

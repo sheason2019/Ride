@@ -92,6 +92,8 @@ export function useHostShell(customBridge?: HostBridge) {
   const subscribedBridgeRef = useRef<HostBridge | null>(null);
   const uiModulesRevisionRef = useRef(0);
   const modulesUpdateSeqRef = useRef(0);
+  const syncGenRef = useRef(0);
+  const resubscribeRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (rawSharedState === null) return;
@@ -179,12 +181,19 @@ export function useHostShell(customBridge?: HostBridge) {
       case 'error':
         setError(frame.error);
         break;
+      case 'stream_end':
+        if (frame.reason !== 'replaced') {
+          subscribedBridgeRef.current = null;
+          resubscribeRef.current?.();
+        }
+        break;
       default:
         break;
     }
   }, []);
 
   const syncUiAndModules = useCallback(async () => {
+    const gen = syncGenRef.current;
     const revBefore = uiModulesRevisionRef.current;
     const [list, uiMods, pending] = await Promise.all([
       bridge.modulesList().catch((err) => {
@@ -200,6 +209,7 @@ export function useHostShell(customBridge?: HostBridge) {
         return null;
       }) ?? Promise.resolve(null),
     ]);
+    if (syncGenRef.current !== gen) return;
     if (list) {
       setRawModules(list);
     }
@@ -224,6 +234,9 @@ export function useHostShell(customBridge?: HostBridge) {
     },
     [bridge, handleEvent],
   );
+  resubscribeRef.current = () => {
+    void subscribeHostEventsOnce(true).catch(() => {});
+  };
 
   const hydrateBootStatus = useCallback(
     async (status: BootStatus) => {
@@ -343,9 +356,16 @@ export function useHostShell(customBridge?: HostBridge) {
   const resolvePermission = useCallback(
     async (requestId: string, decision: RuntimeApprovalDecision) => {
       if (!bridge.permissionResolve) return;
-      await bridge.permissionResolve(requestId, decision);
-      setPendingPermissions((prev) => prev.filter((item) => item.request_id !== requestId));
-      if (decision === 'allow_always' || decision === 'deny_always') {
+      const ok = await bridge.permissionResolve(requestId, decision);
+      if (ok) {
+        setPendingPermissions((prev) => prev.filter((item) => item.request_id !== requestId));
+      } else if (bridge.permissionsPending) {
+        const refreshed = await bridge.permissionsPending().catch(() => null);
+        if (Array.isArray(refreshed)) {
+          setPendingPermissions(refreshed);
+        }
+      }
+      if (ok && (decision === 'allow_always' || decision === 'deny_always')) {
         await syncUiAndModules();
       }
     },
@@ -376,6 +396,7 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const switchCentral = useCallback(
     async (targetUrl: string, secret?: string | null): Promise<HostFailure | null> => {
+      syncGenRef.current += 1;
       try {
         const status = await bridge.centralSwitch(targetUrl, secret ?? null);
         const centralPrefs = await bridge.centralsLoad();

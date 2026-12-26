@@ -50,7 +50,7 @@ pub async fn module_install_path(
     let peer = state.peer()?;
     let payload = ride_kernel::module::prepare_local_install(
         std::path::Path::new(&path),
-        ride_kernel::is_loopback(peer.url()),
+        ride_kernel::locator_is_loopback(peer.url()),
         false,
     )
     .map_err(Failure::invalid)?;

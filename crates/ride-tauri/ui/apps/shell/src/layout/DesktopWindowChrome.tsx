@@ -108,18 +108,32 @@ export function useDesktopWindowChrome() {
 
   useEffect(() => {
     if (!isDesktopTauri) return;
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     void hostApi
       .windowAction('is_fullscreen')
-      .then((fullscreen) => setWindowState((prev) => ({ ...prev, fullscreen })))
+      .then((fullscreen) => {
+        if (!cancelled) {
+          setWindowState((prev) => ({ ...prev, fullscreen }));
+        }
+      })
       .catch(() => {});
     void hostApi
-      .subscribeWindowState((next) => setWindowState(next))
+      .subscribeWindowState((next) => {
+        if (!cancelled) {
+          setWindowState(next);
+        }
+      })
       .then((fn) => {
-        unlisten = fn;
+        if (cancelled) {
+          void Promise.resolve(fn()).catch(() => {});
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
     return () => {
+      cancelled = true;
       if (unlisten) {
         void Promise.resolve(unlisten()).catch(() => {});
       }

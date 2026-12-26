@@ -375,6 +375,12 @@ impl ConversationStore {
     }
 
     fn apply_draft_delta(&mut self, delta: &PromptDelta, seq: u64) -> bool {
+        if matches!(
+            delta,
+            PromptDelta::ToolCallStart(_) | PromptDelta::Usage(_) | PromptDelta::Finish(_)
+        ) {
+            return false;
+        }
         let Some((_, (entry_seq, rec))) = self.ensure_writing_visible_mut() else {
             return false;
         };

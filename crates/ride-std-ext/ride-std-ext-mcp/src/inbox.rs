@@ -97,15 +97,25 @@ impl PendingTable {
         };
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
+            && let Err(err) = std::fs::create_dir_all(parent)
         {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let Ok(bytes) = serde_json::to_vec(&self.entries) else {
+            eprintln!("warning: mcp inbox create_dir_all failed: {err}");
             return;
+        }
+        let bytes = match serde_json::to_vec(&self.entries) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("warning: mcp inbox serialize failed: {err}");
+                return;
+            }
         };
         let temp = path.with_extension("json.tmp");
-        if std::fs::write(&temp, &bytes).is_ok() {
-            let _ = std::fs::rename(&temp, path);
+        if let Err(err) = std::fs::write(&temp, &bytes) {
+            eprintln!("warning: mcp inbox temp write failed: {err}");
+            return;
+        }
+        if let Err(err) = std::fs::rename(&temp, path) {
+            eprintln!("warning: mcp inbox rename failed: {err}");
         }
     }
 }

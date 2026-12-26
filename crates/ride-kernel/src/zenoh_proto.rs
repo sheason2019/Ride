@@ -236,16 +236,33 @@ pub fn map_priority(p: BusPriority) -> zenoh::qos::Priority {
     }
 }
 
-pub fn sanitize_remote_caller(raw: Option<String>) -> ModuleKey {
+pub fn sanitize_remote_caller_for_role(
+    role: crate::wasm::NodeRole,
+    raw: Option<String>,
+) -> ModuleKey {
     match raw {
-        Some(id) if matches!(id.as_str(), "host/host" | "host/peer" | "host/cli") => {
+        Some(id)
+            if role == crate::wasm::NodeRole::Central
+                && matches!(id.as_str(), "host/host" | "host/peer" | "host/cli") =>
+        {
+            ModuleKey::new(id)
+        }
+        Some(id)
+            if role == crate::wasm::NodeRole::Peer
+                && matches!(id.as_str(), "host/kernel" | "host/host") =>
+        {
             ModuleKey::new(id)
         }
         Some(id) if !id.is_empty() && id != "host" && !id.starts_with("host/") => {
             ModuleKey::new(id)
         }
+        _ if role == crate::wasm::NodeRole::Peer => ModuleKey::new("remote/central"),
         _ => ModuleKey::new("remote/peer"),
     }
+}
+
+pub fn sanitize_remote_caller(raw: Option<String>) -> ModuleKey {
+    sanitize_remote_caller_for_role(crate::wasm::NodeRole::Central, raw)
 }
 
 /// Sanitizes an untrusted remote `call_chain` received from a Peer over Zenoh:
@@ -282,8 +299,6 @@ pub struct WireQueryMeta {
     pub allow_draining: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub local: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,8 +351,6 @@ pub struct WirePubMeta {
     pub call_chain: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub local: bool,
 }
 
 pub fn wasm_executor() -> &'static tokio::runtime::Runtime {
@@ -460,7 +473,6 @@ fn build_req_attachment(
         target: opts.target.as_ref().map(|t| t.as_str().to_string()),
         allow_draining: opts.allow_draining,
         timeout_ms: opts.timeout_ms,
-        local: false,
     };
     let timeout = opts
         .timeout_ms
@@ -700,11 +712,16 @@ fn insert_json(cfg: &mut zenoh::Config, path: &str, val: &serde_json::Value) -> 
         .map_err(|err| format!("zenoh config `{path}`: {err}"))
 }
 
+pub fn try_read_attachment(query: &Query) -> Result<WireQueryMeta, String> {
+    let Some(att) = query.attachment() else {
+        return Ok(WireQueryMeta::default());
+    };
+    serde_json::from_slice(&att.to_bytes())
+        .map_err(|err| format!("malformed query attachment JSON: {err}"))
+}
+
 pub fn read_attachment(query: &Query) -> WireQueryMeta {
-    query
-        .attachment()
-        .and_then(|att| serde_json::from_slice(&att.to_bytes()).ok())
-        .unwrap_or_default()
+    try_read_attachment(query).unwrap_or_default()
 }
 
 pub async fn reply_ok_bytes(query: &Query, bytes: Vec<u8>) {

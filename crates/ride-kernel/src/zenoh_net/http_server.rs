@@ -215,15 +215,15 @@ impl KernelHttpServer {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
         }
-        for handle in self.tasks.drain(..) {
-            handle.abort();
-        }
     }
 }
 
 impl Drop for KernelHttpServer {
     fn drop(&mut self) {
         self.shutdown();
+        for handle in self.tasks.drain(..) {
+            handle.abort();
+        }
     }
 }
 

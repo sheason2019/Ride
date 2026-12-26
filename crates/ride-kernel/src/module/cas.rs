@@ -26,10 +26,25 @@ pub struct OciAssetIndex {
 }
 
 impl OciAssetIndex {
-    pub fn load(code_dir: &Path) -> Option<Self> {
+    pub fn try_load(code_dir: &Path) -> Result<Option<Self>, String> {
         let path = code_dir.join(OCI_ASSETS_FILE);
-        let raw = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&raw).ok()
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str(&raw)
+                .map(Some)
+                .map_err(|err| format!("{}: {err}", path.display())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("{}: {err}", path.display())),
+        }
+    }
+
+    pub fn load(code_dir: &Path) -> Option<Self> {
+        match Self::try_load(code_dir) {
+            Ok(val) => val,
+            Err(err) => {
+                eprintln!("warning: failed to load OCI asset index: {err}");
+                None
+            }
+        }
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {

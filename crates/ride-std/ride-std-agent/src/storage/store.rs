@@ -47,10 +47,13 @@ impl HeldDoc {
     }
 
     pub(crate) async fn flush(&self) {
-        if let Some(persister) = &self.persister {
-            persister.persisted().await;
+        let res = if let Some(persister) = &self.persister {
+            persister.persisted().await
         } else {
-            let _ = self.conversation.read(|d| d.flush_dirty());
+            self.conversation.read(|d| d.flush_dirty())
+        };
+        if let Err(err) = res {
+            eprintln!("warning: held doc flush failed: {err}");
         }
     }
 

@@ -37,13 +37,13 @@ pub async fn central_switch(
         return Ok(status);
     }
 
-    let normalized = ride_kernel::central_url(&clean).map_err(Failure::invalid)?;
+    let normalized = ride_kernel::normalize_locator(&clean).map_err(Failure::invalid)?;
     let token = match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(secret) => Some(login(&normalized, secret).await?),
         None => stored_token(root, &normalized),
     };
 
-    if !ride_kernel::is_loopback(&normalized) || token.is_some() {
+    if !ride_kernel::locator_is_loopback(&normalized) || token.is_some() {
         probe(&normalized, token.as_deref()).await?;
     }
 

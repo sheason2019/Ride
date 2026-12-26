@@ -185,7 +185,7 @@ pub(crate) fn apply_page(
     Ok(())
 }
 
-pub(crate) fn apply_event(agent_id: &str, seq: u64, event: &AgentEvent) -> Result<(), Failure> {
+pub(crate) fn apply_event(agent_id: &str, seq: u64, event: &AgentEvent) -> Result<bool, Failure> {
     let held = ensure_open(agent_id)?;
     let mv = {
         let mut state = held.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -194,8 +194,13 @@ pub(crate) fn apply_event(agent_id: &str, seq: u64, event: &AgentEvent) -> Resul
     if let Some(mv) = mv {
         held.mark_dirty();
         announce_move(agent_id, &held, mv);
+        Ok(true)
+    } else {
+        Ok(matches!(
+            event,
+            AgentEvent::AgentCreated(_) | AgentEvent::AgentDeleted(_) | AgentEvent::TurnDetached(_)
+        ))
     }
-    Ok(())
 }
 
 pub(crate) fn failed(agent_id: &str, failure: Failure) {
@@ -247,7 +252,7 @@ fn announce_whole(agent_id: &str, held: &HeldReplica) {
 
 enum FlushSignal {
     Dirty,
-    Sync(tokio::sync::oneshot::Sender<()>),
+    Sync(tokio::sync::oneshot::Sender<Result<(), String>>),
 }
 
 pub(crate) struct HeldReplica {
@@ -342,7 +347,7 @@ fn spawn_flusher(store: Arc<Mutex<ReplicaState>>) -> UnboundedSender<FlushSignal
         let mut dirty = false;
         let mut written: Option<Instant> = None;
         let mut opened: Option<Instant> = None;
-        let mut syncs: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
+        let mut syncs: Vec<tokio::sync::oneshot::Sender<Result<(), String>>> = Vec::new();
         let mut last_cost = Duration::ZERO;
         loop {
             let window = PEER_FLUSH_WINDOW.max((last_cost * 4).min(PEER_FLUSH_CAP));
@@ -381,6 +386,7 @@ fn spawn_flusher(store: Arc<Mutex<ReplicaState>>) -> UnboundedSender<FlushSignal
             if !flush_now {
                 continue;
             }
+            let mut flush_res = Ok(());
             if dirty {
                 dirty = false;
                 let started = Instant::now();
@@ -392,13 +398,14 @@ fn spawn_flusher(store: Arc<Mutex<ReplicaState>>) -> UnboundedSender<FlushSignal
                     }
                     Err(err) => {
                         eprintln!("warning: peer replica write failed: {err}");
+                        flush_res = Err(err);
                         dirty = true;
                     }
                 }
                 opened = None;
             }
             for done in syncs.drain(..) {
-                let _ = done.send(());
+                let _ = done.send(flush_res.clone());
             }
         }
     }));

@@ -415,7 +415,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           if (!targetMod) {
             throw new Error(`Module is not available: ${parsed.moduleId}`);
           }
-          if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath)) {
+          if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath, shell.url)) {
             throw new Error(`Invalid module route: ${targetRoute}`);
           }
           if (baseFrame) {
@@ -511,6 +511,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                         navigationState={navigationState}
                         preferences={shellPreferences}
                         windowChromeTopPx={windowChromeTopPx}
+                        allowedCentralUrl={shell.url}
                       />
                     </ViewLayer>
                   );

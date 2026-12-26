@@ -33,6 +33,7 @@ export function useChatSession(
   const [trailingSlotRev, setTrailingSlotRev] = useState(0);
   const inFlightRef = useRef<Set<number>>(new Set());
   const queuedRef = useRef<Set<number>>(new Set());
+  const reselectingRef = useRef<string | null>(null);
 
   const selectedAgentRef = useRef<string | null>(null);
   selectedAgentRef.current = selectedAgentId;
@@ -42,9 +43,13 @@ export function useChatSession(
     count: 0,
   });
   const rowCount = selectedAgentId ? liveState.row_count : 0;
+  const rowCountRef = useRef(rowCount);
+  rowCountRef.current = rowCount;
   const rowSlots = rowCache.agentId === selectedAgentId ? rowCache.slots : EMPTY_ROW_SLOTS;
+  const rowSlotsRef = useRef(rowSlots);
+  rowSlotsRef.current = rowSlots;
 
-  const selectAgent = useCallback(async (agentId: string | null) => {
+  const selectAgent = useCallback(async (agentId: string | null, opts?: { silent?: boolean }) => {
     if (agentId === null) {
       await peerRpc({ op: 'unselect' });
       prevAgentCountRef.current = { agentId: null, count: 0 };
@@ -57,9 +62,12 @@ export function useChatSession(
       return;
     }
     await peerRpc({ op: 'select', agent_id: agentId });
-    prevAgentCountRef.current = { agentId, count: 0 };
+    const preserveCache = Boolean(opts?.silent && selectedAgentRef.current === agentId);
+    if (!preserveCache) {
+      prevAgentCountRef.current = { agentId, count: 0 };
+      setRowCache({ agentId, slots: EMPTY_ROW_SLOTS });
+    }
     setSelectedAgentId(agentId);
-    setRowCache({ agentId, slots: EMPTY_ROW_SLOTS });
     inFlightRef.current.clear();
     queuedRef.current.clear();
     setTick((p) => ({ seq: p.seq + 1, step: 'Whole' }));
@@ -83,30 +91,30 @@ export function useChatSession(
 
   useEffect(() => {
     let alive = true;
-    let reselectingId: string | null = null;
     const unsubStream = subscribePeerStream((msg, reconnected) => {
       if (!alive || !msg) return;
       if (reconnected) {
         const heldId = selectedAgentRef.current;
         if (heldId) {
-          reselectingId = heldId;
-          void selectAgent(heldId)
+          reselectingRef.current = heldId;
+          void selectAgent(heldId, { silent: true })
             .catch(async () => {
               await new Promise((r) => setTimeout(r, 150));
               if (alive && selectedAgentRef.current === heldId) {
-                await selectAgent(heldId);
+                await selectAgent(heldId, { silent: true });
               }
             })
-            .catch(() => {
+            .catch((err: unknown) => {
               if (alive && selectedAgentRef.current === heldId) {
+                showToast(err instanceof Error ? err.message : String(err), 'error');
                 setSelectedAgentId(null);
                 setLiveState(EMPTY_LIVE_STATE);
                 setRowCache({ agentId: null, slots: EMPTY_ROW_SLOTS });
               }
             })
             .finally(() => {
-              if (reselectingId === heldId) {
-                reselectingId = null;
+              if (reselectingRef.current === heldId) {
+                reselectingRef.current = null;
               }
             });
         }
@@ -115,7 +123,7 @@ export function useChatSession(
         const nextAgents = msg.data ?? [];
         setAgents(nextAgents);
         const cur = selectedAgentRef.current;
-        if (cur && !nextAgents.some((a) => a.id === cur)) {
+        if (cur && reselectingRef.current === null && !nextAgents.some((a) => a.id === cur)) {
           void selectAgent(null);
         }
       } else if (msg.type === 'models') {
@@ -125,7 +133,7 @@ export function useChatSession(
       } else if (msg.type === 'chrome') {
         setChromeSlots(msg.data ?? []);
       } else if (msg.type === 'conversation_step') {
-        if (!msg.selected && reselectingId !== null) {
+        if (!msg.selected && reselectingRef.current !== null) {
           return;
         }
         const step = msg.step ?? 'Whole';
@@ -172,7 +180,9 @@ export function useChatSession(
               [idx]: row ?? null,
             },
           }));
-          setTrailingSlotRev((prev) => prev + 1);
+          if (idx >= rowCountRef.current - 1) {
+            setTrailingSlotRev((prev) => prev + 1);
+          }
           if (queuedRef.current.delete(idx)) {
             fetchRow(targetAgent, idx);
           }
@@ -253,14 +263,15 @@ export function useChatSession(
   const ensureVisibleRowsLoaded = useCallback(
     (visibleIndices: Iterable<number>) => {
       if (!selectedAgentId || rowCount <= 0) return;
+      const slots = rowSlotsRef.current;
       const indicesToFetch = new Set<number>(visibleIndices);
       indicesToFetch.add(rowCount - 1);
       for (const idx of indicesToFetch) {
-        if (idx in rowSlots || inFlightRef.current.has(idx)) continue;
+        if (idx in slots || inFlightRef.current.has(idx)) continue;
         fetchRow(selectedAgentId, idx);
       }
     },
-    [selectedAgentId, rowCount, rowSlots, fetchRow],
+    [selectedAgentId, rowCount, fetchRow],
   );
 
   const selectedAgent = useMemo(

@@ -89,7 +89,24 @@ pub fn set_current_central(root: &Path, current: &str) -> std::io::Result<()> {
 
 /// Returns the stable peer `connect_id`, generating and persisting one if absent.
 pub fn peer_connect_id(root: &Path) -> String {
-    let mut file = read_file(root).unwrap_or_default();
+    let loaded = read_file(root);
+    let mut file = match &loaded {
+        Ok(f) => f.clone(),
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "warning: centrals.json unreadable ({err}); using ephemeral connect_id without overwriting"
+                );
+                return uuid::Uuid::new_v4()
+                    .simple()
+                    .to_string()
+                    .chars()
+                    .take(8)
+                    .collect();
+            }
+            CentralsFile::default()
+        }
+    };
     if let Some(existing) = file.connect_id.as_deref()
         && (4..=32).contains(&existing.len())
         && existing.chars().all(|c| c.is_ascii_alphanumeric())
@@ -103,7 +120,9 @@ pub fn peer_connect_id(root: &Path) -> String {
         .take(8)
         .collect();
     file.connect_id = Some(generated.clone());
-    let _ = write_file(root, &file);
+    if let Err(err) = write_file(root, &file) {
+        eprintln!("warning: failed to persist connect_id to centrals.json: {err}");
+    }
     generated
 }
 

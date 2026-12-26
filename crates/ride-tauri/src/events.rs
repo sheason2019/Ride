@@ -136,32 +136,17 @@ where
 fn spawn_ui_modules_forwarder(
     peer: KernelRuntime,
     tx: mpsc::UnboundedSender<Value>,
-    mut stopped: watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
-    let mut mods_rx = peer.modules();
+    let mods_rx = peer.modules();
     tauri::async_runtime::spawn(async move {
-        loop {
-            if *stopped.borrow() {
-                break;
-            }
-            let synced = mods_rx.borrow_and_update().clone();
-            let dtos = gather_tauri_ui_modules(&peer, &synced).await;
-            let payload = serde_json::to_value(&dtos).unwrap_or(Value::Null);
-            if tx
-                .send(json!({ "type": "ui_modules", "data": payload }))
-                .is_err()
-            {
-                break;
-            }
-            tokio::select! {
-                _ = stopped.changed() => break,
-                res = mods_rx.changed() => {
-                    if res.is_err() {
-                        break;
-                    }
-                }
-            }
+        if *stopped.borrow() {
+            return;
         }
+        let synced = mods_rx.borrow().clone();
+        let dtos = gather_tauri_ui_modules(&peer, &synced).await;
+        let payload = serde_json::to_value(&dtos).unwrap_or(Value::Null);
+        let _ = tx.send(json!({ "type": "ui_modules", "data": payload }));
     })
 }
 

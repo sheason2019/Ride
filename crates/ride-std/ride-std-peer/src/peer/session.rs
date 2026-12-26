@@ -490,6 +490,12 @@ async fn follow(state: Arc<State>, mut events: mpsc::UnboundedReceiver<PersistEv
                 }
             },
             _ = link.notified() => {
+                if agent_sub.is_none() {
+                    agent_sub = bus::subscribe(AGENTS_LIVE_CHANNEL.to_string()).await.ok();
+                }
+                if model_sub.is_none() {
+                    model_sub = bus::subscribe(MODELS_LIVE_CHANNEL.to_string()).await.ok();
+                }
                 refresh_snapshots(&state).await;
             },
             Some(event) = events.recv() => state.heard_event(event),

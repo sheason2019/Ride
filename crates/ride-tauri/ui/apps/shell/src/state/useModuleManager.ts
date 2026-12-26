@@ -109,7 +109,7 @@ export function looksLikeOciSpec(raw: string): boolean {
   }
   const slash = s.indexOf('/');
   if (slash <= 0 || slash === s.length - 1) return false;
-  return !/\.(oci|oci\.tar|oci\.tar\.gz)$/i.test(s);
+  return !/\.(oci|oci\.tar|oci\.tar\.gz|tar|tar\.gz|tgz|zip)$/i.test(s);
 }
 
 export function normalizeVersion(raw: string): string {
@@ -195,6 +195,12 @@ export function useModuleManager({
         const perms = preview.permissions ?? [];
         if (perms.length > 0) {
           const permissionDetails: Record<string, ApprovalPermissionDetail> = {};
+          for (const def of preview.defines ?? []) {
+            permissionDetails[def.id] = {
+              description: def.description,
+              default_permission: def.default_permission,
+            };
+          }
           openApprovalRequest({
             id: preview.id,
             version: preview.version,

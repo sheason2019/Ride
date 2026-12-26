@@ -325,8 +325,13 @@ pub(crate) fn resolve_apply_target(
     agent_id: Option<&str>,
 ) -> Result<(String, Vec<u8>), String> {
     let trimmed = module_id.trim();
-    if trimmed.is_empty() {
-        return Err("module_id must not be empty".into());
+    if trimmed.is_empty()
+        || trimmed.contains(['*', '?', '#', '\\'])
+        || trimmed
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!("invalid module_id `{module_id}`"));
     }
     let normalized_agent = normalize_agent_id(agent_id)?;
     let channel = match normalized_agent {

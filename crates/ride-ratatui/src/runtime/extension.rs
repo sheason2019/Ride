@@ -504,7 +504,12 @@ impl bindings::ride::ratatui::host::Host for HostState {
     }
 
     fn log(&mut self, level: wit::LogLevel, msg: String) {
-        let _ = (level, msg);
+        let tag = match level {
+            wit::LogLevel::Warn => "warn",
+            wit::LogLevel::Error => "error",
+            wit::LogLevel::Debug | wit::LogLevel::Info => return,
+        };
+        eprintln!("[ride-guest:{tag}] {msg}");
     }
 
     fn clipboard_write(&mut self, text: String) -> Result<(), String> {

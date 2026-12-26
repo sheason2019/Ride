@@ -115,6 +115,7 @@ impl Bus {
         if let Some(loader) = crate::module::bus_loader(self) {
             let dirs = crate::module::ModuleDirs::new(&loader.context().paths, key.as_str());
             if let Ok(Some(state)) = crate::module::ModuleState::load(&dirs.state())
+                && !state.disabled
                 && let Ok(manifest) = loader.installed_manifest(&dirs)
             {
                 return Some((manifest.compiled_asyncapi(), state.permission_grants));
@@ -188,6 +189,79 @@ impl Bus {
             }
         }
         best.map(|(_, auth)| auth)
+    }
+
+    /// Returns every mounted authority (plus built-in reserved rule) whose pattern
+    /// intersects `pattern`.
+    pub(crate) fn find_overlapping_authorities(&self, pattern: &str) -> Vec<ChannelAuthority> {
+        let mut out = Vec::new();
+        for rule in crate::asyncapi::kernel_spec::builtin_kernel_rules() {
+            if super::bus::patterns_overlap(&rule.pattern, pattern) {
+                out.push(ChannelAuthority {
+                    provider: builtin_provider_name().to_string(),
+                    mode: rule.mode,
+                    locality: rule.locality,
+                    default_permission: rule.default_permission,
+                    allow_list: rule.allow_list,
+                    request_validator: PayloadValidator::Any,
+                    reply_validator: PayloadValidator::Any,
+                });
+            }
+        }
+        if is_reserved_namespace(pattern)
+            && let Some(rule) = lookup_builtin_rule(pattern)
+            && !out.iter().any(|existing| {
+                existing.provider == builtin_provider_name()
+                    && existing.default_permission == rule.default_permission
+                    && existing.mode == rule.mode
+                    && existing.locality == rule.locality
+            })
+        {
+            out.push(ChannelAuthority {
+                provider: builtin_provider_name().to_string(),
+                mode: rule.mode,
+                locality: rule.locality,
+                default_permission: rule.default_permission,
+                allow_list: rule.allow_list,
+                request_validator: PayloadValidator::Any,
+                reply_validator: PayloadValidator::Any,
+            });
+        }
+        let table = self.0.table.read().expect("orchestrator lock");
+        for entry in &table.modules {
+            let Some(spec) = entry.manifest.compiled_asyncapi() else {
+                continue;
+            };
+            for op in &spec.operations {
+                if !op.is_authority() || !super::bus::patterns_overlap(&op.pattern, pattern) {
+                    continue;
+                }
+                let ch = &spec.channels[op.channel_idx];
+                out.push(ChannelAuthority {
+                    provider: entry.manifest.id.clone(),
+                    mode: op.mode,
+                    locality: op.locality,
+                    default_permission: ch.default_permission,
+                    allow_list: ch.allow_list.clone(),
+                    request_validator: op.request_validator.clone(),
+                    reply_validator: op.reply_validator.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    pub(super) fn validate_reply_payload(
+        auth: &Option<ChannelAuthority>,
+        channel: &str,
+        reply: &[u8],
+    ) -> Result<(), KernelError> {
+        if let Some(a) = auth {
+            a.reply_validator.validate_bytes(reply).map_err(|err| {
+                KernelError::invalid(format!("invalid reply payload on `{channel}`: {err}"))
+            })?;
+        }
+        Ok(())
     }
 
     pub(super) fn effective_channel_locality(&self, channel: &str) -> ChannelLocality {
@@ -429,6 +503,14 @@ impl Bus {
             }
         };
         let auth = self.find_channel_authority(channel);
+        if action == OperationAction::Send && mode == OperationMode::Gather {
+            let allowed = auth.as_ref().is_some_and(|a| a.provider == caller.as_str());
+            if !allowed {
+                return Err(KernelError::Forbidden(format!(
+                    "only the mounted authority for gather channel `{channel}` may initiate gather"
+                )));
+            }
+        }
         if let Some(a) = &auth {
             if a.mode != mode {
                 return Err(KernelError::Forbidden(format!(
@@ -436,7 +518,7 @@ impl Bus {
                     a.mode
                 )));
             }
-            if mode != OperationMode::Liveliness && a.provider != caller.as_str() {
+            if mode != OperationMode::Liveliness {
                 a.request_validator.validate_bytes(payload).map_err(|err| {
                     KernelError::invalid(format!(
                         "payload on `{channel}` violated authority schema: {err}"
@@ -480,44 +562,50 @@ impl Bus {
                 "module `{caller}` has no `asyncapi` contract declaring subscription `{pattern}`"
             )));
         };
-        let matched = spec.operations.iter().find(|op| {
-            op.action == OperationAction::Receive
-                && matches!(
-                    op.mode,
-                    OperationMode::Request
-                        | OperationMode::RequestStream
-                        | OperationMode::Gather
-                        | OperationMode::Publish
-                )
-                && crate::identity::channel_pattern_matches(&op.pattern, pattern)
-        });
-        let Some(op) = matched else {
+        let matching: Vec<_> = spec
+            .operations
+            .iter()
+            .filter(|op| {
+                op.action == OperationAction::Receive
+                    && matches!(
+                        op.mode,
+                        OperationMode::Request
+                            | OperationMode::RequestStream
+                            | OperationMode::Gather
+                            | OperationMode::Publish
+                    )
+                    && crate::identity::channel_pattern_matches(&op.pattern, pattern)
+            })
+            .collect();
+        if matching.is_empty() {
             return Err(KernelError::Forbidden(format!(
                 "module `{caller}` did not declare receive operation for `{pattern}` in asyncapi"
             )));
-        };
-        if op.is_authority()
-            && self.role() == NodeRole::Peer
-            && op.locality == ChannelLocality::Central
-        {
+        }
+        if matching.iter().any(|op| {
+            op.is_authority()
+                && self.role() == NodeRole::Peer
+                && op.locality == ChannelLocality::Central
+        }) {
             return Err(KernelError::Forbidden(format!(
                 "channel `{pattern}` has central locality and cannot be served by a peer node"
             )));
         }
-        // Non-authority receivers (publish subscribers & gather contributors) must pass authority ACL.
-        if !op.is_authority()
-            && let Some(auth) = self.find_channel_authority(pattern)
-        {
-            self.enforce_authority(AuthCheckCtx {
-                caller,
-                auth: &auth,
-                grants: &grants,
-                channel: pattern,
-                detail: None,
-                call_chain: std::slice::from_ref(caller),
-                timeout: None,
-            })
-            .await?;
+        // Any non-authority receive (publish subscriber or gather contributor) must pass
+        // every overlapping authority's ACL (prevents wildcard `svc/**` bypassing `svc/secret`).
+        if matching.iter().any(|op| !op.is_authority()) {
+            for auth in self.find_overlapping_authorities(pattern) {
+                self.enforce_authority(AuthCheckCtx {
+                    caller,
+                    auth: &auth,
+                    grants: &grants,
+                    channel: pattern,
+                    detail: None,
+                    call_chain: std::slice::from_ref(caller),
+                    timeout: None,
+                })
+                .await?;
+            }
         }
         Ok(())
     }
@@ -555,19 +643,19 @@ impl Bus {
                 "module `{caller}` did not declare {action:?} liveliness `{channel}` in asyncapi"
             )));
         }
-        if action == OperationAction::Receive
-            && let Some(auth) = self.find_channel_authority(channel)
-        {
-            self.enforce_authority(AuthCheckCtx {
-                caller,
-                auth: &auth,
-                grants: &grants,
-                channel,
-                detail: None,
-                call_chain: std::slice::from_ref(caller),
-                timeout: None,
-            })
-            .await?;
+        if action == OperationAction::Receive {
+            for auth in self.find_overlapping_authorities(channel) {
+                self.enforce_authority(AuthCheckCtx {
+                    caller,
+                    auth: &auth,
+                    grants: &grants,
+                    channel,
+                    detail: None,
+                    call_chain: std::slice::from_ref(caller),
+                    timeout: None,
+                })
+                .await?;
+            }
         }
         Ok(())
     }

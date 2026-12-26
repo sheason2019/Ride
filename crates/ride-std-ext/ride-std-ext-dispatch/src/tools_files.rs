@@ -432,17 +432,19 @@ pub fn edit(input: &EditInput) -> Result<EditOutcome, FileError> {
         });
     }
     let raw = std::fs::read_to_string(path).map_err(|err| missing(path, err))?;
-    let crlf = !raw.contains(&input.old_string) && raw.contains("\r\n");
-    let lf = |s: &str| {
-        if crlf {
-            s.replace("\r\n", "\n")
-        } else {
-            s.to_string()
-        }
+    let convert_eol = !raw.contains(&input.old_string) && raw.contains("\r\n");
+    let old = if convert_eol {
+        input.old_string.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        input.old_string.clone()
     };
-    let (haystack, old, new) = (lf(&raw), lf(&input.old_string), lf(&input.new_string));
+    let new = if convert_eol {
+        input.new_string.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        input.new_string.clone()
+    };
 
-    let count = haystack.matches(&old).count();
+    let count = raw.matches(&old).count();
     if count == 0 {
         return Err(FileError::NotFound {
             path: unmap_host_path(path),
@@ -456,17 +458,12 @@ pub fn edit(input: &EditInput) -> Result<EditOutcome, FileError> {
             count,
         });
     }
-    let first = haystack.find(&old).unwrap_or(0);
-    let line = haystack[..first].matches('\n').count() + 1;
+    let first = raw.find(&old).unwrap_or(0);
+    let line = raw[..first].matches('\n').count() + 1;
     let edited = if input.replace_all {
-        haystack.replace(&old, &new)
+        raw.replace(&old, &new)
     } else {
-        haystack.replacen(&old, &new, 1)
-    };
-    let edited = if crlf {
-        edited.replace('\n', "\r\n")
-    } else {
-        edited
+        raw.replacen(&old, &new, 1)
     };
     std::fs::write(path, edited)?;
     Ok(EditOutcome {

@@ -237,7 +237,11 @@ impl ModuleManifest {
             dep.validate()?;
         }
         if let Some(spec) = &manifest.asyncapi {
-            let compiled = CompiledAsyncApi::compile(spec)
+            let compiled = manifest
+                .compiled
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(|| CompiledAsyncApi::compile(spec).map(std::sync::Arc::new))
                 .map_err(|err| format!("module `{}` has invalid `asyncapi`: {err}", manifest.id))?;
             for op in &compiled.operations {
                 if op.is_authority()
@@ -249,7 +253,7 @@ impl ModuleManifest {
                     ));
                 }
             }
-            manifest.compiled = Some(std::sync::Arc::new(compiled));
+            manifest.compiled = Some(compiled);
         }
         Ok(manifest)
     }

@@ -1,8 +1,8 @@
 //! Unified inbound Zenoh query handler for every node's `ride/v1/q/<node_seg>/**` queryable.
 
 use crate::zenoh_proto::{
-    decode_pub_channel, read_attachment, reply_kernel_err, reply_ok_bytes,
-    sanitize_remote_call_chain, sanitize_remote_caller, serve_delivery_stream,
+    decode_pub_channel, reply_kernel_err, reply_ok_bytes, sanitize_remote_call_chain,
+    sanitize_remote_caller_for_role, serve_delivery_stream, try_read_attachment,
 };
 
 use super::{Bus, DeliveryMeta, KernelError, ModuleKey, NodeRole, RequestNode, RequestOptions};
@@ -12,22 +12,18 @@ pub(super) async fn handle_inbound_node_query(
     prefix: String,
     query: zenoh::query::Query,
 ) {
-    let att = read_attachment(&query);
-    let (caller, call_chain, peer_uid, unary_node) = match bus.role() {
-        NodeRole::Central => {
-            let caller = sanitize_remote_caller(att.caller.clone());
-            let chain = sanitize_remote_call_chain(att.call_chain.clone(), &caller);
-            (caller, chain, att.peer_uid.clone(), RequestNode::Auto)
+    let att = match try_read_attachment(&query) {
+        Ok(att) => att,
+        Err(err) => {
+            reply_kernel_err(&query, &KernelError::invalid(err)).await;
+            return;
         }
-        NodeRole::Peer => {
-            let caller = ModuleKey::new(att.caller.clone().unwrap_or_else(|| "host/host".into()));
-            let mut chain: Vec<ModuleKey> =
-                att.call_chain.iter().cloned().map(ModuleKey::new).collect();
-            if chain.last() != Some(&caller) {
-                chain.push(caller.clone());
-            }
-            (caller, chain, None, RequestNode::Local)
-        }
+    };
+    let caller = sanitize_remote_caller_for_role(bus.role(), att.caller.clone());
+    let call_chain = sanitize_remote_call_chain(att.call_chain.clone(), &caller);
+    let (peer_uid, unary_node) = match bus.role() {
+        NodeRole::Central => (att.peer_uid.clone(), RequestNode::Auto),
+        NodeRole::Peer => (None, RequestNode::Local),
     };
     let key_expr = query.key_expr().as_str();
     let channel = match decode_pub_channel(&prefix, key_expr) {

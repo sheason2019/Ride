@@ -576,7 +576,7 @@ fn compare_nodes(
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_VALIDATION_DEPTH {
-        return Ok(());
+        return Err("schema compatibility check exceeded max nesting depth".to_string());
     }
     let c = resolve_ref(c_nodes, c_idx);
     let p = resolve_ref(p_nodes, p_idx);
@@ -605,6 +605,16 @@ fn compare_nodes(
                 ));
             }
         }
+    }
+    for (prop, &c_prop_idx) in &c.properties {
+        if let Some(&p_prop_idx) = p.properties.get(prop) {
+            compare_nodes(c_nodes, c_prop_idx, p_nodes, p_prop_idx, depth + 1)
+                .map_err(|err| format!("property `{prop}`: {err}"))?;
+        }
+    }
+    if let (Some(c_item), Some(p_item)) = (c.items, p.items) {
+        compare_nodes(c_nodes, c_item, p_nodes, p_item, depth + 1)
+            .map_err(|err| format!("items: {err}"))?;
     }
     Ok(())
 }

@@ -75,6 +75,12 @@ pub(crate) struct Fold {
     pub(crate) kept_from: Option<usize>,
 }
 
+pub(crate) fn replace_summary_prompt(messages: &mut [Prompt], summary: &[ContentBlock]) {
+    if let Some(slot) = messages.iter_mut().rev().find(|p| is_summary(p)) {
+        *slot = wrap_summary(summary);
+    }
+}
+
 pub(crate) async fn summary_with_facts(
     agent_id: &str,
     prompts: &[Prompt],

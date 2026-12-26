@@ -301,18 +301,6 @@ fn is_ip_wildcard_parent(parent: &str) -> bool {
         || encoded_ip.replace('-', ":").parse::<Ipv6Addr>().is_ok()
 }
 
-pub fn local_url(port: u16) -> String {
-    local_locator(port)
-}
-
-pub fn central_url(typed: &str) -> Result<String, String> {
-    normalize_locator(typed)
-}
-
-pub fn is_loopback(typed: &str) -> bool {
-    locator_is_loopback(typed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

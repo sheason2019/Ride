@@ -81,10 +81,37 @@ static LAST_TURNS: LazyLock<Mutex<HashMap<String, FinishedTurn>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static LAST_ANCHOR_DATE: LazyLock<Mutex<HashMap<String, NaiveDate>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_LIVE_ENTRIES: usize = 256;
+
 static LIVE_THINKING: LazyLock<Mutex<HashMap<String, LiveThinking>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static LIVE_TOOLS: LazyLock<Mutex<HashMap<ToolKey, i64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cap_live_thinking(map: &mut HashMap<String, LiveThinking>) {
+    while map.len() >= MAX_LIVE_ENTRIES {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, v)| match v {
+                LiveThinking::Ended(_) => i64::MIN,
+                LiveThinking::Running(ts) => *ts,
+            })
+            .map(|(k, _)| k.clone());
+        let Some(key) = oldest else { break };
+        map.remove(&key);
+    }
+}
+
+fn cap_live_tools(map: &mut HashMap<ToolKey, i64>) {
+    while map.len() >= MAX_LIVE_ENTRIES {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, ts)| **ts)
+            .map(|(k, _)| k.clone());
+        let Some(key) = oldest else { break };
+        map.remove(&key);
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 struct SlotBadge {
@@ -340,6 +367,9 @@ fn decorate_row_at(req: &RowDecorateRequest, now_ms: i64) -> RowDecorateResponse
         && has_non_empty_thinking(&req.record.prompt.content)
     {
         let mut live = LIVE_THINKING.lock().unwrap_or_else(|e| e.into_inner());
+        if !live.contains_key(&req.record.id) {
+            cap_live_thinking(&mut live);
+        }
         let entry = live
             .entry(req.record.id.clone())
             .or_insert(LiveThinking::Running(now_ms));
@@ -366,6 +396,9 @@ fn decorate_row_at(req: &RowDecorateRequest, now_ms: i64) -> RowDecorateResponse
         let mut live_tools = LIVE_TOOLS.lock().unwrap_or_else(|e| e.into_inner());
         for call_id in &req.running_tool_ids {
             let key = (req.agent_id.clone(), call_id.clone());
+            if !live_tools.contains_key(&key) {
+                cap_live_tools(&mut live_tools);
+            }
             let started_ms = *live_tools.entry(key).or_insert(now_ms);
             resp.tool_patches.insert(
                 call_id.clone(),

@@ -69,24 +69,36 @@ impl HttpHandler for ChatComponent {
     }
 }
 
-async fn read_request_body(req: Request) -> Result<Vec<u8>, ErrorCode> {
+const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+async fn read_request_body(req: Request) -> Result<Option<Vec<u8>>, ErrorCode> {
     let (done_tx, done_rx) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
     let (mut stream, trailers_rx) = Request::consume_body(req, done_rx);
     let mut out = Vec::new();
+    let mut too_large = false;
     loop {
         let (result, chunk) = stream.read(Vec::with_capacity(8192)).await;
-        out.extend_from_slice(&chunk);
+        if !too_large {
+            if out.len().saturating_add(chunk.len()) > MAX_REQUEST_BODY_BYTES {
+                too_large = true;
+                out.clear();
+            } else {
+                out.extend_from_slice(&chunk);
+            }
+        }
         if matches!(result, StreamResult::Dropped) {
             break;
         }
     }
     let _ = done_tx.write(Ok(())).await;
     trailers_rx.await?;
-    Ok(out)
+    Ok((!too_large).then_some(out))
 }
 
 async fn handle_peer_rpc(request: Request) -> Result<Response, ErrorCode> {
-    let body = read_request_body(request).await?;
+    let Some(body) = read_request_body(request).await? else {
+        return json_error_response(413, "request body exceeds 16 MiB limit");
+    };
     let channel = match peer_rpc_channel(&body) {
         Ok(channel) => channel,
         Err(err) => return json_error_response(400, &err),
@@ -110,7 +122,9 @@ async fn handle_peer_rpc(request: Request) -> Result<Response, ErrorCode> {
 }
 
 async fn handle_config_rpc(request: Request) -> Result<Response, ErrorCode> {
-    let body = read_request_body(request).await?;
+    let Some(body) = read_request_body(request).await? else {
+        return json_error_response(413, "request body exceeds 16 MiB limit");
+    };
     match bus::request(
         config_schema::CHAT_CONFIG_CHANNEL.to_string(),
         body,

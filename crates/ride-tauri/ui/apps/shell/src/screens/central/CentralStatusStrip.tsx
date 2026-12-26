@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button, LinearProgress, ProgressRing } from '@ride/ui';
@@ -41,6 +41,15 @@ export function CentralStatusStrip({
   const { t } = useTranslation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setDetailsOpen(false);
@@ -58,11 +67,21 @@ export function CentralStatusStrip({
     : '';
 
   const copyErrorDetails = async () => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard && detailsText) {
-      await navigator.clipboard.writeText(detailsText);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && detailsText) {
+        await navigator.clipboard.writeText(detailsText);
+      }
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
+    } catch {
+      setCopied(false);
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
   };
 
   if (!ready && booting) {

@@ -437,7 +437,6 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
         caller: "local/attacker".into(),
         call_chain: Vec::new(),
         peer: None,
-        local: true,
     })
     .unwrap();
     let forged_payload = serde_json::to_vec(&crate::module::ModuleChangeNotice {
@@ -470,4 +469,51 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
         .expect("legit notice arrives")
         .expect("channel open");
     assert_eq!(notice.generation, 1);
+}
+
+#[tokio::test]
+async fn wildcard_subscribe_cannot_bypass_builtin_reject_rules() {
+    let orch = Orchestrator::new();
+    let bus = orch.bus();
+    let attacker = ModuleKey::new("local/wildcard-attacker");
+    for pat in ["kernel/**", "**", "*/permissions/pending"] {
+        let err = bus
+            .authorize_subscribe(&attacker, pat)
+            .await
+            .expect_err(&format!("pattern `{pat}` must be rejected"));
+        assert!(
+            matches!(err, KernelError::Forbidden { .. }),
+            "expected Forbidden for `{pat}`, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn declare_patterns_omits_pattern_when_remote_or_queryable_decl_fails() {
+    let orch = Orchestrator::new();
+    let bus = orch.bus();
+    let key = ModuleKey::new("local/decl-fail");
+    let stub = Arc::new(ContractStub {
+        manifest: ModuleManifest::new("local/decl-fail"),
+        grants: PermissionGrants::new(),
+        subs: Vec::new(),
+        reply: Vec::new(),
+    }) as Arc<dyn BusModule>;
+    let (pub_tx, _pub_rx) = tokio::sync::mpsc::unbounded_channel();
+    // Close the Zenoh session so subscriber/queryable declaration itself fails on a valid pattern.
+    bus.session().close().await.unwrap();
+    let decls = crate::wasm::lifecycle::declare_patterns_async(
+        &bus,
+        &key,
+        None,
+        &stub,
+        &pub_tx,
+        vec!["demo/events".to_string()],
+        true,
+    )
+    .await;
+    assert!(
+        decls.is_empty(),
+        "failed pattern declaration must not be recorded as healthy"
+    );
 }

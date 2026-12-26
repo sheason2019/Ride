@@ -11,10 +11,15 @@ let codePluginPromise: Promise<CodeHighlighterPlugin> | null = null;
 function loadCodePlugin(): Promise<CodeHighlighterPlugin> {
   if (cachedCodePlugin) return Promise.resolve(cachedCodePlugin);
   if (!codePluginPromise) {
-    codePluginPromise = import('@streamdown/code').then((mod) => {
-      cachedCodePlugin = mod.createCodePlugin({ themes: ['github-light', 'github-dark'] });
-      return cachedCodePlugin;
-    });
+    codePluginPromise = import('@streamdown/code')
+      .then((mod) => {
+        cachedCodePlugin = mod.createCodePlugin({ themes: ['github-light', 'github-dark'] });
+        return cachedCodePlugin;
+      })
+      .catch((err) => {
+        codePluginPromise = null;
+        throw err;
+      });
   }
   return codePluginPromise;
 }

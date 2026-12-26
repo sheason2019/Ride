@@ -277,7 +277,16 @@ impl ModuleLoader {
                     .code()
                     .join(archive::MANIFEST)
                     .is_file()
-                    .then(|| self.installed_manifest(&dirs).ok())
+                    .then(|| match self.installed_manifest(&dirs) {
+                        Ok(m) => Some(m),
+                        Err(err) => {
+                            eprintln!(
+                                "warning: skipping unreadable manifest for `{}`: {err}",
+                                state.id
+                            );
+                            None
+                        }
+                    })
                     .flatten();
                 (state, manifest)
             })
@@ -879,7 +888,7 @@ impl ModuleLoader {
         let mut kept = HashSet::new();
         for state in self.list()? {
             let dirs = ModuleDirs::new(&self.context.paths, &state.id);
-            if let Some(assets) = OciAssetIndex::load(&dirs.code()) {
+            if let Some(assets) = OciAssetIndex::try_load(&dirs.code())? {
                 if let Some(blob) = assets.wasm_blob {
                     kept.insert(blob.sha256);
                 }
@@ -895,17 +904,13 @@ impl ModuleLoader {
                 ..
             } = &state.source
             {
-                mark_oci_tree(&cas, digest, &mut kept);
-                if let Ok(cfg_hex) = parse_sha256_digest(config_digest) {
-                    kept.insert(cfg_hex);
-                }
-                if !metadata_digest.is_empty()
-                    && let Ok(meta_hex) = parse_sha256_digest(metadata_digest)
-                {
-                    kept.insert(meta_hex);
+                mark_oci_tree(&cas, digest, &mut kept)?;
+                kept.insert(parse_sha256_digest(config_digest)?);
+                if !metadata_digest.is_empty() {
+                    kept.insert(parse_sha256_digest(metadata_digest)?);
                 }
                 if let Some(prev) = last_good_digest {
-                    mark_oci_tree(&cas, prev, &mut kept);
+                    mark_oci_tree(&cas, prev, &mut kept)?;
                 }
             }
         }
@@ -953,21 +958,22 @@ fn read_json_string_field(path: &std::path::Path, key: &str) -> Option<String> {
     val.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-fn mark_oci_tree(cas: &BlobCas, manifest_digest: &str, kept: &mut HashSet<String>) {
-    let Ok(hex) = parse_sha256_digest(manifest_digest) else {
-        return;
-    };
+fn mark_oci_tree(
+    cas: &BlobCas,
+    manifest_digest: &str,
+    kept: &mut HashSet<String>,
+) -> Result<(), String> {
+    let hex = parse_sha256_digest(manifest_digest)?;
     kept.insert(hex.clone());
-    let Ok(Some(bytes)) = cas.read_verified(&hex) else {
-        return;
+    let Some(bytes) = cas.read_verified(&hex)? else {
+        return Ok(());
     };
-    let Ok(validated) = parse_and_validate_manifest(&bytes, Some(&hex)) else {
-        return;
-    };
+    let validated = parse_and_validate_manifest(&bytes, Some(&hex))?;
     kept.insert(validated.config_digest);
     for layer in validated.layers {
         kept.insert(layer.digest_hex);
     }
+    Ok(())
 }
 
 #[cfg(test)]

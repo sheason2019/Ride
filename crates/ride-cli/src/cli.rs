@@ -104,16 +104,18 @@ impl Cli {
     pub(crate) async fn sign_in(
         typed: &str,
     ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
-        let url = ride_kernel::central_url(typed)?;
+        let url = ride_kernel::normalize_locator(typed)?;
         match ride_kernel::probe(&url, None).await {
+            Ok(_) => return Ok((Some(url), None)),
             Err(e) if e.is_unauthorized() => {}
-            _ => return Ok((Some(url), None)),
+            Err(e) => return Err(e.reason().into()),
         }
         let home = ride_kernel::RidePaths::default().root().to_path_buf();
         if let Some(token) = ride_kernel::auth::stored_token(&home, &url) {
             match ride_kernel::probe(&url, Some(&token)).await {
+                Ok(_) => return Ok((Some(url), Some(token))),
                 Err(e) if e.is_unauthorized() => {}
-                _ => return Ok((Some(url), Some(token))),
+                Err(e) => return Err(e.reason().into()),
             }
         }
         let secret = match std::env::var(SECRET_ENV) {

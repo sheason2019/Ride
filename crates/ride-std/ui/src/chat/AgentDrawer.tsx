@@ -53,6 +53,8 @@ export function AgentDrawer({
     try {
       await onDeleteAgent(deleteTarget);
       setDeleteTarget(null);
+    } catch {
+      // Caller (useChatSession.deleteAgent) already surfaces the error toast.
     } finally {
       setDeleting(false);
     }
@@ -231,14 +233,15 @@ export function AgentDrawer({
 
     <Dialog
       open={deleteTarget !== null}
+      dismissible={!deleting}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) setDeleteTarget(null);
+        if (!nextOpen && !deleting) setDeleteTarget(null);
       }}
       title={t('deleteAgentTitle', { name: deleteTarget?.name ?? '' })}
       description={t('deleteAgentBody')}
       actions={
         <>
-          <Button variant="tonal" onClick={() => setDeleteTarget(null)}>
+          <Button variant="tonal" disabled={deleting} onClick={() => setDeleteTarget(null)}>
             {t('cancel')}
           </Button>
           <Button

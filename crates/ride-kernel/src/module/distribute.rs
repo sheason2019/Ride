@@ -90,7 +90,16 @@ impl ModuleLoader {
                 .code()
                 .join(archive::MANIFEST)
                 .is_file()
-                .then(|| self.installed_manifest(&dirs).ok())
+                .then(|| match self.installed_manifest(&dirs) {
+                    Ok(m) => Some(m),
+                    Err(err) => {
+                        eprintln!(
+                            "warning: skipping unreadable manifest for `{}`: {err}",
+                            state.id
+                        );
+                        None
+                    }
+                })
                 .flatten();
             records.push((state, manifest, dirs.code()));
         }

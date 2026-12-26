@@ -73,33 +73,66 @@ export function subscribePeerStream(
   if (typeof EventSource === 'undefined') {
     return () => {};
   }
-  const source = new EventSource('/api/peer/stream');
+  let closed = false;
   let openedOnce = false;
   let pendingReconnect = false;
+  let retryDelayMs = 1000;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let source: EventSource | null = null;
 
-  source.onopen = () => {
-    if (openedOnce) {
-      pendingReconnect = true;
-    } else {
-      openedOnce = true;
-    }
+  const connect = () => {
+    if (closed) return;
+    const es = new EventSource('/api/peer/stream');
+    source = es;
+
+    es.onopen = () => {
+      retryDelayMs = 1000;
+      if (openedOnce) {
+        pendingReconnect = true;
+      } else {
+        openedOnce = true;
+      }
+    };
+
+    es.onmessage = (ev: MessageEvent) => {
+      if (typeof ev.data !== 'string' || !ev.data) return;
+      let payload: PeerStreamPayload;
+      try {
+        payload = JSON.parse(ev.data) as PeerStreamPayload;
+      } catch {
+        return;
+      }
+      const reconnected = pendingReconnect;
+      pendingReconnect = false;
+      onMessage(payload, reconnected);
+    };
+
+    es.onerror = () => {
+      if (closed || es.readyState !== EventSource.CLOSED) return;
+      es.close();
+      if (source === es) source = null;
+      pendingReconnect = openedOnce;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, retryDelayMs);
+      retryDelayMs = Math.min(retryDelayMs * 2, 5000);
+    };
   };
 
-  source.onmessage = (ev: MessageEvent) => {
-    if (typeof ev.data !== 'string' || !ev.data) return;
-    let payload: PeerStreamPayload;
-    try {
-      payload = JSON.parse(ev.data) as PeerStreamPayload;
-    } catch {
-      return;
-    }
-    const reconnected = pendingReconnect;
-    pendingReconnect = false;
-    onMessage(payload, reconnected);
-  };
+  connect();
 
   return () => {
-    source.close();
+    closed = true;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (source) {
+      source.close();
+      source = null;
+    }
   };
 }
 

@@ -26,6 +26,7 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
     ? `${Math.ceil(approvalModule.downloadInfo.missingBytes / 1024)} KB / ${Math.ceil(approvalModule.downloadInfo.totalBytes / 1024)} KB`
     : null;
   const approving = approvalModule !== null && busyName === approvalModule.id;
+  const removing = removeTarget !== null && busyName === removeTarget.id;
   const pendingPerms = approvalModule?.pendingPermissions ?? [];
 
   // A non-dismissible busy approval consumes back without closing, so the
@@ -42,8 +43,10 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
 
   useBackHandler(
     () => {
-      setRemoveTarget(null);
-      setPurgeData(false);
+      if (!removing) {
+        setRemoveTarget(null);
+        setPurgeData(false);
+      }
       return true;
     },
     removeTarget !== null,
@@ -135,8 +138,9 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
 
       <Dialog
         open={removeTarget !== null}
+        dismissible={!removing}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && !removing) {
             setRemoveTarget(null);
             setPurgeData(false);
           }
@@ -147,6 +151,7 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
           <>
             <Button
               variant="tonal"
+              disabled={removing}
               onClick={() => {
                 setRemoveTarget(null);
                 setPurgeData(false);
@@ -157,6 +162,8 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
             <Button
               variant="destructive"
               data-testid="module-remove-confirm-btn"
+              disabled={removing}
+              leadingIcon={removing ? <ProgressRing size={14} /> : undefined}
               onClick={() => void handleRemove()}
             >
               {t('moduleRemove')}
@@ -166,7 +173,7 @@ export function ModuleDialogs({ manager }: { manager: ModuleManagerState }) {
       >
         <label className="flex items-center justify-between gap-3 rounded-lg border border-glass-lead-line-subtle px-3 py-2.5 cursor-pointer">
           <span className="text-sm text-foreground">{t('modulePurgeData')}</span>
-          <Switch checked={purgeData} onCheckedChange={setPurgeData} />
+          <Switch checked={purgeData} disabled={removing} onCheckedChange={setPurgeData} />
         </label>
       </Dialog>
     </>
