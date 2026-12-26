@@ -443,6 +443,7 @@ async fn config_change(
         None if model.is_some() => None,
         None => held.effort.clone(),
     };
+    model_cache::ensure_fresh_for(next_model.as_deref()).await;
     model_cache::check_model_effort(next_model.as_deref(), next_effort.as_deref())
         .map_err(|e| e.failure())?;
     Ok(Some((next_model, next_effort)))

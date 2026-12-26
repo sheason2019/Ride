@@ -194,6 +194,9 @@ impl Bus {
     /// Returns every mounted authority (plus built-in reserved rule) whose pattern
     /// intersects `pattern`.
     pub(crate) fn find_overlapping_authorities(&self, pattern: &str) -> Vec<ChannelAuthority> {
+        if !pattern.contains('*') {
+            return self.find_channel_authority(pattern).into_iter().collect();
+        }
         let mut out = Vec::new();
         for rule in crate::asyncapi::kernel_spec::builtin_kernel_rules() {
             if super::bus::patterns_overlap(&rule.pattern, pattern) {
@@ -403,25 +406,14 @@ impl Bus {
         }
     }
 
-    /// Validates a local caller's closed-world AsyncAPI operation declaration
-    /// and outbound payload schema before dispatch (so undeclared calls always
-    /// fail with `Forbidden`, even when no listener is mounted).
-    pub(crate) fn validate_local_caller_outbound(
-        &self,
+    fn validate_declared_caller_op(
         caller: &ModuleKey,
+        spec_opt: Option<&Arc<CompiledAsyncApi>>,
         action: OperationAction,
         mode: OperationMode,
         channel: &str,
         payload: &[u8],
     ) -> Result<(), KernelError> {
-        if caller.is_host() {
-            return Ok(());
-        }
-        let Some((spec_opt, _)) = self.module_contract_snapshot(caller) else {
-            return Err(KernelError::Forbidden(format!(
-                "module `{caller}` is not active"
-            )));
-        };
         let Some(spec) = spec_opt else {
             return Err(KernelError::Forbidden(format!(
                 "module `{caller}` has no `asyncapi` contract declaring `{channel}`"
@@ -443,6 +435,28 @@ impl Bus {
                 })?;
         }
         Ok(())
+    }
+
+    /// Validates a local caller's closed-world AsyncAPI operation declaration
+    /// and outbound payload schema before dispatch (so undeclared calls always
+    /// fail with `Forbidden`, even when no listener is mounted).
+    pub(crate) fn validate_local_caller_outbound(
+        &self,
+        caller: &ModuleKey,
+        action: OperationAction,
+        mode: OperationMode,
+        channel: &str,
+        payload: &[u8],
+    ) -> Result<(), KernelError> {
+        if caller.is_host() {
+            return Ok(());
+        }
+        let Some((spec_opt, _)) = self.module_contract_snapshot(caller) else {
+            return Err(KernelError::Forbidden(format!(
+                "module `{caller}` is not active"
+            )));
+        };
+        Self::validate_declared_caller_op(caller, spec_opt.as_ref(), action, mode, channel, payload)
     }
 
     /// Checks closed-world caller declaration, channel mode, locality, authority ACL,
@@ -473,26 +487,14 @@ impl Bus {
         let snapshot = self.module_contract_snapshot(caller);
         let grants = match &snapshot {
             Some((spec_opt, grants)) => {
-                let Some(spec) = spec_opt else {
-                    return Err(KernelError::Forbidden(format!(
-                        "module `{caller}` has no `asyncapi` contract declaring `{channel}`"
-                    )));
-                };
-                let Some((caller_op, _)) = spec.find_operation(action, mode, channel) else {
-                    return Err(KernelError::Forbidden(format!(
-                        "module `{caller}` did not declare {action:?} ({mode:?}) on `{channel}` in asyncapi"
-                    )));
-                };
-                if mode != OperationMode::Liveliness {
-                    caller_op
-                        .request_validator
-                        .validate_bytes(payload)
-                        .map_err(|err| {
-                            KernelError::invalid(format!(
-                                "payload on `{channel}` violated caller schema: {err}"
-                            ))
-                        })?;
-                }
+                Self::validate_declared_caller_op(
+                    caller,
+                    spec_opt.as_ref(),
+                    action,
+                    mode,
+                    channel,
+                    payload,
+                )?;
                 grants.clone()
             }
             None if from_network => PermissionGrants::new(),

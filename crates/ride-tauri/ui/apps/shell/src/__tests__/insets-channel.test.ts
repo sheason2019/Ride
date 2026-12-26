@@ -171,4 +171,65 @@ describe('read-only host bridge insets channel (zero DOM injection)', () => {
       parentMock.restore();
     }
   });
+
+  it('supports pulling insets via layout:getInsets postMessage RPC', async () => {
+    const sent: unknown[] = [];
+    const parentMock = installMockParentWindow((msg) => {
+      sent.push(msg);
+      const data = msg as { type?: string; id?: number; kind?: string };
+      if (data?.type === 'ride:rpc' && data.kind === 'layout:getInsets' && typeof data.id === 'number') {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'ride:rpc-result',
+              id: data.id,
+              ok: true,
+              result: {
+                insets: { top: 44, right: 0, bottom: 20, left: 0, ime: 0 },
+                keyboardAnimating: false,
+                windowChromeTop: 0,
+              },
+            } satisfies HostToModuleMessage,
+            origin: 'http://tauri.localhost',
+            source: parentMock.parentWindow,
+          }),
+        );
+      }
+    });
+
+    const guestSdk = connectHostBridge();
+    try {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'ride:env',
+            theme: { mode: 'light' },
+            locale: 'zh',
+            platform: 'android',
+            insets: { top: 0, right: 0, bottom: 0, left: 0, ime: 0 },
+          } satisfies HostToModuleMessage,
+          origin: 'http://tauri.localhost',
+          source: parentMock.parentWindow,
+        }),
+      );
+
+      const pulled = await guestSdk.layout.requestInsets?.();
+      expect(pulled).toEqual({ top: 44, right: 0, bottom: 20, left: 0, ime: 0 });
+      expect(guestSdk.layout.getSafeAreaInsets()).toEqual({
+        top: 44,
+        right: 0,
+        bottom: 20,
+        left: 0,
+      });
+      expect(
+        sent.some((m) => {
+          const msg = m as { type?: string; kind?: string };
+          return msg.type === 'ride:rpc' && msg.kind === 'layout:getInsets';
+        }),
+      ).toBe(true);
+    } finally {
+      guestSdk.dispose?.();
+      parentMock.restore();
+    }
+  });
 });

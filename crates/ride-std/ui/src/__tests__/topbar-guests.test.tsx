@@ -358,7 +358,7 @@ describe('autonomous L2 top bars and navigation', () => {
       });
   }
 
-  it('ModuleConfigView renders Back + Title + Reload/Save TopFabs and handles save cleanly', async () => {
+  it('ModuleConfigView renders Back + Title + Save TopFab when dirty and handles save cleanly', async () => {
     await i18n.changeLanguage('en');
     const goBack = vi.fn().mockResolvedValue(undefined);
     const rpcCall = makeConfigRpc();
@@ -376,7 +376,7 @@ describe('autonomous L2 top bars and navigation', () => {
       expect(screen.getByTestId('module-config-screen')).toBeInTheDocument();
     });
     expect(screen.getByTestId('top-fab-title')).toHaveTextContent('Model Providers');
-    expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
+    expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('top-fab-back'));
     expect(goBack).toHaveBeenCalledTimes(1);
@@ -404,7 +404,7 @@ describe('autonomous L2 top bars and navigation', () => {
       );
     });
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
+      expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
     });
   });
 

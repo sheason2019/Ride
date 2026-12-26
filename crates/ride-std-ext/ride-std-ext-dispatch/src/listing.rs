@@ -2,7 +2,7 @@
 //! host images, and structured bash outcome decoration) are served by
 //! `ride-std-ext-dispatch`.
 
-use crate::contract::{InstructionResponse, InstructionSection};
+use crate::contract::{InstructionRequest, InstructionResponse, InstructionSection};
 use crate::contract::{ToolResult, ToolResultBlock};
 use crate::ride::kernel::bus::Delivery;
 use base64::Engine;
@@ -13,7 +13,18 @@ use std::collections::HashMap;
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 /// `ride-std::ext::instruction`: machine URL guide for cross-machine tools.
-pub(crate) fn instruction() -> Result<Vec<u8>, String> {
+pub(crate) fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
+    let raw = d.payload();
+    if !raw.is_empty() {
+        let req: InstructionRequest =
+            serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        if !crate::central::allows_group(req.group.as_deref()) {
+            return serde_json::to_vec(&InstructionResponse {
+                sections: Vec::new(),
+            })
+            .map_err(|err| err.to_string());
+        }
+    }
     let sections = vec![InstructionSection {
         id: "machines".into(),
         priority: 60,

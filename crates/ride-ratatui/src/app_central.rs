@@ -123,10 +123,6 @@ impl TuiAppHost {
                 }
                 false
             }
-            CentralAction::RefreshModules => {
-                self.enqueue_refresh_modules();
-                false
-            }
             CentralAction::Connect { url, secret } => {
                 let paths = self.paths.clone();
                 let is_local = self.active_is_local && url == self.peer.url();

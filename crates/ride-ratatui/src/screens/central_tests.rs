@@ -352,10 +352,8 @@ fn connected_without_routes_disables_enter_without_reconnect_fallback() {
     assert_eq!(screen.handle_key(ch('c'), true), CentralAction::None);
     assert_eq!(screen.handle_key(ch('w'), true), CentralAction::None);
     assert!(screen.panel.is_none() && screen.busy.is_none());
-    assert_eq!(
-        screen.handle_key(ch('r'), true),
-        CentralAction::RefreshModules
-    );
+    assert!(!text.contains("刷新"), "{text}");
+    assert_eq!(screen.handle_key(ch('r'), true), CentralAction::None);
 }
 
 #[test]

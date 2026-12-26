@@ -11,6 +11,7 @@ members = [
     "crates/ride-std-ext/ride-std-ext-mcp",
     "crates/ride-std-ext/ride-std-ext-time",
     "crates/ride-std-ext/ride-std-ext-counter",
+    "crates/ride-std-ext/ride-std-ext-novel",
     "crates/ride-ratatui",
     "crates/ride-cli",
     "crates/ride-tauri",

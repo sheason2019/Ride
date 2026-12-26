@@ -248,6 +248,10 @@ fn mcp_spec() -> ToolSpec {
 async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
+    if request.group.is_some() && request.group.as_deref() != Some("subagent") {
+        return serde_json::to_vec(&ToolCatalogResponse { specs: Vec::new() })
+            .map_err(|err| err.to_string());
+    }
     let mut specs = Vec::new();
     if request.group.is_none() {
         specs.push(mcp_spec());
@@ -466,7 +470,10 @@ async fn instruction(d: &Delivery) -> Result<Vec<u8>, String> {
         && let Ok(req) = serde_json::from_slice::<InstructionRequest>(&raw)
         && req.group.is_some()
     {
-        return Ok(Vec::new());
+        return serde_json::to_vec(&InstructionResponse {
+            sections: Vec::new(),
+        })
+        .map_err(|err| err.to_string());
     }
     let response = InstructionResponse {
         sections: vec![InstructionSection {

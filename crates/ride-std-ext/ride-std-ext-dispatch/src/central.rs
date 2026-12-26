@@ -65,9 +65,16 @@ fn encode(value: impl serde::Serialize) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&value).map_err(|err| err.to_string())
 }
 
+pub(crate) fn allows_group(group: Option<&str>) -> bool {
+    matches!(group, None | Some("subagent"))
+}
+
 pub(crate) async fn catalog(d: &Delivery) -> Result<Vec<u8>, String> {
-    let _: ToolCatalogRequest =
+    let request: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
+    if !allows_group(request.group.as_deref()) {
+        return encode(&ToolCatalogResponse { specs: Vec::new() });
+    }
     let mut specs = Vec::new();
     for mut spec in crate::tools::specs() {
         spec.display = Some(display_for(&spec.name));

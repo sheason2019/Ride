@@ -202,7 +202,7 @@ impl CentralScreen {
             }
             KeyCode::Char('e' | 'E') => self.open_connect_url_panel(),
             KeyCode::Char('t' | 'T') => self.open_auth_secret_panel(),
-            KeyCode::Char('r' | 'R') => self.trigger_refresh_or_reconnect(ready),
+            KeyCode::Char('r' | 'R') => self.trigger_reconnect_if_needed(ready),
             KeyCode::Char('i' | 'I') => self.open_install_panel(),
             KeyCode::Char('c' | 'C') => self.trigger_enter_or_reconnect(ready),
             _ => match self.detail_zone {
@@ -241,7 +241,14 @@ impl CentralScreen {
     }
 
     fn handle_node_zone_key(&mut self, key: KeyEvent, ready: bool) -> CentralAction {
-        let action_count = if self.detail_is_local { 4 } else { 5 };
+        let action_count = match (ready, self.detail_is_local) {
+            (true, true) => 3,
+            (true, false) | (false, true) => 4,
+            (false, false) => 5,
+        };
+        if self.zone_action_idx >= action_count {
+            self.zone_action_idx = action_count - 1;
+        }
         match key.code {
             KeyCode::Left | KeyCode::Char('h') => {
                 self.zone_action_idx = if self.zone_action_idx == 0 {
@@ -261,12 +268,12 @@ impl CentralScreen {
                 }
                 CentralAction::None
             }
-            KeyCode::Enter => match self.zone_action_idx {
-                0 => self.trigger_enter_or_reconnect(ready),
-                1 => self.trigger_refresh_or_reconnect(ready),
-                2 => self.open_auth_secret_panel(),
-                3 => self.open_connect_url_panel(),
-                4 if !self.detail_is_local => self.forget_detail_central(),
+            KeyCode::Enter => match (ready, self.zone_action_idx) {
+                (_, 0) => self.trigger_enter_or_reconnect(ready),
+                (false, 1) => self.trigger_reconnect_if_needed(false),
+                (true, 1) | (false, 2) => self.open_auth_secret_panel(),
+                (true, 2) | (false, 3) => self.open_connect_url_panel(),
+                (true, 3) | (false, 4) if !self.detail_is_local => self.forget_detail_central(),
                 _ => CentralAction::None,
             },
             KeyCode::Char('x' | 'X') if !self.detail_is_local => self.forget_detail_central(),
@@ -481,16 +488,14 @@ impl CentralScreen {
         CentralAction::None
     }
 
-    fn trigger_refresh_or_reconnect(&mut self, ready: bool) -> CentralAction {
+    fn trigger_reconnect_if_needed(&mut self, ready: bool) -> CentralAction {
         if ready {
-            self.begin_busy("正在刷新模块…");
-            CentralAction::RefreshModules
-        } else {
-            self.begin_busy(format!("正在重连 {}…", self.detail_url));
-            CentralAction::Connect {
-                url: self.detail_url.clone(),
-                secret: None,
-            }
+            return CentralAction::None;
+        }
+        self.begin_busy(format!("正在重连 {}…", self.detail_url));
+        CentralAction::Connect {
+            url: self.detail_url.clone(),
+            secret: None,
         }
     }
 

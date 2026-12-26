@@ -1629,6 +1629,7 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-mcp/module.json",
             "crates/ride-std-ext/ride-std-ext-time/module.json",
             "crates/ride-std-ext/ride-std-ext-counter/module.json",
+            "crates/ride-std-ext/ride-std-ext-novel/module.json",
         ];
 
         for rel in meta_paths {
@@ -1636,7 +1637,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("read {rel}: {e}"));
             let m = ModuleManifest::parse(&raw).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
             assert!(m.is_meta_package(), "{rel} must be a meta-package");
-            assert_eq!(m.packages.len(), 4, "{rel} must list 4 packages");
+            let expected = if rel.contains("ride-std-ext") { 5 } else { 4 };
+            assert_eq!(
+                m.packages.len(),
+                expected,
+                "{rel} must list {expected} packages"
+            );
         }
 
         let mut parsed = Vec::with_capacity(wasm_paths.len());
@@ -1763,6 +1769,7 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-mcp/module.json",
             "crates/ride-std-ext/ride-std-ext-time/module.json",
             "crates/ride-std-ext/ride-std-ext-counter/module.json",
+            "crates/ride-std-ext/ride-std-ext-novel/module.json",
         ];
         for rel in wasm_paths {
             let raw = std::fs::read_to_string(repo_root.join(rel)).unwrap();

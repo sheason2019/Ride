@@ -9,6 +9,7 @@ import { hostApi, isTauriEnvironment } from './hostApi';
 
 interface RideAndroidInsetsGlobal {
   insetsJson?: () => string;
+  requestInsets?: () => void;
 }
 
 function normalizeInsets(raw: unknown): SystemInsets | null {
@@ -135,6 +136,11 @@ function startObservingViewportInsets(): void {
     publishInsets(next, false, true);
   };
   window.addEventListener('ride:insets', onNativeInsets);
+  (
+    window as unknown as {
+      RideAndroid?: RideAndroidInsetsGlobal;
+    }
+  ).RideAndroid?.requestInsets?.();
 
   // Per-frame IME forwarding: native WindowInsetsAnimation updates only the
   // host :root --keyboard-height and data-keyboard-animating attributes until

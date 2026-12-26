@@ -2,6 +2,7 @@ package com.ride.app
 
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -10,10 +11,13 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
@@ -54,6 +58,22 @@ class MainActivity : TauriActivity() {
   private inner class RideAndroidBridge {
     @JavascriptInterface
     fun insetsJson(): String = (cachedInsets.get() ?: CachedInsets()).toJson()
+
+    @JavascriptInterface
+    fun requestInsets() {
+      requestWebViewInsets()
+    }
+
+    @JavascriptInterface
+    fun setSystemBarAppearance(mode: String) {
+      runOnUiThread {
+        if (isDestroyed || isFinishing) return@runOnUiThread
+        val lightBars = mode != "dark"
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = lightBars
+        controller.isAppearanceLightNavigationBars = lightBars
+      }
+    }
   }
 
   @SuppressLint("HardwareIds")
@@ -90,10 +110,27 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun applyTrueEdgeToEdge() {
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+    )
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    @Suppress("DEPRECATION")
+    window.statusBarColor = Color.TRANSPARENT
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = Color.TRANSPARENT
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isStatusBarContrastEnforced = false
+      window.isNavigationBarContrastEnforced = false
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     persistMachineIdentifier()
-    enableEdgeToEdge()
+    applyTrueEdgeToEdge()
     super.onCreate(savedInstanceState)
+    applyTrueEdgeToEdge()
     requestLocalNetworkPermissionForDev()
     registerBackHandling()
   }
@@ -208,6 +245,7 @@ class MainActivity : TauriActivity() {
     webView.post {
       if (!isDestroyed && !isFinishing && webView.isAttachedToWindow) {
         ViewCompat.requestApplyInsets(webView)
+        cachedInsets.get()?.let { dispatchInsetsToWebView(webView, it) }
       }
     }
   }
@@ -215,6 +253,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     rideWebView = webView
+    webView.setBackgroundColor(Color.TRANSPARENT)
 
     // Release builds serve the shell from https://tauri.localhost while module
     // iframes run on isolated loopback (http://*.localhost:<port>) or LAN HTTP

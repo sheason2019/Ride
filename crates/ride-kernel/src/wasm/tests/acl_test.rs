@@ -475,7 +475,12 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
 async fn wildcard_subscribe_cannot_bypass_builtin_reject_rules() {
     let orch = Orchestrator::new();
     let bus = orch.bus();
-    let attacker = ModuleKey::new("local/wildcard-attacker");
+    let attacker = mount_stub_with_channels(
+        &orch,
+        "local/wildcard-attacker",
+        &[("kernel/**", "receive", "publish")],
+        &[],
+    );
     for pat in ["kernel/**", "**", "*/permissions/pending"] {
         let err = bus
             .authorize_subscribe(&attacker, pat)
@@ -486,6 +491,21 @@ async fn wildcard_subscribe_cannot_bypass_builtin_reject_rules() {
             "expected Forbidden for `{pat}`, got {err:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn concrete_builtin_allow_subscribe_not_shadowed_by_wildcard_approve() {
+    let orch = Orchestrator::new();
+    let bus = orch.bus();
+    let sub = mount_stub_with_channels(
+        &orch,
+        "local/config-listener",
+        &[("kernel/config/changed", "receive", "publish")],
+        &[],
+    );
+    bus.authorize_subscribe(&sub, "kernel/config/changed")
+        .await
+        .expect("concrete allow rule must not be shadowed by kernel/config/*");
 }
 
 #[tokio::test]

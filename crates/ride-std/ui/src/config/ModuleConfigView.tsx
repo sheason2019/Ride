@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, RefreshCw, Save } from 'lucide-react';
+import { AlertCircle, Save } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   GlassOutlineNav,
@@ -18,6 +18,7 @@ import { configRpc } from '../shared/api';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ConfigSchemaForm } from './ConfigSchemaForm';
 import { resolveI18nLabel } from '../shared/types';
+import { useReactiveModuleSync } from '../shared/useReactiveModuleSync';
 import {
   collectDraftIssues,
   draftToValue,
@@ -31,6 +32,7 @@ export interface ModuleConfigViewProps {
   agentId?: string | null;
   agentName?: string | null;
   initialSection?: string | null;
+  externalRevision?: string;
   onBack?: () => void;
   onSaved?: (section: string) => void;
 }
@@ -86,6 +88,7 @@ export function ModuleConfigView({
   agentId = null,
   agentName = null,
   initialSection,
+  externalRevision,
   onBack,
   onSaved,
 }: ModuleConfigViewProps) {
@@ -339,26 +342,55 @@ export function ModuleConfigView({
     t,
   ]);
 
-  const handleReload = useCallback(async () => {
-    setLoading(true);
+  const syncStateRef = useRef({
+    dirtyKeys: new Set<string>(),
+    saving: false,
+    loading: true,
+  });
+  syncStateRef.current.dirtyKeys = dirtyKeys;
+  syncStateRef.current.saving = saving;
+  syncStateRef.current.loading = loading;
+
+  const syncFromBackend = useCallback(async () => {
+    if (syncStateRef.current.saving || syncStateRef.current.loading) return;
     try {
       const res = await configRpc<{
         modules?: ModuleConfigEntry[];
-      }>(agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'reload_configs' });
-      if (!Array.isArray(res?.modules)) {
-        throw new Error('config reload response missing `modules` array');
+      }>(agentId ? { op: 'list_configs', agent_id: agentId } : { op: 'list_configs' });
+      if (!Array.isArray(res?.modules) || syncStateRef.current.saving) return;
+      const list = res.modules;
+      const freshDrafts: Record<string, unknown> = {};
+      const freshSnaps: Record<string, string> = {};
+      for (const mod of list) {
+        const key = entryKey(mod);
+        const draft = fieldValueToDraft(mod.root, mod.value);
+        freshDrafts[key] = draft;
+        freshSnaps[key] = JSON.stringify(draftToValue(mod.root, draft));
       }
-      const activeSection = modules.find((m) => entryKey(m) === activeKey)?.section;
-      hydrate(res.modules, activeSection);
-      showToast(agentId ? t('reloadedAgentConfig') : t('reloadedModuleConfig'), 'info');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setGlobalIssues([msg]);
-      showToast(t('reloadFailed', { error: msg }), 'error');
-    } finally {
-      setLoading(false);
+      setModules(list);
+      setSavedSnapshots(freshSnaps);
+      setDrafts((prev) => {
+        const next: Record<string, unknown> = {};
+        for (const mod of list) {
+          const key = entryKey(mod);
+          if (syncStateRef.current.dirtyKeys.has(key) && key in prev) {
+            next[key] = prev[key];
+          } else {
+            next[key] = freshDrafts[key];
+          }
+        }
+        return next;
+      });
+      setActiveKey((prev) => {
+        if (prev && list.some((m) => entryKey(m) === prev)) return prev;
+        return list[0] ? entryKey(list[0]) : null;
+      });
+    } catch {
+      // Background sync stays silent; user edits and current view remain intact.
     }
-  }, [activeKey, agentId, hydrate, modules, showToast, t]);
+  }, [agentId]);
+
+  useReactiveModuleSync(sdk, externalRevision, () => void syncFromBackend());
 
   const handleBack = useCallback(() => {
     if (onBack) {
@@ -389,18 +421,7 @@ export function ModuleConfigView({
     >
       <Save size={18} strokeWidth={1.85} />
     </TopFab>
-  ) : (
-    <TopFab
-      shape="round"
-      label={t('modulesRefresh')}
-      data-testid="top-fab-action"
-      data-action-id="config:reload"
-      disabled={loading}
-      onClick={() => void handleReload()}
-    >
-      <RefreshCw size={18} strokeWidth={1.75} />
-    </TopFab>
-  );
+  ) : undefined;
 
   const outlineItems = useMemo(() => {
     const currentActive = activeKey ?? orderedSectionKeys[0] ?? null;

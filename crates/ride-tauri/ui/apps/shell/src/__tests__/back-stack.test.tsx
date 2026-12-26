@@ -83,6 +83,7 @@ function makeEntryMod(module: string): SyncedUiModule {
 afterEach(() => {
   const win = window as unknown as { __rideHandleBack?: () => boolean };
   delete win.__rideHandleBack;
+  sessionStorage.clear();
 });
 
 describe('ride back stack (pure)', () => {
@@ -588,6 +589,108 @@ describe('Android back through the shell', () => {
       expect(screen.getByTestId('module-frame-iframe-local_other-mod')).toBeInTheDocument();
       expect(screen.queryByTestId('module-frame-iframe-local_mini-notes')).not.toBeInTheDocument();
     });
+    chatSdk.dispose?.();
+  });
+
+  it('keeps pushed MiniApp mounted across transient connection_state dips and delegates Android back to active guest back handlers', async () => {
+    const user = userEvent.setup();
+    let emitFrame: ((frame: HostEventFrame) => void) | null = null;
+    const chatMod = makeEntryMod('chat-mod');
+    const miniTarget: SyncedUiModule = {
+      id: 'local/mini-novel',
+      storage_key: 'local_mini-novel',
+      version: '0.1.0',
+      ui_sha256: 'sha-novel',
+      origin_url: 'http://local-mini-novel.localhost:41000',
+      host_role: 'peer',
+    };
+    const bridge = makeBridge({
+      uiModulesList: resolved([chatMod]),
+      moduleWebTarget: vi.fn(async (id: string) => (id === 'local/mini-novel' ? miniTarget : null)),
+      subscribeHostEvents: vi.fn(async (cb) => {
+        emitFrame = cb;
+      }),
+    });
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('central-list-view')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('central-item-__local__'));
+    await user.click(await screen.findByTestId('central-entry-local_chat-mod'));
+    const chatIframe = (await screen.findByTestId(
+      'module-frame-iframe-local_chat-mod',
+    )) as HTMLIFrameElement;
+    const { sdk: chatSdk } = attachModuleFrameGuest(chatIframe);
+
+    await act(async () => {
+      await chatSdk.navigation.navigateApp('/m/local%2Fmini-novel', { push: true });
+    });
+    const miniIframe = (await screen.findByTestId(
+      'module-frame-iframe-local_mini-novel',
+    )) as HTMLIFrameElement;
+    const { sdk: miniSdk } = attachModuleFrameGuest(miniIframe);
+
+    // Transient connection dip must NOT unmount workspace or wipe the pushed MiniApp stack.
+    act(() => {
+      emitFrame?.({ type: 'connection_state', data: { phase: 'connecting' } });
+    });
+    expect(screen.getByTestId('module-frame-iframe-local_chat-mod')).toBe(chatIframe);
+    expect(screen.getByTestId('module-frame-iframe-local_mini-novel')).toBe(miniIframe);
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+
+    act(() => {
+      emitFrame?.({
+        type: 'connection_state',
+        data: { phase: 'connected', module_count: 1, ui_module_count: 1 },
+      });
+    });
+    expect(screen.getByTestId('module-frame-iframe-local_mini-novel')).toBe(miniIframe);
+
+    // Guest registers an internal sub-route back handler (e.g., play -> detail -> library).
+    const steps: string[] = ['play', 'detail'];
+    let unregister: (() => void) | undefined;
+    const registerNext = () => {
+      unregister?.();
+      unregister = miniSdk.navigation.registerBackHandler?.(() => {
+        if (steps.length > 0) {
+          steps.pop();
+          if (steps.length === 0) unregister?.();
+          return true;
+        }
+        return false;
+      });
+    };
+    act(() => {
+      registerNext();
+    });
+
+    // Wait for ride:back-state message to reach ModuleFrame.
+    await waitFor(() => {
+      act(() => {
+        expect(rideBack()).toBe(true);
+      });
+      expect(steps).toEqual(['play']);
+    });
+    // MiniApp stays mounted while consuming internal back presses.
+    expect(screen.getByTestId('module-frame-iframe-local_mini-novel')).toBe(miniIframe);
+
+    act(() => {
+      expect(rideBack()).toBe(true);
+    });
+    expect(steps).toEqual([]);
+    expect(screen.getByTestId('module-frame-iframe-local_mini-novel')).toBe(miniIframe);
+
+    // Once unregistered, Android back pops the MiniApp back to Chat.
+    await waitFor(() => {
+      act(() => {
+        expect(rideBack()).toBe(true);
+      });
+      expect(screen.queryByTestId('module-frame-iframe-local_mini-novel')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('module-frame-iframe-local_chat-mod')).toBe(chatIframe);
+
+    miniSdk.dispose?.();
     chatSdk.dispose?.();
   });
 });

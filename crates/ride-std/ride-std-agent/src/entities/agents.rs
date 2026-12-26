@@ -100,6 +100,7 @@ impl Agents {
     }
 
     pub(crate) async fn create(&self, ask: CreateAgent<'_>) -> Result<AgentRecord, AgentError> {
+        model_cache::ensure_fresh_for(ask.model).await;
         let model = ask
             .model
             .map(str::trim)
@@ -384,6 +385,7 @@ impl Agents {
 
     pub(crate) async fn resolve_run_config(&self, id: &str) -> Result<RunConfig, AgentError> {
         let row = self.record(id).await?;
+        model_cache::ensure_fresh_for(row.model.as_deref()).await;
         model_cache::resolve_run_config(
             &row.id,
             row.model.as_deref(),

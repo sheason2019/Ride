@@ -96,6 +96,11 @@ export function useTheme(preference: ThemePreference) {
   useEffect(() => {
     applyThemeAttribute(preference, resolved);
     syncNativeWindowTheme(preference);
+    (
+      window as unknown as {
+        RideAndroid?: { setSystemBarAppearance?: (mode: string) => void };
+      }
+    ).RideAndroid?.setSystemBarAppearance?.(resolved);
   }, [preference, resolved]);
 
   const nativeVibrancy = detectNativeVibrancy();

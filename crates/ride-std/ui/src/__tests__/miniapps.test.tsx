@@ -1,10 +1,10 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
-import type { RideModuleSdk } from '@ride/sdk';
+import type { NavigationStateSnapshot, RideModuleSdk } from '@ride/sdk';
 import stdEn from '../i18n/en.json';
 import stdZh from '../i18n/zh.json';
 import { ChatApp } from '../chat/ChatApp';
@@ -26,9 +26,28 @@ function makeSdk(overrides: Partial<RideModuleSdk['navigation']> = {}): {
   sdk: RideModuleSdk;
   navigateApp: ReturnType<typeof vi.fn>;
   goBack: ReturnType<typeof vi.fn>;
+  emitNavState: (patch: Partial<NavigationStateSnapshot>) => void;
 } {
   const navigateApp = vi.fn().mockResolvedValue(undefined);
   const goBack = vi.fn().mockResolvedValue(undefined);
+  let navState: NavigationStateSnapshot = {
+    entries: [
+      {
+        moduleId: 'ghcr.io/sheason2019/ride-std-chat',
+        appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
+        label: 'Chat',
+        hostRole: 'peer',
+      },
+    ],
+    activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
+    activeModuleId: 'ghcr.io/sheason2019/ride-std-chat',
+    centralLabel: 'Local',
+    centralReady: true,
+    connectionReady: true,
+    pendingModuleCount: 0,
+    modulesSignature: '1:ghcr.io/sheason2019/ride-std-chat@0.1.2:true',
+  };
+  const listeners = new Set<(state: NavigationStateSnapshot) => void>();
   const sdk: RideModuleSdk = {
     theme: {
       getSnapshot: () => ({ mode: 'light' }),
@@ -37,23 +56,13 @@ function makeSdk(overrides: Partial<RideModuleSdk['navigation']> = {}): {
     navigation: {
       navigateApp,
       goBack,
-      getState: () => ({
-        entries: [
-          {
-            moduleId: 'ghcr.io/sheason2019/ride-std-chat',
-            appPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
-            label: 'Chat',
-            hostRole: 'peer',
-          },
-        ],
-        activeAppPath: '/m/ghcr.io%2Fsheason2019%2Fride-std-chat',
-        activeModuleId: 'ghcr.io/sheason2019/ride-std-chat',
-        centralLabel: 'Local',
-        centralReady: true,
-        connectionReady: true,
-        pendingModuleCount: 0,
-      }),
-      subscribeState: () => () => {},
+      getState: () => navState,
+      subscribeState: (cb) => {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+        };
+      },
       ...overrides,
     },
     layout: {
@@ -66,7 +75,15 @@ function makeSdk(overrides: Partial<RideModuleSdk['navigation']> = {}): {
       getLocale: () => 'zh',
     },
   };
-  return { sdk, navigateApp, goBack };
+  return {
+    sdk,
+    navigateApp,
+    goBack,
+    emitNavState: (patch) => {
+      navState = { ...navState, ...patch };
+      for (const cb of listeners) cb(navState);
+    },
+  };
 }
 
 let handle: MockStreamHandle | null = null;
@@ -133,7 +150,7 @@ describe('Chat MiniApps navigation & list view', () => {
       },
     });
 
-    const { sdk, navigateApp } = makeSdk();
+    const { sdk, navigateApp, emitNavState } = makeSdk();
     renderChat(sdk);
 
     await user.click(screen.getByTestId('top-fab-drawer-trigger'));
@@ -150,6 +167,7 @@ describe('Chat MiniApps navigation & list view', () => {
     expect(screen.getByText('项目笔记视图')).toBeInTheDocument();
     expect(screen.getByText('ghcr.io/example/notes')).toBeInTheDocument();
     expect(screen.getByText('/miniapp/board?view=all')).toBeInTheDocument();
+    expect(screen.queryByTestId('miniapps-refresh-btn')).not.toBeInTheDocument();
     expect(fetchCount).toBe(1);
 
     await user.click(screen.getByTestId('miniapp-item-board'));
@@ -160,7 +178,9 @@ describe('Chat MiniApps navigation & list view', () => {
       );
     });
 
-    await user.click(screen.getByTestId('miniapps-refresh-btn'));
+    act(() => {
+      emitNavState({ modulesSignature: '2:ghcr.io/example/notes@0.1.2:true' });
+    });
     await waitFor(() => {
       expect(fetchCount).toBe(2);
     });
@@ -201,7 +221,7 @@ describe('Chat MiniApps navigation & list view', () => {
       },
     });
 
-    const { sdk } = makeSdk({
+    const { sdk, emitNavState } = makeSdk({
       navigateApp: vi.fn().mockRejectedValue(new Error('module unavailable')),
     });
     renderChat(sdk);
@@ -222,7 +242,9 @@ describe('Chat MiniApps navigation & list view', () => {
         order: 0,
       },
     ];
-    await user.click(screen.getByTestId('miniapps-refresh-btn'));
+    act(() => {
+      emitNavState({ modulesSignature: '2:local/offline-app@0.1.2:true' });
+    });
     const item = await screen.findByTestId('miniapp-item-offline');
     await user.click(item);
 

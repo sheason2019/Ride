@@ -467,8 +467,14 @@ fn ingest_timestamp(
     (format_rfc3339(now), Some(now))
 }
 
+fn is_novel_source(extra_json: Option<&str>) -> bool {
+    parse_extra_obj(extra_json)
+        .and_then(|m| m.get("source")?.as_str().map(|s| s == "novel"))
+        .unwrap_or(false)
+}
+
 fn ingest_prompt(req: &PromptIngestRequest, now: DateTime<Utc>) -> Option<ContentBlock> {
-    if has_time_info(&req.content) {
+    if is_novel_source(req.extra_json.as_deref()) || has_time_info(&req.content) {
         return None;
     }
     let (ts, dt) = ingest_timestamp(req, now);
@@ -645,7 +651,22 @@ fn record_agent_event(event: &AgentEvent, now: DateTime<Utc>) {
     }
 }
 
-fn handle_instruction() -> Result<Vec<u8>, String> {
+fn handle_instruction(d: &Delivery) -> Result<Vec<u8>, String> {
+    #[derive(Deserialize)]
+    struct GroupOnly {
+        #[serde(default)]
+        group: Option<String>,
+    }
+    let raw = d.payload();
+    if !raw.is_empty() {
+        let req: GroupOnly = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+        if req.group.as_deref() == Some("novel") {
+            return serde_json::to_vec(&InstructionResponse {
+                sections: Vec::new(),
+            })
+            .map_err(|err| err.to_string());
+        }
+    }
     serde_json::to_vec(&instruction_response()).map_err(|err| err.to_string())
 }
 
@@ -657,7 +678,10 @@ fn handle_ingest(d: &Delivery) -> Result<Vec<u8>, String> {
     let req: PromptIngestRequest =
         serde_json::from_slice(&req_raw).map_err(|err| err.to_string())?;
     let Some(block) = ingest_prompt(&req, Utc::now()) else {
-        return Ok(Vec::new());
+        return serde_json::to_vec(&PromptIngestResponse {
+            content: Vec::new(),
+        })
+        .map_err(|err| err.to_string());
     };
     let reply = PromptIngestResponse {
         content: vec![block],
@@ -671,6 +695,12 @@ fn handle_tool_annotate(d: &Delivery) -> Result<Vec<u8>, String> {
         return Ok(Vec::new());
     }
     let info: ToolAnnotateRequest = serde_json::from_slice(&raw).map_err(|err| err.to_string())?;
+    if info.tool_name == "novel_present_turn" {
+        return serde_json::to_vec(&ToolAnnotateResponse {
+            content: Vec::new(),
+        })
+        .map_err(|err| err.to_string());
+    }
     let response = ToolAnnotateResponse {
         content: vec![annotate_tool(&info.agent_id, &info.call_id, Utc::now())],
     };
@@ -744,7 +774,7 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                     spawn_local(async move {
                         while let Some(d) = sub.next().await {
                             let res = match ch {
-                                INSTRUCTION => handle_instruction(),
+                                INSTRUCTION => handle_instruction(&d),
                                 PROMPT_INGEST => handle_ingest(&d),
                                 TOOL_ANNOTATE => handle_tool_annotate(&d),
                                 _ => handle_assistant_annotate(&d),

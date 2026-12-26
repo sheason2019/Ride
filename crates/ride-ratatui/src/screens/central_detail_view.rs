@@ -180,7 +180,6 @@ fn build_zone1_rows(
 }
 
 fn secondary_chips(screen: &CentralScreen, zone1_focused: bool, ready: bool) -> Vec<TextSpan> {
-    let refresh_verb = if ready { "刷新" } else { "重连" };
     let chip = |k: &str, v: &str, act: bool| {
         if act {
             TextSpan::styled(format!(" {k} {v} "), Tone::Accent)
@@ -190,20 +189,32 @@ fn secondary_chips(screen: &CentralScreen, zone1_focused: bool, ready: bool) -> 
             TextSpan::styled(format!(" {k} {v} "), Tone::Muted).with_bg(SurfaceTone::Chip)
         }
     };
-    let mut out = vec![
-        chip(
+    let mut out = Vec::new();
+    let base = if ready {
+        1
+    } else {
+        out.push(chip(
             "r",
-            refresh_verb,
+            "重连",
             zone1_focused && screen.zone_action_idx == 1,
-        ),
-        chip("t", "鉴权", zone1_focused && screen.zone_action_idx == 2),
-        chip("e", "地址", zone1_focused && screen.zone_action_idx == 3),
-    ];
+        ));
+        2
+    };
+    out.push(chip(
+        "t",
+        "鉴权",
+        zone1_focused && screen.zone_action_idx == base,
+    ));
+    out.push(chip(
+        "e",
+        "地址",
+        zone1_focused && screen.zone_action_idx == base + 1,
+    ));
     if !screen.detail_is_local {
         out.push(chip(
             "x",
             "遗忘",
-            zone1_focused && screen.zone_action_idx == 4,
+            zone1_focused && screen.zone_action_idx == base + 2,
         ));
     }
     out

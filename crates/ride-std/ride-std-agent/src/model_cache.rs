@@ -57,6 +57,17 @@ pub(crate) async fn refresh() {
     }
 }
 
+pub(crate) async fn ensure_fresh_for(model: Option<&str>) {
+    let clean = model.map(str::trim).filter(|m| !m.is_empty());
+    let needs_refresh = match clean {
+        Some(name) => model_entry(name).is_none(),
+        None => default_model().is_none(),
+    };
+    if needs_refresh {
+        refresh().await;
+    }
+}
+
 pub(crate) fn model_entry(name: &str) -> Option<PublicModel> {
     CATALOG
         .read()

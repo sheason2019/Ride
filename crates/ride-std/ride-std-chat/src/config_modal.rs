@@ -227,7 +227,7 @@ impl MountedDom {
                 intercept_keys: vec!["Esc".into()],
             });
             self.keybar.set_text(
-                "Tab 切换模块   ↵ 编辑/展开   a 新增   r 重命名   d 删除/清除   s / Ctrl+S 保存   R 重载   Esc 关闭",
+                "Tab 切换模块   ↵ 编辑/展开   a 新增   r 重命名   d 删除/清除   s / Ctrl+S 保存   Esc 关闭",
                 TextWrap::Truncate,
                 TextAlign::Left,
             );
@@ -239,15 +239,34 @@ pub async fn run_surface(surface: Surface) {
     let mut state = ConfigTreeState::default();
     let mut editing: Option<PendingEdit> = None;
     let mut dom: Option<MountedDom> = None;
-    let mux = SurfaceMux::open(&surface, false, false).await;
+    let mux = SurfaceMux::open(&surface, true, false).await;
 
     loop {
         let wake = mux.next(None).await;
         let handled = match wake {
             SurfaceWake::Closed => break,
-            SurfaceWake::PendingModel
-            | SurfaceWake::PeerStream(_)
-            | SurfaceWake::StateChanged(_) => continue,
+            SurfaceWake::PendingModel | SurfaceWake::StateChanged(_) => continue,
+            SurfaceWake::PeerStream(json) => {
+                if state.any_dirty() || editing.is_some() {
+                    continue;
+                }
+                let relevant = match serde_json::from_str::<crate::model::PeerStreamEvent>(&json) {
+                    Ok(crate::model::PeerStreamEvent::Models)
+                    | Ok(crate::model::PeerStreamEvent::Commands { .. }) => {
+                        state.agent_id.is_none()
+                    }
+                    Ok(crate::model::PeerStreamEvent::Agents { .. }) => state.agent_id.is_some(),
+                    _ => false,
+                };
+                if !relevant {
+                    continue;
+                }
+                let preferred = state
+                    .current_entry()
+                    .map(|e| e.contribution.section.clone());
+                load_configs(&mut state, preferred.as_deref(), &surface).await;
+                true
+            }
             SurfaceWake::Event(ev) => {
                 handle_event(&surface, &mut state, &mut editing, &mut dom, ev).await
             }
@@ -703,34 +722,6 @@ async fn handle_key(
         }
         "s" | "Ctrl+s" => {
             save_dirty(state, surface).await;
-            true
-        }
-        "R" => {
-            let (req, toast_msg) = match state.agent_id.clone() {
-                Some(agent_id) => (
-                    ChatConfigRpc::ListConfigs {
-                        agent_id: Some(agent_id),
-                    },
-                    "已重新加载 Agent 配置",
-                ),
-                None => (ChatConfigRpc::ReloadConfigs, "已从磁盘重载配置"),
-            };
-            match call_central_config(&req).await {
-                Ok(val) => match parse_configs_response(val) {
-                    Ok(modules) => {
-                        state.load_modules(modules, None);
-                        surface.toast(LogLevel::Info, toast_msg);
-                    }
-                    Err(err) => {
-                        state.issues = vec![err.clone()];
-                        surface.toast(LogLevel::Error, &err);
-                    }
-                },
-                Err(err) => {
-                    state.issues = vec![err.clone()];
-                    surface.toast(LogLevel::Error, &err);
-                }
-            }
             true
         }
         "a" => {

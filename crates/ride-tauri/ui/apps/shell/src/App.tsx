@@ -49,6 +49,73 @@ interface StackedWorkspaceFrame {
   appPath: string;
 }
 
+const PUSHED_STACK_STORAGE_KEY = 'ride.workspace.pushedStack';
+
+interface PersistedPushedStack {
+  url: string;
+  baseAppPath: string;
+  frames: Array<{ moduleId: string; subPath: string; appPath: string }>;
+}
+
+function readPersistedStack(): PersistedPushedStack | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(PUSHED_STACK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedPushedStack>;
+    if (
+      typeof parsed.url !== 'string' ||
+      typeof parsed.baseAppPath !== 'string' ||
+      !Array.isArray(parsed.frames)
+    ) {
+      return null;
+    }
+    const frames = parsed.frames.filter(
+      (f): f is { moduleId: string; subPath: string; appPath: string } =>
+        Boolean(
+          f &&
+            typeof f.moduleId === 'string' &&
+            typeof f.subPath === 'string' &&
+            typeof f.appPath === 'string',
+        ),
+    );
+    return { url: parsed.url, baseAppPath: parsed.baseAppPath, frames };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedStack(
+  url: string,
+  baseAppPath: string,
+  stack: StackedWorkspaceFrame[],
+): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const payload: PersistedPushedStack = {
+      url,
+      baseAppPath,
+      frames: stack.map((frame) => ({
+        moduleId: frame.mod.id,
+        subPath: frame.subPath,
+        appPath: frame.appPath,
+      })),
+    };
+    sessionStorage.setItem(PUSHED_STACK_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+function clearPersistedStack(): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(PUSHED_STACK_STORAGE_KEY);
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
 function TierLayer({ children }: { children: ReactNode }) {
   const isPresent = useIsPresent();
   return (
@@ -88,11 +155,11 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const stackSeqRef = useRef(0);
 
   const routeBaseModule = useMemo(() => {
-    if (!shell.connectionReady) return null;
+    if (!shell.ready) return null;
     const loc = shell.workspaceLoc;
     if (!loc) return null;
     return shell.uiModules.find((m) => m.id === loc.moduleId) ?? null;
-  }, [shell.connectionReady, shell.workspaceLoc, shell.uiModules]);
+  }, [shell.ready, shell.workspaceLoc, shell.uiModules]);
 
   const baseFrame = useMemo<StackedWorkspaceFrame | null>(() => {
     if (!routeBaseModule || !shell.workspaceLoc) return null;
@@ -194,16 +261,83 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const pushedStackRef = useRef(pushedStack);
   pushedStackRef.current = pushedStack;
   const lastStackUpdateSeqRef = useRef(0);
+  const prevWorkspaceKeyRef = useRef<string | null>(null);
+  const hydratedWorkspaceKeyRef = useRef<string | null>(null);
+  const workspaceKey = shell.url && shell.workspaceLoc ? `${shell.url}::${currentAppPath}` : null;
 
   useEffect(() => {
-    if (!shell.connectionReady || viewKind !== 'workspace') {
+    if (!shell.workspaceLoc || (!shell.ready && !shell.booting)) {
+      prevWorkspaceKeyRef.current = null;
+      hydratedWorkspaceKeyRef.current = null;
       clearWorkspaceStack();
+      clearPersistedStack();
+      return;
     }
-  }, [shell.connectionReady, viewKind, clearWorkspaceStack]);
+    if (!workspaceKey) return;
+    if (prevWorkspaceKeyRef.current && prevWorkspaceKeyRef.current !== workspaceKey) {
+      hydratedWorkspaceKeyRef.current = null;
+      clearWorkspaceStack();
+      clearPersistedStack();
+    }
+    prevWorkspaceKeyRef.current = workspaceKey;
+  }, [shell.workspaceLoc, shell.ready, shell.booting, workspaceKey, clearWorkspaceStack]);
 
   useEffect(() => {
-    clearWorkspaceStack();
-  }, [shell.url, currentAppPath, clearWorkspaceStack]);
+    if (!baseFrame || !shell.url || !workspaceKey) return;
+    if (hydratedWorkspaceKeyRef.current === workspaceKey) return;
+    if (pushedStackRef.current.length > 0) {
+      hydratedWorkspaceKeyRef.current = workspaceKey;
+      return;
+    }
+    const saved = readPersistedStack();
+    if (
+      !saved ||
+      saved.url !== shell.url ||
+      saved.baseAppPath !== baseFrame.appPath ||
+      saved.frames.length === 0
+    ) {
+      hydratedWorkspaceKeyRef.current = workspaceKey;
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const restored: StackedWorkspaceFrame[] = [];
+      for (const item of saved.frames) {
+        const targetMod =
+          shell.uiModules.find((m) => m.id === item.moduleId) ??
+          (await shell.bridge.moduleWebTarget?.(item.moduleId).catch(() => null)) ??
+          null;
+        if (!targetMod) continue;
+        if (!resolveModuleEntryUrl(targetMod, undefined, item.subPath, shell.url)) continue;
+        restored.push({
+          key: `stack-${++stackSeqRef.current}`,
+          mod: targetMod,
+          subPath: item.subPath,
+          appPath: item.appPath,
+        });
+      }
+      if (cancelled) return;
+      hydratedWorkspaceKeyRef.current = workspaceKey;
+      if (restored.length > 0 && pushedStackRef.current.length === 0) {
+        setPushedStack(restored);
+      } else if (restored.length === 0) {
+        clearPersistedStack();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [baseFrame, shell.url, shell.uiModules, shell.bridge, workspaceKey]);
+
+  useEffect(() => {
+    if (!baseFrame || !shell.url || !workspaceKey) return;
+    if (hydratedWorkspaceKeyRef.current !== workspaceKey) return;
+    if (pushedStack.length > 0) {
+      writePersistedStack(shell.url, baseFrame.appPath, pushedStack);
+    } else {
+      clearPersistedStack();
+    }
+  }, [baseFrame, shell.url, workspaceKey, pushedStack]);
 
   useEffect(() => {
     const update = shell.lastModulesUpdate;
@@ -334,6 +468,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       label: resolveUiModuleTitle(mod, i18n.language),
       hostRole: mod.host_role,
     }));
+    const modulesSignature = `${shell.lastModulesUpdate?.seq ?? 0}:${shell.modules
+      .map((m) => `${m.id}@${m.version}:${m.enabled}`)
+      .join('|')}`;
     return {
       entries,
       activeAppPath: topFrame?.appPath ?? currentAppPath,
@@ -342,9 +479,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       centralReady: shell.ready,
       connectionReady: shell.connectionReady,
       pendingModuleCount,
+      modulesSignature,
     };
   }, [
     shell.uiModules,
+    shell.modules,
+    shell.lastModulesUpdate?.seq,
     i18n.language,
     activeModule?.id,
     shell.ready,
@@ -374,17 +514,22 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       return;
     }
     for (const modId of update.changed_modules) {
-      const mod = update.ui_modules.find((m) => m.id === modId);
-      if (mod) {
+      const uiMod = update.ui_modules.find((m) => m.id === modId);
+      const stackedMod = pushedStackRef.current.find((f) => f.mod.id === modId)?.mod;
+      const modView = shell.modules.find((m) => m.id === modId);
+      if (uiMod || stackedMod || (modView && modView.enabled)) {
         showToast(
-          t('moduleHotReloadedNotice', { name: modId, version: mod.version }),
+          t('moduleHotReloadedNotice', {
+            name: modId,
+            version: uiMod?.version ?? stackedMod?.version ?? modView?.version ?? '',
+          }),
           'info',
         );
       } else {
         showToast(t('moduleDisabledNotice', { name: modId }), 'info');
       }
     }
-  }, [shell.lastModulesUpdate, showToast, t]);
+  }, [shell.lastModulesUpdate, shell.modules, showToast, t]);
 
   const hostActions: ModuleFrameHostActions = useMemo(
     () => ({

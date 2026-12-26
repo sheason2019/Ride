@@ -28,7 +28,6 @@ enum KeyAction {
     RedrawOnly,
     SelectModel,
     CycleEffort,
-    ReloadConfig,
 }
 
 struct MountedDom {
@@ -53,11 +52,7 @@ impl MountedDom {
         det_s.bg = SurfaceTone::Elevated;
         let details = surface.create_box(&det_s);
 
-        let keybar = text(
-            surface,
-            "  ↵ 切换模型   e 推理强度   r 重载   Esc 关闭",
-            Tone::Muted,
-        );
+        let keybar = text(surface, "  ↵ 切换模型   e 推理强度   Esc 关闭", Tone::Muted);
 
         root.append_child(&divider);
         root.append_child(&details);
@@ -119,13 +114,16 @@ pub async fn run_surface(surface: Surface) {
             SurfaceWake::Closed => break,
             SurfaceWake::PendingModel => continue,
             SurfaceWake::PeerStream(json) => {
-                if let Ok(ev) = serde_json::from_str::<crate::model::PeerStreamEvent>(&json)
-                    && matches!(ev, crate::model::PeerStreamEvent::Models)
-                {
-                    state.load_all().await;
-                    (true, false, false)
-                } else {
-                    continue;
+                match serde_json::from_str::<crate::model::PeerStreamEvent>(&json) {
+                    Ok(crate::model::PeerStreamEvent::Models) => {
+                        state.load_all().await;
+                        (true, false, false)
+                    }
+                    Ok(crate::model::PeerStreamEvent::Agents { .. }) => {
+                        state.load_agent_info().await;
+                        (true, false, false)
+                    }
+                    _ => continue,
                 }
             }
             SurfaceWake::StateChanged(bytes) => {
@@ -178,10 +176,6 @@ pub async fn run_surface(surface: Surface) {
                         }
                         KeyAction::CycleEffort => {
                             state.cycle_effort(&surface).await;
-                            true
-                        }
-                        KeyAction::ReloadConfig => {
-                            state.reload_config(&surface).await;
                             true
                         }
                     },
@@ -285,7 +279,6 @@ impl ModelsModalState {
             }
             "Enter" => KeyAction::SelectModel,
             "e" => KeyAction::CycleEffort,
-            "r" => KeyAction::ReloadConfig,
             _ => KeyAction::Unhandled,
         }
     }
@@ -375,26 +368,6 @@ impl ModelsModalState {
             Ok(_) => {
                 self.load_agent_info().await;
                 surface.toast(LogLevel::Info, &format!("推理强度已设为 {next}"));
-            }
-            Err(err) => surface.toast(LogLevel::Error, &err),
-        }
-    }
-
-    async fn reload_config(&mut self, surface: &Surface) {
-        match rpc_json::<_, Value>(&json!({ "op": "reload_config" })).await {
-            Ok(val) => {
-                self.load_all().await;
-                if let Some(models) = val
-                    .get("models")
-                    .and_then(|v| serde_json::from_value::<Vec<ModelView>>(v.clone()).ok())
-                {
-                    self.models = models;
-                    if self.selected >= self.models.len() {
-                        self.selected = self.models.len().saturating_sub(1);
-                    }
-                }
-                let summary = val["summary"].as_str().unwrap_or("已重新加载配置");
-                surface.toast(LogLevel::Info, summary);
             }
             Err(err) => surface.toast(LogLevel::Error, &err),
         }

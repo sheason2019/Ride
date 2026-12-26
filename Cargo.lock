@@ -5095,6 +5095,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-std-ext-novel"
+version = "0.1.2-dev.5"
+dependencies = [
+ "futures",
+ "ride-contract",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "wit-bindgen 0.64.0",
+]
+
+[[package]]
 name = "ride-std-ext-subagents"
 version = "0.1.2-dev.5"
 dependencies = [

@@ -390,9 +390,12 @@ fn handle_chrome(d: &Delivery) -> Result<Vec<u8>, String> {
 async fn tool_catalog(d: &Delivery) -> Result<Vec<u8>, String> {
     let request: ToolCatalogRequest =
         serde_json::from_slice(&d.payload()).map_err(|err| err.to_string())?;
-    let response = ToolCatalogResponse {
-        specs: tools::specs(request.group.as_deref() == Some(SUBAGENT_GROUP)),
+    let specs = if request.group.is_some() && request.group.as_deref() != Some(SUBAGENT_GROUP) {
+        Vec::new()
+    } else {
+        tools::specs(request.group.as_deref() == Some(SUBAGENT_GROUP))
     };
+    let response = ToolCatalogResponse { specs };
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }
 

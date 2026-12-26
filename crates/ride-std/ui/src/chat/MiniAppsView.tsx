@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ChevronRight, LayoutGrid, RefreshCw } from 'lucide-react';
+import { AlertCircle, ChevronRight, LayoutGrid } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   GlassSection,
@@ -7,7 +7,6 @@ import {
   GlassSectionHeader,
   ProgressRing,
   SafeArea,
-  TopFab,
   formatCjkSpacing,
   useToast,
 } from '@ride/ui';
@@ -15,15 +14,17 @@ import type { RideModuleSdk } from '@ride/sdk';
 import { fetchMiniApps, makeMiniAppRoute } from '../shared/api';
 import { L2TopBar } from '../shared/L2TopBar';
 import { resolveI18nLabel, type MiniAppEntry } from '../shared/types';
+import { useReactiveModuleSync } from '../shared/useReactiveModuleSync';
 
 export interface MiniAppsViewProps {
   sdk: RideModuleSdk;
   onBack: () => void;
+  externalRevision?: string;
 }
 
 const CHROME_TOP_EXPR = 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))';
 
-export function MiniAppsView({ sdk, onBack }: MiniAppsViewProps) {
+export function MiniAppsView({ sdk, onBack, externalRevision }: MiniAppsViewProps) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [miniApps, setMiniApps] = useState<MiniAppEntry[]>([]);
@@ -33,8 +34,8 @@ export function MiniAppsView({ sdk, onBack }: MiniAppsViewProps) {
   const tRef = useRef(t);
   tRef.current = t;
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError(null);
     try {
       const list = await fetchMiniApps();
@@ -48,13 +49,15 @@ export function MiniAppsView({ sdk, onBack }: MiniAppsViewProps) {
         ),
       );
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  useReactiveModuleSync(sdk, externalRevision, () => void load(true));
 
   const handleOpen = useCallback(
     async (entry: MiniAppEntry) => {
@@ -78,18 +81,6 @@ export function MiniAppsView({ sdk, onBack }: MiniAppsViewProps) {
       }
     },
     [sdk, showToast, t],
-  );
-
-  const refreshAction = (
-    <TopFab
-      shape="round"
-      label={t('modulesRefresh')}
-      data-testid="miniapps-refresh-btn"
-      onClick={() => void load()}
-      disabled={loading}
-    >
-      <RefreshCw size={18} strokeWidth={1.75} className={loading ? 'animate-spin' : undefined} />
-    </TopFab>
   );
 
   return (
@@ -207,7 +198,6 @@ export function MiniAppsView({ sdk, onBack }: MiniAppsViewProps) {
         title={t('miniAppsTitle')}
         onBack={onBack}
         backLabel={t('back')}
-        right={refreshAction}
       />
     </div>
   );

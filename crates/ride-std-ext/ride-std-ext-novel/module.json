@@ -1,0 +1,359 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext-novel",
+  "version": "0.1.2-dev.5",
+  "protocol": "0.1.2",
+  "wasm": "ride_std_ext_novel.wasm",
+  "assets": "ui/novel",
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "ride-std-ext-novel",
+      "version": "0.1.2-dev.5",
+      "description": "Dynamic novel library, agent co-creation tools, hidden save agents, and converged choice reader MiniApp."
+    },
+    "channels": {
+      "chatExtMiniapps": {
+        "address": "chat/ext/miniapps",
+        "description": "Discover MiniApp entries registered for ride-std-chat",
+        "messages": {
+          "reply": {
+            "payload": {
+              "type": "object",
+              "required": ["miniapps"],
+              "properties": {
+                "miniapps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "title", "path"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "title": { "type": "string" },
+                      "path": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "agentSessionApi": {
+        "address": "agent/session/api",
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/ApiRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/ApiResponse" } }
+        }
+      },
+      "agentEventsLive": {
+        "address": "agent/events/live/{agentId}",
+        "description": "Per-agent live conversation delta stream for active novel saves"
+      },
+      "providerCatalogRead": {
+        "address": "provider/catalog/read",
+        "messages": {
+          "reply": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } }
+        }
+      },
+      "agentExtInstruction": {
+        "address": "agent/ext/instruction",
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/InstructionRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/InstructionResponse" } }
+        }
+      },
+      "agentExtToolCatalog": {
+        "address": "agent/ext/tool-catalog",
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/ToolCatalogRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/ToolCatalogResponse" } }
+        }
+      },
+      "agentExtToolExecuteSelf": {
+        "address": "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-novel",
+        "description": "Execute dynamic novel authoring and turn-presentation tools",
+        "x-default-permissions": "approve",
+        "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"],
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/ToolExecuteRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/ToolExecuteResponse" } }
+        }
+      },
+      "agentExtCompactionFacts": {
+        "address": "agent/ext/compaction-facts",
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/CompactionFactsRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/CompactionFactsResponse" } }
+        }
+      },
+      "novelRpc": {
+        "address": "novel/rpc",
+        "description": "Dynamic novel library, blueprint editor, save manager, and converged turn action RPC",
+        "x-default-permissions": "approve",
+        "x-allow-list": ["ghcr.io/sheason2019/ride-std-ext-novel"],
+        "messages": {
+          "request": {
+            "payload": {
+              "type": "object",
+              "required": ["op"],
+              "properties": { "op": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "novelStream": {
+        "address": "novel/stream",
+        "description": "Live SSE event stream for dynamic novel catalog, blueprint detail, and active save sessions",
+        "x-default-permissions": "approve",
+        "x-allow-list": ["ghcr.io/sheason2019/ride-std-ext-novel"],
+        "messages": {
+          "request": {
+            "payload": {
+              "type": "object",
+              "properties": {
+                "save_id": { "type": ["string", "null"] },
+                "novel_id": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "operations": {
+      "onMiniappsGather": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/chatExtMiniapps" },
+        "x-mode": "gather",
+        "x-locality": "any",
+        "summary": "Respond with the Dynamic Novel MiniApp entry descriptor",
+        "reply": {
+          "channel": { "$ref": "#/channels/chatExtMiniapps" },
+          "messages": [{ "$ref": "#/channels/chatExtMiniapps/messages/reply" }]
+        }
+      },
+      "callAgentApi": {
+        "action": "send",
+        "channel": { "$ref": "#/channels/agentSessionApi" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [{ "$ref": "#/channels/agentSessionApi/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/agentSessionApi" },
+          "messages": [{ "$ref": "#/channels/agentSessionApi/messages/reply" }]
+        }
+      },
+      "onAgentEventsLive": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentEventsLive" },
+        "x-mode": "publish",
+        "x-locality": "any"
+      },
+      "readProviderCatalog": {
+        "action": "send",
+        "channel": { "$ref": "#/channels/providerCatalogRead" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "x-optional": true,
+        "summary": "List available models when creating a novel save",
+        "reply": {
+          "channel": { "$ref": "#/channels/providerCatalogRead" },
+          "messages": [{ "$ref": "#/channels/providerCatalogRead/messages/reply" }]
+        }
+      },
+      "onInstruction": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtInstruction" },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [{ "$ref": "#/channels/agentExtInstruction/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtInstruction" },
+          "messages": [{ "$ref": "#/channels/agentExtInstruction/messages/reply" }]
+        }
+      },
+      "onToolCatalog": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtToolCatalog" },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [{ "$ref": "#/channels/agentExtToolCatalog/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtToolCatalog" },
+          "messages": [{ "$ref": "#/channels/agentExtToolCatalog/messages/reply" }]
+        }
+      },
+      "serveToolExecuteSelf": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [{ "$ref": "#/channels/agentExtToolExecuteSelf/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" },
+          "messages": [{ "$ref": "#/channels/agentExtToolExecuteSelf/messages/reply" }]
+        }
+      },
+      "onCompactionFacts": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/agentExtCompactionFacts" },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [{ "$ref": "#/channels/agentExtCompactionFacts/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/agentExtCompactionFacts" },
+          "messages": [{ "$ref": "#/channels/agentExtCompactionFacts/messages/reply" }]
+        }
+      },
+      "serveNovelRpc": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/novelRpc" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [{ "$ref": "#/channels/novelRpc/messages/request" }]
+      },
+      "callNovelRpc": {
+        "action": "send",
+        "channel": { "$ref": "#/channels/novelRpc" },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [{ "$ref": "#/channels/novelRpc/messages/request" }]
+      },
+      "serveNovelStream": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/novelStream" },
+        "x-mode": "request_stream",
+        "x-locality": "central",
+        "messages": [{ "$ref": "#/channels/novelStream/messages/request" }]
+      },
+      "callNovelStream": {
+        "action": "send",
+        "channel": { "$ref": "#/channels/novelStream" },
+        "x-mode": "request_stream",
+        "x-locality": "central",
+        "messages": [{ "$ref": "#/channels/novelStream/messages/request" }]
+      }
+    },
+    "components": {
+      "schemas": {
+        "Base64Image": { "type": "object", "required": ["media_type", "data"], "properties": { "media_type": { "type": "string" }, "data": { "type": "string" } } },
+        "ImageSource": { "oneOf": [ { "type": "object", "required": ["Url"], "additionalProperties": false, "properties": { "Url": { "type": "string" } } }, { "type": "object", "required": ["Base64"], "additionalProperties": false, "properties": { "Base64": { "$ref": "#/components/schemas/Base64Image" } } } ] },
+        "Thinking": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" }, "signature": { "type": ["string", "null"] } } },
+        "ToolDisplayStyle": { "type": "string", "enum": ["Code", "Prose", "Path"] },
+        "ToolDisplayMeta": { "type": "object", "required": ["style", "tail_preview"], "properties": { "icon": { "type": ["string", "null"] }, "label": { "type": ["string", "null"] }, "label_i18n": { "anyOf": [ { "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" } ] }, "running_label": { "type": ["string", "null"] }, "running_label_i18n": { "anyOf": [ { "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" } ] }, "style": { "$ref": "#/components/schemas/ToolDisplayStyle" }, "tail_preview": { "type": "boolean" }, "summary_key": { "type": ["string", "null"] }, "location_key": { "type": ["string", "null"] } } },
+        "ToolResultBlock": { "oneOf": [ { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }, { "type": "object", "required": ["Image"], "additionalProperties": false, "properties": { "Image": { "$ref": "#/components/schemas/ImageSource" } } }, { "type": "object", "required": ["Info"], "additionalProperties": false, "properties": { "Info": { "type": "string" } } } ] },
+        "ToolCall": { "type": "object", "required": ["id", "name", "input_json"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "input_json": { "type": "string" }, "display": { "anyOf": [ { "$ref": "#/components/schemas/ToolDisplayMeta" }, { "type": "null" } ] } } },
+        "ToolResult": { "type": "object", "required": ["tool_use_id", "name", "content", "is_error"], "properties": { "tool_use_id": { "type": "string" }, "name": { "type": "string" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ToolResultBlock" } }, "is_error": { "type": "boolean" } } },
+        "ContentBlock": { "oneOf": [ { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }, { "type": "object", "required": ["Image"], "additionalProperties": false, "properties": { "Image": { "$ref": "#/components/schemas/ImageSource" } } }, { "type": "object", "required": ["Thinking"], "additionalProperties": false, "properties": { "Thinking": { "$ref": "#/components/schemas/Thinking" } } }, { "type": "object", "required": ["ToolCall"], "additionalProperties": false, "properties": { "ToolCall": { "$ref": "#/components/schemas/ToolCall" } } }, { "type": "object", "required": ["ToolResult"], "additionalProperties": false, "properties": { "ToolResult": { "$ref": "#/components/schemas/ToolResult" } } }, { "type": "object", "required": ["Info"], "additionalProperties": false, "properties": { "Info": { "type": "string" } } } ] },
+        "Usage": { "type": "object", "properties": { "input_tokens": { "type": ["integer", "null"], "format": "uint32" }, "output_tokens": { "type": ["integer", "null"], "format": "uint32" }, "cache_read_tokens": { "type": ["integer", "null"], "format": "uint32" }, "cache_write_tokens": { "type": ["integer", "null"], "format": "uint32" } } },
+        "FinishReason": { "oneOf": [ { "const": "Stop" }, { "const": "ToolCalls" }, { "const": "Length" }, { "type": "object", "required": ["Other"], "additionalProperties": false, "properties": { "Other": { "type": "string" } } } ] },
+        "Role": { "type": "string", "enum": ["System", "User", "Assistant", "ToolResult"] },
+        "Prompt": { "type": "object", "required": ["role", "content"], "properties": { "role": { "$ref": "#/components/schemas/Role" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, "extra_json": { "type": ["string", "null"] } } },
+        "ToolCallStart": { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
+        "PromptDelta": { "oneOf": [ { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }, { "type": "object", "required": ["Thinking"], "additionalProperties": false, "properties": { "Thinking": { "$ref": "#/components/schemas/Thinking" } } }, { "type": "object", "required": ["ToolCallStart"], "additionalProperties": false, "properties": { "ToolCallStart": { "$ref": "#/components/schemas/ToolCallStart" } } }, { "type": "object", "required": ["ToolCallStop"], "additionalProperties": false, "properties": { "ToolCallStop": { "$ref": "#/components/schemas/ToolCall" } } }, { "type": "object", "required": ["Usage"], "additionalProperties": false, "properties": { "Usage": { "$ref": "#/components/schemas/Usage" } } }, { "type": "object", "required": ["Finish"], "additionalProperties": false, "properties": { "Finish": { "$ref": "#/components/schemas/FinishReason" } } } ] },
+        "ToolSpec": { "type": "object", "required": ["name", "description", "input_schema_json"], "properties": { "name": { "type": "string" }, "description": { "type": "string" }, "input_schema_json": { "type": "string" }, "display": { "anyOf": [ { "$ref": "#/components/schemas/ToolDisplayMeta" }, { "type": "null" } ] } } },
+        "Effort": { "type": "string", "enum": ["Low", "Medium", "High", "Xhigh", "Max"] },
+        "PublicModel": { "type": "object", "required": ["name", "provider", "id", "is_default", "max_output_tokens", "efforts", "vision"], "properties": { "name": { "type": "string" }, "provider": { "type": "string" }, "id": { "type": "string" }, "is_default": { "type": "boolean" }, "context_length": { "type": ["integer", "null"], "format": "uint32" }, "max_output_tokens": { "type": "integer", "format": "uint32" }, "efforts": { "type": "array", "items": { "$ref": "#/components/schemas/Effort" } }, "compact_effort": { "anyOf": [ { "$ref": "#/components/schemas/Effort" }, { "type": "null" } ] }, "vision": { "type": "boolean" } } },
+        "CatalogResponse": { "type": "object", "required": ["models"], "properties": { "default_model": { "type": ["string", "null"] }, "models": { "type": "array", "items": { "$ref": "#/components/schemas/PublicModel" } } } },
+        "Failure": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "status": { "type": ["integer", "null"], "format": "uint16" }, "detail": { "type": ["string", "null"] } } },
+        "InboxEntry": { "type": "object", "required": ["id", "role", "content", "sent_at", "notification"], "properties": { "id": { "type": "string" }, "role": { "$ref": "#/components/schemas/Role" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, "sent_at": { "type": "string" }, "extra_json": { "type": ["string", "null"] }, "taken": { "type": ["string", "null"] }, "notification": { "type": "boolean" } } },
+        "Status": { "oneOf": [ { "const": "Idle" }, { "const": "Answering" }, { "const": "Compacting" }, { "const": "Interrupted" }, { "type": "object", "required": ["Failed"], "additionalProperties": false, "properties": { "Failed": { "type": "string" } } } ] },
+        "Spent": { "type": "object", "properties": { "input_tokens": { "type": ["integer", "null"], "format": "uint64" }, "output_tokens": { "type": ["integer", "null"], "format": "uint64" }, "cache_read_tokens": { "type": ["integer", "null"], "format": "uint64" }, "cache_write_tokens": { "type": ["integer", "null"], "format": "uint64" } } },
+        "State": { "type": "string", "enum": ["Done", "Writing", "Cut"] },
+        "RecordEntry": { "type": "object", "required": ["id", "created_at", "prompt", "state"], "properties": { "id": { "type": "string" }, "parent_id": { "type": ["string", "null"] }, "created_at": { "type": "string" }, "prompt": { "$ref": "#/components/schemas/Prompt" }, "input_tokens": { "type": ["integer", "null"], "format": "uint32" }, "output_tokens": { "type": ["integer", "null"], "format": "uint32" }, "cache_read_tokens": { "type": ["integer", "null"], "format": "uint32" }, "cache_write_tokens": { "type": ["integer", "null"], "format": "uint32" }, "state": { "$ref": "#/components/schemas/State" }, "thinking_ended": { "type": ["boolean", "null"] } } },
+        "UserPromptEvent": { "type": "object", "required": ["agent_id", "id", "prompt", "created_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "prompt": { "$ref": "#/components/schemas/Prompt" }, "created_at": { "type": "string" }, "inbox_id": { "type": ["string", "null"] } } },
+        "AssistantStartedEvent": { "type": "object", "required": ["agent_id", "id", "created_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "created_at": { "type": "string" } } },
+        "DraftDeltaEvent": { "type": "object", "required": ["agent_id", "delta"], "properties": { "agent_id": { "type": "string" }, "delta": { "$ref": "#/components/schemas/PromptDelta" } } },
+        "ThinkingMarkedEvent": { "type": "object", "required": ["agent_id", "ended"], "properties": { "agent_id": { "type": "string" }, "ended": { "type": "boolean" } } },
+        "AssistantFinishedEvent": { "type": "object", "required": ["agent_id", "id", "content"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, "usage": { "anyOf": [ { "$ref": "#/components/schemas/Usage" }, { "type": "null" } ] }, "extra_json": { "type": ["string", "null"] } } },
+        "ToolStartedEvent": { "type": "object", "required": ["agent_id", "id", "call_id", "name", "created_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "call_id": { "type": "string" }, "name": { "type": "string" }, "created_at": { "type": "string" } } },
+        "ToolOutputEvent": { "type": "object", "required": ["agent_id", "call_id", "chunk"], "properties": { "agent_id": { "type": "string" }, "call_id": { "type": "string" }, "chunk": { "type": "string" } } },
+        "ToolFinishedEvent": { "type": "object", "required": ["agent_id", "id", "call_id", "name", "content", "is_error", "ended_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "call_id": { "type": "string" }, "name": { "type": "string" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ToolResultBlock" } }, "is_error": { "type": "boolean" }, "ended_at": { "type": "string" } } },
+        "CompactedEvent": { "type": "object", "required": ["agent_id", "id", "content", "created_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, "kept_from": { "type": ["string", "null"] }, "usage": { "anyOf": [ { "$ref": "#/components/schemas/Usage" }, { "type": "null" } ] }, "created_at": { "type": "string" } } },
+        "NoticeAppendedEvent": { "type": "object", "required": ["agent_id", "id", "kind", "created_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "kind": { "type": "string" }, "message": { "type": ["string", "null"] }, "created_at": { "type": "string" } } },
+        "RecordCutEvent": { "type": "object", "required": ["agent_id", "id", "ended_at"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "content": { "anyOf": [ { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, { "type": "null" } ] }, "ended_at": { "type": "string" } } },
+        "OwedToolResultsEvent": { "type": "object", "required": ["agent_id", "id", "created_at", "results"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "created_at": { "type": "string" }, "results": { "type": "array", "items": { "$ref": "#/components/schemas/ToolResult" } } } },
+        "RecoveryPromptEvent": { "type": "object", "required": ["agent_id", "id", "created_at", "text"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" }, "created_at": { "type": "string" }, "text": { "type": "string" } } },
+        "StatusChangedEvent": { "type": "object", "required": ["agent_id", "status"], "properties": { "agent_id": { "type": "string" }, "status": { "$ref": "#/components/schemas/Status" }, "inbox_id": { "type": ["string", "null"] } } },
+        "InboxQueuedEvent": { "type": "object", "required": ["agent_id", "entry"], "properties": { "agent_id": { "type": "string" }, "entry": { "$ref": "#/components/schemas/InboxEntry" } } },
+        "InboxRemovedEvent": { "type": "object", "required": ["agent_id", "id"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" } } },
+        "AgentEvent": { "oneOf": [
+          { "type": "object", "required": ["UserPrompt"], "additionalProperties": false, "properties": { "UserPrompt": { "$ref": "#/components/schemas/UserPromptEvent" } } },
+          { "type": "object", "required": ["AssistantStarted"], "additionalProperties": false, "properties": { "AssistantStarted": { "$ref": "#/components/schemas/AssistantStartedEvent" } } },
+          { "type": "object", "required": ["DraftDelta"], "additionalProperties": false, "properties": { "DraftDelta": { "$ref": "#/components/schemas/DraftDeltaEvent" } } },
+          { "type": "object", "required": ["ThinkingMarked"], "additionalProperties": false, "properties": { "ThinkingMarked": { "$ref": "#/components/schemas/ThinkingMarkedEvent" } } },
+          { "type": "object", "required": ["AssistantFinished"], "additionalProperties": false, "properties": { "AssistantFinished": { "$ref": "#/components/schemas/AssistantFinishedEvent" } } },
+          { "type": "object", "required": ["ToolStarted"], "additionalProperties": false, "properties": { "ToolStarted": { "$ref": "#/components/schemas/ToolStartedEvent" } } },
+          { "type": "object", "required": ["ToolOutput"], "additionalProperties": false, "properties": { "ToolOutput": { "$ref": "#/components/schemas/ToolOutputEvent" } } },
+          { "type": "object", "required": ["ToolFinished"], "additionalProperties": false, "properties": { "ToolFinished": { "$ref": "#/components/schemas/ToolFinishedEvent" } } },
+          { "type": "object", "required": ["Compacted"], "additionalProperties": false, "properties": { "Compacted": { "$ref": "#/components/schemas/CompactedEvent" } } },
+          { "type": "object", "required": ["NoticeAppended"], "additionalProperties": false, "properties": { "NoticeAppended": { "$ref": "#/components/schemas/NoticeAppendedEvent" } } },
+          { "type": "object", "required": ["RecordCut"], "additionalProperties": false, "properties": { "RecordCut": { "$ref": "#/components/schemas/RecordCutEvent" } } },
+          { "type": "object", "required": ["OwedToolResults"], "additionalProperties": false, "properties": { "OwedToolResults": { "$ref": "#/components/schemas/OwedToolResultsEvent" } } },
+          { "type": "object", "required": ["RecoveryPrompted"], "additionalProperties": false, "properties": { "RecoveryPrompted": { "$ref": "#/components/schemas/RecoveryPromptEvent" } } },
+          { "type": "object", "required": ["StatusChanged"], "additionalProperties": false, "properties": { "StatusChanged": { "$ref": "#/components/schemas/StatusChangedEvent" } } },
+          { "type": "object", "required": ["InboxQueued"], "additionalProperties": false, "properties": { "InboxQueued": { "$ref": "#/components/schemas/InboxQueuedEvent" } } },
+          { "type": "object", "required": ["InboxRemoved"], "additionalProperties": false, "properties": { "InboxRemoved": { "$ref": "#/components/schemas/InboxRemovedEvent" } } },
+          { "type": "object", "required": ["AgentCreated"], "additionalProperties": false, "properties": { "AgentCreated": { "type": "string" } } },
+          { "type": "object", "required": ["AgentDeleted"], "additionalProperties": false, "properties": { "AgentDeleted": { "type": "string" } } },
+          { "type": "object", "required": ["TurnDetached"], "additionalProperties": false, "properties": { "TurnDetached": { "type": "string" } } }
+        ] },
+        "InstructionSection": { "type": "object", "required": ["id", "priority", "content"], "properties": { "id": { "type": "string" }, "priority": { "type": "integer", "format": "int32" }, "content": { "type": "string" } } },
+        "InstructionRequest": { "type": "object", "required": ["agent_id"], "properties": { "agent_id": { "type": "string" }, "group": { "type": ["string", "null"] }, "context_window": { "type": ["integer", "null"], "format": "uint32" } } },
+        "InstructionResponse": { "type": "object", "required": ["sections"], "properties": { "sections": { "type": "array", "items": { "$ref": "#/components/schemas/InstructionSection" } } } },
+        "ToolCatalogRequest": { "type": "object", "required": ["agent_id", "vision"], "properties": { "agent_id": { "type": "string" }, "vision": { "type": "boolean" }, "group": { "type": ["string", "null"] } } },
+        "ToolCatalogResponse": { "type": "object", "required": ["specs"], "properties": { "specs": { "type": "array", "items": { "$ref": "#/components/schemas/ToolSpec" } } } },
+        "ToolExecuteRequest": { "type": "object", "required": ["agent_id", "call_id", "tool_name", "arguments_json", "vision"], "properties": { "agent_id": { "type": "string" }, "call_id": { "type": "string" }, "tool_name": { "type": "string" }, "arguments_json": { "type": "string" }, "vision": { "type": "boolean" }, "group": { "type": ["string", "null"] }, "output_sink": { "type": ["string", "null"] } } },
+        "ToolExecuteResponse": { "type": "object", "required": ["content_json", "is_error"], "properties": { "content_json": { "type": "string" }, "is_error": { "type": "boolean" }, "stop_turn": { "type": ["boolean", "null"] } } },
+        "CompactionFactsRequest": { "type": "object", "required": ["agent_id", "entries"], "properties": { "agent_id": { "type": "string" }, "entries": { "type": "array", "items": { "$ref": "#/components/schemas/Prompt" } } } },
+        "CompactionFactsResponse": { "type": "object", "required": ["facts"], "properties": { "facts": { "type": "array", "items": { "type": "string" } } } },
+        "FieldPatch": { "oneOf": [ { "const": "Clear" }, { "type": "object", "required": ["Set"], "additionalProperties": false, "properties": { "Set": { "type": "string" } } } ] },
+        "CreateRequest": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "model": { "type": ["string", "null"] }, "effort": { "type": ["string", "null"] }, "group": { "type": ["string", "null"] }, "extra_json": { "type": ["string", "null"] } } },
+        "GetRequest": { "type": "object", "required": ["id", "open"], "properties": { "id": { "type": "string" }, "open": { "type": "boolean" } } },
+        "PutRequest": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" }, "name": { "type": ["string", "null"] }, "model": { "anyOf": [ { "$ref": "#/components/schemas/FieldPatch" }, { "type": "null" } ] }, "effort": { "anyOf": [ { "$ref": "#/components/schemas/FieldPatch" }, { "type": "null" } ] }, "description": { "anyOf": [ { "$ref": "#/components/schemas/FieldPatch" }, { "type": "null" } ] }, "avatar": { "anyOf": [ { "$ref": "#/components/schemas/FieldPatch" }, { "type": "null" } ] }, "group": { "anyOf": [ { "$ref": "#/components/schemas/FieldPatch" }, { "type": "null" } ] }, "extra_json": { "anyOf": [ { "$ref": "#/components/schemas/FieldPatch" }, { "type": "null" } ] } } },
+        "PostRequest": { "type": "object", "required": ["id", "content", "notification"], "properties": { "id": { "type": "string" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, "extra_json": { "type": ["string", "null"] }, "notification": { "type": "boolean" } } },
+        "PageRead": { "type": "object", "required": ["agent_id", "limit"], "properties": { "agent_id": { "type": "string" }, "before": { "type": ["string", "null"] }, "limit": { "type": "integer", "format": "uint32" } } },
+        "RecordByIdRead": { "type": "object", "required": ["agent_id", "id"], "properties": { "agent_id": { "type": "string" }, "id": { "type": "string" } } },
+        "SearchRead": { "type": "object", "required": ["agent_id", "query", "limit"], "properties": { "agent_id": { "type": "string" }, "query": { "type": "string" }, "limit": { "type": "integer", "format": "uint32" } } },
+        "ExtStateKey": { "type": "object", "required": ["agent_id", "namespace"], "properties": { "agent_id": { "type": "string" }, "namespace": { "type": "string" } } },
+        "ExtStateWrite": { "type": "object", "required": ["agent_id", "namespace", "value_json"], "properties": { "agent_id": { "type": "string" }, "namespace": { "type": "string" }, "value_json": { "type": "string" } } },
+        "WithdrawRequest": { "type": "object", "required": ["agent_id"], "properties": { "agent_id": { "type": "string" }, "item_id": { "type": ["string", "null"] } } },
+        "SendNowRequest": { "type": "object", "required": ["agent_id", "item_id"], "properties": { "agent_id": { "type": "string" }, "item_id": { "type": "string" } } },
+        "ApiRequest": { "oneOf": [
+          { "type": "object", "required": ["Create"], "additionalProperties": false, "properties": { "Create": { "$ref": "#/components/schemas/CreateRequest" } } },
+          { "type": "object", "required": ["Get"], "additionalProperties": false, "properties": { "Get": { "$ref": "#/components/schemas/GetRequest" } } },
+          { "const": "ListAgents" },
+          { "type": "object", "required": ["Put"], "additionalProperties": false, "properties": { "Put": { "$ref": "#/components/schemas/PutRequest" } } },
+          { "type": "object", "required": ["Delete"], "additionalProperties": false, "properties": { "Delete": { "type": "string" } } },
+          { "type": "object", "required": ["Post"], "additionalProperties": false, "properties": { "Post": { "$ref": "#/components/schemas/PostRequest" } } },
+          { "type": "object", "required": ["Interrupt"], "additionalProperties": false, "properties": { "Interrupt": { "type": "string" } } },
+          { "type": "object", "required": ["Compact"], "additionalProperties": false, "properties": { "Compact": { "type": "string" } } },
+          { "type": "object", "required": ["Withdraw"], "additionalProperties": false, "properties": { "Withdraw": { "$ref": "#/components/schemas/WithdrawRequest" } } },
+          { "type": "object", "required": ["SendNow"], "additionalProperties": false, "properties": { "SendNow": { "$ref": "#/components/schemas/SendNowRequest" } } },
+          { "type": "object", "required": ["LastAnswer"], "additionalProperties": false, "properties": { "LastAnswer": { "type": "string" } } },
+          { "type": "object", "required": ["Page"], "additionalProperties": false, "properties": { "Page": { "$ref": "#/components/schemas/PageRead" } } },
+          { "type": "object", "required": ["RecordById"], "additionalProperties": false, "properties": { "RecordById": { "$ref": "#/components/schemas/RecordByIdRead" } } },
+          { "type": "object", "required": ["Search"], "additionalProperties": false, "properties": { "Search": { "$ref": "#/components/schemas/SearchRead" } } },
+          { "type": "object", "required": ["ExtStateGet"], "additionalProperties": false, "properties": { "ExtStateGet": { "$ref": "#/components/schemas/ExtStateKey" } } },
+          { "type": "object", "required": ["ExtStateSet"], "additionalProperties": false, "properties": { "ExtStateSet": { "$ref": "#/components/schemas/ExtStateWrite" } } }
+        ] },
+        "AgentMeta": { "type": "object", "required": ["id", "name", "created_at", "cached_spent"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "model": { "type": ["string", "null"] }, "effort": { "type": ["string", "null"] }, "created_at": { "type": "string" }, "group": { "type": ["string", "null"] }, "description": { "type": ["string", "null"] }, "avatar": { "type": ["string", "null"] }, "extra_json": { "type": ["string", "null"] }, "cached_spent": { "$ref": "#/components/schemas/Spent" }, "last_active_at": { "type": ["string", "null"] } } },
+        "AgentView": { "type": "object", "required": ["meta", "status", "seen_at", "spent", "is_open"], "properties": { "meta": { "$ref": "#/components/schemas/AgentMeta" }, "status": { "$ref": "#/components/schemas/Status" }, "seen_at": { "type": "string" }, "spent": { "$ref": "#/components/schemas/Spent" }, "context": { "anyOf": [ { "$ref": "#/components/schemas/Usage" }, { "type": "null" } ] }, "window": { "type": ["integer", "null"], "format": "uint32" }, "is_open": { "type": "boolean" } } },
+        "ApiReply": { "oneOf": [
+          { "type": "object", "required": ["Views"], "additionalProperties": false, "properties": { "Views": { "type": "array", "items": { "$ref": "#/components/schemas/AgentView" } } } },
+          { "type": "object", "required": ["View"], "additionalProperties": false, "properties": { "View": { "$ref": "#/components/schemas/AgentView" } } },
+          { "type": "object", "required": ["ItemId"], "additionalProperties": false, "properties": { "ItemId": { "type": "string" } } },
+          { "type": "object", "required": ["Withdrawn"], "additionalProperties": false, "properties": { "Withdrawn": { "anyOf": [ { "$ref": "#/components/schemas/InboxEntry" }, { "type": "null" } ] } } },
+          { "type": "object", "required": ["Deleted"], "additionalProperties": false, "properties": { "Deleted": { "type": "string" } } },
+          { "const": "Done" },
+          { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": ["string", "null"] } } },
+          { "type": "object", "required": ["Records"], "additionalProperties": false, "properties": { "Records": { "type": "array", "items": { "$ref": "#/components/schemas/RecordEntry" } } } },
+          { "type": "object", "required": ["Entry"], "additionalProperties": false, "properties": { "Entry": { "anyOf": [ { "$ref": "#/components/schemas/RecordEntry" }, { "type": "null" } ] } } }
+        ] },
+        "ApiResponse": { "oneOf": [
+          { "type": "object", "required": ["Ok"], "additionalProperties": false, "properties": { "Ok": { "$ref": "#/components/schemas/ApiReply" } } },
+          { "type": "object", "required": ["Err"], "additionalProperties": false, "properties": { "Err": { "$ref": "#/components/schemas/Failure" } } }
+        ] }
+      }
+    }
+  }
+}

@@ -155,16 +155,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('top-fab-action')).toHaveAttribute('data-action-id', 'config:reload');
-    });
-
-    rpcCall.mockClear();
-    fireEvent.click(screen.getByTestId('top-fab-action'));
-    await waitFor(() => {
-      expect(rpcCall).toHaveBeenCalledWith({
-        url: '/api/config/rpc',
-        request: { op: 'list_configs', agent_id: 'agent-1' },
-      });
+      expect(screen.queryByTestId('top-fab-action')).not.toBeInTheDocument();
     });
   });
 

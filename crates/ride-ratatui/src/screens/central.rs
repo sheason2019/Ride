@@ -63,7 +63,6 @@ pub enum CentralAction {
         secret: Option<String>,
     },
     ProbeCentrals(Vec<String>),
-    RefreshModules,
     Install(String),
     InstallApproved {
         spec: String,

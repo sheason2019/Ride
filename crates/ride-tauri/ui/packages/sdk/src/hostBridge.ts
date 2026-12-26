@@ -18,7 +18,8 @@ export type HostBridgeRpcKind =
   | 'navigation:navigateApp'
   | 'navigation:goBack'
   | 'preferences:setTheme'
-  | 'preferences:setLocale';
+  | 'preferences:setLocale'
+  | 'layout:getInsets';
 
 export interface HostBridgeEnvPayload {
   type: 'ride:env';
@@ -44,6 +45,7 @@ export type HostToModuleMessage =
     }
   | { type: 'ride:nav-state'; navigation: NavigationStateSnapshot }
   | { type: 'ride:preferences'; preferences: RideShellPreferences }
+  | { type: 'ride:back' }
   | {
       type: 'ride:rpc-result';
       id: number;
@@ -54,6 +56,7 @@ export type HostToModuleMessage =
 
 export type ModuleToHostMessage =
   | { type: 'ride:ready' }
+  | { type: 'ride:back-state'; canHandleBack: boolean }
   | {
       type: 'ride:rpc';
       id: number;
@@ -143,6 +146,19 @@ export function connectHostBridge(): RideModuleSdk {
   const frameInsetListeners = new Set<(insets: SystemInsets, meta: HostLayoutMeta) => void>();
   const navStateListeners = new Set<(state: NavigationStateSnapshot) => void>();
   const preferenceListeners = new Set<(prefs: RideShellPreferences) => void>();
+  const backHandlers: Array<() => boolean> = [];
+  let lastSentCanHandleBack = false;
+
+  const syncBackState = (force = false): void => {
+    const next = backHandlers.length > 0;
+    if (!hostSource || !isTargetableOrigin(hostOrigin)) return;
+    if (!force && next === lastSentCanHandleBack) return;
+    lastSentCanHandleBack = next;
+    hostSource.postMessage(
+      { type: 'ride:back-state', canHandleBack: next } satisfies ModuleToHostMessage,
+      hostOrigin,
+    );
+  };
 
   const currentMeta = (): HostLayoutMeta => ({
     windowChromeTop: currentWindowChromeTop,
@@ -235,6 +251,7 @@ export function connectHostBridge(): RideModuleSdk {
               hostSource.postMessage(item.msg, hostOrigin);
             }
           }
+          syncBackState(true);
         }
         currentPlatform = data.platform;
         commitTheme(data.theme);
@@ -265,6 +282,14 @@ export function connectHostBridge(): RideModuleSdk {
       case 'ride:preferences':
         commitPreferences(data.preferences);
         break;
+      case 'ride:back': {
+        const snapshot = [...backHandlers];
+        for (let i = snapshot.length - 1; i >= 0; i--) {
+          if (snapshot[i]()) break;
+        }
+        syncBackState();
+        break;
+      }
       case 'ride:rpc-result': {
         const entry = pending.get(data.id);
         if (!entry) return;
@@ -334,6 +359,17 @@ export function connectHostBridge(): RideModuleSdk {
         if (currentNavState) cb(currentNavState);
         return () => navStateListeners.delete(cb);
       },
+      registerBackHandler: (handler) => {
+        backHandlers.push(handler);
+        syncBackState();
+        return () => {
+          const idx = backHandlers.lastIndexOf(handler);
+          if (idx >= 0) {
+            backHandlers.splice(idx, 1);
+          }
+          syncBackState();
+        };
+      },
     },
     preferences: {
       get: () => ({ ...currentPreferences }),
@@ -361,6 +397,18 @@ export function connectHostBridge(): RideModuleSdk {
       getKeyboardHeight: () => currentInsets.ime,
       getWindowChromeTop: () => currentWindowChromeTop,
       isKeyboardAnimating: () => currentKeyboardAnimating,
+      requestInsets: async () => {
+        if (!hostSource || typeof hostSource.postMessage !== 'function') {
+          return { ...currentInsets };
+        }
+        const res = await call<{
+          insets?: SystemInsets;
+          keyboardAnimating?: boolean;
+          windowChromeTop?: number;
+        }>('layout:getInsets');
+        commitInsets(res?.insets, res?.keyboardAnimating, res?.windowChromeTop);
+        return { ...currentInsets };
+      },
       subscribeInsets: (
         cb: (insets: SystemInsets, meta: HostLayoutMeta) => void,
         opts?: SubscribeInsetsOptions,
@@ -393,6 +441,7 @@ export function connectHostBridge(): RideModuleSdk {
       frameInsetListeners.clear();
       navStateListeners.clear();
       preferenceListeners.clear();
+      backHandlers.length = 0;
     },
   };
 }

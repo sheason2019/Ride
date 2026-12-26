@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -275,6 +275,32 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [navDrawerOpen, agentDrawerOpen, subView, lightboxImage, liveState.busy, rpc, showToast]);
 
+  const hasOverlayOrSubView =
+    lightboxImage !== null || navDrawerOpen || agentDrawerOpen || subView !== null;
+
+  useEffect(() => {
+    if (!hasOverlayOrSubView || !sdk.navigation.registerBackHandler) return;
+    return sdk.navigation.registerBackHandler(() => {
+      if (lightboxImage !== null) {
+        setLightboxImage(null);
+        return true;
+      }
+      if (agentDrawerOpen) {
+        setAgentDrawerOpen(false);
+        return true;
+      }
+      if (navDrawerOpen) {
+        setNavDrawerOpen(false);
+        return true;
+      }
+      if (subView !== null) {
+        setSubView(null);
+        return true;
+      }
+      return false;
+    });
+  }, [sdk, hasOverlayOrSubView, lightboxImage, agentDrawerOpen, navDrawerOpen, subView]);
+
   const handlePreviewImage = useCallback((src: string, alt?: string) => {
     setLightboxImage({ src, alt });
   }, []);
@@ -478,10 +504,24 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   }, []);
 
   const configTarget = subView?.kind === 'config' ? subView.target : null;
+  const selectedConfigAgent =
+    configTarget?.scope === 'agent'
+      ? (agents.find((a) => a.id === configTarget.agentId) ?? null)
+      : null;
   const configAgentName =
     configTarget?.scope === 'agent'
-      ? (agents.find((a) => a.id === configTarget.agentId)?.name ?? configTarget.fallbackName)
+      ? (selectedConfigAgent?.name ?? configTarget.fallbackName)
       : null;
+  const commandsRevision = useMemo(
+    () => commands.map((c) => c.name).join('|'),
+    [commands],
+  );
+  const configExternalRevision = useMemo(() => {
+    if (!configTarget) return '';
+    return configTarget.scope === 'agent'
+      ? JSON.stringify(selectedConfigAgent)
+      : JSON.stringify(models);
+  }, [configTarget, selectedConfigAgent, models]);
 
   const pageTransitionKey =
     subView?.kind === 'miniapps'
@@ -500,6 +540,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         {subView?.kind === 'miniapps' ? (
           <MiniAppsView
             sdk={sdk}
+            externalRevision={commandsRevision}
             onBack={() => {
               setSubView(null);
             }}
@@ -510,6 +551,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
             agentId={configTarget.scope === 'agent' ? configTarget.agentId : null}
             agentName={configAgentName}
             initialSection={configTarget.section}
+            externalRevision={configExternalRevision}
             onBack={() => {
               setSubView(null);
             }}

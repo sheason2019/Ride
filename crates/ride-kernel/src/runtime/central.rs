@@ -36,10 +36,11 @@ pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
         .map_err(Clone::clone)
 }
 
-/// Runs each cold-booted module's `start(ctx)` concurrently. An error in a
-/// native module aborts the boot; an error in an installed disk module isolates
-/// only that module (unmounts its modules and records `last_error` when
-/// `persist_errors` is true).
+/// Runs each cold-booted module's `start(ctx)` in topological mount order,
+/// syncing each module's subscriptions before starting dependents. An error in
+/// a native module aborts the boot; an error in an installed disk module
+/// isolates only that module (unmounts its modules and records `last_error`
+/// when `persist_errors` is true).
 pub(crate) async fn init_boot_modules(
     orchestrator: &Orchestrator,
     persist_errors: bool,
@@ -52,24 +53,14 @@ pub(crate) async fn init_boot_modules(
     let mut ok_modules: HashSet<String> = HashSet::new();
 
     let to_start: Vec<(ModuleKey, u64, _)> = bus.running_module_keys();
-    let results =
-        futures::future::join_all(to_start.into_iter().map(|(key, instance_id, module)| {
-            let bus_ref = &bus;
-            async move {
-                let scoped = bus_ref.scoped_for_module(
-                    &key,
-                    Some(instance_id),
-                    module.manifest().compiled_asyncapi(),
-                    &module.grants(),
-                );
-                let res = module.start(&scoped).await;
-                (key, res)
-            }
-        }))
-        .await;
-
-    for (key, res) in results {
-        match res {
+    for (key, instance_id, module) in to_start {
+        let scoped = bus.scoped_for_module(
+            &key,
+            Some(instance_id),
+            module.manifest().compiled_asyncapi(),
+            &module.grants(),
+        );
+        match module.start(&scoped).await {
             Ok(()) => {
                 bus.sync_module_subscriptions_async(&key).await;
                 if !key.is_host() && !failed_modules.contains(key.as_str()) {
@@ -206,6 +197,21 @@ pub(crate) fn embedded_orchestrator() -> Option<Orchestrator> {
         .map(|rt| rt.orchestrator().clone())
 }
 
+async fn start_embedded_with_fallback(
+    config: KernelConfig,
+) -> Result<KernelRuntime, KernelBootError> {
+    match start_central(config.clone()).await {
+        Err(KernelBootError::Bind { .. }) if config.bind.port() != DEFAULT_PORT => {
+            match start_central(config.clone().with_port(DEFAULT_PORT)).await {
+                Err(KernelBootError::Bind { .. }) => start_central(config.with_port(0)).await,
+                other => other,
+            }
+        }
+        Err(KernelBootError::Bind { .. }) => start_central(config.with_port(0)).await,
+        other => other,
+    }
+}
+
 pub(crate) async fn ensure_embedded_in(paths: &RidePaths) -> Result<String, KernelBootError> {
     static EMBEDDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = EMBEDDED.lock().await;
@@ -235,12 +241,7 @@ pub(crate) async fn ensure_embedded_in(paths: &RidePaths) -> Result<String, Kern
             }
         }
     }
-    let started = match start_central(config.clone()).await {
-        Err(KernelBootError::Bind { .. }) if config.bind.port() != DEFAULT_PORT => {
-            start_central(config.with_port(DEFAULT_PORT)).await
-        }
-        other => other,
-    };
+    let started = start_embedded_with_fallback(config).await;
     match started {
         Ok(runtime) => {
             let url = runtime.connectable_url().to_string();
@@ -745,5 +746,18 @@ mod tests {
             rt.shutdown();
             drop(rt);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ensure_embedded_in_falls_back_to_ephemeral_port_when_configured_port_is_busy() {
+        let _occupier = std::net::TcpListener::bind(("0.0.0.0", DEFAULT_PORT)).ok();
+        let home = tempfile::tempdir().expect("home");
+        let server = start_embedded_with_fallback(KernelConfig::central(home.path()))
+            .await
+            .expect("falls back to ephemeral port when DEFAULT_PORT is busy");
+        let assigned = server.port().expect("assigned port");
+        assert_ne!(assigned, DEFAULT_PORT);
+        assert_ne!(assigned, 0);
+        server.shutdown();
     }
 }

@@ -100,6 +100,16 @@ export const MODULE_CONFIGS = {
     uiTarget: "counter",
     uiSource: "crates/ride-std/ui/dist/counter",
   },
+  "ride-std-ext-novel": {
+    group: "ride-std-ext",
+    displayName: "Dynamic Novel",
+    category: "extensions",
+    tags: ["extension", "miniapp", "novel", "interactive"],
+    manifestPath: "crates/ride-std-ext/ride-std-ext-novel/module.json",
+    description: "Dynamic novel co-creation tools, hidden save agents, and converged reader MiniApp",
+    uiTarget: "novel",
+    uiSource: "crates/ride-std/ui/dist/novel",
+  },
   "ride-std-ext": {
     group: "ride-std-ext",
     displayName: "Ride Extensions Suite",

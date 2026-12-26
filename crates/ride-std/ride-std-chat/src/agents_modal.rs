@@ -47,7 +47,6 @@ enum KeyEffect {
     OpenCreate,
     CloseModal,
     ActivateSelected,
-    Refresh,
     Configure { id: String, name: String },
     Delete { id: String, name: String },
 }
@@ -318,10 +317,6 @@ pub async fn run_surface(surface: Surface) {
                             KeyEffect::ActivateSelected => {
                                 state.activate_selected(&surface).await;
                             }
-                            KeyEffect::Refresh => {
-                                state.refresh().await;
-                                surface.toast(LogLevel::Info, "会话列表已刷新");
-                            }
                             KeyEffect::Configure { id, name } => {
                                 let params =
                                     json!({ "agent_id": id, "agent_name": name }).to_string();
@@ -540,7 +535,6 @@ impl AgentsModalState {
                 }
                 (true, KeyEffect::Redraw)
             }
-            "r" => (true, KeyEffect::Refresh),
             _ => (false, KeyEffect::Unhandled),
         }
     }

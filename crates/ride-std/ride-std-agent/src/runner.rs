@@ -317,7 +317,11 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
 
         let mut results = Vec::with_capacity(completed.len());
         let first_id = tool_records.first().cloned();
-        for (result, record_id) in completed.into_iter().zip(tool_records) {
+        let mut should_stop_turn = false;
+        for ((result, stop_turn), record_id) in completed.into_iter().zip(tool_records) {
+            if stop_turn {
+                should_stop_turn = true;
+            }
             let ended_at = crate::foundation::now_rfc3339();
             crate::bus::emit_event(&AgentEvent::ToolFinished(ToolFinishedEvent {
                 agent_id: agent_id.clone(),
@@ -333,6 +337,9 @@ async fn run_inner(request: RunRequest, cancel: &mut watch::Receiver<CancelReaso
         }
         if let Some(first_id) = first_id {
             ids.push(first_id);
+        }
+        if should_stop_turn {
+            return RunOutcome::Completed;
         }
 
         let tool_prompt = prepare_prompts(

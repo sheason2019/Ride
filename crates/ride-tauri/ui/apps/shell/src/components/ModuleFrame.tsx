@@ -14,6 +14,7 @@ import {
 } from '@ride/sdk';
 import { ViewLayer, cn } from '@ride/ui';
 import { resolveModuleEntryUrl, type SyncedUiModule } from '../state/hostApi';
+import { useBackHandler } from '../state/backStack';
 import {
   getKeyboardAnimatingSnapshot,
   getViewportInsetsSnapshot,
@@ -125,7 +126,9 @@ export function ModuleFrame({
     : null;
 
   const [loadedFrameKey, setLoadedFrameKey] = useState<string | null>(null);
+  const [guestCanHandleBack, setGuestCanHandleBack] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const frameLoadedRef = useRef(false);
   const lastPushedInsetsRef = useRef<string | null>(null);
   const hostRef = useRef(host);
   hostRef.current = host;
@@ -165,7 +168,8 @@ export function ModuleFrame({
           insets: normalized,
           keyboardAnimating: animating,
           windowChromeTop: chromeTop,
-        })
+        }) &&
+        frameLoadedRef.current
       ) {
         lastPushedInsetsRef.current = fingerprint;
       }
@@ -203,8 +207,12 @@ export function ModuleFrame({
   }, [platform, postToFrame]);
 
   useEffect(() => {
+    frameLoadedRef.current = false;
     lastPushedInsetsRef.current = null;
+    setGuestCanHandleBack(false);
   }, [frameKey]);
+
+  useBackHandler(() => postToFrame({ type: 'ride:back' }), active && guestCanHandleBack);
 
   useEffect(() => {
     if (!mod) return undefined;
@@ -296,6 +304,12 @@ export function ModuleFrame({
           prefsRef.current = next;
           return next;
         }
+        case 'layout:getInsets':
+          return {
+            insets: normalizeSystemInsets(getViewportInsetsSnapshot()),
+            keyboardAnimating: getKeyboardAnimatingSnapshot(),
+            windowChromeTop: chromeTopRef.current,
+          };
         default:
           throw new Error(`Unsupported host bridge request: ${kind}`);
       }
@@ -311,7 +325,12 @@ export function ModuleFrame({
       const data = event.data;
       if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
       if (data.type === 'ride:ready') {
+        frameLoadedRef.current = true;
         pushEnv();
+        return;
+      }
+      if (data.type === 'ride:back-state') {
+        setGuestCanHandleBack(Boolean(data.canHandleBack));
         return;
       }
       if (data.type === 'ride:rpc' && typeof data.id === 'number' && typeof data.kind === 'string') {
@@ -384,6 +403,7 @@ export function ModuleFrame({
           sandbox={MODULE_IFRAME_SANDBOX}
           allow="clipboard-write"
           onLoad={() => {
+            frameLoadedRef.current = true;
             setLoadedFrameKey(frameKey);
             pushEnv();
           }}

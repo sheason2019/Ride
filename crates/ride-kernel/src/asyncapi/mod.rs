@@ -292,6 +292,18 @@ impl CompiledAsyncApi {
         })
     }
 
+    fn select_most_specific(
+        &self,
+        channel: &str,
+        pred: impl Fn(&CompiledOperation) -> bool,
+    ) -> Option<(&CompiledOperation, &CompiledChannel)> {
+        self.operations
+            .iter()
+            .filter(|op| pred(op) && channel_pattern_matches(&op.pattern, channel))
+            .min_by_key(|op| crate::identity::pattern_specificity_key(&op.pattern))
+            .map(|op| (op, &self.channels[op.channel_idx]))
+    }
+
     /// Finds the most specific declared operation matching `(action, mode, channel)`.
     pub fn find_operation(
         &self,
@@ -299,47 +311,12 @@ impl CompiledAsyncApi {
         mode: OperationMode,
         channel: &str,
     ) -> Option<(&CompiledOperation, &CompiledChannel)> {
-        let mut best: Option<(&CompiledOperation, &CompiledChannel)> = None;
-        for op in &self.operations {
-            if op.action != action || op.mode != mode {
-                continue;
-            }
-            if !channel_pattern_matches(&op.pattern, channel) {
-                continue;
-            }
-            match best {
-                None => best = Some((op, &self.channels[op.channel_idx])),
-                Some((prev, _)) => {
-                    let prev_key = crate::identity::pattern_specificity_key(&prev.pattern);
-                    let cur_key = crate::identity::pattern_specificity_key(&op.pattern);
-                    if cur_key < prev_key {
-                        best = Some((op, &self.channels[op.channel_idx]));
-                    }
-                }
-            }
-        }
-        best
+        self.select_most_specific(channel, |op| op.action == action && op.mode == mode)
     }
 
     /// Finds the authoritative operation and channel metadata for `channel`.
     pub fn find_authority(&self, channel: &str) -> Option<(&CompiledOperation, &CompiledChannel)> {
-        let mut best: Option<(&CompiledOperation, &CompiledChannel)> = None;
-        for op in &self.operations {
-            if !op.is_authority() || !channel_pattern_matches(&op.pattern, channel) {
-                continue;
-            }
-            match best {
-                None => best = Some((op, &self.channels[op.channel_idx])),
-                Some((prev, _)) => {
-                    let prev_key = crate::identity::pattern_specificity_key(&prev.pattern);
-                    let cur_key = crate::identity::pattern_specificity_key(&op.pattern);
-                    if cur_key < prev_key {
-                        best = Some((op, &self.channels[op.channel_idx]));
-                    }
-                }
-            }
-        }
-        best
+        self.select_most_specific(channel, CompiledOperation::is_authority)
     }
 
     /// Returns all channel patterns this module acts as an authority for.

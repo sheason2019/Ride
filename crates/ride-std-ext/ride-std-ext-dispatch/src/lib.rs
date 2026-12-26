@@ -231,7 +231,7 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         crate::contract::channels::AGENT_EXT_TOOL_CATALOG => central::catalog(d).await,
         crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF => central::execute(d).await,
         crate::contract::channels::AGENT_EXT_COMPACTION_FACTS => central::facts(d).await,
-        crate::contract::channels::AGENT_EXT_INSTRUCTION => listing::instruction(),
+        crate::contract::channels::AGENT_EXT_INSTRUCTION => listing::instruction(d),
         crate::contract::channels::PEER_EXT_PROMPT_INGEST => peer::prompt_ingest(d).await,
         CHAT_EXT_CHROME => listing::chat_chrome(),
         CHAT_EXT_PASTE => listing::chat_paste(d),

@@ -338,12 +338,13 @@ pub fn canonicalize_channel(raw: &str) -> Result<String, String> {
             ));
         }
     }
-    Ok(trimmed.to_string())
+    Ok(raw.trim().to_string())
 }
 
-/// Parses an AsyncAPI channel `address` template (allowing `{param}` single-segment
-/// placeholders) and compiles it to a Zenoh segment wildcard pattern (`*`).
-pub fn compile_address_template(raw: &str) -> Result<String, String> {
+fn split_validated_channel_head<'a>(
+    raw: &'a str,
+    label: &str,
+) -> Result<(&'a str, &'a str), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_CHANNEL_PATH_LEN
@@ -354,15 +355,22 @@ pub fn compile_address_template(raw: &str) -> Result<String, String> {
         || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err(format!(
-            "invalid AsyncAPI channel address `{raw}` (expected `<namespace>/<path>`)"
+            "invalid {label} `{raw}` (expected `<namespace>/<path>`)"
         ));
     }
     let Some((ns, rest)) = trimmed.split_once('/') else {
         return Err(format!(
-            "channel address `{raw}` must contain at least one `/` (`<namespace>/<path>`)"
+            "{label} `{raw}` must contain at least one `/` (`<namespace>/<path>`)"
         ));
     };
     validate_channel_namespace(ns, raw)?;
+    Ok((ns, rest))
+}
+
+/// Parses an AsyncAPI channel `address` template (allowing `{param}` single-segment
+/// placeholders) and compiles it to a Zenoh segment wildcard pattern (`*`).
+pub fn compile_address_template(raw: &str) -> Result<String, String> {
+    let (ns, rest) = split_validated_channel_head(raw, "AsyncAPI channel address")?;
     let mut out = Vec::new();
     out.push(ns);
     for seg in rest.split('/') {
@@ -396,25 +404,7 @@ pub fn compile_address_template(raw: &str) -> Result<String, String> {
 /// Canonicalizes a channel or segment-boundary wildcard pattern (`<namespace>/<path>`,
 /// `<namespace>/<prefix>/*`, `<namespace>/**`).
 pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_CHANNEL_PATH_LEN
-        || trimmed.starts_with('/')
-        || trimmed.ends_with('/')
-        || trimmed.contains('#')
-        || trimmed.contains('?')
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(format!(
-            "invalid channel pattern `{raw}` (expected `<namespace>/<path>`)"
-        ));
-    }
-    let Some((ns, rest)) = trimmed.split_once('/') else {
-        return Err(format!(
-            "channel pattern `{raw}` must contain at least one `/` (`<namespace>/<path>`)"
-        ));
-    };
-    validate_channel_namespace(ns, raw)?;
+    let (_ns, rest) = split_validated_channel_head(raw, "channel pattern")?;
     let mut prev_globstar = false;
     for seg in rest.split('/') {
         if seg == "**" {
@@ -436,7 +426,7 @@ pub fn parse_channel_pattern(raw: &str) -> Result<String, String> {
             ));
         }
     }
-    Ok(trimmed.to_string())
+    Ok(raw.trim().to_string())
 }
 
 /// Returns `true` when `pattern` matches `channel` using Zenoh segment-level wildcards

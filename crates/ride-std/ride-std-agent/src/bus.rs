@@ -225,11 +225,16 @@ fn assemble_instruction_sections(
     mut sections: Vec<InstructionSection>,
     custom_system_prompt: Option<String>,
 ) -> String {
-    sections.push(InstructionSection {
-        id: "ride".into(),
-        priority: 0,
-        content: IDENTITY.into(),
-    });
+    let include_ride_identity = !sections
+        .iter()
+        .any(|s| s.id == "identity" && !s.content.trim().is_empty());
+    if include_ride_identity {
+        sections.push(InstructionSection {
+            id: "ride".into(),
+            priority: 0,
+            content: IDENTITY.into(),
+        });
+    }
     if let Some(custom) = custom_system_prompt.filter(|s| !s.trim().is_empty()) {
         sections.push(InstructionSection {
             id: "agent_profile".into(),
@@ -356,6 +361,7 @@ fn tool_error(message: impl std::fmt::Display) -> ToolExecuteResponse {
     ToolExecuteResponse {
         content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
         is_error: true,
+        stop_turn: None,
     }
 }
 
@@ -386,7 +392,7 @@ pub(crate) async fn call_tool(
     group: Option<&str>,
     agent_id: &str,
     owner: Option<&str>,
-) -> ToolResult {
+) -> (ToolResult, bool) {
     let outcome = match owner {
         None => tool_error(format!("unknown tool: {}", call.name)),
         Some(target_module) => {
@@ -419,6 +425,7 @@ pub(crate) async fn call_tool(
         }
     };
     let is_error = outcome.is_error;
+    let stop_turn = !is_error && outcome.stop_turn == Some(true);
     let mut parsed = serde_json::from_str::<Vec<ContentBlock>>(&outcome.content_json)
         .unwrap_or_else(|_| vec![ContentBlock::Text(outcome.content_json)]);
     let annotations = gather_typed::<_, ToolAnnotateResponse>(
@@ -441,20 +448,23 @@ pub(crate) async fn call_tool(
     }
     prefix.append(&mut parsed);
     let blocks = crate::media::externalize_blocks(agent_id, prefix);
-    ToolResult {
-        tool_use_id: call.id,
-        name: call.name,
-        content: blocks
-            .into_iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text(text) => Some(ToolResultBlock::Text(text)),
-                ContentBlock::Image(source) => Some(ToolResultBlock::Image(source)),
-                ContentBlock::Info(info) => Some(ToolResultBlock::Info(info)),
-                _ => None,
-            })
-            .collect(),
-        is_error,
-    }
+    (
+        ToolResult {
+            tool_use_id: call.id,
+            name: call.name,
+            content: blocks
+                .into_iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(ToolResultBlock::Text(text)),
+                    ContentBlock::Image(source) => Some(ToolResultBlock::Image(source)),
+                    ContentBlock::Info(info) => Some(ToolResultBlock::Info(info)),
+                    _ => None,
+                })
+                .collect(),
+            is_error,
+        },
+        stop_turn,
+    )
 }
 
 #[cfg(test)]
@@ -490,5 +500,13 @@ mod tests {
             with_custom,
             format!("{IDENTITY}\n\ne\n\nSpeak like a pirate.\n\nh")
         );
+
+        let without_identity =
+            assemble_instruction_sections(vec![section("identity", 5, "Custom identity")], None);
+        assert_eq!(without_identity, "Custom identity");
+
+        let blank_identity =
+            assemble_instruction_sections(vec![section("identity", 5, "   ")], None);
+        assert_eq!(blank_identity, format!("{IDENTITY}\n\n   "));
     }
 }

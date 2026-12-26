@@ -65,6 +65,7 @@ export async function mountRideModule(
     },
     { includeAnimationFrames: true },
   );
+  void sdk.layout.requestInsets?.().catch(() => {});
 
   if (!i18n.isInitialized) {
     await i18n.use(initReactI18next).init({

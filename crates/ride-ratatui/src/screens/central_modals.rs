@@ -390,7 +390,7 @@ fn help_body(w: usize) -> Vec<h::HostVNode> {
         ("a / e / t / x", "添加 / 地址 / 鉴权 / 遗忘"),
         ("i / Space / p", "安装 / 启停 / 权限审批"),
         ("u / v / /", "升级 / 档案 / 过滤"),
-        ("r / s / q", "刷新探测 / 设置 / 退出"),
+        ("r / s / q", "探测或重连 / 设置 / 退出"),
     ];
     let mut rows: Vec<h::HostVNode> = entries
         .iter()

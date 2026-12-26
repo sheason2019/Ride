@@ -1,0 +1,718 @@
+import i18n from 'i18next';
+import { initReactI18next } from 'react-i18next';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
+import type { RideModuleSdk } from '@ride/sdk';
+import stdEn from '../i18n/en.json';
+import stdZh from '../i18n/zh.json';
+import { NovelApp } from '../novel/NovelApp';
+import type {
+  NovelSaveSummary,
+  NovelStreamEvent,
+  PublicNovelDetailView,
+  SaveSessionView,
+} from '../novel/types';
+
+if (!i18n.isInitialized) {
+  void i18n.use(initReactI18next).init({
+    resources: {
+      en: { translation: stdEn },
+      zh: { translation: stdZh },
+    },
+    lng: 'zh',
+    fallbackLng: 'en',
+    interpolation: { escapeValue: false },
+  });
+}
+
+function makeSdk(): RideModuleSdk {
+  return {
+    theme: {
+      getSnapshot: () => ({ mode: 'light' }),
+      onChange: () => () => {},
+    },
+    navigation: {
+      navigateApp: vi.fn().mockResolvedValue(undefined),
+      goBack: vi.fn().mockResolvedValue(undefined),
+    },
+    layout: {
+      getSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+      getKeyboardHeight: () => 0,
+      getWindowChromeTop: () => 0,
+      isKeyboardAnimating: () => false,
+      subscribeInsets: () => () => {},
+      getPlatform: () => 'linux',
+      getLocale: () => 'zh',
+    },
+  };
+}
+
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  static CLOSED = 2;
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
+  url: string;
+  constructor(url: string) {
+    this.url = url;
+    MockEventSource.instances.push(this);
+  }
+  emit(payload: NovelStreamEvent) {
+    this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+  }
+  close() {
+    this.readyState = MockEventSource.CLOSED;
+  }
+}
+
+const origFetch = globalThis.fetch;
+const origES = globalThis.EventSource;
+
+afterEach(() => {
+  globalThis.fetch = origFetch;
+  globalThis.EventSource = origES;
+  MockEventSource.instances = [];
+  sessionStorage.clear();
+});
+
+describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
+  it('renders spoiler-free cover view, starts in one tap, streams prose, converges choices, and enables bounded free input', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const detail: PublicNovelDetailView = {
+      id: 'mist-harbor-clocktower',
+      title: '雾港旧钟楼',
+      genre: '悬疑',
+      tagline: '第十三声钟响',
+      synopsis: '暴雨夜的修表匠调查。',
+      pov: '第二人称',
+      tone: '冷峻',
+      chapter_titles: ['第一幕 · 湿冷门廊'],
+      characters: [
+        {
+          id: 'lin-yan',
+          name: '林砚',
+          role: '巡夜人',
+          personality: '警惕',
+          appearance: '油布大衣',
+          background: '',
+          relationship: '试探',
+        },
+      ],
+      updated_at: '100',
+    };
+    const saves: NovelSaveSummary[] = [];
+    const rpcCalls: Record<string, unknown>[] = [];
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      rpcCalls.push(req);
+      if (req.op === 'list_novels') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              novels: [
+                {
+                  id: detail.id,
+                  title: detail.title,
+                  genre: detail.genre,
+                  tagline: detail.tagline,
+                  chapter_count: 1,
+                  character_count: 1,
+                  save_count: saves.length,
+                  updated_at: '100',
+                },
+              ],
+              recent_saves: saves,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (req.op === 'get_novel') {
+        return new Response(JSON.stringify({ ok: true, data: { novel: detail, saves } }), {
+          status: 200,
+        });
+      }
+      if (req.op === 'list_models') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              models: [
+                { name: 'glm-5.4', provider: 'zai-coding-cn', id: 'glm-5.4' },
+                { name: 'glm-5.3-flash', provider: 'zai-coding-cn', id: 'glm-5.3-flash' },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (req.op === 'create_save') {
+        const created: NovelSaveSummary = {
+          save_id: 'save-1',
+          novel_id: detail.id,
+          title: '存档 1',
+          chapter_title: '第一幕 · 湿冷门廊',
+          turn_count: 0,
+          model: 'glm-5.4',
+          updated_at: '101',
+        };
+        saves.push(created);
+        return new Response(JSON.stringify({ ok: true, data: { save: created } }), { status: 200 });
+      }
+      if (req.op === 'start_save') {
+        const target = saves.find((s) => s.save_id === req.save_id) ?? saves[0];
+        if (target) target.turn_count = 1;
+        return new Response(
+          JSON.stringify({ ok: true, data: { accepted: true, save: target } }),
+          { status: 200 },
+        );
+      }
+      if (req.op === 'update_save_config') {
+        const target = saves.find((s) => s.save_id === req.save_id) ?? saves[0];
+        if (target) {
+          if (typeof req.title === 'string' && req.title.trim()) target.title = req.title.trim();
+          if (typeof req.model === 'string' && req.model.trim()) target.model = req.model.trim();
+        }
+        return new Response(JSON.stringify({ ok: true, data: { save: target } }), { status: 200 });
+      }
+      if (req.op === 'choose_action') {
+        return new Response(
+          JSON.stringify({ ok: true, data: { accepted: true, turn_count: 2 } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    render(
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <NovelApp sdk={makeSdk()} />
+          </ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>,
+    );
+
+    // Bookshelf renders story without CMS create button or raw "0 saves" label.
+    await screen.findByTestId('novel-item-mist-harbor-clocktower');
+    expect(screen.queryByTestId('novel-create-open-btn')).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 saves/i)).not.toBeInTheDocument();
+
+    // Open spoiler-free book cover view (no CMS blueprint editors, secret input, or refresh button).
+    expect(screen.queryByRole('button', { name: '刷新' })).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('novel-item-mist-harbor-clocktower'));
+    await screen.findByTestId('novel-cover-card');
+    expect(screen.queryByText('匿名信是他寄的')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('novel-save-blueprint-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('novel-cast-card')).toHaveTextContent('林砚');
+    expect(screen.getByTestId('novel-chapters-card')).toHaveTextContent('第一幕 · 湿冷门廊');
+
+    await user.click(screen.getByTestId('novel-more-actions-btn'));
+    await screen.findByTestId('novel-delete-menu-item');
+    expect(screen.queryByText('刷新')).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    // Detail page shows a single primary CTA and no "周目" terminology or standalone saves list.
+    expect(screen.queryByTestId('novel-saves-card')).not.toBeInTheDocument();
+    expect(screen.queryByText(/周目/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('novel-model-picker')).not.toBeInTheDocument();
+
+    // Clicking the primary button opens the save picker dialog with New Save.
+    await user.click(screen.getByTestId('novel-start-play-btn'));
+    await screen.findByTestId('novel-saves-dialog');
+    expect(screen.queryByTestId('novel-model-picker')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('novel-new-save-btn'));
+
+    await waitFor(() => {
+      expect(rpcCalls.some((c) => c.op === 'create_save' && c.novel_id === detail.id)).toBe(true);
+      expect(screen.getByTestId('novel-play-screen')).toBeInTheDocument();
+      expect(MockEventSource.instances.some((i) => i.url.includes('save_id=save-1'))).toBe(true);
+    });
+
+    const es = MockEventSource.instances.find((i) => i.url.includes('save_id=save-1'))!;
+    const snapshot: SaveSessionView = {
+      save: saves[0],
+      novel_title: detail.title,
+      state: {
+        novel_id: detail.id,
+        save_id: 'save-1',
+        title: '存档 1',
+        chapter_title: '第一幕 · 湿冷门廊',
+        turn_count: 0,
+        choices: [],
+      },
+      characters: detail.characters,
+      scenes: [],
+      busy: false,
+      status: 'idle',
+      choices: [],
+    };
+
+    act(() => {
+      es.emit({ type: 'snapshot', session: snapshot });
+    });
+
+    // New save waits on pre-start card so user can tweak save settings before beginning.
+    expect(screen.getByTestId('novel-prestart-card')).toBeInTheDocument();
+    expect(screen.getByTestId('novel-begin-story-btn')).toBeInTheDocument();
+    expect(screen.queryByTestId('novel-inline-loading')).not.toBeInTheDocument();
+
+    // Model selection lives inside the top-right save settings sheet.
+    await user.click(screen.getByTestId('novel-dossier-btn'));
+    await screen.findByTestId('novel-model-picker');
+    await user.click(await screen.findByTestId('novel-model-option-glm-5.3-flash'));
+    await waitFor(() => {
+      expect(
+        rpcCalls.some(
+          (c) =>
+            c.op === 'update_save_config' &&
+            c.save_id === 'save-1' &&
+            c.model === 'glm-5.3-flash',
+        ),
+      ).toBe(true);
+    });
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.getByTestId('novel-prestart-card')).toHaveTextContent('glm-5.3-flash');
+
+    // Clicking Begin Story triggers start_save and enters inline loading.
+    await user.click(screen.getByTestId('novel-begin-story-btn'));
+    await waitFor(() => {
+      expect(rpcCalls.some((c) => c.op === 'start_save' && c.save_id === 'save-1')).toBe(true);
+    });
+    const scroller = screen.getByTestId('novel-play-scroller');
+    expect(scroller).toContainElement(screen.getByTestId('novel-inline-loading'));
+    expect(screen.queryByTestId('novel-prestart-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('novel-opening-curtain')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('novel-choice-dock')).not.toBeInTheDocument();
+
+    act(() => {
+      es.emit({ type: 'prose_delta', turn_id: 't1', delta: '海雾顺着石阶往上爬。' });
+      es.emit({
+        type: 'turn_presented',
+        state: { ...snapshot.state, last_presented_turn_id: 't1' },
+        choices: [
+          { id: 'knock', label: '轻敲侧门试探', tone: 'primary' },
+          { id: 'peek', label: '透过门缝观察', tone: 'insight' },
+        ],
+      });
+      es.emit({ type: 'status', busy: false, status: 'idle' });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('novel-inline-loading')).not.toBeInTheDocument();
+      expect(screen.getByTestId('novel-prose-scene')).toHaveTextContent('海雾顺着石阶往上爬。');
+      expect(scroller).toContainElement(screen.getByTestId('novel-choice-dock'));
+      expect(screen.getByTestId('novel-choice-btn-knock')).toBeInTheDocument();
+      expect(screen.getByTestId('novel-choice-submit-btn')).toBeDisabled();
+      expect(screen.queryByTestId('novel-free-input-form')).not.toBeInTheDocument();
+    });
+
+    // Two-step Select -> Confirm prevents mis-taps while scrolling.
+    await user.click(screen.getByTestId('novel-choice-btn-knock'));
+    expect(screen.getByTestId('novel-choice-btn-knock')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('novel-choice-submit-btn')).toBeEnabled();
+    expect(rpcCalls.some((c) => c.op === 'choose_action')).toBe(false);
+
+    await user.click(screen.getByTestId('novel-choice-btn-peek'));
+    expect(screen.getByTestId('novel-choice-btn-peek')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('novel-choice-btn-knock')).toHaveAttribute('aria-pressed', 'false');
+    expect(rpcCalls.some((c) => c.op === 'choose_action')).toBe(false);
+
+    await user.click(screen.getByTestId('novel-choice-btn-knock'));
+    await user.click(screen.getByTestId('novel-choice-submit-btn'));
+    await waitFor(() => {
+      expect(rpcCalls.some((c) => c.op === 'choose_action' && c.choice_id === 'knock')).toBe(true);
+    });
+
+    act(() => {
+      es.emit({
+        type: 'turn_presented',
+        state: { ...snapshot.state, turn_count: 2, last_presented_turn_id: 't2' },
+        choices: [{ id: 'retreat', label: '暂且退回港口', tone: 'cautious' }],
+        free_input: {
+          enabled: true,
+          prompt: '输入守钟日志上的四位暗号',
+          placeholder: '四位数字',
+          max_length: 8,
+        },
+      });
+      es.emit({ type: 'status', busy: false, status: 'idle' });
+    });
+
+    await waitFor(() => {
+      const form = screen.getByTestId('novel-free-input-form');
+      expect(form).toBeInTheDocument();
+      expect(screen.getByTestId('novel-free-input-field')).toHaveAttribute('maxlength', '8');
+      expect(screen.getByTestId('novel-choice-submit-btn')).toBeDisabled();
+    });
+
+    await user.type(screen.getByTestId('novel-free-input-field'), '1314');
+    expect(screen.getByTestId('novel-choice-submit-btn')).toBeEnabled();
+    await user.click(screen.getByTestId('novel-choice-submit-btn'));
+    await waitFor(() => {
+      expect(rpcCalls.some((c) => c.op === 'choose_action' && c.input_text === '1314')).toBe(true);
+    });
+
+    // Multi-round continuation streams separate narrator scenes cleanly by turn_id.
+    act(() => {
+      es.emit({ type: 'prose_delta', turn_id: 't3-r1', delta: '第一拍展开。' });
+      es.emit({ type: 'prose_delta', turn_id: 't3-r2', delta: '第二拍续写。' });
+      es.emit({
+        type: 'turn_presented',
+        state: { ...snapshot.state, turn_count: 3, last_presented_turn_id: 't3' },
+        choices: [{ id: 'continue', label: '继续阅读', tone: 'primary' }],
+      });
+      es.emit({ type: 'status', busy: false, status: 'idle' });
+    });
+
+    await waitFor(() => {
+      const scenes = screen.getAllByTestId('novel-prose-scene');
+      expect(scenes[scenes.length - 2]).toHaveTextContent('第一拍展开。');
+      expect(scenes[scenes.length - 1]).toHaveTextContent('第二拍续写。');
+      expect(screen.getByTestId('novel-choice-btn-continue')).toBeInTheDocument();
+      expect(screen.queryByTestId('novel-choice-submit-btn')).not.toBeInTheDocument();
+    });
+
+    // Single page-turn choice submits directly in 1 tap.
+    await user.click(screen.getByTestId('novel-choice-btn-continue'));
+    await waitFor(() => {
+      expect(rpcCalls.some((c) => c.op === 'choose_action' && c.choice_id === 'continue')).toBe(
+        true,
+      );
+    });
+  });
+
+  it('shows Continue Reading card grouped by novel with latest progress when recent_saves exist', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const olderSave: NovelSaveSummary = {
+      save_id: 'save-older',
+      novel_id: 'mist-harbor-clocktower',
+      title: '存档 1',
+      chapter_title: '第一幕 · 湿冷门廊',
+      turn_count: 1,
+      updated_at: '100',
+    };
+    const latestSave: NovelSaveSummary = {
+      save_id: 'save-recent',
+      novel_id: 'mist-harbor-clocktower',
+      title: '存档 2',
+      chapter_title: '第二幕 · 逆转齿轮',
+      turn_count: 4,
+      updated_at: '200',
+    };
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (req.op === 'list_novels') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              novels: [
+                {
+                  id: 'mist-harbor-clocktower',
+                  title: '雾港旧钟楼',
+                  genre: '悬疑',
+                  tagline: '第十三声钟响',
+                  chapter_count: 2,
+                  character_count: 2,
+                  save_count: 2,
+                  updated_at: '200',
+                },
+              ],
+              recent_saves: [olderSave, latestSave],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    render(
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <NovelApp sdk={makeSdk()} />
+          </ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>,
+    );
+
+    const card = await screen.findByTestId('novel-continue-card');
+    expect(card).toHaveTextContent('继续阅读');
+    expect(card).toHaveTextContent('雾港旧钟楼');
+    expect(card).toHaveTextContent('第二幕 · 逆转齿轮');
+    expect(card).not.toHaveTextContent('存档 1');
+    expect(card).not.toHaveTextContent('存档 2');
+    expect(screen.getAllByTestId(/^novel-continue-item-/)).toHaveLength(1);
+
+    await user.click(screen.getByTestId('novel-continue-item-mist-harbor-clocktower'));
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-play-screen')).toBeInTheDocument();
+    });
+  });
+
+  it('persists active sub-route in sessionStorage and unwinds play -> detail -> library via registerBackHandler', async () => {
+    await i18n.changeLanguage('zh');
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const backHandlers: Array<() => boolean> = [];
+    const sdk: RideModuleSdk = {
+      ...makeSdk(),
+      navigation: {
+        navigateApp: vi.fn().mockResolvedValue(undefined),
+        goBack: vi.fn().mockResolvedValue(undefined),
+        registerBackHandler: (handler) => {
+          backHandlers.push(handler);
+          return () => {
+            const idx = backHandlers.lastIndexOf(handler);
+            if (idx >= 0) backHandlers.splice(idx, 1);
+          };
+        },
+      },
+    };
+
+    sessionStorage.setItem(
+      'ride.novel.route',
+      JSON.stringify({ kind: 'play', novelId: 'mist-harbor-clocktower', saveId: 'save-1' }),
+    );
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (req.op === 'get_novel') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              novel: {
+                id: 'mist-harbor-clocktower',
+                title: '雾港旧钟楼',
+                genre: '悬疑',
+                tagline: '第十三声钟响',
+                synopsis: '暴雨夜的修表匠调查。',
+                pov: '第二人称',
+                tone: '冷峻',
+                chapter_titles: ['第一幕 · 湿冷门廊'],
+                characters: [],
+                updated_at: '100',
+              },
+              saves: [],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (req.op === 'list_models') {
+        return new Response(JSON.stringify({ ok: true, data: { models: [] } }), { status: 200 });
+      }
+      if (req.op === 'list_novels') {
+        return new Response(
+          JSON.stringify({ ok: true, data: { novels: [], recent_saves: [] } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    render(
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <NovelApp sdk={sdk} />
+          </ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>,
+    );
+
+    expect(screen.getByTestId('novel-play-screen')).toBeInTheDocument();
+    expect(backHandlers.length).toBeGreaterThan(0);
+
+    // Back from play -> detail
+    act(() => {
+      expect(backHandlers[backHandlers.length - 1]()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-detail-screen')).toBeInTheDocument();
+    });
+
+    // Back from detail -> library
+    act(() => {
+      expect(backHandlers[backHandlers.length - 1]()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-library-screen')).toBeInTheDocument();
+    });
+    expect(sessionStorage.getItem('ride.novel.route')).toBeNull();
+    expect(backHandlers.length).toBe(0);
+  });
+
+  it('reactively updates bookshelf and cover view from SSE catalog and novel_detail events', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const initialDetail: PublicNovelDetailView = {
+      id: 'live-story',
+      title: '初始标题',
+      genre: '悬疑',
+      tagline: '初版副标',
+      synopsis: '初版简介。',
+      pov: '第二人称',
+      tone: '冷峻',
+      chapter_titles: ['第一章'],
+      characters: [],
+      updated_at: '100',
+    };
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (req.op === 'list_novels') {
+        return new Response(JSON.stringify({ ok: true, data: { novels: [], recent_saves: [] } }), {
+          status: 200,
+        });
+      }
+      if (req.op === 'get_novel') {
+        return new Response(
+          JSON.stringify({ ok: true, data: { novel: initialDetail, saves: [] } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    render(
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <NovelApp sdk={makeSdk()} />
+          </ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>,
+    );
+
+    const catalogEs = MockEventSource.instances.find((i) => i.url === '/api/novel/stream');
+    expect(catalogEs).toBeDefined();
+    act(() => {
+      catalogEs!.emit({
+        type: 'catalog',
+        novels: [
+          {
+            id: 'live-story',
+            title: '实时推送作品',
+            genre: '悬疑',
+            tagline: '无需手动刷新',
+            chapter_count: 1,
+            character_count: 0,
+            save_count: 0,
+            updated_at: '200',
+          },
+        ],
+        recent_saves: [],
+      });
+    });
+
+    await screen.findByTestId('novel-item-live-story');
+    expect(screen.getByText('实时推送作品')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('novel-item-live-story'));
+    await screen.findByTestId('novel-cover-card');
+
+    const detailEs = MockEventSource.instances.find((i) =>
+      i.url.includes('novel_id=live-story'),
+    );
+    expect(detailEs).toBeDefined();
+    act(() => {
+      detailEs!.emit({
+        type: 'novel_detail',
+        novel: { ...initialDetail, title: '实时更新封面', tagline: '已同步' },
+        saves: [],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-cover-card')).toHaveTextContent('实时更新封面');
+      expect(screen.getByTestId('novel-cover-card')).toHaveTextContent('已同步');
+    });
+  });
+
+  it('surfaces an error toast when list_models fails inside save settings', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+    sessionStorage.setItem(
+      'ride.novel.route',
+      JSON.stringify({ kind: 'play', novelId: 'mist-harbor-clocktower', saveId: 'save-err' }),
+    );
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (req.op === 'list_models') {
+        return new Response(JSON.stringify({ error: 'provider unavailable' }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    render(
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <NovelApp sdk={makeSdk()} />
+          </ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>,
+    );
+
+    const saveEs = MockEventSource.instances.find((i) => i.url.includes('save_id=save-err'));
+    expect(saveEs).toBeDefined();
+    act(() => {
+      saveEs!.emit({
+        type: 'snapshot',
+        session: {
+          save: {
+            save_id: 'save-err',
+            novel_id: 'mist-harbor-clocktower',
+            title: '存档 1',
+            chapter_title: '第一章',
+            turn_count: 0,
+            model: 'glm-5.4',
+            updated_at: '100',
+          },
+          novel_title: '雾港旧钟楼',
+          state: {
+            novel_id: 'mist-harbor-clocktower',
+            save_id: 'save-err',
+            title: '存档 1',
+            chapter_title: '第一章',
+            turn_count: 0,
+            choices: [],
+          },
+          characters: [],
+          scenes: [],
+          busy: false,
+          status: 'idle',
+          choices: [],
+        },
+      });
+    });
+
+    await user.click(screen.getByTestId('novel-dossier-btn'));
+    await waitFor(() => {
+      expect(screen.getByText('provider unavailable')).toBeInTheDocument();
+    });
+  });
+});

@@ -54,6 +54,7 @@ export interface NavigationStateSnapshot {
   centralReady: boolean;
   connectionReady: boolean;
   pendingModuleCount: number;
+  modulesSignature?: string;
 }
 
 export interface RideShellPreferences {
@@ -96,6 +97,7 @@ export interface RideModuleSdk {
     goBack(): Promise<void>;
     getState?(): NavigationStateSnapshot | null;
     subscribeState?(cb: (state: NavigationStateSnapshot) => void): () => void;
+    registerBackHandler?(handler: () => boolean): () => void;
   };
   preferences?: RidePreferencesSdk;
   layout: {
@@ -108,6 +110,8 @@ export interface RideModuleSdk {
     getWindowChromeTop(): number;
     /** Whether the host is currently forwarding per-frame IME animations. */
     isKeyboardAnimating(): boolean;
+    /** Explicitly pulls the latest safe-area & IME insets from the host over postMessage. */
+    requestInsets?(): Promise<SystemInsets>;
     /** Notifies on remaining-inset changes; invokes cb once immediately
      *  with the current value. Set includeAnimationFrames to receive
      *  per-frame keyboard updates. Returns the unsubscribe function. */
