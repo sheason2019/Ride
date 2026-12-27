@@ -10,9 +10,8 @@ use crate::host::RidePaths;
 use crate::host::lock::running_central_url;
 use crate::locator::{local_locator, normalize_locator};
 use crate::zenoh_proto::{
-    CENTRAL_NODE_SEG, KEY_INFO, ProbeReply, RemoteQuery, RequestOptions, ZenohGuard,
-    build_peer_config, classify_zenoh_connect_error, node_query_key, query_once,
-    query_remote_unary,
+    CENTRAL_NODE_SEG, ProbeReply, RemoteQuery, RequestOptions, ZenohGuard, build_peer_config,
+    classify_zenoh_connect_error, node_query_key, query_info_ready, query_remote_unary,
 };
 
 use super::ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
@@ -67,10 +66,9 @@ pub async fn probe(locator: &str, token: Option<&str>) -> Result<ProbeReply, Ker
     };
     let (session, _tunnel, _) =
         open_oneshot_peer(&target, &credential, ONESHOT_CONNECT_TIMEOUT).await?;
-    let result = query_once(&session, KEY_INFO, None, None, AUTH_TIMEOUT).await;
+    let result = query_info_ready(&session, AUTH_TIMEOUT).await;
     let _ = session.close().await;
-    let bytes = result?;
-    serde_json::from_slice(&bytes).map_err(|err| KernelError::internal(err.to_string()))
+    result
 }
 
 pub async fn login(locator: &str, secret: &str) -> Result<String, KernelError> {

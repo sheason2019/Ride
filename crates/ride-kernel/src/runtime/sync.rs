@@ -280,7 +280,7 @@ impl KernelRuntime {
         if !was_ready {
             let _ = peer.connection_state.send_replace(ConnectionState::Syncing);
         }
-        let manifest = match channel.peer_manifest().await {
+        let manifest = match self.fetch_peer_manifest_with_retry(&channel).await {
             Ok(manifest) => manifest,
             Err(err) => {
                 let msg = error_message(&err);
@@ -347,10 +347,50 @@ impl KernelRuntime {
             generation: manifest.generation,
             reason,
             changed_modules: effective_changed,
-            modules: synced_modules,
+            modules: synced_modules.clone(),
             warning,
         });
+        if let Some(loader) = crate::module::bus_loader(self.bus()) {
+            let keep: HashSet<String> = manifest
+                .modules
+                .iter()
+                .map(|m| m.wasm_sha256.as_str())
+                .chain(synced_modules.iter().map(|m| m.wasm_sha256.as_str()))
+                .filter(|sha| !sha.is_empty())
+                .map(str::to_string)
+                .collect();
+            if let Err(err) = wasm_executor()
+                .spawn_blocking(move || loader.prune_cwasm_cache_with_extra(&keep))
+                .await
+            {
+                eprintln!("warning: peer cwasm cache prune task failed: {err}");
+            }
+        }
         Ok(ready)
+    }
+
+    async fn fetch_peer_manifest_with_retry(
+        &self,
+        channel: &crate::module::channel::ModuleChannel,
+    ) -> Result<crate::module::PeerModuleManifest, KernelError> {
+        let zpeer = self.peer_zpeer();
+        retry_manifest_on_fast_timeout(
+            std::time::Duration::from_secs(5),
+            || channel.peer_manifest(),
+            |delay| {
+                let zpeer = zpeer.clone();
+                async move {
+                    if let Some(zp) = zpeer
+                        && !zp.is_linked()
+                    {
+                        let _ = zp.wait_linked(std::time::Duration::from_secs(2)).await;
+                    } else {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            },
+        )
+        .await
     }
 
     async fn download_missing_blobs(&self, modules: &[PeerModuleEntry]) -> Result<(), KernelError> {
@@ -472,25 +512,17 @@ impl KernelRuntime {
             })
     }
 
-    pub(super) async fn reconcile_one_module(
+    pub(super) async fn prepare_one_module(
         &self,
         loader: &std::sync::Arc<ModuleLoader>,
         entry: &PeerModuleEntry,
-        central_origin_url: Option<String>,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<super::peer::PreparedPeerModule, String> {
         let peer = self.peer_state().map_err(|err| error_message(&err))?;
         match peer
-            .load_or_reload(
-                self.bus(),
-                &self.inner.paths,
-                loader,
-                entry,
-                central_origin_url.clone(),
-                None,
-            )
+            .prepare_entry(&self.inner.paths, loader, entry, None)
             .await
         {
-            Ok(sandbox) => Ok(sandbox),
+            Ok(prepared) => Ok(prepared),
             Err(err)
                 if error_message(&err).contains("cached wasm blob")
                     || error_message(&err).contains("cached assets blob") =>
@@ -524,22 +556,15 @@ impl KernelRuntime {
                         &fetched,
                     )?;
                 }
-                peer.load_or_reload(
-                    self.bus(),
-                    &self.inner.paths,
-                    loader,
-                    entry,
-                    central_origin_url,
-                    prefetched,
-                )
-                .await
-                .map_err(|e| error_message(&e))
+                peer.prepare_entry(&self.inner.paths, loader, entry, prefetched)
+                    .await
+                    .map_err(|e| error_message(&e))
             }
             Err(err) => Err(error_message(&err)),
         }
     }
 
-    async fn reconcile_modules(
+    pub(super) async fn reconcile_modules(
         &self,
         modules: &[PeerModuleEntry],
     ) -> Result<(Vec<SyncedModule>, Vec<String>), KernelError> {
@@ -595,9 +620,37 @@ impl KernelRuntime {
                 total,
                 current: pending[0].0.id.clone(),
             });
-            // Mount in strict topological dependency order (as delivered by Central's peer manifest)
-            // so required dependencies are subscribed on the bus before dependents start.
-            for (idx, (entry, central_origin_url)) in pending.into_iter().enumerate() {
+            // Precompile/deserialize concurrently (bounded to 2..=4 workers) so CPU-bound
+            // Cranelift compilation does not serialize behind dependency order, while still
+            // mounting strictly in topological dependency order as each entry becomes ready.
+            let concurrency = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 4))
+                .unwrap_or(4);
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
+            let mut prepare_tasks = tokio::task::JoinSet::new();
+            let mut staged = Vec::with_capacity(total);
+            for (entry, central_origin_url) in pending {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let runtime = self.clone();
+                let loader = std::sync::Arc::clone(&loader);
+                let entry_owned = entry.clone();
+                let sem = std::sync::Arc::clone(&sem);
+                prepare_tasks.spawn_on(
+                    async move {
+                        let Ok(_permit) = sem.acquire_owned().await else {
+                            return;
+                        };
+                        if tx.is_closed() {
+                            return;
+                        }
+                        let res = runtime.prepare_one_module(&loader, &entry_owned).await;
+                        let _ = tx.send(res);
+                    },
+                    wasm_executor().handle(),
+                );
+                staged.push((entry, central_origin_url, rx));
+            }
+            for (idx, (entry, central_origin_url, rx)) in staged.into_iter().enumerate() {
                 let blocked_dep = if entry.manifest.is_meta_package() {
                     entry
                         .manifest
@@ -610,6 +663,7 @@ impl KernelRuntime {
                     find_failed_upstream_dep(entry, modules, &failed_modules)
                 };
                 if let Some(dep_id) = blocked_dep {
+                    drop(rx);
                     let msg = format!(
                         "{}: skipped because required dependency `{dep_id}` failed to mount",
                         entry.id
@@ -617,12 +671,25 @@ impl KernelRuntime {
                     warnings.push(msg);
                     failed_modules.insert(entry.id.clone(), self.preserved_module(&entry.id));
                 } else {
-                    match self
-                        .reconcile_one_module(&loader, entry, central_origin_url)
-                        .await
-                    {
-                        Ok(sandbox) => {
-                            mounted_sandboxes.insert(entry.id.clone(), sandbox);
+                    let prepared_res = match rx.await {
+                        Ok(res) => res,
+                        Err(_) => Err("prepare worker cancelled".to_string()),
+                    };
+                    match prepared_res {
+                        Ok(prepared) => {
+                            match peer
+                                .mount_prepared(self.bus(), entry, central_origin_url, prepared)
+                                .await
+                            {
+                                Ok(sandbox) => {
+                                    mounted_sandboxes.insert(entry.id.clone(), sandbox);
+                                }
+                                Err(err) => {
+                                    warnings.push(format!("{}: {}", entry.id, error_message(&err)));
+                                    failed_modules
+                                        .insert(entry.id.clone(), self.preserved_module(&entry.id));
+                                }
+                            }
                         }
                         Err(err) => {
                             warnings.push(format!("{}: {err}", entry.id));
@@ -708,6 +775,38 @@ fn find_failed_upstream_dep<'a>(
     None
 }
 
+async fn retry_manifest_on_fast_timeout<T, F, Fut, W, WFut>(
+    fast_threshold: std::time::Duration,
+    mut fetch: F,
+    mut wait: W,
+) -> Result<T, KernelError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, KernelError>>,
+    W: FnMut(std::time::Duration) -> WFut,
+    WFut: std::future::Future<Output = ()>,
+{
+    let backoffs_ms = [100u64, 250, 500];
+    let mut attempt = 0usize;
+    loop {
+        let started = tokio::time::Instant::now();
+        match fetch().await {
+            Ok(val) => return Ok(val),
+            Err(KernelError::Timeout(msg)) => {
+                let Some(&delay_ms) = backoffs_ms.get(attempt) else {
+                    return Err(KernelError::Timeout(msg));
+                };
+                if started.elapsed() >= fast_threshold {
+                    return Err(KernelError::Timeout(msg));
+                }
+                attempt += 1;
+                wait(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 fn diff_changed_modules(prev: &[SyncedModule], next: &[SyncedModule]) -> Vec<String> {
     let mut changed = BTreeMap::<String, ()>::new();
     let mut all_ids = HashSet::new();
@@ -722,4 +821,53 @@ fn diff_changed_modules(prev: &[SyncedModule], next: &[SyncedModule]) -> Vec<Str
         }
     }
     changed.into_keys().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn retry_manifest_on_fast_timeout_retries_fast_and_stops_on_slow_timeout() {
+        let fast_calls = Arc::new(AtomicUsize::new(0));
+        let fc = Arc::clone(&fast_calls);
+        let ok = retry_manifest_on_fast_timeout(
+            std::time::Duration::from_secs(5),
+            move || {
+                let n = fc.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n < 2 {
+                        Err(KernelError::Timeout("0-reply".into()))
+                    } else {
+                        Ok(42usize)
+                    }
+                }
+            },
+            |_| async {},
+        )
+        .await
+        .expect("fast timeouts retry and recover");
+        assert_eq!(ok, 42);
+        assert_eq!(fast_calls.load(Ordering::SeqCst), 3);
+
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+        let sc = Arc::clone(&slow_calls);
+        let err = retry_manifest_on_fast_timeout(
+            std::time::Duration::from_millis(20),
+            move || {
+                sc.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    Err::<usize, _>(KernelError::Timeout("real hang".into()))
+                }
+            },
+            |_| async {},
+        )
+        .await
+        .expect_err("slow timeout must not retry");
+        assert!(matches!(err, KernelError::Timeout(_)));
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 1);
+    }
 }

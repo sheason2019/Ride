@@ -61,6 +61,12 @@ pub(crate) struct PeerState {
     pub(crate) http_server: Mutex<Option<crate::zenoh_net::http_server::KernelHttpServer>>,
 }
 
+pub(crate) struct PreparedPeerModule {
+    pub(crate) prepared: Arc<dyn crate::wasm::BusModule>,
+    pub(crate) assets_root: Option<PathBuf>,
+    pub(crate) sandbox_dir: PathBuf,
+}
+
 impl PeerState {
     pub(crate) fn new(
         bus: &Bus,
@@ -170,19 +176,17 @@ impl PeerState {
             .cloned()
     }
 
-    /// Loads or hot-swaps a peer WASM module inside its isolated
-    /// per-module sandbox directory. When the compiled component hits memory
-    /// or `.cwasm` disk cache, the raw `.wasm` blob is never read from CAS.
-    pub(crate) async fn load_or_reload(
+    /// Prepares (resolves assets and compiles/deserializes) a peer WASM module
+    /// inside its isolated per-module sandbox directory. When the compiled
+    /// component hits memory or `.cwasm` disk cache, the raw `.wasm` blob is
+    /// never read from CAS.
+    pub(crate) async fn prepare_entry(
         &self,
-        bus: &Bus,
         paths: &RidePaths,
         loader: &Arc<ModuleLoader>,
         entry: &PeerModuleEntry,
-        central_origin_url: Option<String>,
         prefetched_bytes: Option<Vec<u8>>,
-    ) -> Result<PathBuf, KernelError> {
-        let sk = storage_key(&entry.id);
+    ) -> Result<PreparedPeerModule, KernelError> {
         let sandbox_dir = paths.module_sandbox(&entry.id);
         std::fs::create_dir_all(&sandbox_dir)
             .map_err(|err| KernelError::Transport(format!("{}: {err}", sandbox_dir.display())))?;
@@ -209,26 +213,47 @@ impl PeerState {
         let entry_bg = entry.clone();
         let paths_bg = paths.clone();
         let assets_root_bg = assets_root.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            let mut prefetched = prefetched_bytes;
-            let sha = entry_bg.wasm_sha256.clone();
-            let id = entry_bg.id.clone();
-            loader_bg.prepare_peer_module(
-                &entry_bg.manifest,
-                &entry_bg.grants,
-                assets_root_bg.as_deref(),
-                &entry_bg.wasm_sha256,
-                move || match prefetched.take() {
-                    Some(bytes) => Ok(bytes),
-                    None => crate::module::cache::peer_blob_cas(&paths_bg)
-                        .read_verified(&sha)?
-                        .ok_or_else(|| format!("cached wasm blob `{sha}` missing for `{id}`")),
-                },
-            )
+        let prepared = crate::wasm::wasm_executor()
+            .spawn_blocking(move || {
+                let mut prefetched = prefetched_bytes;
+                let sha = entry_bg.wasm_sha256.clone();
+                let id = entry_bg.id.clone();
+                loader_bg.prepare_peer_module(
+                    &entry_bg.manifest,
+                    &entry_bg.grants,
+                    assets_root_bg.as_deref(),
+                    &entry_bg.wasm_sha256,
+                    move || match prefetched.take() {
+                        Some(bytes) => Ok(bytes),
+                        None => crate::module::cache::peer_blob_cas(&paths_bg)
+                            .read_verified(&sha)?
+                            .ok_or_else(|| format!("cached wasm blob `{sha}` missing for `{id}`")),
+                    },
+                )
+            })
+            .await
+            .map_err(|err| KernelError::Transport(format!("peer prepare worker failed: {err}")))?
+            .map_err(KernelError::Transport)?;
+        Ok(PreparedPeerModule {
+            prepared,
+            assets_root,
+            sandbox_dir,
         })
-        .await
-        .map_err(|err| KernelError::Transport(format!("peer prepare worker failed: {err}")))?
-        .map_err(KernelError::Transport)?;
+    }
+
+    pub(crate) async fn mount_prepared(
+        &self,
+        bus: &Bus,
+        entry: &PeerModuleEntry,
+        central_origin_url: Option<String>,
+        prepared: PreparedPeerModule,
+    ) -> Result<PathBuf, KernelError> {
+        let sk = storage_key(&entry.id);
+        let PreparedPeerModule {
+            prepared,
+            assets_root,
+            sandbox_dir,
+        } = prepared;
         if bus.is_mounted(&entry.id) {
             bus.swap(&entry.id, prepared)
                 .await
@@ -258,6 +283,24 @@ impl PeerState {
                 },
             );
         Ok(resolved_sandbox)
+    }
+
+    /// Loads or hot-swaps a peer WASM module inside its isolated
+    /// per-module sandbox directory.
+    pub(crate) async fn load_or_reload(
+        &self,
+        bus: &Bus,
+        paths: &RidePaths,
+        loader: &Arc<ModuleLoader>,
+        entry: &PeerModuleEntry,
+        central_origin_url: Option<String>,
+        prefetched_bytes: Option<Vec<u8>>,
+    ) -> Result<PathBuf, KernelError> {
+        let prepared = self
+            .prepare_entry(paths, loader, entry, prefetched_bytes)
+            .await?;
+        self.mount_prepared(bus, entry, central_origin_url, prepared)
+            .await
     }
 
     /// Unmounts a peer module and removes its runtime tracking entry while

@@ -399,6 +399,7 @@ impl ModuleLoader {
             }
         }
         self.bump_generation();
+        self.prune_cwasm_cache();
     }
 
     pub(crate) fn record_module_error(&self, id: &str, error: Option<String>) {
@@ -539,6 +540,7 @@ impl ModuleLoader {
                 }
             }
         }
+        self.prune_cwasm_cache();
         if broken.is_empty() {
             Ok(())
         } else {
@@ -926,6 +928,7 @@ impl ModuleLoader {
                 report.freed_bytes = report.freed_bytes.saturating_add(size);
             }
         }
+        self.prune_cwasm_cache_with_extra(&kept);
         Ok(report)
     }
 }
@@ -958,7 +961,7 @@ fn read_json_string_field(path: &std::path::Path, key: &str) -> Option<String> {
     val.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-fn mark_oci_tree(
+pub(super) fn mark_oci_tree(
     cas: &BlobCas,
     manifest_digest: &str,
     kept: &mut HashSet<String>,

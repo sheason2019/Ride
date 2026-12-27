@@ -1321,7 +1321,7 @@ mod tests {
         peer.sync_modules().await.expect("initial sync");
 
         // Evict BOTH peer_blob_cache and peer_assets_cache (and cwasm cache) so
-        // reconcile_one_module must recover both caches cleanly.
+        // prepare_one_module must recover both caches cleanly.
         let _ = std::fs::remove_dir_all(env.peer_paths.peer_blob_cache());
         let _ = std::fs::remove_dir_all(env.peer_paths.peer_assets_cache());
         let _ = std::fs::remove_dir_all(env.peer_paths.cwasm_cache());
@@ -1338,9 +1338,15 @@ mod tests {
             .find(|m| m.id == "local/recover-both")
             .expect("entry present");
         let central_origin = peer.current_modules()[0].central_origin_url.clone();
-        peer.reconcile_one_module(&loader, &entry, central_origin)
+        let prepared = peer
+            .prepare_one_module(&loader, &entry)
             .await
-            .expect("reconcile_one_module recovers both wasm and assets");
+            .expect("prepare_one_module recovers both wasm and assets");
+        peer.peer_state()
+            .expect("peer state")
+            .mount_prepared(peer.bus(), &entry, central_origin, prepared)
+            .await
+            .expect("mount_prepared succeeds after recovery");
 
         let peer_origin = peer.current_modules()[0]
             .peer_origin_url
@@ -1351,5 +1357,210 @@ mod tests {
             .expect("GET recovered peer origin");
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(resp.text().await.unwrap(), "recovered");
+    }
+
+    fn topo_manifest(
+        id: &str,
+        body: &str,
+        authority: Option<&str>,
+        requires: Option<&str>,
+    ) -> serde_json::Value {
+        let mut channels = serde_json::Map::new();
+        let mut operations = serde_json::Map::new();
+        if let Some(addr) = authority {
+            channels.insert(
+                "srv".into(),
+                serde_json::json!({ "address": addr, "x-default-permission": "allow" }),
+            );
+            operations.insert(
+                "serve".into(),
+                serde_json::json!({
+                    "action": "receive",
+                    "channel": { "$ref": "#/channels/srv" },
+                    "x-mode": "request"
+                }),
+            );
+        }
+        if let Some(addr) = requires {
+            channels.insert("req".into(), serde_json::json!({ "address": addr }));
+            operations.insert(
+                "call".into(),
+                serde_json::json!({
+                    "action": "send",
+                    "channel": { "$ref": "#/channels/req" },
+                    "x-mode": "request"
+                }),
+            );
+        }
+        let mut manifest = serde_json::json!({
+            "id": id,
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": id, "version": "0.1.0" },
+                "channels": channels,
+                "operations": operations,
+            }
+        });
+        if !body.is_empty() {
+            manifest["assets"] = serde_json::json!("ui");
+        }
+        manifest
+    }
+
+    fn seed_topo_module(
+        central_paths: &RidePaths,
+        id: &str,
+        wasm: &[u8],
+        body: &str,
+        authority: Option<&str>,
+        requires: Option<&str>,
+    ) -> tempfile::TempDir {
+        let manifest = topo_manifest(id, body, authority, requires);
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("module.json"), manifest.to_string()).unwrap();
+        std::fs::write(src.path().join("mod.wasm"), wasm).unwrap();
+        if !body.is_empty() {
+            std::fs::create_dir_all(src.path().join("ui")).unwrap();
+            std::fs::write(src.path().join("ui/index.txt"), body.as_bytes()).unwrap();
+        }
+        crate::module::seed_module_from_dir(central_paths, src.path()).expect("seed module");
+        src
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_sync_concurrently_prepares_modules_in_topological_order_and_prunes_stale_cwasm() {
+        let wasm_alpha = crate::module::test_http_echo_wasm();
+        let mut wasm_beta = wasm_alpha.clone();
+        // Append a valid WASM custom section so alpha and beta have distinct digests.
+        wasm_beta.extend_from_slice(&[0x00, 0x06, 0x01, b'x', b'b', b'e', b't', b'a']);
+        assert_ne!(
+            crate::foundation::sha256_hex(&wasm_alpha),
+            crate::foundation::sha256_hex(&wasm_beta)
+        );
+        let invalid_wasm = b"not-valid-wasm-component".to_vec();
+
+        let central_home = tempfile::tempdir().unwrap();
+        let peer_home = tempfile::tempdir().unwrap();
+        let central_paths = RidePaths::new(central_home.path());
+        let peer_paths = RidePaths::new(peer_home.path());
+
+        let _seed_dirs = [
+            seed_topo_module(
+                &central_paths,
+                "local/sync-alpha",
+                &wasm_alpha,
+                "alpha",
+                Some("alpha/api/ping"),
+                None,
+            ),
+            seed_topo_module(
+                &central_paths,
+                "local/sync-beta",
+                &wasm_beta,
+                "beta",
+                None,
+                Some("alpha/api/ping"),
+            ),
+        ];
+
+        let server = KernelRuntime::start(
+            KernelConfig::central(central_home.path())
+                .with_bind(SocketAddr::from(([127, 0, 0, 1], 0))),
+        )
+        .await
+        .expect("central starts");
+        central_paths
+            .copy_local_auth_to(&peer_paths)
+            .expect("copy local auth");
+
+        std::fs::create_dir_all(peer_paths.cwasm_cache()).unwrap();
+        let stale_digest = crate::foundation::sha256_hex(b"stale-peer-cwasm");
+        let stale_cwasm = peer_paths.cwasm_cache().join(format!(
+            "{}{stale_digest}.cwasm",
+            crate::wasm::cwasm_file_prefix()
+        ));
+        std::fs::write(&stale_cwasm, b"stale").unwrap();
+
+        let peer = KernelRuntime::start(
+            KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
+                .with_paths(peer_paths.clone()),
+        )
+        .await
+        .expect("peer starts");
+        let state = peer.sync_modules().await.expect("peer sync ok");
+        assert_eq!(state, ModuleSyncState::Ready { module_count: 2 });
+
+        for (id, expected) in [("local/sync-alpha", "alpha"), ("local/sync-beta", "beta")] {
+            let entry = peer
+                .current_modules()
+                .into_iter()
+                .find(|m| m.id == id)
+                .expect("module synced");
+            let origin = entry.peer_origin_url.expect("peer origin url");
+            let resp = reqwest::get(format!("{origin}/asset-text"))
+                .await
+                .expect("GET module origin");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(resp.text().await.unwrap(), expected);
+        }
+        assert!(
+            !stale_cwasm.exists(),
+            "stale .cwasm must be pruned after peer sync completes"
+        );
+
+        // Exercise peer-side JoinSet failure cascade (`drop(rx)`): broken upstream
+        // fails prepare_one_module, so blocked dependent must be skipped with warning.
+        let broken_sha = crate::foundation::sha256_hex(&invalid_wasm);
+        crate::module::cache::peer_blob_cas(&peer_paths)
+            .write_verified(&broken_sha, &invalid_wasm)
+            .unwrap();
+        let broken_manifest = ModuleManifest::parse(
+            &topo_manifest("local/sync-broken", "", Some("broken/api/ping"), None).to_string(),
+        )
+        .unwrap();
+        let blocked_manifest = ModuleManifest::parse(
+            &topo_manifest("local/sync-blocked", "", None, Some("broken/api/ping")).to_string(),
+        )
+        .unwrap();
+        let cascade_entries = vec![
+            crate::module::PeerModuleEntry {
+                id: "local/sync-broken".into(),
+                storage_key: crate::module::storage_key("local/sync-broken"),
+                version: "0.1.0".into(),
+                wasm_sha256: broken_sha,
+                wasm_size: invalid_wasm.len() as u64,
+                assets_sha256: None,
+                assets_size: 0,
+                grants: PermissionGrants::new(),
+                manifest: broken_manifest,
+            },
+            crate::module::PeerModuleEntry {
+                id: "local/sync-blocked".into(),
+                storage_key: crate::module::storage_key("local/sync-blocked"),
+                version: "0.1.0".into(),
+                wasm_sha256: crate::foundation::sha256_hex(&wasm_alpha),
+                wasm_size: wasm_alpha.len() as u64,
+                assets_sha256: None,
+                assets_size: 0,
+                grants: PermissionGrants::from([(
+                    "broken/api/ping".to_string(),
+                    crate::permissions::PermissionDecision::Allow,
+                )]),
+                manifest: blocked_manifest,
+            },
+        ];
+        let (inv, warnings) = peer
+            .reconcile_modules(&cascade_entries)
+            .await
+            .expect("reconcile completes with warnings");
+        assert!(inv.is_empty(), "neither broken nor blocked should mount");
+        assert!(
+            warnings.iter().any(|w| w.contains("local/sync-blocked")
+                && w.contains("skipped because required dependency `local/sync-broken`")),
+            "expected cascade skip warning, got: {warnings:?}"
+        );
     }
 }

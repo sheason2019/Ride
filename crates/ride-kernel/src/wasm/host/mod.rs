@@ -27,6 +27,8 @@ pub use actor::WasmModule;
 pub(crate) use actor::drop_zenoh_safe;
 use bindings::ride::kernel::{process, sys};
 pub use runtime::WasmRuntime;
+#[cfg(test)]
+pub(crate) use runtime::cwasm_file_prefix;
 pub(crate) use stream::TypedProducer;
 pub use stream::pipe_stream;
 use stream::{DeliveryResponder, DeliveryStreamProducer, PendingDelivery, SubCleanupGuard};

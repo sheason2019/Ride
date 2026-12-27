@@ -29,6 +29,8 @@ pub use crate::zenoh_proto::{
 pub(crate) use crate::zenoh_proto::{ZenohGuard, run_zenoh_sync};
 pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
+#[cfg(test)]
+pub(crate) use host::cwasm_file_prefix;
 pub use host::pipe_stream;
 pub use host::{WasmModule, WasmRuntime, bindings};
 

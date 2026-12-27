@@ -834,6 +834,51 @@ pub async fn query_once(
     }
 }
 
+/// Probes `KEY_INFO` until Central's queryables are actually routable over
+/// `session`. Zenoh 1.10 can report a router ZID right after `OpenAck` before
+/// the router face finishes registering, returning an immediate 0-reply
+/// `ResponseFinal` (`KernelError::Timeout`); retry briefly within `timeout`.
+pub async fn query_info_ready(
+    session: &zenoh::Session,
+    timeout: Duration,
+) -> Result<ProbeReply, KernelError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let backoffs = [0u64, 25, 50, 100, 200];
+    let mut attempt = 0usize;
+    loop {
+        let delay_ms = backoffs.get(attempt).copied().unwrap_or(200);
+        if delay_ms > 0 {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(KernelError::Timeout(format!("no reply on `{KEY_INFO}`")));
+            }
+            tokio::time::sleep(Duration::from_millis(delay_ms).min(deadline - now)).await;
+            if session.info().routers_zid().await.next().is_none() {
+                return Err(KernelError::Timeout(format!("no reply on `{KEY_INFO}`")));
+            }
+        }
+        attempt += 1;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(KernelError::Timeout(format!("no reply on `{KEY_INFO}`")));
+        }
+        match query_once(session, KEY_INFO, None, None, remaining).await {
+            Ok(bytes) => {
+                return serde_json::from_slice(&bytes)
+                    .map_err(|err| KernelError::internal(err.to_string()));
+            }
+            Err(KernelError::Timeout(msg)) => {
+                if tokio::time::Instant::now() >= deadline
+                    || session.info().routers_zid().await.next().is_none()
+                {
+                    return Err(KernelError::Timeout(msg));
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 pub fn decode_pub_channel(prefix: &str, key_expr: &str) -> Result<String, String> {
     decode_channel_tail(prefix, key_expr)
 }

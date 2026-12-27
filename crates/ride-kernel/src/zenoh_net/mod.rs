@@ -853,4 +853,127 @@ mod tests {
         peer.shutdown().await;
         central.shutdown().await;
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_recovers_and_routes_queries_across_central_restart_on_same_port() {
+        use crate::module::channel::ModuleChannelState;
+        use crate::module::{LoaderContext, ModuleLoader, ModuleRpcExt, mount_module_loader};
+        use std::net::SocketAddr;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path());
+        let auth = AuthGate::open(&paths).unwrap();
+        let cred = PeerCredential::key(&paths).unwrap();
+
+        let start_central_on = |bind: SocketAddr| {
+            let paths = paths.clone();
+            let auth = auth.clone();
+            async move {
+                let opened = ZenohCentral::open_router(bind, &auth).await.unwrap();
+                let orch = Orchestrator::with_session(
+                    NodeRole::Central,
+                    opened.session.clone(),
+                    crate::zenoh_proto::CENTRAL_NODE_SEG.into(),
+                    "c0ffee00".into(),
+                    true,
+                );
+                let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+                    crate::WasmRuntime::with_cache_dir(paths.cwasm_cache()).unwrap(),
+                    paths,
+                    NodeRole::Central,
+                )));
+                mount_module_loader(&orch, loader);
+                let port = opened.port;
+                let central = ZenohCentral::attach(orch, opened).await.unwrap();
+                (central, port)
+            }
+        };
+
+        let (central_1, port) = start_central_on(SocketAddr::from(([127, 0, 0, 1], 0))).await;
+        let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let opened_peer = ZenohPeer::open_session(central_1.locator(), &cred)
+            .await
+            .unwrap();
+        let peer_orch = Orchestrator::with_session(
+            NodeRole::Peer,
+            opened_peer.session.clone().unwrap(),
+            crate::zenoh_proto::peer_node_seg("node-restart@12345678"),
+            "12345678".into(),
+            true,
+        );
+        let peer = ZenohPeer::attach(
+            peer_orch.bus(),
+            opened_peer,
+            "node-restart@12345678".into(),
+            None,
+        )
+        .await;
+        let module_state = Arc::new(ModuleChannelState::new(&peer_orch.bus()));
+        let module_channel =
+            crate::module::channel::ModuleChannel::new(peer_orch.bus(), module_state);
+
+        peer.wait_linked(Duration::from_secs(5)).await.unwrap();
+        let m1 = module_channel
+            .peer_manifest()
+            .await
+            .expect("initial peer_manifest succeeds immediately after wait_linked");
+        assert!(m1.modules.is_empty());
+
+        // Shut down Central #1 and confirm peer drops linked state.
+        central_1.shutdown().await;
+        let down_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while peer.is_linked() && tokio::time::Instant::now() < down_deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!peer.is_linked(), "peer must unlink after central shutdown");
+
+        // Start Central #2 on the exact same port (fresh Zenoh router ID, simulating PC reboot).
+        let central_2 = {
+            let mut attempt = 0;
+            loop {
+                match ZenohCentral::open_router(bind_addr, &auth).await {
+                    Ok(opened) => {
+                        let orch = Orchestrator::with_session(
+                            NodeRole::Central,
+                            opened.session.clone(),
+                            crate::zenoh_proto::CENTRAL_NODE_SEG.into(),
+                            "cafebabe".into(),
+                            true,
+                        );
+                        let loader = Arc::new(ModuleLoader::new(LoaderContext::new(
+                            crate::WasmRuntime::with_cache_dir(paths.cwasm_cache()).unwrap(),
+                            paths.clone(),
+                            NodeRole::Central,
+                        )));
+                        mount_module_loader(&orch, loader);
+                        break ZenohCentral::attach(orch, opened).await.unwrap();
+                    }
+                    Err(err) if attempt < 20 => {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        if attempt == 20 {
+                            panic!("failed to rebind port {port}: {err}");
+                        }
+                    }
+                    Err(err) => panic!("failed to rebind port {port}: {err}"),
+                }
+            }
+        };
+
+        // Wait for reconnect and call peer_manifest immediately on the first millisecond linked=true.
+        peer.wait_linked(Duration::from_secs(10)).await.unwrap();
+        let m2 = module_channel
+            .peer_manifest()
+            .await
+            .expect("peer_manifest succeeds immediately after reconnect across central restart");
+        assert!(m2.modules.is_empty());
+        let listed = module_channel
+            .list()
+            .await
+            .expect("module list succeeds immediately after reconnect");
+        assert!(listed.is_empty());
+
+        peer.shutdown().await;
+        central_2.shutdown().await;
+    }
 }

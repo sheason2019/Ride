@@ -5,10 +5,13 @@
 //! never read or share Central's `<home>/blobs/sha256` store, preserving strict
 //! role isolation even when both nodes share a `RidePaths` root.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{cas::BlobCas, is_valid_sha256_hex, sha256_hex, unpack_assets_tar_gz};
+use super::cas::{BlobCas, OciAssetIndex};
+use super::state::{ModuleSource, ModuleState};
+use super::{ModuleDirs, is_valid_sha256_hex, sha256_hex, unpack_assets_tar_gz};
 use crate::host::RidePaths;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -80,6 +83,84 @@ pub(crate) fn write_cached_assets(
         return Err(format!("{}: {err}", target.display()));
     }
     Ok(target)
+}
+
+impl super::ModuleLoader {
+    pub(crate) fn prune_cwasm_cache(&self) {
+        self.prune_cwasm_cache_with_extra(&HashSet::new());
+    }
+
+    /// Collects locally installed module WASM digests (fail-closed on any
+    /// corrupt metadata or I/O error) plus `extra_keep` (e.g. active peer
+    /// manifest digests), then removes unreferenced disk `.cwasm` files.
+    pub(crate) fn prune_cwasm_cache_with_extra(&self, extra_keep: &HashSet<String>) {
+        let mut keep = HashSet::new();
+        let paths = &self.context().paths;
+        let modules_root = ModuleDirs::modules_root(paths);
+        match std::fs::read_dir(&modules_root) {
+            Ok(entries) => {
+                let cas = BlobCas::new(paths.blob_cache());
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        return;
+                    };
+                    let dir_name = entry.file_name().to_string_lossy().into_owned();
+                    if dir_name.starts_with('.') {
+                        continue;
+                    }
+                    let dirs = ModuleDirs::from_dir_name(paths, &dir_name);
+                    let state = match ModuleState::load(&dirs.state()) {
+                        Ok(Some(state)) => state,
+                        Ok(None) => continue,
+                        Err(_) => return,
+                    };
+                    let oci_index = match OciAssetIndex::try_load(&dirs.code()) {
+                        Ok(idx) => idx,
+                        Err(_) => return,
+                    };
+                    if let Some(blob) = oci_index.and_then(|idx| idx.wasm_blob) {
+                        keep.insert(blob.sha256);
+                    } else if dirs.code().join(super::archive::MANIFEST).is_file() {
+                        let manifest = match self.installed_manifest(&dirs) {
+                            Ok(m) => m,
+                            Err(_) => return,
+                        };
+                        if let Some(wasm) = manifest.wasm.as_deref() {
+                            let Ok(rel) = super::archive::safe_relative(wasm) else {
+                                return;
+                            };
+                            match std::fs::read(dirs.code().join(rel)) {
+                                Ok(bytes) => {
+                                    keep.insert(sha256_hex(&bytes));
+                                }
+                                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(_) => return,
+                            }
+                        }
+                    }
+                    if let ModuleSource::Oci {
+                        digest,
+                        last_good_digest,
+                        ..
+                    } = &state.source
+                    {
+                        if super::lifecycle::mark_oci_tree(&cas, digest, &mut keep).is_err() {
+                            return;
+                        }
+                        if let Some(prev) = last_good_digest
+                            && super::lifecycle::mark_oci_tree(&cas, prev, &mut keep).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return,
+        }
+        keep.extend(extra_keep.iter().cloned());
+        self.context().runtime.prune_cwasm_cache(&keep);
+    }
 }
 
 #[cfg(test)]
@@ -169,5 +250,120 @@ mod tests {
         };
         let evil_sha = sha256_hex(&evil_tar_gz);
         assert!(write_cached_assets(tmp.path(), &evil_sha, &evil_tar_gz).is_err());
+    }
+
+    #[test]
+    fn prune_cwasm_cache_retains_installed_and_extra_digests_and_fails_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(home.path());
+        let runtime = crate::WasmRuntime::with_cache_dir(paths.cwasm_cache()).unwrap();
+        let loader = super::super::ModuleLoader::new(super::super::LoaderContext::new(
+            runtime,
+            paths.clone(),
+            crate::NodeRole::Central,
+        ));
+
+        let installed_digest = sha256_hex(b"local-installed-wasm");
+        let extra_digest = sha256_hex(b"peer-active-wasm");
+        let stale_digest = sha256_hex(b"stale-wasm");
+
+        let id = "local/installed";
+        let dirs = ModuleDirs::new(&paths, id);
+        std::fs::create_dir_all(dirs.code()).unwrap();
+        ModuleState::new(id, "0.1.0").save(&dirs.state()).unwrap();
+        OciAssetIndex {
+            wasm_blob: Some(super::super::cas::OciBlobRef {
+                sha256: installed_digest.clone(),
+                size: 20,
+            }),
+            assets_layer: None,
+            assets_prefix: None,
+        }
+        .save(&dirs.code())
+        .unwrap();
+
+        std::fs::create_dir_all(paths.cwasm_cache()).unwrap();
+        let cwasm_file = |digest: &str| {
+            paths.cwasm_cache().join(format!(
+                "{}{digest}.cwasm",
+                crate::wasm::cwasm_file_prefix()
+            ))
+        };
+        for d in [&installed_digest, &extra_digest, &stale_digest] {
+            std::fs::write(cwasm_file(d), b"cwasm").unwrap();
+        }
+
+        // Corrupt state.json on a second module must fail closed without removing anything.
+        let bad_dirs = ModuleDirs::new(&paths, "local/corrupt");
+        std::fs::create_dir_all(&bad_dirs.root).unwrap();
+        std::fs::write(bad_dirs.state(), b"{not-json").unwrap();
+        loader.prune_cwasm_cache_with_extra(&HashSet::from([extra_digest.clone()]));
+        assert!(cwasm_file(&stale_digest).is_file());
+
+        // Once the corrupt entry is gone, stale is pruned while installed + extra survive.
+        std::fs::remove_dir_all(&bad_dirs.root).unwrap();
+        loader.prune_cwasm_cache_with_extra(&HashSet::from([extra_digest.clone()]));
+        assert!(cwasm_file(&installed_digest).is_file());
+        assert!(cwasm_file(&extra_digest).is_file());
+        assert!(!cwasm_file(&stale_digest).exists());
+    }
+
+    #[tokio::test]
+    async fn gc_blobs_retains_non_oci_cwasm_and_fails_closed_on_corrupt_state() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(home.path());
+        let runtime = crate::WasmRuntime::with_cache_dir(paths.cwasm_cache()).unwrap();
+        let loader = super::super::ModuleLoader::new(super::super::LoaderContext::new(
+            runtime,
+            paths.clone(),
+            crate::NodeRole::Central,
+        ));
+
+        let wasm_bytes = b"(component)";
+        let non_oci_digest = sha256_hex(wasm_bytes);
+        let stale_digest = sha256_hex(b"stale-non-oci");
+        let id = "local/non-oci";
+        let dirs = ModuleDirs::new(&paths, id);
+        std::fs::create_dir_all(dirs.code()).unwrap();
+        std::fs::write(
+            dirs.code().join(super::super::archive::MANIFEST),
+            serde_json::json!({
+                "id": id,
+                "version": "0.1.0",
+                "protocol": crate::wasm::PROTOCOL_VERSION,
+                "wasm": "mod.wasm"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(dirs.code().join("mod.wasm"), wasm_bytes).unwrap();
+        ModuleState::new(id, "0.1.0").save(&dirs.state()).unwrap();
+
+        std::fs::create_dir_all(paths.cwasm_cache()).unwrap();
+        let cwasm_file = |digest: &str| {
+            paths.cwasm_cache().join(format!(
+                "{}{digest}.cwasm",
+                crate::wasm::cwasm_file_prefix()
+            ))
+        };
+        std::fs::write(cwasm_file(&non_oci_digest), b"cwasm").unwrap();
+        std::fs::write(cwasm_file(&stale_digest), b"stale").unwrap();
+
+        let bad_dirs = ModuleDirs::new(&paths, "local/bad-state");
+        std::fs::create_dir_all(&bad_dirs.root).unwrap();
+        std::fs::write(bad_dirs.state(), b"{bad").unwrap();
+        loader.gc_blobs().await.expect("gc runs");
+        assert!(
+            cwasm_file(&stale_digest).is_file(),
+            "corrupt state.json must fail closed for cwasm pruning during gc_blobs"
+        );
+
+        std::fs::remove_dir_all(&bad_dirs.root).unwrap();
+        loader.gc_blobs().await.expect("gc runs cleanly");
+        assert!(
+            cwasm_file(&non_oci_digest).is_file(),
+            "non-OCI installed module cwasm must survive gc_blobs"
+        );
+        assert!(!cwasm_file(&stale_digest).exists());
     }
 }

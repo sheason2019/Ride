@@ -5,8 +5,15 @@
 use super::*;
 use crate::foundation::sha256_hex;
 use crate::zenoh_proto::wasm_executor;
+use std::collections::HashSet;
 use std::sync::{OnceLock, RwLock};
 use wasmtime::component::InstancePre;
+
+const CWASM_ENGINE_PREFIX: &str = "ride-wasm-v52-";
+
+pub(crate) fn cwasm_file_prefix() -> String {
+    format!("{CWASM_ENGINE_PREFIX}{}-", cwasm_arch_tag())
+}
 
 struct EpochTicker {
     handle: OnceLock<tokio::task::AbortHandle>,
@@ -208,6 +215,8 @@ impl WasmRuntime {
             .exports(&self.engine)
             .map(|(name, _)| name.to_string())
             .collect();
+        // Pre-warm the linker cache on this worker thread; link errors still surface at instantiate().
+        let _ = self.instance_pre(&verified_key, &component);
         Ok(WasmModule {
             runtime: self.clone(),
             cache_key: verified_key,
@@ -232,11 +241,57 @@ impl WasmRuntime {
 
     fn cwasm_path(&self, cache_key: &str) -> Option<std::path::PathBuf> {
         crate::foundation::is_valid_sha256_hex(cache_key).then(|| {
-            self.cache_dir.join(format!(
-                "ride-wasm-v52-{}-{cache_key}.cwasm",
-                cwasm_arch_tag()
-            ))
+            self.cache_dir
+                .join(format!("{}{cache_key}.cwasm", cwasm_file_prefix()))
         })
+    }
+
+    /// Removes stale, legacy-engine, wrong-arch, and orphaned temporary `.cwasm`
+    /// files under `self.cache_dir`, leaving active digests and any digest with
+    /// an in-flight compile lock untouched. Does not purge the shared in-memory
+    /// `component_cache` because cloned runtimes may override `cache_dir`.
+    pub fn prune_cwasm_cache(&self, keep_digests: &HashSet<String>) -> usize {
+        let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
+            return 0;
+        };
+        let prefix = cwasm_file_prefix();
+        let is_compiling = |digest: &str| {
+            let locks = self.compile_locks.lock().unwrap_or_else(|e| e.into_inner());
+            locks
+                .get(digest)
+                .is_some_and(|mutex| mutex.try_lock().is_err())
+        };
+        let mut removed = 0usize;
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if !name.starts_with("ride-wasm-") {
+                continue;
+            }
+            let keep = if let Some(digest) = name
+                .strip_prefix(&prefix)
+                .and_then(|s| s.strip_suffix(".cwasm"))
+            {
+                crate::foundation::is_valid_sha256_hex(digest)
+                    && (keep_digests.contains(digest) || is_compiling(digest))
+            } else if name.ends_with(".cwasm") {
+                false
+            } else if let Some((head, _)) = name.split_once(".tmp-") {
+                head.strip_prefix(&prefix).is_some_and(is_compiling)
+            } else {
+                true
+            };
+            if !keep && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn load_or_compile_component<F>(
@@ -576,5 +631,61 @@ mod tests {
                 .is_empty(),
             "mismatched component must not enter component_cache"
         );
+    }
+
+    #[test]
+    fn prune_cwasm_cache_removes_stale_and_legacy_files_while_keeping_active_and_locked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = WasmRuntime::with_cache_dir(dir.path().to_path_buf()).expect("runtime");
+        let active_digest = sha256_hex(b"active-module");
+        let stale_digest = sha256_hex(b"stale-module");
+        let locked_digest = sha256_hex(b"locked-module");
+
+        let active_path = runtime.cwasm_path(&active_digest).unwrap();
+        let active_tmp = active_path.with_extension("tmp-crashed");
+        let stale_path = runtime.cwasm_path(&stale_digest).unwrap();
+        let locked_path = runtime.cwasm_path(&locked_digest).unwrap();
+        let locked_tmp = locked_path.with_extension("tmp-in-flight");
+        let stale_tmp = stale_path.with_extension("tmp-orphan");
+        let legacy_path = dir
+            .path()
+            .join(format!("ride-wasm-v51-native-{stale_digest}.cwasm"));
+        let other_arch = dir
+            .path()
+            .join(format!("ride-wasm-v52-otherarch-{active_digest}.cwasm"));
+        let unrelated = dir.path().join("notes.txt");
+
+        for p in [
+            &active_path,
+            &active_tmp,
+            &stale_path,
+            &locked_path,
+            &locked_tmp,
+            &stale_tmp,
+            &legacy_path,
+            &other_arch,
+            &unrelated,
+        ] {
+            std::fs::write(p, b"data").unwrap();
+        }
+
+        let lock_arc = {
+            let mut locks = runtime.compile_locks.lock().unwrap();
+            Arc::clone(locks.entry(locked_digest.clone()).or_default())
+        };
+        let _held = lock_arc.lock().unwrap();
+
+        let keep = HashSet::from([active_digest]);
+        let removed = runtime.prune_cwasm_cache(&keep);
+        assert_eq!(removed, 5);
+        assert!(active_path.is_file());
+        assert!(locked_path.is_file());
+        assert!(locked_tmp.is_file());
+        assert!(unrelated.is_file());
+        assert!(!active_tmp.exists());
+        assert!(!stale_path.exists());
+        assert!(!stale_tmp.exists());
+        assert!(!legacy_path.exists());
+        assert!(!other_arch.exists());
     }
 }
