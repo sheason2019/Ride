@@ -1,0 +1,260 @@
+package ride:ratatui@0.1.2;
+
+interface types {
+    enum log-level { debug, info, warn, error }
+    enum route-placement { top-bar, hidden }
+    enum presentation { page, modal }
+    enum route-mode { page, modal, split-pane }
+    enum host-action { open-manager, quit }
+
+    enum tone {
+        %default,
+        muted,
+        secondary,
+        accent,
+        success,
+        warning,
+        error,
+        user,
+        assistant,
+        inverse,
+    }
+
+    enum surface-tone {
+        transparent,
+        canvas,
+        elevated,
+        header,
+        row-focus,
+        input,
+        chip,
+        cta,
+        code,
+        modal,
+    }
+
+    enum flex-direction { row, column }
+    enum align { start, center, end, stretch }
+    enum justify { start, center, end, space-between, space-around }
+
+    variant dimension {
+        auto,
+        cells(u16),
+        percent(f32),
+    }
+
+    record spacing {
+        top: u16,
+        right: u16,
+        bottom: u16,
+        left: u16,
+    }
+
+    enum border-style { none, plain, rounded, double, thick }
+    enum overflow { visible, hidden }
+    enum text-wrap { wrap, no-wrap, truncate }
+    enum text-align { left, center, right }
+
+    record box-border {
+        style: border-style,
+        tone: tone,
+        title: option<string>,
+        shadow: bool,
+    }
+
+    record style {
+        direction: flex-direction,
+        flex-grow: f32,
+        width: dimension,
+        height: dimension,
+        max-width: option<u16>,
+        gap: u16,
+        padding: spacing,
+        align-items: align,
+        justify-content: justify,
+        border: option<box-border>,
+        fg: tone,
+        bg: surface-tone,
+        bold: bool,
+        overflow: overflow,
+        id: option<string>,
+    }
+
+    record text-span {
+        text: string,
+        fg: tone,
+        bg: surface-tone,
+        bold: bool,
+        italic: bool,
+        dim: bool,
+        underline: bool,
+    }
+
+    record input-props {
+        value: string,
+        placeholder: string,
+        multiline: bool,
+        max-lines: u16,
+        submit-on-enter: bool,
+        password: bool,
+        intercept-keys: list<string>,
+    }
+
+    record list-item {
+        id: string,
+        label: string,
+        subtitle: option<string>,
+        badge: option<string>,
+        badge-tone: tone,
+        disabled: bool,
+    }
+
+    record collapsible-props {
+        header: string,
+        summary: option<string>,
+        badge: option<string>,
+        badge-tone: tone,
+        collapsed: bool,
+    }
+
+    record modal-props {
+        title: string,
+        subtitle: option<string>,
+        width-pct: u16,
+        height-pct: u16,
+        dismissible: bool,
+    }
+
+    record size { width: u16, height: u16 }
+
+    record mount-info {
+        route-path: string,
+        params-json: option<string>,
+        mode: route-mode,
+        size: size,
+    }
+
+    record key-event {
+        code: string,
+        modifiers: u8,
+    }
+
+    record mouse-event {
+        kind: string,
+        button: string,
+        x: u16,
+        y: u16,
+        modifiers: u8,
+        target: option<string>,
+    }
+
+    variant ui-event {
+        mount(mount-info),
+        activate(option<string>),
+        deactivate,
+        resize(size),
+        key(key-event),
+        paste(string),
+        mouse(mouse-event),
+        change(tuple<string, string>),
+        submit(tuple<string, string>),
+        select(tuple<string, u32>),
+        activate-item(tuple<string, u32>),
+        toggle(tuple<string, bool>),
+    }
+
+    record route-spec {
+        path: string,
+        label: string,
+        placement: route-placement,
+        presentation: presentation,
+        order: s32,
+        is-default: bool,
+        hide-chrome: bool,
+    }
+
+    record command-spec {
+        id: string,
+        label: string,
+        route-path: string,
+        presentation: presentation,
+    }
+}
+
+interface dom {
+    use types.{
+        collapsible-props, host-action, input-props, list-item, log-level, modal-props, size,
+        style, text-align, text-span, text-wrap, tone, ui-event,
+    };
+
+    resource node {
+        set-style: func(s: style);
+        set-text: func(content: string, wrap: text-wrap, align: text-align);
+        set-rich-text: func(spans: list<text-span>, wrap: text-wrap, align: text-align);
+        set-markdown: func(content: string, streaming: bool, dimmed: bool);
+        append-markdown: func(delta: string);
+        set-input: func(props: input-props);
+        set-input-value: func(value: string);
+        get-input-value: func() -> string;
+        set-list: func(items: list<list-item>, selected: option<u32>, empty-text: option<string>);
+        set-scroll-offset: func(x: s32, y: s32);
+        measure: func(max-width: u16) -> size;
+        client-size: func() -> size;
+        set-collapsible: func(props: collapsible-props);
+        set-modal: func(props: modal-props);
+        set-spinner: func(label: option<string>, tone: tone);
+        set-divider: func(label: option<string>, vertical: bool);
+        append-child: func(child: borrow<node>);
+        insert-before: func(child: borrow<node>, reference: borrow<node>);
+        remove-child: func(child: borrow<node>);
+        clear-children: func();
+    }
+
+    resource surface {
+        create-box: func(s: style) -> node;
+        create-text: func(content: string, wrap: text-wrap, align: text-align, s: style) -> node;
+        create-rich-text: func(spans: list<text-span>, wrap: text-wrap, align: text-align, s: style) -> node;
+        create-markdown: func(content: string, streaming: bool, dimmed: bool, s: style) -> node;
+        create-input: func(props: input-props, s: style) -> node;
+        create-list: func(items: list<list-item>, selected: option<u32>, empty-text: option<string>, s: style) -> node;
+        create-collapsible: func(props: collapsible-props, s: style) -> node;
+        create-modal: func(props: modal-props, s: style) -> node;
+        create-spinner: func(label: option<string>, tone: tone, s: style) -> node;
+        create-divider: func(label: option<string>, vertical: bool, s: style) -> node;
+
+        set-root: func(root: borrow<node>);
+        clear-root: func();
+        focus: func(target: borrow<node>);
+        blur: func();
+        commit: func();
+        ack: func(handled: bool);
+        events: async func() -> stream<ui-event>;
+
+        navigate: func(route-path: string, params-json: option<string>) -> result<_, string>;
+        open-modal: func(route-path: string, params-json: option<string>) -> result<_, string>;
+        close-modal: func() -> result<_, string>;
+        go-back: func() -> result<_, string>;
+        toast: func(level: log-level, msg: string);
+        request-host-action: func(action: host-action) -> result<_, string>;
+    }
+}
+
+interface host {
+    use dom.{surface};
+    use types.{command-spec, log-level, route-spec};
+
+    register-route: async func(spec: route-spec) -> result<stream<surface>, string>;
+    register-command: func(spec: command-spec) -> result<_, string>;
+
+    log: func(level: log-level, msg: string);
+
+    clipboard-write: func(text: string) -> result<_, string>;
+    clipboard-read-text: func() -> result<option<string>, string>;
+    clipboard-read-image: func() -> result<option<list<u8>>, string>;
+}
+
+world ratatui-host {
+    import types;
+    import dom;
+    import host;
+}

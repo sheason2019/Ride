@@ -1630,6 +1630,7 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-time/module.json",
             "crates/ride-std-ext/ride-std-ext-counter/module.json",
             "crates/ride-std-ext/ride-std-ext-novel/module.json",
+            "crates/ride-std-ext/ride-std-ext-foundry/module.json",
         ];
 
         for rel in meta_paths {
@@ -1637,7 +1638,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("read {rel}: {e}"));
             let m = ModuleManifest::parse(&raw).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
             assert!(m.is_meta_package(), "{rel} must be a meta-package");
-            let expected = if rel.contains("ride-std-ext") { 5 } else { 4 };
+            let expected = if rel.contains("ride-std-ext") { 6 } else { 4 };
             assert_eq!(
                 m.packages.len(),
                 expected,
@@ -1770,6 +1771,7 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-time/module.json",
             "crates/ride-std-ext/ride-std-ext-counter/module.json",
             "crates/ride-std-ext/ride-std-ext-novel/module.json",
+            "crates/ride-std-ext/ride-std-ext-foundry/module.json",
         ];
         for rel in wasm_paths {
             let raw = std::fs::read_to_string(repo_root.join(rel)).unwrap();

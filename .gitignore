@@ -1,4 +1,5 @@
 /target
+/dist
 # The network-test listener is an independent crate: its build output lives
 # beside it, never in the repository.
 /crates/ride-kernel/tests/fixtures/network-listener/target

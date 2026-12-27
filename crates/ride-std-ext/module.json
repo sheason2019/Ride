@@ -22,6 +22,10 @@
     {
       "package": "ghcr.io/sheason2019/ride-std-ext-novel",
       "version": "0.1.2-dev.5"
+    },
+    {
+      "package": "ghcr.io/sheason2019/ride-std-ext-foundry",
+      "version": "0.1.2-dev.5"
     }
   ]
 }

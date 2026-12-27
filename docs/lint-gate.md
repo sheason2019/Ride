@@ -17,15 +17,15 @@
 |---|---|---|---|
 | 0 | Rust 格式漂移 | `cargo fmt --check` | 打印 diff，拒 commit |
 | 1 | Rust 存量与新增的一切 clippy 违规（native crates） | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
-| 2 | 同上，但目标是 wasm 的十个 `ride-std` / `ride-std-ext` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（10 个 crate 并行） | 同上 |
+| 2 | 同上，但目标是 wasm 的十二个 `ride-std` / `ride-std-ext` / `ride-js-runtime` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（12 个 crate 并行） | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + `ride-std/ui` + `ride-tauri/ui` TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
 | 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
 | 5 | 全仓清单 `version` 漂移、误改 `protocol`、或新前端 workspace 包漏登记 | `node scripts/version.mjs check`（含 `pnpm-workspace.yaml` 覆盖校验；`PROTOCOL_VERSION` 唯一源在 `crates/ride-kernel/src/foundation.rs`） | 列出漂移清单路径与期望值，拒 commit |
 | 6 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
 
-第 2 道覆盖**十个**目标 `wasm32-wasip3` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
-`ride-std-provider`、`ride-std-peer`、`ride-std-chat`）与 6 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`、`ride-std-ext-counter`、`ride-std-ext-novel`）。
-核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 6 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
+第 2 道覆盖**十二个**目标 `wasm32-wasip3` 的 crate：4 个纯安全 `ride-std` 核心模块（`ride-std-agent`、
+`ride-std-provider`、`ride-std-peer`、`ride-std-chat`）、7 个 `ride-std-ext` 可选扩展模块（`ride-std-ext-dispatch`、`ride-std-ext-subagents`、`ride-std-ext-mcp`、`ride-std-ext-time`、`ride-std-ext-counter`、`ride-std-ext-novel`、`ride-std-ext-foundry`）与通用 JS 运行时 `ride-js-runtime`。
+核心 4 个 wasm crate 由 `crates/ride-std/module.json` 聚合依赖声明，扩展 7 个 wasm crate 由 `crates/ride-std-ext/module.json` 聚合依赖声明（TUI 与 GUI 视图已收敛到对应同构模块自身的 Peer 入口中，不再拆分独立 `*-tui` 或 `ride-std-workspace` 模块）。
 `ride-std-*` 被 `default-members` 排除（只对 `wasm32-wasip3` 编译）；`ride-ratatui` 则回归纯原生 Host（`default-members` 之一），TUI Guest 侧不再有 Rust SDK Cargo 依赖，而是直接 vendor `wit/deps/ratatui.wit` 调用 WIT `ride:ratatui@0.1.2`。
 
 只读文档、脚本的提交可以 `git commit --no-verify`。代码改动不许跳过。
@@ -224,7 +224,7 @@ jscpd --min-tokens 100 --format rust,typescript,tsx \
   crates/ride-std/ride-std-chat/src \
   crates/ride-std-ext/ride-std-ext-dispatch/src \
   crates/ride-std-ext/ride-std-ext-subagents/src \
-  crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src crates/ride-std-ext/ride-std-ext-counter/src crates/ride-std-ext/ride-std-ext-novel/src \
+  crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src crates/ride-std-ext/ride-std-ext-counter/src crates/ride-std-ext/ride-std-ext-novel/src crates/ride-std-ext/ride-std-ext-foundry/src crates/ride-std-ext/ride-js-runtime/src \
   crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
@@ -409,7 +409,7 @@ sh .githooks/pre-commit
 cargo clippy --tests -- -D warnings
 for c in ride-std-agent ride-std-provider \
          ride-std-peer ride-std-chat \
-         ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-mcp ride-std-ext-time ride-std-ext-counter ride-std-ext-novel; do
+         ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-mcp ride-std-ext-time ride-std-ext-counter ride-std-ext-novel ride-std-ext-foundry ride-js-runtime; do
   cargo clippy -p "$c" --target wasm32-wasip3 --tests -- -D warnings
 done
 jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
@@ -428,13 +428,13 @@ cargo fmt
 
 `crates/ride-kernel/build.rs` 仅注入 `RIDE_GIT_SHA` / `RIDE_BUILD_TIME`，运行时零内嵌 wasm：它只从 `<home>/modules/<name>/code/`
 扫描并挂载已安装且启用的 module，所以 `cargo check -p ride-kernel --tests` 不依赖任何 wasm
-产物。构建 10 个 `ride-std` / `ride-std-ext` wasm 并暂存清单（或按需 `--stage-only`）：
+产物。构建 11 个 `ride-std` / `ride-std-ext` wasm 并暂存清单（或按需 `--stage-only`）：
 
 ```sh
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter -p ride-std-ext-novel \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 ```

@@ -78,11 +78,16 @@ export function classifyChange(relPath, moduleTarget = "ride-std") {
     }
   }
 
+  if (rel.startsWith("crates/ride-std-ext/ride-js-runtime/") && active.has("ride-std-ext-foundry")) {
+    return { modules: ["ride-std-ext-foundry"], uiTargets: [], metaOnly: false, wasmCrates: ["ride-js-runtime"] };
+  }
+
   const wasmMatch = rel.match(
     /^crates\/(?:ride-std|ride-std-ext)\/(ride-std(?:-[a-z0-9]+)+)\/(src\/|wit\/|Cargo\.toml$)/,
   );
   if (wasmMatch && active.has(wasmMatch[1])) {
-    return { modules: [wasmMatch[1]], uiTargets: [], metaOnly: false, wasmCrates: [wasmMatch[1]] };
+    const extras = MODULE_CONFIGS[wasmMatch[1]]?.extraWasmCrates ?? [];
+    return { modules: [wasmMatch[1]], uiTargets: [], metaOnly: false, wasmCrates: [wasmMatch[1], ...extras] };
   }
   return null;
 }

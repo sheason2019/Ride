@@ -60,6 +60,10 @@ export function describeModulePermission(
       return t('modulePermissionHostExec');
     case 'kernel/host/env':
       return t('modulePermissionHostEnv');
+    case 'kernel/modules':
+      return t('modulePermissionKernelModules');
+    case 'kernel/modules/install':
+      return t('modulePermissionKernelModulesInstall');
     case 'kernel/clipboard/read':
       return t('modulePermissionClipboardRead');
     case 'kernel/clipboard/write':

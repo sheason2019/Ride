@@ -1,0 +1,76 @@
+{
+  "id": "ghcr.io/sheason2019/ride-std-ext-foundry",
+  "version": "0.1.2-dev.5",
+  "protocol": "0.1.2",
+  "wasm": "ride_std_ext_foundry.wasm",
+  "assets": "runtime",
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "ride-std-ext-foundry",
+      "version": "0.1.2-dev.5",
+      "description": "Zero-dispatch JavaScript module authoring, validation, OCI packing, and hot-install extension."
+    },
+    "channels": {
+      "kernelModules": {
+        "address": "kernel/modules",
+        "description": "Inspect, validate, export, toggle, rollback, and remove installed modules on Central"
+      },
+      "kernelModulesInstall": {
+        "address": "kernel/modules/install",
+        "description": "Upload and hot-install packed JS module OCI archives on Central",
+        "messages": {
+          "request": {
+            "contentType": "application/octet-stream",
+            "x-max-bytes": 134221824
+          }
+        }
+      },
+      "agentExtInstruction": {
+        "address": "agent/ext/instruction",
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/InstructionRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/InstructionResponse" } }
+        }
+      },
+      "agentExtToolCatalog": {
+        "address": "agent/ext/tool-catalog",
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/ToolCatalogRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/ToolCatalogResponse" } }
+        }
+      },
+      "agentExtToolExecuteSelf": {
+        "address": "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-foundry",
+        "description": "Execute Foundry JS module authoring tools for the agent",
+        "x-default-permissions": "approve",
+        "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"],
+        "messages": {
+          "request": { "payload": { "$ref": "#/components/schemas/ToolExecuteRequest" } },
+          "reply": { "payload": { "$ref": "#/components/schemas/ToolExecuteResponse" } }
+        }
+      }
+    },
+    "operations": {
+      "callKernelModules": { "action": "send", "channel": { "$ref": "#/channels/kernelModules" }, "x-mode": "request", "x-locality": "central", "summary": "Inspect and manage installed modules via approval-gated Central RPC" },
+      "callKernelModulesInstall": { "action": "send", "channel": { "$ref": "#/channels/kernelModulesInstall" }, "x-mode": "request", "x-locality": "central", "summary": "Upload and hot-install packed JS module OCI archives" },
+      "onInstruction": { "action": "receive", "channel": { "$ref": "#/channels/agentExtInstruction" }, "x-mode": "gather", "x-locality": "local", "messages": [{ "$ref": "#/channels/agentExtInstruction/messages/request" }], "reply": { "channel": { "$ref": "#/channels/agentExtInstruction" }, "messages": [{ "$ref": "#/channels/agentExtInstruction/messages/reply" }] } },
+      "onToolCatalog": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolCatalog" }, "x-mode": "gather", "x-locality": "local", "messages": [{ "$ref": "#/channels/agentExtToolCatalog/messages/request" }], "reply": { "channel": { "$ref": "#/channels/agentExtToolCatalog" }, "messages": [{ "$ref": "#/channels/agentExtToolCatalog/messages/reply" }] } },
+      "serveToolExecuteSelf": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" }, "x-mode": "request", "x-locality": "central", "messages": [{ "$ref": "#/channels/agentExtToolExecuteSelf/messages/request" }], "reply": { "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" }, "messages": [{ "$ref": "#/channels/agentExtToolExecuteSelf/messages/reply" }] } }
+    },
+    "components": {
+      "schemas": {
+        "InstructionSection": { "type": "object", "required": ["id", "priority", "content"], "properties": { "id": { "type": "string" }, "priority": { "type": "integer", "format": "int32" }, "content": { "type": "string" } } },
+        "InstructionRequest": { "type": "object", "required": ["agent_id"], "properties": { "agent_id": { "type": "string" }, "group": { "type": ["string", "null"] }, "context_window": { "type": ["integer", "null"], "format": "uint32" } } },
+        "InstructionResponse": { "type": "object", "required": ["sections"], "properties": { "sections": { "type": "array", "items": { "$ref": "#/components/schemas/InstructionSection" } } } },
+        "ToolDisplayStyle": { "type": "string", "enum": ["Code", "Prose", "Path"] },
+        "ToolDisplayMeta": { "type": "object", "required": ["style", "tail_preview"], "properties": { "icon": { "type": ["string", "null"] }, "label": { "type": ["string", "null"] }, "label_i18n": { "anyOf": [ { "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" } ] }, "running_label": { "type": ["string", "null"] }, "running_label_i18n": { "anyOf": [ { "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" } ] }, "style": { "$ref": "#/components/schemas/ToolDisplayStyle" }, "tail_preview": { "type": "boolean" }, "summary_key": { "type": ["string", "null"] }, "location_key": { "type": ["string", "null"] } } },
+        "ToolSpec": { "type": "object", "required": ["name", "description", "input_schema_json"], "properties": { "name": { "type": "string" }, "description": { "type": "string" }, "input_schema_json": { "type": "string" }, "display": { "anyOf": [ { "$ref": "#/components/schemas/ToolDisplayMeta" }, { "type": "null" } ] } } },
+        "ToolCatalogRequest": { "type": "object", "required": ["agent_id", "vision"], "properties": { "agent_id": { "type": "string" }, "vision": { "type": "boolean" }, "group": { "type": ["string", "null"] } } },
+        "ToolCatalogResponse": { "type": "object", "required": ["specs"], "properties": { "specs": { "type": "array", "items": { "$ref": "#/components/schemas/ToolSpec" } } } },
+        "ToolExecuteRequest": { "type": "object", "required": ["agent_id", "call_id", "tool_name", "arguments_json", "vision"], "properties": { "agent_id": { "type": "string" }, "call_id": { "type": "string" }, "tool_name": { "type": "string" }, "arguments_json": { "type": "string" }, "vision": { "type": "boolean" }, "group": { "type": ["string", "null"] }, "output_sink": { "type": ["string", "null"] } } },
+        "ToolExecuteResponse": { "type": "object", "required": ["content_json", "is_error"], "properties": { "content_json": { "type": "string" }, "is_error": { "type": "boolean" } } }
+      }
+    }
+  }
+}

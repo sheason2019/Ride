@@ -39,6 +39,8 @@
   "modulePermissionHostEnv": "Read host environment variables",
   "modulePermissionHostExec": "Run host processes (bash, stdio)",
   "modulePermissionHostFs": "Read and write the host filesystem (the real root, as /host)",
+  "modulePermissionKernelModules": "Manage installed modules (inspect, hot-reload, toggle, rollback, and remove)",
+  "modulePermissionKernelModulesInstall": "Upload and hot-install local OCI module archives",
   "modulePermissionOptional": "optional",
   "modulePermissionStateKey": "Write shared state key {{key}}",
   "modulePermissionUpdatedNotice": "Updated permission {{permission}}",

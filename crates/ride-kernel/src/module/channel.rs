@@ -41,6 +41,36 @@ pub enum ModuleOp {
     InspectRemote {
         spec: String,
     },
+    InspectManifest {
+        manifest_json: String,
+    },
+    ReadPackageFiles {
+        package_id: String,
+    },
+    HttpProbe {
+        package_id: String,
+        #[serde(default)]
+        method: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        headers: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        body: Option<String>,
+    },
+    BusProbe {
+        package_id: String,
+        channel: String,
+        #[serde(default)]
+        payload: Option<String>,
+    },
+    ReadLogs {
+        package_id: String,
+        #[serde(default)]
+        tail_lines: Option<usize>,
+        #[serde(default)]
+        clear: bool,
+    },
     InstallUrl {
         spec: String,
         #[serde(default)]
@@ -99,6 +129,11 @@ impl ModuleOp {
                 | Self::Version
                 | Self::PeerManifest
                 | Self::InspectRemote { .. }
+                | Self::InspectManifest { .. }
+                | Self::ReadPackageFiles { .. }
+                | Self::HttpProbe { .. }
+                | Self::BusProbe { .. }
+                | Self::ReadLogs { .. }
                 | Self::Gc
                 | Self::CandidateList
                 | Self::CandidateSubscribe { .. }
@@ -587,6 +622,55 @@ async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
             ))
         }
         ModuleOp::InspectRemote { spec } => Ok(json!(loader.inspect_remote(&spec).await?)),
+        ModuleOp::InspectManifest { manifest_json } => Ok(json!(
+            super::install_helpers::inspect_manifest(&loader, &manifest_json)?
+        )),
+        ModuleOp::ReadPackageFiles { package_id } => Ok(json!(
+            super::install_helpers::read_package_files(&loader, &package_id)?
+        )),
+        ModuleOp::HttpProbe {
+            package_id,
+            method,
+            path,
+            headers,
+            body,
+        } => Ok(json!(
+            super::install_helpers::probe_module_http(
+                bus,
+                &loader,
+                &package_id,
+                method.as_deref(),
+                path.as_deref(),
+                &headers,
+                body.as_deref(),
+            )
+            .await?
+        )),
+        ModuleOp::BusProbe {
+            package_id,
+            channel,
+            payload,
+        } => Ok(json!(
+            super::install_helpers::probe_module_bus(
+                bus,
+                &loader,
+                &package_id,
+                &channel,
+                payload.as_deref(),
+            )
+            .await?
+        )),
+        ModuleOp::ReadLogs {
+            package_id,
+            tail_lines,
+            clear,
+        } => Ok(json!(super::install_helpers::read_module_logs(
+            bus,
+            &loader,
+            &package_id,
+            tail_lines,
+            clear,
+        )?)),
         ModuleOp::InstallUrl { spec, approve } => {
             let perms = parse_permission_list(&approve)?;
             Ok(json!(loader.install_remote(bus, &spec, &perms).await?))
@@ -753,18 +837,71 @@ impl crate::wasm::BusModule for ModuleControlModule {
     ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, KernelError>> {
         let bus = bus.clone();
         Box::pin(async move {
-            if !delivery.meta.caller.is_host() {
-                return Err(KernelError::Forbidden(
-                    "module control plane requires host caller".into(),
-                ));
+            let is_host = delivery.meta.caller.is_host();
+            let is_install = delivery.meta.channel == MODULES_INSTALL_CHANNEL;
+            if !is_host {
+                let loader = super::bus_loader(&bus);
+                check_guest_module_policy(loader.as_deref(), is_install, &delivery.payload)?;
             }
-            let res = if delivery.meta.channel == MODULES_INSTALL_CHANNEL {
+            let res = if is_install {
                 handle_module_install(&bus, &delivery.payload).await
             } else {
                 handle_module_rpc(&bus, &delivery.payload).await
             };
             res.map_err(KernelError::Refused)
         })
+    }
+}
+
+fn check_guest_module_policy(
+    loader: Option<&super::ModuleLoader>,
+    is_install: bool,
+    payload: &[u8],
+) -> Result<(), KernelError> {
+    if is_install {
+        let (approve, _) = decode_install_frame(payload).map_err(KernelError::Refused)?;
+        if !approve.is_empty() {
+            return Err(KernelError::Forbidden(
+                "guest callers cannot pre-approve permissions on module install".into(),
+            ));
+        }
+        return Ok(());
+    }
+    if payload.is_empty() {
+        return Ok(());
+    }
+    let op: ModuleOp =
+        serde_json::from_slice(payload).map_err(|err| KernelError::Refused(err.to_string()))?;
+    match &op {
+        ModuleOp::InstallPath { .. } => Err(KernelError::Forbidden(
+            "guest callers cannot install by host filesystem path; use kernel/modules/install"
+                .into(),
+        )),
+        ModuleOp::InstallUrl { approve, .. } | ModuleOp::Enable { approve, .. }
+            if !approve.is_empty() =>
+        {
+            Err(KernelError::Forbidden(
+                "guest callers cannot pre-approve permissions".into(),
+            ))
+        }
+        ModuleOp::Disable { package_id }
+        | ModuleOp::Remove { package_id, .. }
+        | ModuleOp::BusProbe { package_id, .. }
+        | ModuleOp::ReadLogs {
+            package_id,
+            clear: true,
+            ..
+        } => {
+            if let Some(loader) = loader
+                && super::install_helpers::is_installed_essential(loader, package_id)
+            {
+                return Err(KernelError::Forbidden(format!(
+                    "guest callers cannot mutate essential module `{package_id}`"
+                )));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -837,6 +974,516 @@ mod tests {
             ModuleOp::Remove {
                 package_id: "local/x".into(),
                 purge: false
+            }
+            .mutates()
+        );
+        assert!(
+            !ModuleOp::InspectManifest {
+                manifest_json: "{}".into(),
+            }
+            .mutates()
+        );
+    }
+
+    #[test]
+    fn module_control_channels_require_approval_and_permissions_stay_host_only() {
+        use crate::asyncapi::kernel_spec::lookup_builtin_rule;
+        use crate::permissions::DefaultPermission;
+        assert_eq!(
+            lookup_builtin_rule(MODULES_CHANNEL).map(|r| r.default_permission),
+            Some(DefaultPermission::Approve)
+        );
+        assert_eq!(
+            lookup_builtin_rule(MODULES_INSTALL_CHANNEL).map(|r| r.default_permission),
+            Some(DefaultPermission::Approve)
+        );
+        assert_eq!(
+            lookup_builtin_rule("kernel/permissions").map(|r| r.default_permission),
+            Some(DefaultPermission::Reject)
+        );
+        assert_eq!(
+            lookup_builtin_rule("kernel/permissions/pending").map(|r| r.default_permission),
+            Some(DefaultPermission::Reject)
+        );
+    }
+
+    #[test]
+    fn guest_policy_blocks_pre_approval_and_essential_disable_or_remove() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(home.path());
+        let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
+            crate::WasmRuntime::new().unwrap(),
+            paths.clone(),
+            crate::NodeRole::Central,
+        ));
+        let essential_dir = home.path().join("essential-mod");
+        std::fs::create_dir_all(&essential_dir).unwrap();
+        std::fs::write(essential_dir.join("dummy.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            essential_dir.join("module.json"),
+            serde_json::json!({
+                "id": "local/essential-mod",
+                "version": "0.1.0",
+                "protocol": crate::foundation::PROTOCOL_VERSION,
+                "wasm": "dummy.wasm",
+                "essential": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::module::seed_module_from_dir(&paths, &essential_dir).unwrap();
+
+        let install_with_approve =
+            encode_install_frame(&["kernel/host/fs".into()], b"\x1f\x8b").unwrap();
+        assert!(matches!(
+            check_guest_module_policy(Some(&loader), true, &install_with_approve),
+            Err(KernelError::Forbidden(_))
+        ));
+        let install_empty_approve = encode_install_frame(&[], b"\x1f\x8b").unwrap();
+        assert!(check_guest_module_policy(Some(&loader), true, &install_empty_approve).is_ok());
+
+        for op in [
+            ModuleOp::InstallPath {
+                path: "/tmp/x".into(),
+                approve: vec![],
+            },
+            ModuleOp::InstallPath {
+                path: "/tmp/x".into(),
+                approve: vec!["kernel/host/fs".into()],
+            },
+            ModuleOp::InstallUrl {
+                spec: "owner/repo".into(),
+                approve: vec!["kernel/host/fs".into()],
+            },
+            ModuleOp::Enable {
+                package_id: "local/essential-mod".into(),
+                approve: vec!["kernel/host/fs".into()],
+            },
+            ModuleOp::Disable {
+                package_id: "local/essential-mod".into(),
+            },
+            ModuleOp::Remove {
+                package_id: "local/essential-mod".into(),
+                purge: false,
+            },
+            ModuleOp::BusProbe {
+                package_id: "local/essential-mod".into(),
+                channel: "demo/rpc".into(),
+                payload: None,
+            },
+        ] {
+            let bytes = serde_json::to_vec(&op).unwrap();
+            assert!(
+                matches!(
+                    check_guest_module_policy(Some(&loader), false, &bytes),
+                    Err(KernelError::Forbidden(_))
+                ),
+                "expected Forbidden for {op:?}"
+            );
+        }
+
+        for op in [
+            ModuleOp::List,
+            ModuleOp::Rollback {
+                package_id: "local/essential-mod".into(),
+            },
+        ] {
+            let bytes = serde_json::to_vec(&op).unwrap();
+            assert!(
+                check_guest_module_policy(Some(&loader), false, &bytes).is_ok(),
+                "expected Ok for {op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn inspect_manifest_reports_pending_and_authority_conflicts() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(home.path());
+        let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
+            crate::WasmRuntime::new().unwrap(),
+            paths.clone(),
+            crate::NodeRole::Central,
+        ));
+        let owner_dir = home.path().join("owner-mod");
+        std::fs::create_dir_all(&owner_dir).unwrap();
+        std::fs::write(owner_dir.join("owner.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            owner_dir.join("module.json"),
+            serde_json::json!({
+                "id": "local/owner-mod",
+                "version": "0.1.0",
+                "protocol": crate::foundation::PROTOCOL_VERSION,
+                "wasm": "owner.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "test", "version": "0.1.0" },
+                    "channels": {
+                        "demoSvc": { "address": "demo/rpc" }
+                    },
+                    "operations": {
+                        "serveDemo": { "action": "receive", "channel": { "$ref": "#/channels/demoSvc" }, "x-mode": "request" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::module::seed_module_from_dir(&paths, &owner_dir).unwrap();
+
+        let candidate = serde_json::json!({
+            "id": "local/candidate-mod",
+            "version": "0.1.0",
+            "protocol": crate::foundation::PROTOCOL_VERSION,
+            "wasm": "cand.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "test", "version": "0.1.0" },
+                "channels": {
+                    "demoSvc": { "address": "demo/rpc" },
+                    "kernelModules": { "address": "kernel/modules" }
+                },
+                "operations": {
+                    "serveDemo": { "action": "receive", "channel": { "$ref": "#/channels/demoSvc" }, "x-mode": "request" },
+                    "callModules": { "action": "send", "channel": { "$ref": "#/channels/kernelModules" }, "x-mode": "request" }
+                }
+            }
+        })
+        .to_string();
+        let info = super::super::install_helpers::inspect_manifest(&loader, &candidate).unwrap();
+        assert_eq!(info.id, "local/candidate-mod");
+        assert!(
+            info.pending_permissions
+                .contains(&"kernel/modules".to_string())
+        );
+        assert!(
+            info.authority_conflicts
+                .iter()
+                .any(|c| c.contains("demo/rpc") && c.contains("local/owner-mod")),
+            "unexpected conflicts: {:?}",
+            info.authority_conflicts
+        );
+    }
+
+    #[test]
+    fn read_package_files_exports_utf8_and_skips_binary() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(home.path());
+        let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
+            crate::WasmRuntime::new().unwrap(),
+            paths.clone(),
+            crate::NodeRole::Central,
+        ));
+        let pkg_dir = home.path().join("js-mod");
+        std::fs::create_dir_all(pkg_dir.join("assets/ui")).unwrap();
+        std::fs::write(
+            pkg_dir.join("ride_js_runtime.wasm"),
+            b"\0asm\x0d\x00\x01\x00",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("assets/main.js"),
+            "export async function start(ctx) { ctx.ready(); }",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("assets/ui/index.html"),
+            "<html><body>ok</body></html>",
+        )
+        .unwrap();
+        std::fs::write(pkg_dir.join("assets/ui/icon.bin"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        std::fs::write(
+            pkg_dir.join("module.json"),
+            serde_json::json!({
+                "id": "local/js-mod",
+                "version": "0.1.0",
+                "protocol": crate::foundation::PROTOCOL_VERSION,
+                "wasm": "ride_js_runtime.wasm",
+                "assets": "assets"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::module::seed_module_from_dir(&paths, &pkg_dir).unwrap();
+
+        assert!(
+            !ModuleOp::ReadPackageFiles {
+                package_id: "local/js-mod".into()
+            }
+            .mutates()
+        );
+        let exported =
+            super::super::install_helpers::read_package_files(&loader, "local/js-mod").unwrap();
+        assert_eq!(exported.id, "local/js-mod");
+        assert!(exported.files.contains_key("assets/main.js"));
+        assert!(exported.files.contains_key("assets/ui/index.html"));
+        assert_eq!(exported.skipped_binary_files, vec!["assets/ui/icon.bin"]);
+    }
+
+    #[test]
+    fn read_logs_returns_tail_and_clear_honors_essential_guard() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(home.path());
+        let rt = crate::WasmRuntime::new().unwrap();
+        let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
+            rt.clone(),
+            paths.clone(),
+            crate::NodeRole::Central,
+        ));
+        let orch = crate::wasm::Orchestrator::new();
+        let pkg_dir = home.path().join("log-mod");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("dummy.wasm"), b"\0asm\x0d\x00\x01\x00").unwrap();
+        std::fs::write(
+            pkg_dir.join("module.json"),
+            serde_json::json!({
+                "id": "local/log-mod",
+                "version": "0.1.0",
+                "protocol": crate::foundation::PROTOCOL_VERSION,
+                "wasm": "dummy.wasm",
+                "essential": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::module::seed_module_from_dir(&paths, &pkg_dir).unwrap();
+
+        let sandbox = paths.module_sandbox("local/log-mod");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::write(sandbox.join(".ride-js.log"), "l1\nl2\nl3\n").unwrap();
+
+        assert!(
+            !ModuleOp::ReadLogs {
+                package_id: "local/log-mod".into(),
+                tail_lines: Some(2),
+                clear: false,
+            }
+            .mutates()
+        );
+        let report = super::super::install_helpers::read_module_logs(
+            &orch.bus(),
+            &loader,
+            "local/log-mod",
+            Some(2),
+            false,
+        )
+        .unwrap();
+        assert_eq!(report.lines, vec!["l2", "l3"]);
+        assert!(!report.mounted_on_central);
+        assert!(!report.active_http_on_central);
+
+        let clear_bytes = serde_json::to_vec(&ModuleOp::ReadLogs {
+            package_id: "local/log-mod".into(),
+            tail_lines: None,
+            clear: true,
+        })
+        .unwrap();
+        assert!(matches!(
+            check_guest_module_policy(Some(&loader), false, &clear_bytes),
+            Err(KernelError::Forbidden(_))
+        ));
+
+        let cleared = super::super::install_helpers::read_module_logs(
+            &orch.bus(),
+            &loader,
+            "local/log-mod",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(cleared.lines.len(), 3);
+        assert!(!sandbox.join(".ride-js.log").exists());
+    }
+
+    #[tokio::test]
+    async fn http_probe_reports_clear_diagnostics_when_missing_or_unmounted() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(home.path());
+        let rt = crate::WasmRuntime::new().unwrap();
+        let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
+            rt.clone(),
+            paths,
+            crate::NodeRole::Central,
+        ));
+        let orch = crate::wasm::Orchestrator::new();
+        let err = super::super::install_helpers::probe_module_http(
+            &orch.bus(),
+            &loader,
+            "local/missing",
+            Some("GET"),
+            Some("/api/ping"),
+            &std::collections::BTreeMap::new(),
+            None,
+        )
+        .await
+        .expect_err("missing module should error");
+        assert!(err.contains("not installed"), "{err}");
+    }
+
+    struct MockBusMod {
+        manifest: crate::wasm::ModuleManifest,
+        sub: String,
+        reply: Vec<u8>,
+    }
+
+    impl crate::wasm::BusModule for MockBusMod {
+        fn manifest(&self) -> crate::wasm::ModuleManifest {
+            self.manifest.clone()
+        }
+        fn subscriptions(&self) -> Vec<String> {
+            vec![self.sub.clone()]
+        }
+        fn deliver(
+            &self,
+            _bus: &crate::wasm::Bus,
+            _d: crate::wasm::Delivery,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, String>> {
+            let out = self.reply.clone();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    #[tokio::test]
+    async fn bus_probe_delivers_to_target_module_and_validates_reply_schema() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(home.path());
+        let rt = crate::WasmRuntime::new().unwrap();
+        let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
+            rt,
+            paths,
+            crate::NodeRole::Central,
+        ));
+        let orch = crate::wasm::Orchestrator::new();
+
+        let owner_manifest = crate::wasm::ModuleManifest::parse(
+            &serde_json::json!({
+                "id": "local/owner",
+                "version": "0.1.0",
+                "protocol": crate::foundation::PROTOCOL_VERSION,
+                "wasm": "owner.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "owner", "version": "0.1.0" },
+                    "channels": {
+                        "ext": {
+                            "address": "owner/ext/items",
+                            "messages": {
+                                "reply": {
+                                    "payload": {
+                                        "type": "object",
+                                        "required": ["items"],
+                                        "properties": { "items": { "type": "array" } }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "operations": {
+                        "gatherExt": {
+                            "action": "send",
+                            "channel": { "$ref": "#/channels/ext" },
+                            "x-mode": "gather",
+                            "reply": {
+                                "channel": { "$ref": "#/channels/ext" },
+                                "messages": [{ "$ref": "#/channels/ext/messages/reply" }]
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let contrib_manifest = |id: &str, essential: bool| {
+            crate::wasm::ModuleManifest::parse(
+                &serde_json::json!({
+                    "id": id,
+                    "version": "0.1.0",
+                    "protocol": crate::foundation::PROTOCOL_VERSION,
+                    "wasm": "contrib.wasm",
+                    "essential": essential,
+                    "asyncapi": {
+                        "asyncapi": "3.0.0",
+                        "info": { "title": id, "version": "0.1.0" },
+                        "channels": { "ext": { "address": "owner/ext/items" } },
+                        "operations": {
+                            "onExt": { "action": "receive", "channel": { "$ref": "#/channels/ext" }, "x-mode": "gather", "x-locality": "any" }
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+
+        orch.mount_local(Arc::new(MockBusMod {
+            manifest: owner_manifest,
+            sub: "owner/unused".into(),
+            reply: b"{}".to_vec(),
+        }))
+        .unwrap();
+        orch.mount_local(Arc::new(MockBusMod {
+            manifest: contrib_manifest("local/good", false),
+            sub: "owner/ext/items".into(),
+            reply: br#"{"items":[{"id":"a"}]}"#.to_vec(),
+        }))
+        .unwrap();
+        orch.mount_local(Arc::new(MockBusMod {
+            manifest: contrib_manifest("local/bad", false),
+            sub: "owner/ext/items".into(),
+            reply: br#"{"wrong":1}"#.to_vec(),
+        }))
+        .unwrap();
+        orch.mount_local(Arc::new(MockBusMod {
+            manifest: contrib_manifest("local/essential-live", true),
+            sub: "owner/ext/items".into(),
+            reply: br#"{"items":[]}"#.to_vec(),
+        }))
+        .unwrap();
+
+        let ok = super::super::install_helpers::probe_module_bus(
+            &orch.bus(),
+            &loader,
+            "local/good",
+            "owner/ext/items",
+            None,
+        )
+        .await
+        .expect("valid reply passes");
+        assert_eq!(ok.id, "local/good");
+        assert_eq!(ok.subscription, "owner/ext/items");
+        assert!(ok.payload.contains("\"items\""));
+
+        let err = super::super::install_helpers::probe_module_bus(
+            &orch.bus(),
+            &loader,
+            "local/bad",
+            "owner/ext/items",
+            None,
+        )
+        .await
+        .expect_err("invalid reply fails schema validation");
+        assert!(err.contains("schema validation"), "{err}");
+        assert!(err.contains("wrong"), "{err}");
+
+        let essential_err = super::super::install_helpers::probe_module_bus(
+            &orch.bus(),
+            &loader,
+            "local/essential-live",
+            "owner/ext/items",
+            None,
+        )
+        .await
+        .expect_err("essential live module must be rejected by bus_probe");
+        assert!(
+            essential_err.contains("essential module"),
+            "{essential_err}"
+        );
+        assert!(
+            !ModuleOp::BusProbe {
+                package_id: "local/good".into(),
+                channel: "owner/ext/items".into(),
+                payload: None,
             }
             .mutates()
         );

@@ -531,6 +531,28 @@ impl Bus {
             .any(|entry| entry.key == key && entry.module.is_active())
     }
 
+    pub(crate) fn mounted_module_entry(
+        &self,
+        id: &str,
+    ) -> Option<(u64, Arc<dyn BusModule>, ModuleManifest, PermissionGrants)> {
+        let key = ModuleKey::new(id);
+        self.0
+            .table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .find(|e| e.key == key)
+            .map(|e| {
+                (
+                    e.instance_id,
+                    Arc::clone(&e.module),
+                    e.manifest.clone(),
+                    e.grants.clone(),
+                )
+            })
+    }
+
     pub(crate) fn central_link(&self) -> Option<Arc<dyn NetworkLink>> {
         self.network_link().filter(|l| l.is_central())
     }

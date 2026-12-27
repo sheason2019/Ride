@@ -39,6 +39,8 @@
   "modulePermissionHostEnv": "读取宿主机环境变量",
   "modulePermissionHostExec": "运行宿主机进程（bash、stdio）",
   "modulePermissionHostFs": "读写宿主机文件系统（以 /host 暴露的真实根目录）",
+  "modulePermissionKernelModules": "管理已安装模块（查询、热更新、启停、回滚与卸载）",
+  "modulePermissionKernelModulesInstall": "上传并热安装本地 OCI 模块包",
   "modulePermissionOptional": "可选",
   "modulePermissionStateKey": "写入共享状态键 {{key}}",
   "modulePermissionUpdatedNotice": "已更新权限 {{permission}}",

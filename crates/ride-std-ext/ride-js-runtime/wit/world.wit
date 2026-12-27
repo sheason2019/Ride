@@ -1,0 +1,12 @@
+package ride:js-runtime@0.1.0;
+
+world js-runtime-guest {
+    import wasi:clocks/monotonic-clock@0.3.0;
+    import wasi:http/types@0.3.0;
+    import wasi:http/client@0.3.0;
+    import ride:ratatui/types@0.1.2;
+    import ride:ratatui/dom@0.1.2;
+    import ride:ratatui/host@0.1.2;
+    include ride:kernel/ride-module@0.1.2;
+    export wasi:http/handler@0.3.0;
+}

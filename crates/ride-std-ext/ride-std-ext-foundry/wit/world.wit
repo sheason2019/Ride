@@ -1,0 +1,10 @@
+package ride:std-ext-foundry@0.1.0;
+
+/// Isomorphic foundry module: exposes self-hosting Ride module lifecycle tools
+/// on central nodes, coordinates approval-gated module management via
+/// `kernel/modules`, and performs local/remote scaffold, validation, and OCI
+/// packing across central and peer dev machines.
+world foundry-guest {
+    import wasi:clocks/monotonic-clock@0.3.0;
+    include ride:kernel/ride-module@0.1.2;
+}

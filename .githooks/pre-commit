@@ -42,13 +42,26 @@ if ! out=$(cargo clippy --tests --message-format short -- -D warnings 2>&1); the
     exit 1
 fi
 
-# ---- 2. Rust: 4 ride-std + 5 ride-std-ext wasm crates -----------------------
-# Single invocation unifies dependency features once and checks all 9 crates in parallel.
+# ---- 2. Rust: 4 ride-std + ride-std-ext + ride-js-runtime wasm crates ------
+if [ -z "${WASI_SDK:-}" ]; then
+    common_root=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+    for cand in "${CARGO_TARGET_DIR:-$root/target}/wasi-sdk-35" "$common_root/target/wasi-sdk-35"; do
+        if [ -d "$cand/share/wasi-sysroot" ]; then
+            export WASI_SDK="$cand"
+            break
+        fi
+    done
+fi
+if [ -z "${WASI_SDK:-}" ] || [ ! -d "$WASI_SDK/share/wasi-sysroot" ]; then
+    echo "WASI_SDK (wasi-sdk-35+) is required to compile rquickjs-sys for wasm32-wasip3; unpack wasi-sdk-35 into target/wasi-sdk-35 or export WASI_SDK (see BUILD.md)." >&2
+    exit 1
+fi
+# Single invocation unifies dependency features once and checks all crates in parallel.
 if ! out=$(cargo clippy \
     -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter -p ride-std-ext-novel \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
     --target wasm32-wasip3 --tests --message-format short -- -D warnings 2>&1); then
     printf '%s\n' "$out" | grep -E ': (error|warning)' | head -25 >&2
     echo "" >&2
@@ -72,6 +85,8 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src \
         crates/ride-std-ext/ride-std-ext-counter/src \
         crates/ride-std-ext/ride-std-ext-novel/src \
+        crates/ride-std-ext/ride-std-ext-foundry/src \
+        crates/ride-std-ext/ride-js-runtime/src \
         crates/ride-ratatui/src \
         crates/ride-cli/src crates/ride-tauri/src \
         crates/ride-tauri/ui/apps/shell/src \

@@ -110,6 +110,16 @@ export const MODULE_CONFIGS = {
     uiTarget: "novel",
     uiSource: "crates/ride-std/ui/dist/novel",
   },
+  "ride-std-ext-foundry": {
+    group: "ride-std-ext",
+    displayName: "Module Foundry",
+    category: "extensions",
+    tags: ["extension", "foundry", "module", "devtools"],
+    manifestPath: "crates/ride-std-ext/ride-std-ext-foundry/module.json",
+    description: "Zero-dispatch JS module authoring workspace using the bundled ride_js_runtime.wasm",
+    extraWasmCrates: ["ride-js-runtime"],
+    wasmAssets: [{ wasm: "ride_js_runtime.wasm", rel: "ride_js_runtime.wasm" }],
+  },
   "ride-std-ext": {
     group: "ride-std-ext",
     displayName: "Ride Extensions Suite",
@@ -192,8 +202,25 @@ function walkFilesSorted(dir) {
   return results;
 }
 
-function collectAssets(root, modName, manifest, modCfg, allowMissingAssets = false) {
+function collectAssets(root, wasmDir, modName, manifest, modCfg, allowMissingAssets = false) {
   if (!manifest.assets) return null;
+  const assetsPrefix = String(manifest.assets).replace(/^\/+|\/+$/g, "");
+  if (Array.isArray(modCfg.wasmAssets) && modCfg.wasmAssets.length > 0) {
+    const files = [];
+    for (const item of modCfg.wasmAssets) {
+      let src;
+      try {
+        src = resolveWasmSource(wasmDir, item.wasm);
+      } catch (err) {
+        if (allowMissingAssets) return null;
+        throw err;
+      }
+      const rel = item.rel.split(path.sep).join("/");
+      files.push({ rel, src, arcname: `${assetsPrefix}/${rel}`, data: fs.readFileSync(src) });
+    }
+    files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+    return { assetsPrefix, files };
+  }
   const relSource = modCfg.uiSource ?? path.join(path.dirname(modCfg.manifestPath), "ui");
   const srcDir = path.resolve(root, relSource);
   let stat;
@@ -206,7 +233,6 @@ function collectAssets(root, modName, manifest, modCfg, allowMissingAssets = fal
     if (allowMissingAssets) return null;
     throw new Error(`missing assets directory for ${modName}: ${srcDir}`);
   }
-  const assetsPrefix = String(manifest.assets).replace(/^\/+|\/+$/g, "");
   const files = [];
   for (const filePath of walkFilesSorted(srcDir)) {
     const rel = path.relative(srcDir, filePath).split(path.sep).join("/");
@@ -310,7 +336,7 @@ function stageModule(root, wasmDir, modName, modCfg, allowMissingAssets = false)
     fs.copyFileSync(src, dest);
   }
   fs.copyFileSync(manifestPath, path.join(targetDir, "module.json"));
-  const assets = collectAssets(root, modName, manifest, modCfg, allowMissingAssets);
+  const assets = collectAssets(root, wasmDir, modName, manifest, modCfg, allowMissingAssets);
   if (assets) {
     for (const { src, arcname } of assets.files) {
       const dest = path.join(targetDir, arcname);
@@ -392,7 +418,7 @@ function packageOciRelease(
     },
   });
 
-  const assets = collectAssets(root, modName, manifest, modCfg);
+  const assets = collectAssets(root, wasmDir, modName, manifest, modCfg);
   if (assets) {
     const gzBytes = buildDeterministicTarGz(assets.files);
     const assetsDesc = writeBlob(gzBytes);
