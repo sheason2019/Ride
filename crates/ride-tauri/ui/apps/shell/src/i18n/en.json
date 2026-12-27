@@ -116,10 +116,15 @@
   "candidateUpgradeAll": "Update all ({{count}})",
   "cancel": "cancel",
   "close": "close",
+  "closeOtherTabs": "Close other tabs",
+  "closeTab": "Close tab",
+  "closeTabNamed": "Close {{title}}",
+  "closeTabsToRight": "Close tabs to the right",
   "closeWindow": "Close",
   "colorTheme": "Color theme",
   "connect": "connect",
   "connectCentralTitle": "Connect to a Central",
+  "consoleTab": "Console",
   "copyErrorDetails": "Copy details",
   "centralAddConnection": "Add Central",
   "centralConnectModulesHint": "Connect to a Central above to inspect and install modules.",
@@ -160,6 +165,7 @@
   "languageEnglish": "English",
   "maximizeWindow": "Maximize",
   "minimizeWindow": "Minimize",
+  "reloadTab": "Reload tab",
   "restoreWindow": "Restore Down",
   "retry": "retry",
   "retrySync": "Retry sync",
@@ -169,5 +175,6 @@
   "startingRide": "starting ride...",
   "technicalDetails": "Technical details",
   "themeDark": "Dark",
-  "themeLight": "Light"
+  "themeLight": "Light",
+  "workspaceTabsLabel": "Workspace tabs"
 }

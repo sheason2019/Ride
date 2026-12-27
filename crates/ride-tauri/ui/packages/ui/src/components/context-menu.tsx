@@ -27,11 +27,11 @@ export function ContextMenuContent({
         side={side}
         sideOffset={sideOffset}
         alignOffset={alignOffset}
-        className="z-60"
+        className="z-[250]"
       >
         <BaseContextMenu.Popup
           data-slot="context-menu-content"
-          className={cn(MENU_POPUP_CLASS, 'min-w-40', className)}
+          className={cn(MENU_POPUP_CLASS, 'z-[250] min-w-40', className)}
           {...props}
         >
           {children}

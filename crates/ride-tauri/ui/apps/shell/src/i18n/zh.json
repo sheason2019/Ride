@@ -116,10 +116,15 @@
   "candidateUpgradeAll": "全部更新 ({{count}})",
   "cancel": "取消",
   "close": "关闭",
+  "closeOtherTabs": "关闭其他标签页",
+  "closeTab": "关闭标签页",
+  "closeTabNamed": "关闭 {{title}}",
+  "closeTabsToRight": "关闭右侧标签页",
   "closeWindow": "关闭",
   "colorTheme": "颜色主题",
   "connect": "连接",
   "connectCentralTitle": "连接 Central",
+  "consoleTab": "控制台",
   "copyErrorDetails": "复制详情",
   "centralAddConnection": "添加 Central",
   "centralConnectModulesHint": "连接到 Central 后，可在此查看并安装模块。",
@@ -160,6 +165,7 @@
   "languageEnglish": "English",
   "maximizeWindow": "最大化",
   "minimizeWindow": "最小化",
+  "reloadTab": "重新加载标签页",
   "restoreWindow": "向下还原",
   "retry": "重试",
   "retrySync": "重试同步",
@@ -169,5 +175,6 @@
   "startingRide": "正在启动 Ride…",
   "technicalDetails": "技术详情",
   "themeDark": "深色",
-  "themeLight": "浅色"
+  "themeLight": "浅色",
+  "workspaceTabsLabel": "工作区标签页"
 }

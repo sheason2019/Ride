@@ -22,6 +22,7 @@ import {
 } from '@ride/sdk';
 import { ModuleFrame, type ModuleFrameHostActions } from './components/ModuleFrame';
 import { PermissionApprovalDialog } from './components/PermissionApprovalDialog';
+import { DesktopTabStrip } from './layout/DesktopTabStrip';
 import {
   DesktopWindowChromeOverlay,
   useDesktopWindowChrome,
@@ -52,80 +53,11 @@ import { useHostShell } from './state/useHostShell';
 import { hasPendingApprovals } from './state/useModuleManager';
 import { useTheme } from './state/useTheme';
 import { useViewportInsets } from './state/useViewportInsets';
-
-interface StackedWorkspaceFrame {
-  key: string;
-  mod: SyncedUiModule;
-  subPath: string;
-  appPath: string;
-}
-
-const PUSHED_STACK_STORAGE_KEY = 'ride.workspace.pushedStack';
-
-interface PersistedPushedStack {
-  url: string;
-  baseAppPath: string;
-  frames: Array<{ moduleId: string; subPath: string; appPath: string }>;
-}
-
-function readPersistedStack(): PersistedPushedStack | null {
-  try {
-    if (typeof sessionStorage === 'undefined') return null;
-    const raw = sessionStorage.getItem(PUSHED_STACK_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedPushedStack>;
-    if (
-      typeof parsed.url !== 'string' ||
-      typeof parsed.baseAppPath !== 'string' ||
-      !Array.isArray(parsed.frames)
-    ) {
-      return null;
-    }
-    const frames = parsed.frames.filter(
-      (f): f is { moduleId: string; subPath: string; appPath: string } =>
-        Boolean(
-          f &&
-            typeof f.moduleId === 'string' &&
-            typeof f.subPath === 'string' &&
-            typeof f.appPath === 'string',
-        ),
-    );
-    return { url: parsed.url, baseAppPath: parsed.baseAppPath, frames };
-  } catch {
-    return null;
-  }
-}
-
-function writePersistedStack(
-  url: string,
-  baseAppPath: string,
-  stack: StackedWorkspaceFrame[],
-): void {
-  try {
-    if (typeof sessionStorage === 'undefined') return;
-    const payload: PersistedPushedStack = {
-      url,
-      baseAppPath,
-      frames: stack.map((frame) => ({
-        moduleId: frame.mod.id,
-        subPath: frame.subPath,
-        appPath: frame.appPath,
-      })),
-    };
-    sessionStorage.setItem(PUSHED_STACK_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore storage errors in restricted contexts
-  }
-}
-
-function clearPersistedStack(): void {
-  try {
-    if (typeof sessionStorage === 'undefined') return;
-    sessionStorage.removeItem(PUSHED_STACK_STORAGE_KEY);
-  } catch {
-    // ignore storage errors in restricted contexts
-  }
-}
+import {
+  hasOwnModuleTitle,
+  resolveWorkspaceTabTitle,
+  useWorkspaceTabs,
+} from './state/useWorkspaceTabs';
 
 function parseAppPathLocation(appPath: string) {
   const qIdx = appPath.indexOf('?');
@@ -134,7 +66,13 @@ function parseAppPathLocation(appPath: string) {
   return parseWorkspaceLocation(pathPart, searchPart);
 }
 
-function TierLayer({ children }: { children: ReactNode }) {
+function TierLayer({
+  topOffsetPx = 0,
+  children,
+}: {
+  topOffsetPx?: number;
+  children: ReactNode;
+}) {
   const isPresent = useIsPresent();
   return (
     <m.div
@@ -149,18 +87,14 @@ function TierLayer({ children }: { children: ReactNode }) {
       }}
       aria-hidden={!isPresent || undefined}
       inert={!isPresent || undefined}
-      style={isPresent ? undefined : { pointerEvents: 'none' }}
-      className="absolute inset-0 flex flex-col overflow-hidden"
+      style={{
+        ...(topOffsetPx ? { top: topOffsetPx } : undefined),
+        ...(isPresent ? undefined : { pointerEvents: 'none' }),
+      }}
+      className="absolute inset-0 z-10 flex flex-col overflow-hidden"
     >
       {children}
     </m.div>
-  );
-}
-
-function hasOwnModuleTitle(mod: Pick<SyncedUiModule, 'title' | 'title_i18n'>): boolean {
-  return (
-    Boolean(mod.title?.trim()) ||
-    Boolean(mod.title_i18n && Object.keys(mod.title_i18n).length > 0)
   );
 }
 
@@ -176,9 +110,9 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const desktopChrome = useDesktopWindowChrome();
   const windowChromeTopPx = desktopChrome.windowChromeTopPx;
   const dedicatedEntry = useMemo(() => getDedicatedEntryContext(), []);
-
-  const [pushedStack, setPushedStack] = useState<StackedWorkspaceFrame[]>([]);
-  const stackSeqRef = useRef(0);
+  const showDesktopTabs = desktopChrome.isDesktopTauri && !dedicatedEntry;
+  const contentTopOffsetPx = showDesktopTabs ? windowChromeTopPx : 0;
+  const guestWindowChromeTopPx = showDesktopTabs ? 0 : windowChromeTopPx;
 
   const entryBaseModule = useMemo(() => {
     if (!shell.ready || !shell.workspaceLoc) return null;
@@ -196,8 +130,37 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const targetContextKey =
     shell.ready && targetModuleId ? `${shell.url}::${targetModuleId}` : null;
   const currentModulesSeq = shell.lastModulesUpdate?.seq ?? 0;
+
+  const matchingWebTarget =
+    targetContextKey && webTargetState?.contextKey === targetContextKey
+      ? webTargetState
+      : null;
+
+  const workspace = useWorkspaceTabs({
+    tabbed: showDesktopTabs,
+    locationPathname: location.pathname,
+    locationSearch: location.search,
+    navigate,
+    url: shell.url,
+    remoteUrl: shell.remoteUrl,
+    ready: shell.ready,
+    booting: shell.booting,
+    modules: shell.modules,
+    uiModules: shell.uiModules,
+    workspaceLoc: shell.workspaceLoc,
+    entryBaseModule,
+    resolvedWebTargetMod: matchingWebTarget?.mod ?? null,
+    lastModulesUpdate: shell.lastModulesUpdate,
+    bridge: shell.bridge,
+    locale: i18n.language,
+  });
+
   const canLookupWebTarget = Boolean(
-    targetContextKey && !entryBaseModule && shell.bridge.moduleWebTarget,
+    targetContextKey &&
+      !entryBaseModule &&
+      !workspace.openTabMod &&
+      !workspace.isClosingRoute &&
+      shell.bridge.moduleWebTarget,
   );
 
   useEffect(() => {
@@ -250,37 +213,16 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     webTargetState,
   ]);
 
-  const matchingWebTarget =
-    targetContextKey && webTargetState?.contextKey === targetContextKey
-      ? webTargetState
-      : null;
-  const routeBaseModule = entryBaseModule ?? matchingWebTarget?.mod ?? null;
+  const routeBaseModule = entryBaseModule ?? workspace.openTabMod ?? matchingWebTarget?.mod ?? null;
   const resolvingBaseModule =
-    canLookupWebTarget && !entryBaseModule && !matchingWebTarget?.resolved;
+    canLookupWebTarget && !entryBaseModule && !workspace.openTabMod && !matchingWebTarget?.resolved;
 
-  const baseFrame = useMemo<StackedWorkspaceFrame | null>(() => {
-    if (!routeBaseModule || !shell.workspaceLoc) return null;
-    return {
-      key: 'base',
-      mod: routeBaseModule,
-      subPath: shell.workspaceLoc.subPath,
-      appPath: makeModuleAppPath(shell.workspaceLoc.moduleId, shell.workspaceLoc.subPath),
-    };
-  }, [routeBaseModule, shell.workspaceLoc]);
-
-  const workspaceFrames = useMemo<StackedWorkspaceFrame[]>(() => {
-    if (!baseFrame) return [];
-    if (pushedStack.length === 0) return [baseFrame];
-    const refreshed = pushedStack.map((frame) => {
-      const live = shell.uiModules.find((m) => m.id === frame.mod.id);
-      return live ? { ...frame, mod: live } : frame;
-    });
-    return [baseFrame, ...refreshed];
-  }, [baseFrame, pushedStack, shell.uiModules]);
-
-  const topFrame = workspaceFrames.length > 0
-    ? workspaceFrames[workspaceFrames.length - 1]
-    : null;
+  const topFrame =
+    showDesktopTabs
+      ? (workspace.frames.find((f) => f.id === workspace.activeTabId) ?? null)
+      : workspace.frames.length > 0
+        ? workspace.frames[workspace.frames.length - 1]
+        : null;
   const activeModule = topFrame?.mod ?? null;
   const currentAppPath = `${location.pathname}${location.search}`;
 
@@ -306,13 +248,17 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     [shell.modules],
   );
 
-  // A module package an agent published with dangerous permissions lands pending:
-  // toast once when it first appears (or its pending set changes), with a
-  // button straight to the approval list. The first loaded listing is the
-  // baseline — modules pending since before this shell loaded must not
-  // announce themselves as news, while a listing that loads empty still
-  // baselines (so the first runtime publish on an empty central toasts).
-  // A central switch re-baselines on its first loaded listing.
+  // Sync desktop document title with active tab.
+  useEffect(() => {
+    if (!showDesktopTabs || typeof document === 'undefined') return;
+    if (viewKind === 'workspace' && topFrame) {
+      document.title = `${resolveWorkspaceTabTitle(topFrame, i18n.language)} — Ride`;
+    } else {
+      document.title = 'Ride';
+    }
+  }, [showDesktopTabs, viewKind, topFrame, i18n.language]);
+
+  // Toast once when a module with pending dangerous permissions first appears (or changes).
   const seenPendingModulesRef = useRef<Map<string, string> | null>(null);
   const seenPendingCentralRef = useRef(shell.url);
   useEffect(() => {
@@ -336,212 +282,61 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         seen.set(module.id, sig);
         showToast(t('modulePendingApprovalNotice', { name: module.id }), 'warning', {
           label: t('moduleReviewAction'),
-          onClick: () => shell.openCentralPage(true),
+          onClick: () => {
+            if (showDesktopTabs) workspace.activateCentralTab('/central/detail');
+            else shell.openCentralPage(true);
+          },
         });
       }
     }
     for (const id of [...seen.keys()]) {
       if (!pending.some((b) => b.id === id)) seen.delete(id);
     }
-  }, [shell, shell.modules, shell.modulesLoaded, shell.url, showToast, t]);
+  }, [shell, shell.modules, shell.modulesLoaded, shell.url, showToast, t, showDesktopTabs, workspace]);
 
-  const clearWorkspaceStack = useCallback(() => {
-    setPushedStack([]);
-  }, []);
-
-  const popWorkspaceStack = useCallback((): boolean => {
-    if (pushedStack.length === 0) return false;
-    setPushedStack((prev) => prev.slice(0, -1));
-    return true;
-  }, [pushedStack.length]);
-
-  const pushedStackRef = useRef(pushedStack);
-  pushedStackRef.current = pushedStack;
-  const lastStackUpdateSeqRef = useRef(0);
-  const prevWorkspaceKeyRef = useRef<string | null>(null);
-  const hydratedWorkspaceKeyRef = useRef<string | null>(null);
-  const workspaceKey = shell.url && shell.workspaceLoc ? `${shell.url}::${currentAppPath}` : null;
-
-  useEffect(() => {
-    if (!shell.workspaceLoc || (!shell.ready && !shell.booting)) {
-      prevWorkspaceKeyRef.current = null;
-      hydratedWorkspaceKeyRef.current = null;
-      clearWorkspaceStack();
-      clearPersistedStack();
-      return;
-    }
-    if (!workspaceKey) return;
-    if (prevWorkspaceKeyRef.current && prevWorkspaceKeyRef.current !== workspaceKey) {
-      hydratedWorkspaceKeyRef.current = null;
-      clearWorkspaceStack();
-      clearPersistedStack();
-    }
-    prevWorkspaceKeyRef.current = workspaceKey;
-  }, [shell.workspaceLoc, shell.ready, shell.booting, workspaceKey, clearWorkspaceStack]);
-
-  useEffect(() => {
-    if (!baseFrame || !shell.url || !workspaceKey) return;
-    if (hydratedWorkspaceKeyRef.current === workspaceKey) return;
-    if (pushedStackRef.current.length > 0) {
-      hydratedWorkspaceKeyRef.current = workspaceKey;
-      return;
-    }
-    const saved = readPersistedStack();
-    if (
-      !saved ||
-      saved.url !== shell.url ||
-      saved.baseAppPath !== baseFrame.appPath ||
-      saved.frames.length === 0
-    ) {
-      hydratedWorkspaceKeyRef.current = workspaceKey;
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      const restored: StackedWorkspaceFrame[] = [];
-      for (const item of saved.frames) {
-        const targetMod =
-          shell.uiModules.find((m) => m.id === item.moduleId) ??
-          (await shell.bridge.moduleWebTarget?.(item.moduleId).catch(() => null)) ??
-          null;
-        if (!targetMod) continue;
-        if (!resolveModuleEntryUrl(targetMod, undefined, item.subPath, shell.url)) continue;
-        restored.push({
-          key: `stack-${++stackSeqRef.current}`,
-          mod: targetMod,
-          subPath: item.subPath,
-          appPath: item.appPath,
-        });
-      }
-      if (cancelled) return;
-      hydratedWorkspaceKeyRef.current = workspaceKey;
-      if (restored.length > 0 && pushedStackRef.current.length === 0) {
-        setPushedStack(restored);
-      } else if (restored.length === 0) {
-        clearPersistedStack();
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [baseFrame, shell.url, shell.uiModules, shell.bridge, workspaceKey]);
-
-  useEffect(() => {
-    if (!baseFrame || !shell.url || !workspaceKey) return;
-    if (hydratedWorkspaceKeyRef.current !== workspaceKey) return;
-    if (pushedStack.length > 0) {
-      writePersistedStack(shell.url, baseFrame.appPath, pushedStack);
-    } else {
-      clearPersistedStack();
-    }
-  }, [baseFrame, shell.url, workspaceKey, pushedStack]);
-
-  useEffect(() => {
-    const update = shell.lastModulesUpdate;
-    if (!update || update.seq <= lastStackUpdateSeqRef.current) return;
-    lastStackUpdateSeqRef.current = update.seq;
-    const currentStack = pushedStackRef.current;
-    if (currentStack.length === 0) return;
-    const changedSet = new Set(update.changed_modules);
-    const affectedIds = [...new Set(currentStack.map((f) => f.mod.id))].filter((id) =>
-      changedSet.has(id),
-    );
-    if (affectedIds.length === 0) return;
-    let cancelled = false;
-    void (async () => {
-      type StackSyncOutcome = { kind: 'update'; mod: SyncedUiModule } | { kind: 'remove' };
-      const outcomes = new Map<string, StackSyncOutcome>();
-      for (const id of affectedIds) {
-        const entryHit = update.ui_modules.find((m) => m.id === id) ?? null;
-        if (entryHit) {
-          outcomes.set(id, { kind: 'update', mod: entryHit });
-        } else if (shell.bridge.moduleWebTarget) {
-          try {
-            const target = await shell.bridge.moduleWebTarget(id);
-            outcomes.set(id, target ? { kind: 'update', mod: target } : { kind: 'remove' });
-          } catch (err) {
-            console.error(`failed to refresh stacked module target \`${id}\`:`, err);
-          }
-        } else {
-          outcomes.set(id, { kind: 'remove' });
-        }
-      }
-      if (cancelled || outcomes.size === 0) return;
-      setPushedStack((prev) => {
-        let changed = false;
-        const next: StackedWorkspaceFrame[] = [];
-        for (const frame of prev) {
-          const outcome = outcomes.get(frame.mod.id);
-          if (!outcome) {
-            next.push(frame);
-            continue;
-          }
-          if (outcome.kind === 'remove') {
-            changed = true;
-            continue;
-          }
-          const cur = frame.mod;
-          const upd = outcome.mod;
-          if (
-            cur.version === upd.version &&
-            cur.ui_sha256 === upd.ui_sha256 &&
-            cur.origin_url === upd.origin_url &&
-            cur.host_role === upd.host_role &&
-            cur.storage_key === upd.storage_key
-          ) {
-            next.push(frame);
-          } else {
-            changed = true;
-            next.push({ ...frame, mod: upd });
-          }
-        }
-        return changed ? next : prev;
-      });
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [shell.lastModulesUpdate, shell.bridge]);
-
-  const handleGlobalShortcut = useCallback(
+  // Non-tabbed global shortcut (Ctrl/Cmd + ,) for Android/browser mode.
+  const handleFallbackShortcut = useCallback(
     (e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>): boolean => {
-      if (viewKind !== 'workspace') return false;
+      if (showDesktopTabs || viewKind !== 'workspace') return false;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
       if (e.key === ',') {
-        clearWorkspaceStack();
+        workspace.clearStack();
         shell.openCentralPage(true);
         return true;
       }
       return false;
     },
-    [viewKind, shell, clearWorkspaceStack],
+    [showDesktopTabs, viewKind, shell, workspace],
   );
 
   useEffect(() => {
-    if (viewKind !== 'workspace') {
+    if (showDesktopTabs || viewKind !== 'workspace') {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (handleGlobalShortcut(e)) {
+      if (handleFallbackShortcut(e)) {
         e.preventDefault();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewKind, handleGlobalShortcut]);
+  }, [showDesktopTabs, viewKind, handleFallbackShortcut]);
 
   useEffect(() => installRideBackHandler(), []);
 
-  // Bottom of the back stack: pop pushed stacked routes first. In a dedicated
-  // Android entry window, returning false yields back to the native
-  // EntryHostActivity so it moves the sub-app task to back instead of switching
-  // to CentralScreen inside the sub-app process.
   useBackHandler(() => {
     if (viewKind !== 'workspace') {
       return false;
     }
-    if (popWorkspaceStack()) {
+    if (showDesktopTabs) {
+      if (workspace.activeTabId) {
+        return workspace.closeTab(workspace.activeTabId);
+      }
+      workspace.activateCentralTab('/central/detail');
+      return true;
+    }
+    if (workspace.popStack()) {
       return true;
     }
     if (dedicatedEntry) {
@@ -565,13 +360,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       __rideOnEntryNavigate?: (moduleId: string, subPath: string) => void;
     };
     win.__rideOnEntryNavigate = (moduleId: string, subPath: string) => {
-      clearWorkspaceStack();
+      workspace.clearStack();
       navigate(makeModuleAppPath(moduleId, subPath), { replace: true });
     };
     return () => {
       delete win.__rideOnEntryNavigate;
     };
-  }, [dedicatedEntry, clearWorkspaceStack, navigate]);
+  }, [dedicatedEntry, workspace, navigate]);
 
   useEffect(() => {
     if (!dedicatedEntry) return;
@@ -669,13 +464,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     }
     for (const modId of update.changed_modules) {
       const uiMod = update.ui_modules.find((m) => m.id === modId);
-      const stackedMod = pushedStackRef.current.find((f) => f.mod.id === modId)?.mod;
+      const openMod = workspace.findOpenModule(modId);
       const modView = shell.modules.find((m) => m.id === modId);
-      if (uiMod || stackedMod || (modView && modView.enabled)) {
+      if (uiMod || openMod || (modView && modView.enabled)) {
         showToast(
           t('moduleHotReloadedNotice', {
             name: modId,
-            version: uiMod?.version ?? stackedMod?.version ?? modView?.version ?? '',
+            version: uiMod?.version ?? openMod?.version ?? modView?.version ?? '',
           }),
           'info',
         );
@@ -683,14 +478,25 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
         showToast(t('moduleDisabledNotice', { name: modId }), 'info');
       }
     }
-  }, [shell.lastModulesUpdate, shell.modules, showToast, t]);
+  }, [shell.lastModulesUpdate, shell.modules, workspace, showToast, t]);
+
+  const handleOpenEntry = useCallback(
+    (moduleId: string) => {
+      if (showDesktopTabs && workspace.tabs.some((tab) => tab.id === moduleId)) {
+        workspace.activateTab(moduleId);
+        return;
+      }
+      shell.openEntry(moduleId);
+    },
+    [showDesktopTabs, workspace, shell],
+  );
 
   const hostActions: ModuleFrameHostActions = useMemo(
     () => ({
       navigateApp: async (targetRoute, options) => {
         const resolved = resolveAppRouteTarget(targetRoute);
         if (!resolved) {
-          clearWorkspaceStack();
+          if (!showDesktopTabs) workspace.clearStack();
           navigate(normalizeRoutePath(targetRoute));
           return;
         }
@@ -704,8 +510,33 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             focusAndroidMainActivity(targetCentralPath);
             return;
           }
-          clearWorkspaceStack();
+          if (!showDesktopTabs) workspace.clearStack();
           shell.openCentralPage(Boolean(resolved.openDetail), resolved.moduleId);
+          return;
+        }
+        if (showDesktopTabs) {
+          const parsed = parseAppPathLocation(resolved.appPath);
+          if (!parsed) {
+            throw new Error(`Invalid module route: ${targetRoute}`);
+          }
+          const targetMod =
+            shell.uiModules.find((m) => m.id === parsed.moduleId) ??
+            workspace.findOpenModule(parsed.moduleId) ??
+            (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
+            null;
+          if (!targetMod) {
+            throw new Error(`Module is not available: ${parsed.moduleId}`);
+          }
+          if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath, shell.url)) {
+            throw new Error(`Invalid module route: ${targetRoute}`);
+          }
+          workspace.openOrFocusTab({
+            mod: targetMod,
+            subPath: parsed.subPath,
+            appPath: resolved.appPath,
+            customTitle: options?.title?.trim(),
+            openerTabId: options?.push ? workspace.activeTabId : null,
+          });
           return;
         }
         if (options?.push) {
@@ -728,7 +559,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             (hasOwnModuleTitle(targetMod)
               ? resolveUiModuleTitle(targetMod, i18n.language)
               : parsed.moduleId);
-          if (!baseFrame || parsed.moduleId !== baseFrame.mod.id) {
+          if (!workspace.baseFrame || parsed.moduleId !== workspace.baseFrame.mod.id) {
             const opened = await shell.bridge.openEntryWindow?.({
               centralKey: shell.remoteUrl,
               moduleId: parsed.moduleId,
@@ -739,14 +570,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               return;
             }
           }
-          if (baseFrame) {
-            const nextFrame: StackedWorkspaceFrame = {
-              key: `stack-${++stackSeqRef.current}`,
-              mod: targetMod,
-              subPath: parsed.subPath,
-              appPath: resolved.appPath,
-            };
-            setPushedStack((prev) => [...prev, nextFrame]);
+          if (workspace.baseFrame) {
+            workspace.pushFrame(targetMod, parsed.subPath, resolved.appPath);
             return;
           }
         }
@@ -773,11 +598,19 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             }
           }
         }
-        clearWorkspaceStack();
+        workspace.clearStack();
         navigate(resolved.appPath);
       },
       goBack: async () => {
-        if (popWorkspaceStack()) {
+        if (showDesktopTabs) {
+          if (workspace.activeTabId) {
+            workspace.closeTab(workspace.activeTabId);
+          } else {
+            workspace.activateCentralTab('/central/detail');
+          }
+          return;
+        }
+        if (workspace.popStack()) {
           return;
         }
         if (dedicatedEntry) {
@@ -789,7 +622,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       setTheme: shell.setTheme,
       setLocale: shell.setLocale,
     }),
-    [shell, navigate, baseFrame, clearWorkspaceStack, popWorkspaceStack, dedicatedEntry, i18n.language],
+    [shell, navigate, workspace, dedicatedEntry, showDesktopTabs, i18n.language],
   );
 
   const showDedicatedEntryBoot =
@@ -803,13 +636,89 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const showDedicatedEntryError =
     Boolean(dedicatedEntry) && !shell.ready && Boolean(shell.error) && !shell.booting;
 
+  const renderWorkspaceScaffold = () => (
+    <ResponsiveScaffold
+      chrome={desktopChrome}
+      renderWindowChrome={false}
+      breakpoint={breakpoint}
+    >
+      <div
+        data-testid="host-ready-screen"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
+        {workspace.frames.map((frame, index) => {
+          const isActive = showDesktopTabs
+            ? viewKind === 'workspace' && frame.id === workspace.activeTabId
+            : index === workspace.frames.length - 1;
+          return (
+            <ViewLayer
+              key={frame.key}
+              active={isActive}
+              testId={index === 0 ? 'tier-page-module' : `tier-page-module-${frame.key}`}
+            >
+              <ModuleFrame
+                mod={frame.mod}
+                subPath={frame.subPath}
+                active={isActive}
+                host={hostActions}
+                themeSnapshot={themeSnapshot}
+                locale={i18n.language}
+                navigationState={navigationState}
+                preferences={shellPreferences}
+                windowChromeTopPx={guestWindowChromeTopPx}
+                allowedCentralUrl={shell.url}
+              />
+            </ViewLayer>
+          );
+        })}
+      </div>
+    </ResponsiveScaffold>
+  );
+
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden text-foreground">
+    <div
+      data-desktop-tabs={showDesktopTabs ? 'true' : undefined}
+      className="relative flex h-full w-full flex-col overflow-hidden text-foreground"
+    >
+      {showDesktopTabs && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0"
+          style={{
+            zIndex: -1,
+            backgroundColor: 'var(--ride-winui-sheet-base)',
+          }}
+        />
+      )}
+
       {viewKind !== 'workspace' && <div aria-hidden="true" className="ride-ambient-canvas" />}
+
+      {showDesktopTabs && viewKind === 'workspace' && contentTopOffsetPx > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 overflow-hidden"
+          style={{ height: contentTopOffsetPx, zIndex: -1 }}
+        >
+          <div
+            className="ride-ambient-canvas"
+            style={{ position: 'absolute', inset: '0 0 auto 0', height: '100vh' }}
+          />
+        </div>
+      )}
+
+      {showDesktopTabs && (workspace.frames.length > 0 || viewKind === 'workspace') && (
+        <ViewLayer
+          active={viewKind === 'workspace'}
+          testId="tier-layer-workspace"
+          style={contentTopOffsetPx ? { top: contentTopOffsetPx } : undefined}
+        >
+          {renderWorkspaceScaffold()}
+        </ViewLayer>
+      )}
 
       <AnimatePresence initial={false}>
         {showDedicatedEntryError ? (
-          <TierLayer key="tier-entry-error">
+          <TierLayer key="tier-entry-error" topOffsetPx={contentTopOffsetPx}>
             <div
               data-testid="entry-window-error"
               className="flex h-full w-full items-center justify-center p-6"
@@ -828,7 +737,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             </div>
           </TierLayer>
         ) : showDedicatedEntryBoot ? (
-          <TierLayer key="tier-entry-booting">
+          <TierLayer key="tier-entry-booting" topOffsetPx={contentTopOffsetPx}>
             <div
               data-testid="entry-window-booting"
               className="flex h-full w-full items-center justify-center p-6"
@@ -848,7 +757,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
             </div>
           </TierLayer>
         ) : viewKind === 'central' ? (
-          <TierLayer key="tier-1-central">
+          <TierLayer key="tier-1-central" topOffsetPx={contentTopOffsetPx}>
             <CentralScreen
               bridge={shell.bridge}
               booting={shell.booting}
@@ -871,54 +780,25 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               onSwitchCentral={shell.switchCentral}
               onForgetCentral={shell.forgetCentral}
               onRefreshModules={shell.refreshModules}
-              onOpenEntry={shell.openEntry}
+              onOpenEntry={handleOpenEntry}
             />
           </TierLayer>
         ) : viewKind === 'not-found' ? (
-          <TierLayer key="tier-not-found">
+          <TierLayer key="tier-not-found" topOffsetPx={contentTopOffsetPx}>
             <NotFoundScreen
               currentPath={currentAppPath}
-              onGoHome={() => shell.openCentralPage(false)}
+              onGoHome={() =>
+                showDesktopTabs
+                  ? workspace.activateCentralTab('/central')
+                  : shell.openCentralPage(false)
+              }
             />
           </TierLayer>
-        ) : (
-          <TierLayer key="tier-2-workspace">
-            <ResponsiveScaffold
-              chrome={desktopChrome}
-              renderWindowChrome={false}
-              breakpoint={breakpoint}
-            >
-              <div
-                data-testid="host-ready-screen"
-                className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-              >
-                {workspaceFrames.map((frame, index) => {
-                  const isTop = index === workspaceFrames.length - 1;
-                  return (
-                    <ViewLayer
-                      key={frame.key}
-                      active={isTop}
-                      testId={index === 0 ? 'tier-page-module' : `tier-page-module-${frame.key}`}
-                    >
-                      <ModuleFrame
-                        mod={frame.mod}
-                        subPath={frame.subPath}
-                        active={isTop}
-                        host={hostActions}
-                        themeSnapshot={themeSnapshot}
-                        locale={i18n.language}
-                        navigationState={navigationState}
-                        preferences={shellPreferences}
-                        windowChromeTopPx={windowChromeTopPx}
-                        allowedCentralUrl={shell.url}
-                      />
-                    </ViewLayer>
-                  );
-                })}
-              </div>
-            </ResponsiveScaffold>
+        ) : !showDesktopTabs ? (
+          <TierLayer key="tier-2-workspace" topOffsetPx={contentTopOffsetPx}>
+            {renderWorkspaceScaffold()}
           </TierLayer>
-        )}
+        ) : null}
       </AnimatePresence>
 
       <PermissionApprovalDialog
@@ -928,6 +808,24 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
       <DesktopWindowChromeOverlay
         chrome={desktopChrome}
+        tabBar={
+          showDesktopTabs ? (
+            <DesktopTabStrip
+              tabs={workspace.frames}
+              activeTabId={viewKind === 'workspace' ? workspace.activeTabId : null}
+              centralActive={viewKind === 'central'}
+              pendingModuleCount={pendingModuleCount}
+              locale={i18n.language}
+              onActivateCentral={() => workspace.activateCentralTab()}
+              onActivateTab={workspace.activateTab}
+              onCloseTab={workspace.closeTab}
+              onReloadTab={workspace.reloadTab}
+              onCloseOtherTabs={workspace.closeOtherTabs}
+              onCloseTabsToRight={workspace.closeTabsToRight}
+              onCloseAllTabs={workspace.closeAllTabs}
+            />
+          ) : undefined
+        }
         fallbackTestId={viewKind !== 'workspace' ? 'central-drag-region' : undefined}
       />
     </div>
@@ -939,7 +837,7 @@ export function App({ bridge }: { bridge?: HostBridge }) {
     <RideMotionProvider>
       <TooltipProvider>
         <ToastProvider>
-          <HashRouter>
+          <HashRouter useTransitions={false}>
             <ShellInner bridge={bridge} />
           </HashRouter>
         </ToastProvider>

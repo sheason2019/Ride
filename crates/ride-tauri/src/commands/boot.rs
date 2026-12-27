@@ -205,6 +205,7 @@ pub fn window_action(window: WebviewWindow, action: String) -> Result<bool, Fail
                 Ok(next)
             }
             "is_fullscreen" => Ok(window.is_fullscreen()?),
+            "is_maximized" => Ok(window.is_maximized()?),
             other => Err(Failure::invalid(format!("unknown window action `{other}`"))),
         }
     }
@@ -212,9 +213,8 @@ pub fn window_action(window: WebviewWindow, action: String) -> Result<bool, Fail
     {
         let _ = window;
         match action.as_str() {
-            "minimize" | "toggle_maximize" | "close" | "toggle_fullscreen" | "is_fullscreen" => {
-                Ok(false)
-            }
+            "minimize" | "toggle_maximize" | "close" | "toggle_fullscreen" | "is_fullscreen"
+            | "is_maximized" => Ok(false),
             other => Err(Failure::invalid(format!("unknown window action `{other}`"))),
         }
     }

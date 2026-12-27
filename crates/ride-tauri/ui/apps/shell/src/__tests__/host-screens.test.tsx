@@ -1535,7 +1535,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
     expect(topStrip.className).toContain('inset-x-0');
     expect(topStrip.className).toContain('top-0');
     expect(topStrip.className).toContain('z-[200]');
-    expect(topStrip.className).toContain('h-9');
+    expect(topStrip.className).toContain('h-10');
     expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
 
     // Main frame, canvas, list view, and interactive controls MUST NOT have data-tauri-drag-region

@@ -83,7 +83,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(spacer.className).toContain('inset-x-0');
       expect(spacer.className).toContain('top-0');
       expect(spacer.className).toContain('z-[200]');
-      expect(spacer.className).toContain('h-9');
+      expect(spacer.className).toContain('h-10');
       expect(spacer.className).toContain('bg-transparent');
       const mainEl = container.querySelector('main[data-slot="scaffold-main"]') as HTMLElement;
       const scaffoldRoot = container.querySelector('[data-breakpoint]') as HTMLElement;
@@ -92,7 +92,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(scaffoldRoot.className).not.toContain('ride-tier2-caustic');
       expect(mainEl).not.toContainElement(spacer);
       expect(mainEl.style.contain).toBe('layout');
-      expect(onWindowChromeTopChange).toHaveBeenCalledWith(36);
+      expect(onWindowChromeTopChange).toHaveBeenCalledWith(40);
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       expect(screen.queryByTestId('top-fab-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('main-drag-region')).not.toBeInTheDocument();
@@ -137,7 +137,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(titlebar.className).toContain('inset-x-0');
       expect(titlebar.className).toContain('top-0');
       expect(titlebar.className).toContain('z-[200]');
-      expect(titlebar.className).toContain('h-9');
+      expect(titlebar.className).toContain('h-10');
       expect(titlebar.className).toContain('items-stretch');
       expect(titlebar.className).toContain('pr-0');
       expect(titlebar.className).toContain('border-0');
@@ -146,7 +146,7 @@ describe('5-breakpoint pure scaffold & desktop window chrome', () => {
       expect(titlebar.textContent).toBe('');
       const mainEl = container.querySelector('main[data-slot="scaffold-main"]') as HTMLElement;
       expect(mainEl).not.toContainElement(titlebar);
-      expect(onWindowChromeTopChange).toHaveBeenCalledWith(36);
+      expect(onWindowChromeTopChange).toHaveBeenCalledWith(40);
       expect(container.querySelectorAll('[data-tauri-drag-region]')).toHaveLength(1);
       const minBtn = screen.getByTestId('window-minimize-btn');
       const maxBtn = screen.getByTestId('window-maximize-btn');

@@ -131,7 +131,13 @@ export const hostApi = {
     invoke<SharedStateMap>('state_patch', { patch }),
   centralsLoad: () => invoke<CentralPrefsSnapshot>('centrals_load'),
   windowAction: (
-    action: 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen' | 'is_fullscreen',
+    action:
+      | 'minimize'
+      | 'toggle_maximize'
+      | 'close'
+      | 'toggle_fullscreen'
+      | 'is_fullscreen'
+      | 'is_maximized',
   ) => invoke<boolean>('window_action', { action }),
   windowSetTheme: (theme: 'system' | 'light' | 'dark') =>
     invoke<void>('window_set_theme', { theme }),
