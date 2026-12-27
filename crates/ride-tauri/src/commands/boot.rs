@@ -171,10 +171,20 @@ pub async fn patch_shell_state(
 
 #[tauri::command]
 pub async fn state_patch(
+    app: tauri::AppHandle,
     state: State<'_, HostState>,
     patch: BTreeMap<String, Value>,
 ) -> Result<SharedStateMap, Failure> {
-    patch_shell_state(&state, patch).await
+    let locale_patched = patch.contains_key("locale");
+    let updated = patch_shell_state(&state, patch).await?;
+    #[cfg(desktop)]
+    if locale_patched {
+        let locale = updated.get("locale").and_then(Value::as_str);
+        crate::tray::update_tray_locale(&app, locale);
+    }
+    #[cfg(not(desktop))]
+    let _ = (&app, locale_patched);
+    Ok(updated)
 }
 
 #[tauri::command]

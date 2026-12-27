@@ -5,6 +5,8 @@ pub mod error;
 pub mod events;
 pub mod ext_host;
 mod shell_assets;
+#[cfg(desktop)]
+mod tray;
 pub mod vibrancy;
 
 use commands::HostState;
@@ -26,8 +28,15 @@ fn apply_platform_init_script<R: tauri::Runtime>(builder: tauri::Builder<R>) -> 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     ride_kernel::ensure_rustls_provider();
+    let mut builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }));
+    }
     let builder = apply_platform_init_script(
-        tauri::Builder::default()
+        builder
             .plugin(tauri_plugin_dialog::init())
             .plugin(tauri_plugin_opener::init())
             .manage(HostState::shared()),
@@ -47,6 +56,14 @@ pub fn run() {
                 .and_then(|s| s.shared_state().get("theme"))
                 .and_then(|v| v.as_str().map(str::to_string));
             vibrancy::apply_native_window_chrome(&window, initial_theme.as_deref());
+        }
+        #[cfg(desktop)]
+        {
+            let initial_locale = app
+                .try_state::<HostState>()
+                .and_then(|s| s.shared_state().get("locale"))
+                .and_then(|v| v.as_str().map(str::to_string));
+            tray::setup_tray(app, initial_locale.as_deref())?;
         }
         let boot_handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
@@ -192,10 +209,28 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
     #[cfg(desktop)]
     if let RunEvent::WindowEvent {
         label,
-        event: WindowEvent::CloseRequested { .. },
+        event: WindowEvent::CloseRequested { api, .. },
         ..
     } = &event
         && label == "main"
+    {
+        api.prevent_close();
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.hide();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if let RunEvent::Reopen {
+        has_visible_windows: false,
+        ..
+    } = &event
+    {
+        tray::show_main_window(app_handle);
+    }
+
+    #[cfg(desktop)]
+    if let RunEvent::Exit = &event
         && let Some(state) = app_handle.try_state::<HostState>()
     {
         state.flush_on_suspend();
