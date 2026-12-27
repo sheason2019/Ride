@@ -18,6 +18,7 @@ export function useChatSession(
 ) {
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [models, setModels] = useState<ModelView[]>([]);
+  const [modelsLoaded, setModelsLoaded] = useState(false);
   const [commands, setCommands] = useState<SlashCommand[]>([]);
   const [chromeSlots, setChromeSlots] = useState<ChromeSlotItem[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
@@ -128,6 +129,7 @@ export function useChatSession(
         }
       } else if (msg.type === 'models') {
         setModels(msg.data ?? []);
+        setModelsLoaded(true);
       } else if (msg.type === 'commands') {
         setCommands(msg.data ?? []);
       } else if (msg.type === 'chrome') {
@@ -283,6 +285,7 @@ export function useChatSession(
     rpc: peerRpc,
     agents,
     models,
+    modelsLoaded,
     commands,
     chromeSlots,
     selectedAgentId,

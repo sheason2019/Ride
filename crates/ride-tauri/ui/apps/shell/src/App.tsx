@@ -157,6 +157,13 @@ function TierLayer({ children }: { children: ReactNode }) {
   );
 }
 
+function hasOwnModuleTitle(mod: Pick<SyncedUiModule, 'title' | 'title_i18n'>): boolean {
+  return (
+    Boolean(mod.title?.trim()) ||
+    Boolean(mod.title_i18n && Object.keys(mod.title_i18n).length > 0)
+  );
+}
+
 function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
@@ -173,12 +180,83 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const [pushedStack, setPushedStack] = useState<StackedWorkspaceFrame[]>([]);
   const stackSeqRef = useRef(0);
 
-  const routeBaseModule = useMemo(() => {
-    if (!shell.ready) return null;
-    const loc = shell.workspaceLoc;
-    if (!loc) return null;
-    return shell.uiModules.find((m) => m.id === loc.moduleId) ?? null;
+  const entryBaseModule = useMemo(() => {
+    if (!shell.ready || !shell.workspaceLoc) return null;
+    return shell.uiModules.find((m) => m.id === shell.workspaceLoc!.moduleId) ?? null;
   }, [shell.ready, shell.workspaceLoc, shell.uiModules]);
+
+  const [webTargetState, setWebTargetState] = useState<{
+    contextKey: string;
+    seq: number;
+    resolved: boolean;
+    mod: SyncedUiModule | null;
+  } | null>(null);
+
+  const targetModuleId = shell.workspaceLoc?.moduleId ?? null;
+  const targetContextKey =
+    shell.ready && targetModuleId ? `${shell.url}::${targetModuleId}` : null;
+  const currentModulesSeq = shell.lastModulesUpdate?.seq ?? 0;
+  const canLookupWebTarget = Boolean(
+    targetContextKey && !entryBaseModule && shell.bridge.moduleWebTarget,
+  );
+
+  useEffect(() => {
+    if (!canLookupWebTarget || !targetContextKey || !targetModuleId) {
+      return;
+    }
+    if (
+      webTargetState &&
+      webTargetState.contextKey === targetContextKey &&
+      webTargetState.resolved &&
+      webTargetState.seq === currentModulesSeq
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const target = (await shell.bridge.moduleWebTarget?.(targetModuleId)) ?? null;
+        if (cancelled) return;
+        setWebTargetState({
+          contextKey: targetContextKey,
+          seq: currentModulesSeq,
+          resolved: true,
+          mod: target,
+        });
+      } catch (err) {
+        console.warn(`[App] failed to resolve module web target \`${targetModuleId}\`:`, err);
+        if (cancelled) return;
+        setWebTargetState((prev) =>
+          prev && prev.contextKey === targetContextKey && prev.resolved
+            ? { ...prev, seq: currentModulesSeq }
+            : {
+                contextKey: targetContextKey,
+                seq: currentModulesSeq,
+                resolved: true,
+                mod: null,
+              },
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    canLookupWebTarget,
+    targetContextKey,
+    targetModuleId,
+    currentModulesSeq,
+    shell.bridge,
+    webTargetState,
+  ]);
+
+  const matchingWebTarget =
+    targetContextKey && webTargetState?.contextKey === targetContextKey
+      ? webTargetState
+      : null;
+  const routeBaseModule = entryBaseModule ?? matchingWebTarget?.mod ?? null;
+  const resolvingBaseModule =
+    canLookupWebTarget && !entryBaseModule && !matchingWebTarget?.resolved;
 
   const baseFrame = useMemo<StackedWorkspaceFrame | null>(() => {
     if (!routeBaseModule || !shell.workspaceLoc) return null;
@@ -475,7 +553,10 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   useEffect(() => {
     if (!dedicatedEntry || !routeBaseModule) return;
-    syncAndroidEntryTaskTitle(resolveUiModuleTitle(routeBaseModule, i18n.language));
+    const taskTitle = hasOwnModuleTitle(routeBaseModule)
+      ? resolveUiModuleTitle(routeBaseModule, i18n.language)
+      : dedicatedEntry.title || routeBaseModule.id;
+    syncAndroidEntryTaskTitle(taskTitle);
   }, [dedicatedEntry, routeBaseModule, i18n.language]);
 
   useEffect(() => {
@@ -492,40 +573,35 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     };
   }, [dedicatedEntry, clearWorkspaceStack, navigate]);
 
-  const entryRemovalCheckedRef = useRef<string | null>(null);
   useEffect(() => {
     if (!dedicatedEntry) return;
-    if (!shell.ready || !shell.connectionReady || !shell.modulesLoaded || routeBaseModule) {
-      entryRemovalCheckedRef.current = null;
+    if (
+      !shell.ready ||
+      !shell.connectionReady ||
+      !shell.modulesLoaded ||
+      routeBaseModule ||
+      resolvingBaseModule
+    ) {
       return;
     }
-    const checkKey = `${shell.url}::${dedicatedEntry.moduleId}::${shell.lastModulesUpdate?.seq ?? 0}`;
-    if (entryRemovalCheckedRef.current === checkKey) return;
-    entryRemovalCheckedRef.current = checkKey;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const target = await shell.bridge.moduleWebTarget?.(dedicatedEntry.moduleId);
-        if (cancelled) return;
-        if (!target) {
-          closeAndroidEntryTask();
-        }
-      } catch (err) {
-        console.warn('[App] failed to check dedicated entry module target:', err);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    if (
+      shell.workspaceLoc?.moduleId === dedicatedEntry.moduleId &&
+      (!shell.bridge.moduleWebTarget ||
+        (matchingWebTarget?.resolved && matchingWebTarget.seq === currentModulesSeq))
+    ) {
+      closeAndroidEntryTask();
+    }
   }, [
     dedicatedEntry,
     shell.ready,
     shell.connectionReady,
     shell.modulesLoaded,
-    shell.url,
-    shell.lastModulesUpdate?.seq,
-    shell.bridge,
+    shell.workspaceLoc?.moduleId,
+    shell.bridge.moduleWebTarget,
     routeBaseModule,
+    resolvingBaseModule,
+    matchingWebTarget,
+    currentModulesSeq,
   ]);
 
   const themeSnapshot: RideThemeSnapshot = useMemo(
@@ -647,6 +723,22 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           if (!resolveModuleEntryUrl(targetMod, undefined, parsed.subPath, shell.url)) {
             throw new Error(`Invalid module route: ${targetRoute}`);
           }
+          const windowTitle =
+            options.title?.trim() ||
+            (hasOwnModuleTitle(targetMod)
+              ? resolveUiModuleTitle(targetMod, i18n.language)
+              : parsed.moduleId);
+          if (!baseFrame || parsed.moduleId !== baseFrame.mod.id) {
+            const opened = await shell.bridge.openEntryWindow?.({
+              centralKey: shell.remoteUrl,
+              moduleId: parsed.moduleId,
+              subPath: parsed.subPath,
+              title: windowTitle,
+            });
+            if (opened) {
+              return;
+            }
+          }
           if (baseFrame) {
             const nextFrame: StackedWorkspaceFrame = {
               key: `stack-${++stackSeqRef.current}`,
@@ -665,11 +757,16 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               shell.uiModules.find((m) => m.id === parsed.moduleId) ??
               (await shell.bridge.moduleWebTarget?.(parsed.moduleId)) ??
               null;
+            const windowTitle =
+              options?.title?.trim() ||
+              (targetMod && hasOwnModuleTitle(targetMod)
+                ? resolveUiModuleTitle(targetMod, i18n.language)
+                : parsed.moduleId);
             const opened = await shell.bridge.openEntryWindow?.({
               centralKey: shell.remoteUrl,
               moduleId: parsed.moduleId,
               subPath: parsed.subPath,
-              title: targetMod ? resolveUiModuleTitle(targetMod, i18n.language) : parsed.moduleId,
+              title: windowTitle,
             });
             if (opened) {
               return;
@@ -699,6 +796,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     Boolean(dedicatedEntry) &&
     viewKind !== 'workspace' &&
     (shell.booting ||
+      resolvingBaseModule ||
       (!shell.ready && !shell.error) ||
       (shell.ready && !routeBaseModule && !shell.modulesLoaded));
 

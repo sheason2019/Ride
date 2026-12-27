@@ -39,13 +39,12 @@
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-subtle,
   .glass-surface,
-  .glass-elevated,
   .glass-pane-canvas,
   .glass-pane-cobalt,
   .glass-pane-sapphire,
   .glass-pane-vellum,
   .glass-pane-card,
-  .glass-pane-drawer,
+  .glass-pane-overlay,
   .glass-pane-mosaic,
   .glass-mosaic-card,
   .glass-mosaic-cobalt,
@@ -57,24 +56,22 @@
   .glass-pane-emerald,
   .glass-pane-amethyst,
   .glass-pane-rose,
-  .glass-pane-elevated,
   .glass-scrim,
   .ride-pressable.glass-pane-card:hover,
   .ride-pressable.glass-pane-card:active,
-  .ride-pressable.glass-pane-drawer:hover,
-  .ride-pressable.glass-pane-drawer:active {
+  .ride-pressable.glass-pane-overlay:hover,
+  .ride-pressable.glass-pane-overlay:active {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
   }
 
   .glass-subtle,
-  .glass-surface,
-  .glass-elevated {
+  .glass-surface {
     background-color: var(--glass-fallback-bg) !important;
   }
-  .glass-pane-elevated {
-    background-color: var(--glass-fallback-bg) !important;
+  .glass-pane-overlay {
+    background-color: var(--glass-overlay-fallback) !important;
     border: 1px solid var(--border) !important;
   }
   .glass-pane-canvas {
@@ -88,10 +85,6 @@
     background-color: var(--glass-pane-vellum-fallback) !important;
   }
   .glass-pane-card {
-    background-color: var(--glass-pane-card-fallback) !important;
-    border: 1px solid var(--border) !important;
-  }
-  .glass-pane-drawer {
     background-color: var(--glass-pane-card-fallback) !important;
     border: 1px solid var(--border) !important;
   }
@@ -147,13 +140,12 @@
 
   .glass-subtle,
   .glass-surface,
-  .glass-elevated,
   .glass-pane-canvas,
   .glass-pane-cobalt,
   .glass-pane-sapphire,
   .glass-pane-vellum,
   .glass-pane-card,
-  .glass-pane-drawer,
+  .glass-pane-overlay,
   .glass-pane-mosaic,
   .glass-mosaic-card,
   .glass-mosaic-cobalt,
@@ -165,12 +157,11 @@
   .glass-pane-emerald,
   .glass-pane-amethyst,
   .glass-pane-rose,
-  .glass-pane-elevated,
   .glass-scrim,
   .ride-pressable.glass-pane-card:hover,
   .ride-pressable.glass-pane-card:active,
-  .ride-pressable.glass-pane-drawer:hover,
-  .ride-pressable.glass-pane-drawer:active {
+  .ride-pressable.glass-pane-overlay:hover,
+  .ride-pressable.glass-pane-overlay:active {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
@@ -178,12 +169,11 @@
   }
 
   .glass-subtle,
-  .glass-surface,
-  .glass-elevated {
+  .glass-surface {
     background-color: var(--glass-fallback-bg) !important;
   }
-  .glass-pane-elevated {
-    background-color: var(--glass-fallback-bg) !important;
+  .glass-pane-overlay {
+    background-color: var(--glass-overlay-fallback) !important;
     border: 1px solid var(--border) !important;
   }
   .glass-pane-canvas {
@@ -197,10 +187,6 @@
     background-color: var(--glass-pane-vellum-fallback) !important;
   }
   .glass-pane-card {
-    background-color: var(--glass-pane-card-fallback) !important;
-    border: 1px solid var(--border) !important;
-  }
-  .glass-pane-drawer {
     background-color: var(--glass-pane-card-fallback) !important;
     border: 1px solid var(--border) !important;
   }

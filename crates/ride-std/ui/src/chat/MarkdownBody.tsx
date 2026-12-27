@@ -159,6 +159,7 @@ export function MarkdownBody({
         plugins={plugins}
         urlTransform={urlTransform}
         controls={{ code: true, table: false, mermaid: true }}
+        tableMaxHeight={0}
         lineNumbers={false}
       >
         {displayText}

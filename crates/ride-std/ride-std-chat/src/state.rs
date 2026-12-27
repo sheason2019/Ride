@@ -5,13 +5,57 @@ use crate::composer::ComposerState;
 use crate::help_card::HelpCard;
 use crate::history::HistoryState;
 use crate::model::{
-    AgentView, ChromeSlotItem, LiveState, SlashCommand, chrome_slot_text, empty_live_state,
+    AgentView, ChromeSlotItem, LiveState, ModelView, SlashCommand, chrome_slot_text,
+    empty_live_state,
 };
 use crate::panel_slot::BottomPanelSlot;
 use crate::ride::ratatui::types::Tone;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelStatus {
+    Loading,
+    Valid,
+    Missing,
+    Invalid,
+    NoModels,
+}
+
+pub(crate) fn resolve_draft_model<'a>(
+    models: &'a [ModelView],
+    models_loaded: bool,
+    pending_model: Option<&'a str>,
+    agents: &'a [AgentView],
+) -> Option<&'a str> {
+    let pending = pending_model.map(str::trim).filter(|m| !m.is_empty());
+    if !models_loaded {
+        return pending;
+    }
+    if models.is_empty() {
+        return None;
+    }
+    if let Some(name) = pending
+        && let Some(found) = models.iter().find(|m| m.name == name)
+    {
+        return Some(found.name.as_str());
+    }
+    for agent in agents {
+        if let Some(name) = agent
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            && let Some(found) = models.iter().find(|m| m.name == name)
+        {
+            return Some(found.name.as_str());
+        }
+    }
+    models.first().map(|m| m.name.as_str())
+}
+
 pub struct ChatView {
     pub(crate) agents: Vec<AgentView>,
+    pub(crate) models: Vec<ModelView>,
+    pub(crate) models_loaded: bool,
     pub(crate) commands: Vec<SlashCommand>,
     pub(crate) active_agent_id: Option<String>,
     pub(crate) pending_model: Option<String>,
@@ -29,6 +73,8 @@ impl Default for ChatView {
     fn default() -> Self {
         Self {
             agents: Vec::new(),
+            models: Vec::new(),
+            models_loaded: false,
             commands: Vec::new(),
             active_agent_id: None,
             pending_model: None,
@@ -49,22 +95,71 @@ impl ChatView {
         self.live_state.busy
     }
 
+    pub(crate) fn effective_model(&self) -> Option<&str> {
+        if self.active_agent_id.is_some() {
+            self.active_agent()
+                .and_then(|a| a.model.as_deref())
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+        } else {
+            resolve_draft_model(
+                &self.models,
+                self.models_loaded,
+                self.pending_model.as_deref(),
+                &self.agents,
+            )
+        }
+    }
+
+    pub(crate) fn model_status(&self) -> ModelStatus {
+        if !self.models_loaded {
+            return ModelStatus::Loading;
+        }
+        match self.effective_model() {
+            Some(name) => {
+                if self.models.iter().any(|m| m.name == name) {
+                    ModelStatus::Valid
+                } else {
+                    ModelStatus::Invalid
+                }
+            }
+            None if self.models.is_empty() => ModelStatus::NoModels,
+            None => ModelStatus::Missing,
+        }
+    }
+
+    pub(crate) fn available_models_summary(&self) -> String {
+        if self.models.is_empty() {
+            "当前未配置任何可用模型".into()
+        } else {
+            format!(
+                "可用模型：{}",
+                self.models
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+
     pub(crate) fn help_card_data(&self) -> HelpCard {
         let active = self.active_agent();
-        let (agent_name, agent_model) = match active {
-            Some(a) => (
-                a.name.clone(),
-                a.model.clone().unwrap_or_else(|| "默认".into()),
-            ),
-            None => (
-                "新会话".into(),
-                self.pending_model.clone().unwrap_or_else(|| "默认".into()),
-            ),
+        let status = self.model_status();
+        let model_label = match self.effective_model() {
+            Some(name) if status == ModelStatus::Invalid => format!("{name} (不可用)"),
+            Some(name) => name.to_string(),
+            None if status == ModelStatus::NoModels => "无可用模型".into(),
+            None => "未选择模型".into(),
+        };
+        let agent_name = match active {
+            Some(a) => a.name.clone(),
+            None => "新会话".into(),
         };
         HelpCard {
             welcome_meta: chrome_slot_text(&self.chrome_slots, "welcome_meta"),
             agent_name,
-            agent_model,
+            agent_model: model_label,
             commands: self
                 .commands
                 .iter()
@@ -105,6 +200,59 @@ mod tests {
     fn help_card_data_and_composer_meta_reflect_session_state() {
         let mut view = ChatView::default();
         assert_eq!(view.help_card_data().agent_name, "新会话");
+        assert_eq!(view.help_card_data().agent_model, "未选择模型");
+        assert_eq!(view.model_status(), ModelStatus::Loading);
+
+        view.pending_model = Some("GLM-5.3-flash".into());
+        assert_eq!(view.model_status(), ModelStatus::Loading);
+
+        view.models_loaded = true;
+        assert_eq!(view.model_status(), ModelStatus::NoModels);
+        assert_eq!(view.help_card_data().agent_model, "无可用模型");
+
+        let model_a = ModelView {
+            name: "glm-5.3-flash".into(),
+            provider: "zhipu".into(),
+            id: None,
+            context_length: None,
+            max_output_tokens: 8192,
+            input: vec![],
+            effort: vec![],
+            context_label: None,
+        };
+        let model_b = ModelView {
+            name: "glm-5.4".into(),
+            provider: "zhipu".into(),
+            id: None,
+            context_length: None,
+            max_output_tokens: 8192,
+            input: vec![],
+            effort: vec![],
+            context_label: None,
+        };
+        view.models = vec![model_a, model_b];
+
+        // Stale pending model falls back to the first available model on new-agent drafts.
+        assert_eq!(view.effective_model(), Some("glm-5.3-flash"));
+        assert_eq!(view.model_status(), ModelStatus::Valid);
+
+        // Most recent agent's valid model wins when pending_model is unset.
+        view.pending_model = None;
+        let mut recent = crate::model::sample_agent("a1", "recent", "idle");
+        recent.model = Some("glm-5.4".into());
+        view.agents = vec![recent];
+        assert_eq!(view.effective_model(), Some("glm-5.4"));
+
+        // Explicit valid pending_model overrides recent agents.
+        view.pending_model = Some("glm-5.3-flash".into());
+        assert_eq!(view.effective_model(), Some("glm-5.3-flash"));
+
+        // Active agent with stale model still reports Invalid without fallback.
+        view.active_agent_id = Some("a1".into());
+        view.agents[0].model = Some("GLM-5.3-flash".into());
+        assert_eq!(view.model_status(), ModelStatus::Invalid);
+        assert_eq!(view.help_card_data().agent_model, "GLM-5.3-flash (不可用)");
+
         view.esc_armed = true;
         assert_eq!(
             view.composer_top_meta(),

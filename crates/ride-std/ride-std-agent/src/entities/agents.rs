@@ -105,8 +105,7 @@ impl Agents {
             .model
             .map(str::trim)
             .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .or_else(model_cache::default_model);
+            .map(str::to_string);
         let name = ask.name.trim();
         if !name.is_empty() {
             return self.insert(name, model.as_deref(), &ask).await;
@@ -431,10 +430,6 @@ impl Agents {
         .await;
         let run_cfg = match self.resolve_run_config(id).await {
             Ok(cfg) => cfg,
-            Err(AgentError::Agent { code, .. }) if code == "no_model" => {
-                let _ = self.changes.send(id.to_string());
-                return Ok(item_id);
-            }
             Err(err) => {
                 emit_inbox_removed(id, &item_str).await;
                 return Err(err);

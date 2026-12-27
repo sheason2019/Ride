@@ -27,15 +27,6 @@
   backdrop-filter: var(--glass-backdrop-surface, blur(20px) saturate(160%));
 }
 
-@utility glass-elevated {
-  background-color: var(--glass-elevated-bg);
-  background-clip: padding-box;
-  border: 1px solid var(--glass-elevated-border);
-  box-shadow: var(--glass-elevated-shadow);
-  -webkit-backdrop-filter: var(--glass-backdrop-elevated, blur(32px) saturate(180%));
-  backdrop-filter: var(--glass-backdrop-elevated, blur(32px) saturate(180%));
-}
-
 @utility glass-pane-canvas {
   background-color: var(--glass-pane-canvas-bg);
   background-clip: padding-box;
@@ -78,17 +69,18 @@
   backdrop-filter: var(--glass-pane-card-backdrop, blur(28px) saturate(165%));
 }
 
-/* Floating nav drawer: same card geometry/shadow at near-opaque alpha with
-   one soft plain blur (no saturate, no highlight). Deliberate exception to
-   mobile-alpha's no-blur rule — --glass-pane-drawer-backdrop stays blur(18px)
-   there so page text behind the panel never interferes with reading it. */
-@utility glass-pane-drawer {
-  background-color: var(--glass-pane-drawer-bg);
+/* Unified floating overlay surface (menus, popovers, selects, drawers,
+   dialogs, toasts, tooltips, slash menus, and floating top-bar FABs):
+   one semantic opacity (--glass-overlay-opacity) + one soft plain blur
+   (--glass-overlay-backdrop) across all themes and glass tiers so page
+   content behind an overlay never bleeds through. */
+@utility glass-pane-overlay {
+  background-color: var(--glass-overlay-bg);
   background-clip: padding-box;
   border: none;
-  box-shadow: var(--glass-pane-card-shadow);
-  -webkit-backdrop-filter: var(--glass-pane-drawer-backdrop, blur(18px));
-  backdrop-filter: var(--glass-pane-drawer-backdrop, blur(18px));
+  box-shadow: var(--glass-overlay-shadow);
+  -webkit-backdrop-filter: var(--glass-overlay-backdrop, blur(18px));
+  backdrop-filter: var(--glass-overlay-backdrop, blur(18px));
 }
 
 @utility glass-pane-mosaic {
@@ -154,15 +146,6 @@
   border: 1px solid var(--glass-pane-rose-border);
   -webkit-backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
   backdrop-filter: var(--glass-backdrop-pane, blur(20px) saturate(160%));
-}
-
-@utility glass-pane-elevated {
-  background-color: var(--glass-elevated-bg);
-  background-clip: padding-box;
-  border: none;
-  box-shadow: var(--glass-elevated-shadow);
-  -webkit-backdrop-filter: var(--glass-backdrop-pane-elevated, blur(32px) saturate(185%));
-  backdrop-filter: var(--glass-backdrop-pane-elevated, blur(32px) saturate(185%));
 }
 
 @utility glass-scrim {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -16,31 +16,52 @@ import {
   type LightboxImage,
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
-import { resolveMediaUrl } from '../shared/api';
-import {
-  chromeSlotText,
-  uint8ArrayToBase64,
-  type AgentView,
-  type SlashAnswer,
-} from '../shared/types';
+import { chromeSlotText, type PromptView } from '../shared/types';
 import { AgentActivityFooter, deriveAgentActivityPhase } from './AgentActivityFooter';
 import { AgentDrawer } from './AgentDrawer';
 import { ChatNavDrawer } from './ChatNavDrawer';
 import { ChatRow } from './ChatRow';
-import { Composer, type ComposerAttachment } from './Composer';
+import { Composer } from './Composer';
+import { useChatModelSelection } from './ModelSelector';
 import { QueuedMessagesCard } from './QueuedMessagesCard';
 import { L2TopBar } from '../shared/L2TopBar';
 import { ModuleConfigView } from '../config/ModuleConfigView';
 import { MiniAppsView } from './MiniAppsView';
+import { useChatComposerActions } from './useChatComposerActions';
 import { useChatSession } from './useChatSession';
 import {
-  REATTACH_THRESHOLD,
   useChatScrollAnchor,
   type ScrollAnchorVirtualizer,
 } from './useChatScrollAnchor';
 
 const DEFAULT_ESTIMATED_ROW_HEIGHT = 120;
 const EMPTY_OPEN_ACTIVITY: Record<string, boolean> = {};
+
+interface VirtualizerInternals {
+  _holdOffset?: number;
+  pendingWrite?: { target: number; smooth: boolean } | null;
+}
+
+function isZeroHeightSlot(slot: PromptView | null): boolean {
+  return (
+    slot === null ||
+    (slot.role !== 'User' && slot.parts.length === 0 && (slot.badges?.length ?? 0) === 0)
+  );
+}
+
+function readTopClearancePx(): number {
+  if (typeof window === 'undefined' || typeof getComputedStyle === 'undefined') {
+    return 80;
+  }
+  const styles = getComputedStyle(document.documentElement);
+  const parseVar = (name: string, fallback: number) => {
+    const raw = parseFloat(styles.getPropertyValue(name));
+    return Number.isFinite(raw) ? raw : fallback;
+  };
+  const chromeTop = parseVar('--ride-chrome-top', 72);
+  const windowChromeTop = parseVar('--ride-window-chrome-top', 0);
+  return Math.max(0, chromeTop - windowChromeTop) + 8;
+}
 
 type ConfigTarget =
   | { scope: 'workspace'; section?: string }
@@ -56,14 +77,16 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const virtualizerRef = useRef<ScrollAnchorVirtualizer | null>(null);
-  const objectUrlsRef = useRef<Set<string>>(new Set());
-  const sendBaseRowCountRef = useRef<number | null>(null);
-  const [isPinned, setIsPinned] = useState(true);
+  const pinToBottomRef = useRef<(smooth?: boolean, force?: boolean) => void>(() => {});
+  const hydratedMeasuredKeysRef = useRef<Set<string>>(new Set());
+  const zeroedKeysRef = useRef<Set<string>>(new Set());
+  const [listPaddingTop, setListPaddingTop] = useState(readTopClearancePx);
 
   const {
     rpc,
     agents,
     models,
+    modelsLoaded,
     commands,
     chromeSlots,
     selectedAgentId,
@@ -84,18 +107,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     agentId: string | null;
     open: Record<string, boolean>;
   }>({ agentId: null, open: EMPTY_OPEN_ACTIVITY });
-  const [composerText, setComposerText] = useState('');
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [draftModel, setDraftModel] = useState('');
-  const [draftEffort, setDraftEffort] = useState<string | null>(null);
-  const [pendingModelChange, setPendingModelChange] = useState<{
-    agentId: string;
-    model?: string;
-    effort?: string | null;
-  } | null>(null);
-
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [subView, setSubView] = useState<ChatSubView | null>(null);
@@ -105,32 +116,101 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const openActivity =
     activityCache.agentId === selectedAgentId ? activityCache.open : EMPTY_OPEN_ACTIVITY;
 
-  const revokeAttachmentUrl = useCallback((url: string) => {
-    if (objectUrlsRef.current.delete(url)) {
-      URL.revokeObjectURL(url);
-    }
+  const {
+    modelMenuOpen,
+    setModelMenuOpen,
+    setDraftSelection,
+    resetDraftSelection,
+    effectiveModel,
+    effectiveEffort,
+    modelStatus,
+    rememberLastUsedModel,
+    handleSelectModel,
+  } = useChatModelSelection({
+    models,
+    modelsLoaded,
+    agents,
+    selectedAgentId,
+    selectedAgent,
+    rpc,
+    showToast,
+  });
+
+  const openModuleConfig = useCallback((section?: string) => {
+    setSubView({ kind: 'config', target: { scope: 'workspace', section } });
+    setNavDrawerOpen(false);
+    setAgentDrawerOpen(false);
   }, []);
 
-  useEffect(() => {
-    const urls = objectUrlsRef.current;
-    return () => {
-      for (const url of urls) {
-        URL.revokeObjectURL(url);
-      }
-      urls.clear();
-    };
-  }, []);
+  const openAgentConfig = useCallback(
+    (agent: { id: string; name: string }, section?: string) => {
+      setSubView({
+        kind: 'config',
+        target: {
+          scope: 'agent',
+          agentId: agent.id,
+          fallbackName: agent.name,
+          section,
+        },
+      });
+      setNavDrawerOpen(false);
+      setAgentDrawerOpen(false);
+    },
+    [],
+  );
 
+  const resetSendingRef = useRef<() => void>(() => {});
   const selectAgent = useCallback(
     async (agentId: string | null) => {
       await selectSessionAgent(agentId);
+      resetDraftSelection();
       if (agentId === null) {
-        setSending(false);
-        sendBaseRowCountRef.current = null;
+        resetSendingRef.current();
       }
     },
-    [selectSessionAgent],
+    [selectSessionAgent, resetDraftSelection],
   );
+
+  const {
+    composerText,
+    setComposerText,
+    attachments,
+    uploading,
+    sending,
+    resetSendingState,
+    handleAttachFiles,
+    handleRemoveAttachment,
+    handleSend,
+    handleWithdraw,
+    handleDeleteQueued,
+    handleSendQueuedNow,
+    handleInterrupt,
+    handleCompact,
+    handleRunSlash,
+    handleResolveSlash,
+  } = useChatComposerActions({
+    sdk,
+    rpc,
+    showToast,
+    selectedAgentId,
+    selectedAgent,
+    liveState,
+    rowCount,
+    models,
+    modelsLoaded,
+    effectiveModel,
+    effectiveEffort,
+    modelStatus,
+    setModelMenuOpen,
+    setDraftSelection,
+    rememberLastUsedModel,
+    selectAgent,
+    openModuleConfig,
+    openAgentConfig,
+    composerInputRef,
+    pinToBottomRef,
+  });
+  resetSendingRef.current = resetSendingState;
 
   const topBarTitle = selectedAgent ? selectedAgent.name : t('newAgent');
   const welcomeMeta = chromeSlotText(chromeSlots, 'welcome_meta');
@@ -142,39 +222,29 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     }
   }, [navDrawerOpen, agentDrawerOpen]);
 
-  const pendingForSelected =
-    selectedAgentId && pendingModelChange?.agentId === selectedAgentId ? pendingModelChange : null;
-
-  const effectiveModel = selectedAgentId
-    ? (pendingForSelected?.model ??
-      selectedAgent?.model ??
-      models.find((m) => m.default)?.name ??
-      models[0]?.name ??
-      '')
-    : draftModel || models.find((m) => m.default)?.name || models[0]?.name || '';
-  const effectiveEffort = selectedAgentId
-    ? pendingForSelected && 'effort' in pendingForSelected
-      ? (pendingForSelected.effort ?? null)
-      : (selectedAgent?.effort ?? null)
-    : draftEffort;
-
   useEffect(() => {
-    if (!pendingModelChange || !selectedAgent || pendingModelChange.agentId !== selectedAgent.id) {
-      return;
-    }
-    const modelSettled =
-      pendingModelChange.model === undefined || selectedAgent.model === pendingModelChange.model;
-    const effortSettled =
-      !('effort' in pendingModelChange) ||
-      (selectedAgent.effort ?? null) === (pendingModelChange.effort ?? null);
-    if (modelSettled && effortSettled) {
-      setPendingModelChange(null);
-    }
-  }, [pendingModelChange, selectedAgent]);
-
-  useEffect(() => {
-    setPendingModelChange(null);
+    hydratedMeasuredKeysRef.current.clear();
+    zeroedKeysRef.current.clear();
   }, [selectedAgentId]);
+
+  useEffect(() => {
+    const syncTopPadding = () => {
+      const next = readTopClearancePx();
+      setListPaddingTop((prev) => (prev === next ? prev : next));
+    };
+    syncTopPadding();
+    const unsubInsets = sdk.layout.subscribeInsets?.(() => {
+      syncTopPadding();
+    });
+    window.addEventListener('resize', syncTopPadding);
+    return () => {
+      unsubInsets?.();
+      window.removeEventListener('resize', syncTopPadding);
+    };
+  }, [sdk]);
+
+  const rowSlotsRef = useRef(rowSlots);
+  rowSlotsRef.current = rowSlots;
 
   const trailingRow = rowCount > 0 ? rowSlots[rowCount - 1] : undefined;
   const activityPhase = deriveAgentActivityPhase(
@@ -187,22 +257,31 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollContainerRef.current,
-    anchorTo: 'end',
-    followOnAppend: isPinned,
-    scrollEndThreshold: isPinned ? REATTACH_THRESHOLD : -1,
-    estimateSize: (index) => {
-      const slot = rowSlots[index];
-      if (slot === null) return 0;
-      if (slot === undefined) {
-        return activityPhase !== null && index === rowCount - 1 ? 0 : DEFAULT_ESTIMATED_ROW_HEIGHT;
-      }
-      if (slot.role !== 'User' && slot.parts.length === 0 && (slot.badges?.length ?? 0) === 0) {
-        return 0;
-      }
-      return DEFAULT_ESTIMATED_ROW_HEIGHT;
-    },
-    overscan: 4,
+    paddingStart: rowCount > 0 ? listPaddingTop : 0,
+    paddingEnd: rowCount > 0 ? (activityPhase !== null ? 0 : 12) : 0,
+    estimateSize: (index) =>
+      activityPhase !== null && index === rowCount - 1 && !(index in rowSlots)
+        ? 0
+        : DEFAULT_ESTIMATED_ROW_HEIGHT,
+    overscan: 8,
     getItemKey: (index) => `${selectedAgentId ?? 'draft'}:${index}`,
+    scrollToFn: (offset, { adjustments = 0, behavior }, instance) => {
+      const el = instance.scrollElement;
+      if (!el) return;
+      const internals = instance as unknown as VirtualizerInternals;
+      const hold = internals._holdOffset ?? 0;
+      if (adjustments !== 0 && hold === 0 && (!behavior || behavior === 'auto')) {
+        const base = Math.abs(el.scrollTop - offset) > 0.5 ? el.scrollTop : offset;
+        const next = Math.max(0, base + adjustments);
+        instance.scrollOffset = base;
+        if (internals.pendingWrite) {
+          internals.pendingWrite.target = next;
+        }
+        el.scrollTop = next;
+        return;
+      }
+      el.scrollTo?.({ top: offset + adjustments, behavior });
+    },
   });
 
   virtualizerRef.current = virtualizer;
@@ -213,11 +292,13 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
 
   const {
     scrollContentRef,
+    atEndRef,
     showScrollBottom,
     pinToBottom,
     onWheel: handleScrollWheel,
     onTouchStart: handleScrollTouchStart,
     onTouchMove: handleScrollTouchMove,
+    onTouchEnd: handleScrollTouchEnd,
     onPointerDown: handleScrollPointerDown,
     onScroll: handleScroll,
   } = useChatScrollAnchor({
@@ -229,8 +310,62 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
     hasActivity: activityPhase !== null,
     scrollContainerRef,
     virtualizerRef,
-    onPinnedChange: setIsPinned,
   });
+  pinToBottomRef.current = pinToBottom;
+
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    if (atEndRef.current) return false;
+    const scrollOffset = instance.scrollElement?.scrollTop ?? instance.scrollOffset ?? 0;
+    const key = String(item.key);
+    const wasHydratedMeasured = hydratedMeasuredKeysRef.current.has(key);
+    if (item.index in rowSlotsRef.current) {
+      hydratedMeasuredKeysRef.current.add(key);
+    }
+    return wasHydratedMeasured ? item.end <= scrollOffset : item.start < scrollOffset;
+  };
+
+  useLayoutEffect(() => {
+    const scope = selectedAgentId ?? 'draft';
+    const toZero: Array<{ idx: number; key: string }> = [];
+    for (const [rawIdx, slot] of Object.entries(rowSlots)) {
+      if (slot === undefined || !isZeroHeightSlot(slot)) continue;
+      const idx = Number(rawIdx);
+      if (idx < 0 || idx >= rowCount) continue;
+      const key = `${scope}:${idx}`;
+      if (!zeroedKeysRef.current.has(key)) {
+        zeroedKeysRef.current.add(key);
+        toZero.push({ idx, key });
+      }
+    }
+    if (toZero.length === 0) return;
+    queueMicrotask(() => {
+      for (const { idx, key } of toZero) {
+        if (idx < rowCount) {
+          virtualizer.resizeItem(idx, 0);
+          hydratedMeasuredKeysRef.current.add(key);
+        }
+      }
+    });
+  }, [rowSlots, rowCount, selectedAgentId, virtualizer]);
+
+  useEffect(() => {
+    const pendingHydrated: string[] = [];
+    for (const item of virtualItems) {
+      const slot = rowSlots[item.index];
+      if (slot === undefined || isZeroHeightSlot(slot)) continue;
+      const key = String(item.key);
+      if (!hydratedMeasuredKeysRef.current.has(key)) {
+        pendingHydrated.push(key);
+      }
+    }
+    if (pendingHydrated.length === 0) return;
+    const id = requestAnimationFrame(() => {
+      for (const key of pendingHydrated) {
+        hydratedMeasuredKeysRef.current.add(key);
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, [virtualItems, rowSlots]);
 
   useEffect(() => {
     syncRowsForTick(virtualItemsRef.current.map((item) => item.index));
@@ -239,15 +374,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
   useEffect(() => {
     ensureVisibleRowsLoaded(virtualItems.map((item) => item.index));
   }, [virtualItems, ensureVisibleRowsLoaded]);
-
-  useEffect(() => {
-    if (!sending) return;
-    const base = sendBaseRowCountRef.current;
-    if (liveState.busy || selectedAgent?.busy || (base !== null && rowCount > base)) {
-      sendBaseRowCountRef.current = null;
-      setSending(false);
-    }
-  }, [sending, liveState.busy, selectedAgent?.busy, rowCount]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -316,185 +442,6 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
       });
     },
     [selectedAgentId],
-  );
-
-  const handleAttachFiles = async (files: FileList | File[]) => {
-    const list = Array.from(files);
-    if (list.length === 0) return;
-    setUploading(true);
-    try {
-      const scope = selectedAgentId ?? 'draft';
-      for (const file of list) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const reply = await rpc<{ handle?: string }>({
-          op: 'upload_media_bytes',
-          scope,
-          bytes_base64: uint8ArrayToBase64(bytes),
-        });
-        if (reply?.handle) {
-          const previewUrl = URL.createObjectURL(file);
-          objectUrlsRef.current.add(previewUrl);
-          setAttachments((prev) => [
-            ...prev,
-            {
-              id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-              handle: reply.handle!,
-              previewUrl,
-              label: file.name || 'image.png',
-            },
-          ]);
-        }
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleSend = async () => {
-    const text = composerText.trim();
-    const sentAttachments = attachments;
-    const mediaHandles = sentAttachments.map((a) => a.handle);
-    if (!text && mediaHandles.length === 0) return;
-    setComposerText('');
-    setAttachments([]);
-    sendBaseRowCountRef.current = selectedAgentId ? rowCount : 0;
-    setSending(true);
-    try {
-      if (!selectedAgentId) {
-        const created = await rpc<AgentView>({
-          op: 'start_agent',
-          name: '',
-          model: effectiveModel || null,
-          effort: effectiveEffort,
-          text,
-          media: mediaHandles,
-        });
-        if (created?.id) {
-          await selectAgent(created.id);
-        }
-      } else {
-        await rpc({
-          op: 'send_chat',
-          agent_id: selectedAgentId,
-          text,
-          media: mediaHandles,
-        });
-      }
-      for (const att of sentAttachments) {
-        revokeAttachmentUrl(att.previewUrl);
-      }
-      pinToBottom(true, true);
-    } catch (err) {
-      sendBaseRowCountRef.current = null;
-      setSending(false);
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-      setComposerText(text);
-      if (sentAttachments.length > 0) {
-        setAttachments((prev) => [...sentAttachments, ...prev]);
-      }
-    }
-  };
-
-  const handleWithdraw = async (itemId?: string | null) => {
-    if (!selectedAgentId || liveState.inbox.length === 0) return;
-    try {
-      const res = await rpc<{ text?: string; media?: string[] } | null>({
-        op: 'withdraw',
-        agent_id: selectedAgentId,
-        ...(itemId ? { item_id: itemId } : {}),
-      });
-      if (!res) return;
-      const nextText = (res.text ?? '').trim();
-      const nextMedia = res.media ?? [];
-      if (nextText) {
-        setComposerText((prev) => (prev.trim() ? `${nextText}\n${prev}` : nextText));
-      }
-      if (nextMedia.length > 0) {
-        const restored: ComposerAttachment[] = nextMedia.map((handle, idx) => ({
-          id: `withdrawn-${Date.now()}-${idx}-${Math.random().toString(36).slice(2)}`,
-          handle,
-          previewUrl: resolveMediaUrl(selectedAgentId, handle),
-          label: handle.split('/').pop() || 'image.png',
-        }));
-        setAttachments((prev) => [...restored, ...prev]);
-      }
-      requestAnimationFrame(() => {
-        const el = composerInputRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
-      });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
-
-  const handleDeleteQueued = async (item: { id?: string | null }) => {
-    if (!selectedAgentId) return;
-    try {
-      await rpc({
-        op: 'withdraw',
-        agent_id: selectedAgentId,
-        ...(item.id ? { item_id: item.id } : {}),
-      });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
-
-  const handleSendQueuedNow = async (item: {
-    id?: string | null;
-    text: string;
-    media: string[];
-  }) => {
-    if (!selectedAgentId) return;
-    try {
-      if (item.id) {
-        await rpc({
-          op: 'send_inbox_now',
-          agent_id: selectedAgentId,
-          item_id: item.id,
-        });
-      } else {
-        await rpc({ op: 'withdraw', agent_id: selectedAgentId });
-        await rpc({ op: 'interrupt', agent_id: selectedAgentId });
-        await rpc({
-          op: 'send_chat',
-          agent_id: selectedAgentId,
-          text: item.text,
-          media: item.media,
-        });
-      }
-      pinToBottom(true, true);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
-
-  const openModuleConfig = useCallback((section?: string) => {
-    setSubView({ kind: 'config', target: { scope: 'workspace', section } });
-    setNavDrawerOpen(false);
-    setAgentDrawerOpen(false);
-  }, []);
-
-  const openAgentConfig = useCallback(
-    (agent: { id: string; name: string }, section?: string) => {
-      setSubView({
-        kind: 'config',
-        target: {
-          scope: 'agent',
-          agentId: agent.id,
-          fallbackName: agent.name,
-          section,
-        },
-      });
-      setNavDrawerOpen(false);
-      setAgentDrawerOpen(false);
-    },
-    [],
   );
 
   const openMiniApps = useCallback(() => {
@@ -596,19 +543,18 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           onWheel={handleScrollWheel}
           onTouchStart={handleScrollTouchStart}
           onTouchMove={handleScrollTouchMove}
+          onTouchEnd={handleScrollTouchEnd}
+          onTouchCancel={handleScrollTouchEnd}
           onPointerDown={handleScrollPointerDown}
           onScroll={handleScroll}
           className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-4 [overflow-anchor:none]"
-          style={{
-            paddingTop: 'calc(var(--ride-chrome-top, 72px) - var(--ride-window-chrome-top, 0px) + 8px)',
-            paddingBottom: 12,
-          }}
+          style={
+            rowCount > 0
+              ? { paddingTop: 0, paddingBottom: 0 }
+              : { paddingTop: listPaddingTop, paddingBottom: 12 }
+          }
         >
-          <PageTransition
-            transitionKey={`${selectedAgentId ?? 'draft'}:${rowCount > 0 || activityPhase !== null ? 'stream' : 'empty'}`}
-            className="origin-bottom"
-          >
-            <div ref={scrollContentRef}>
+          <div ref={scrollContentRef}>
             {!selectedAgentId && rowCount === 0 && !activityPhase && (
             <div
               data-testid="new-chat-empty-state"
@@ -618,7 +564,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                 <Sparkles size={24} />
               </div>
               <p className="m-0 max-w-md text-sm leading-relaxed text-muted-foreground">
-                {models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
+                {modelsLoaded && models.length === 0 ? t('noModelsHint') : t('newAgentBlurb')}
               </p>
               {welcomeMeta && (
                 <p
@@ -628,7 +574,7 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
                   {welcomeMeta}
                 </p>
               )}
-              {models.length === 0 && (
+              {modelsLoaded && models.length === 0 && (
                 <Button variant="tonal" onClick={() => openModuleConfig('providers')}>
                   {t('configureModels')}
                 </Button>
@@ -682,9 +628,14 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
               })}
             </div>
             )}
-            <AgentActivityFooter phase={activityPhase} />
-            </div>
-          </PageTransition>
+            {rowCount > 0 && activityPhase !== null ? (
+              <div className="pb-3">
+                <AgentActivityFooter phase={activityPhase} />
+              </div>
+            ) : (
+              <AgentActivityFooter phase={activityPhase} />
+            )}
+          </div>
         </div>
       </SafeArea>
 
@@ -725,9 +676,9 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
         <QueuedMessagesCard
           agentId={selectedAgentId}
           items={liveState.inbox}
-          onSendNow={(item) => handleSendQueuedNow(item)}
+          onSendNow={handleSendQueuedNow}
           onEdit={(item) => handleWithdraw(item.id)}
-          onDelete={(item) => handleDeleteQueued(item)}
+          onDelete={handleDeleteQueued}
           onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
         />
 
@@ -738,148 +689,24 @@ export function ChatApp({ sdk }: { sdk: RideModuleSdk }) {
           inputRef={composerInputRef}
           attachments={attachments}
           onAttachFiles={handleAttachFiles}
-          onRemoveAttachment={(id) =>
-            setAttachments((prev) => {
-              const removed = prev.find((item) => item.id === id);
-              if (removed) revokeAttachmentUrl(removed.previewUrl);
-              return prev.filter((item) => item.id !== id);
-            })
-          }
+          onRemoveAttachment={handleRemoveAttachment}
           onPreviewImage={(src, alt) => setLightboxImage({ src, alt })}
           onSend={handleSend}
-          onInterrupt={async () => {
-            if (selectedAgentId) {
-              try {
-                await rpc({ op: 'interrupt', agent_id: selectedAgentId });
-              } catch (err) {
-                showToast(err instanceof Error ? err.message : String(err), 'error');
-              }
-            }
-          }}
-          onWithdraw={() => handleWithdraw()}
-          onRunSlash={async (line) => {
-            const trimmed = line.trim();
-            const ans = await rpc<SlashAnswer | null>({
-              op: 'resolve_slash',
-              line: trimmed,
-              selected: 0,
-            }).catch(() => null);
-            if (ans) {
-              const args = ans.args.trim();
-              if (ans.action === 'Config') {
-                const parts = args ? args.split(/\s+/) : [];
-                if (parts[0] === 'agent') {
-                  if (selectedAgent) {
-                    openAgentConfig(selectedAgent, parts[1] || undefined);
-                  } else {
-                    showToast(t('selectAgentFirst'), 'error');
-                  }
-                  return;
-                }
-                openModuleConfig(parts[0] || undefined);
-                return;
-              }
-              if (ans.action === 'NewAgent') {
-                if (!args) {
-                  await selectAgent(null);
-                  return;
-                }
-                const created = await rpc<AgentView>({
-                  op: 'create_agent',
-                  name: args,
-                  model: effectiveModel || null,
-                  effort: effectiveEffort,
-                });
-                if (created?.id) {
-                  await selectAgent(created.id);
-                }
-                return;
-              }
-              if (ans.action === 'Models') {
-                if (!args) {
-                  openModuleConfig('providers');
-                  return;
-                }
-                if (!selectedAgentId) {
-                  setDraftModel(args);
-                  return;
-                }
-              }
-              if (ans.action === 'Modules') {
-                void sdk.navigation.navigateApp('/central/detail');
-                return;
-              }
-              if (ans.action === 'Reload') {
-                try {
-                  const res = await rpc<{ summary?: string }>({ op: 'reload_config' });
-                  showToast(res?.summary || t('reloadedModuleConfig'), 'success');
-                } catch (err) {
-                  showToast(
-                    t('reloadFailed', { error: err instanceof Error ? err.message : String(err) }),
-                    'error',
-                  );
-                }
-                return;
-              }
-            }
-            if (selectedAgentId) {
-              try {
-                await rpc({ op: 'run_slash', agent_id: selectedAgentId, line: ans?.line ?? trimmed });
-              } catch (err) {
-                showToast(err instanceof Error ? err.message : String(err), 'error');
-              }
-            }
-          }}
-          onResolveSlash={async (line, selected) => {
-            const ans = await rpc<SlashAnswer | null>({
-              op: 'resolve_slash',
-              line,
-              selected,
-            });
-            return ans?.line ?? null;
-          }}
+          onInterrupt={handleInterrupt}
+          onWithdraw={handleWithdraw}
+          onRunSlash={handleRunSlash}
+          onResolveSlash={handleResolveSlash}
           busy={liveState.busy}
           usage={selectedAgent?.usage ?? null}
-          onCompact={
-            selectedAgentId
-              ? async () => {
-                  try {
-                    await rpc({ op: 'compact', agent_id: selectedAgentId });
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : String(err), 'error');
-                  }
-                }
-              : undefined
-          }
+          onCompact={selectedAgentId ? handleCompact : undefined}
           models={models}
+          modelsLoaded={modelsLoaded}
           selectedModel={effectiveModel}
           selectedEffort={effectiveEffort}
+          modelMenuOpen={modelMenuOpen}
+          onModelMenuOpenChange={setModelMenuOpen}
           onConfigureModels={() => openModuleConfig('providers')}
-          onSelectModel={(model, effort) => {
-            if (!selectedAgentId) {
-              setDraftModel(model);
-              setDraftEffort(effort);
-              return;
-            }
-            const targetId = selectedAgentId;
-            const modelChanged = model !== (selectedAgent?.model ?? '');
-            const effortChanged = effort !== (selectedAgent?.effort ?? null);
-            if (!modelChanged && !effortChanged) return;
-            setPendingModelChange({ agentId: targetId, model, effort });
-            void (async () => {
-              try {
-                if (modelChanged) {
-                  await rpc({ op: 'set_model', agent_id: targetId, model });
-                }
-                if (effort !== null ? modelChanged || effortChanged : !modelChanged && effortChanged) {
-                  await rpc({ op: 'set_effort', agent_id: targetId, effort });
-                }
-              } catch (err) {
-                setPendingModelChange((prev) => (prev?.agentId === targetId ? null : prev));
-                showToast(err instanceof Error ? err.message : String(err), 'error');
-              }
-            })();
-          }}
+          onSelectModel={handleSelectModel}
           commands={commands}
           uploading={uploading}
           />

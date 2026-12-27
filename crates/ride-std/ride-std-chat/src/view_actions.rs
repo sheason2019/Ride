@@ -12,7 +12,7 @@ use crate::model::{
 use crate::pending_model;
 use crate::ride::ratatui::dom::Surface;
 use crate::ride::ratatui::types::{HostAction, LogLevel};
-use crate::state::ChatView;
+use crate::state::{ChatView, ModelStatus};
 use crate::ui;
 
 impl ChatView {
@@ -22,6 +22,36 @@ impl ChatView {
     }
 
     pub(super) async fn submit_composer(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        let is_slash = self.composer.input.trim_start().starts_with('/')
+            && self.composer.attachments.is_empty();
+        if !is_slash {
+            let status = self.model_status();
+            if status == ModelStatus::Invalid {
+                let model = self.effective_model().unwrap_or_default().to_string();
+                let msg = format!(
+                    "模型 `{model}` 不可用，请重新选择（{}）",
+                    self.available_models_summary()
+                );
+                self.last_error = Some(msg.clone());
+                surface.toast(LogLevel::Error, &msg);
+                let _ = surface.open_modal(ROUTE_MODELS, None);
+                return;
+            }
+            if status == ModelStatus::NoModels {
+                let msg = "当前无可用模型，请先配置模型供应商".to_string();
+                self.last_error = Some(msg.clone());
+                surface.toast(LogLevel::Warn, &msg);
+                let _ = surface.open_modal(ROUTE_CONFIG, Some(r#"{"section":"providers"}"#));
+                return;
+            }
+            if status == ModelStatus::Missing {
+                let msg = "请先选择模型后再发送消息".to_string();
+                self.last_error = Some(msg.clone());
+                surface.toast(LogLevel::Warn, &msg);
+                let _ = surface.open_modal(ROUTE_MODELS, None);
+                return;
+            }
+        }
         let slash_sel = self.composer.slash_selected as u32;
         let Some((text, staged)) = self.composer.take_submission() else {
             return;
@@ -55,6 +85,7 @@ impl ChatView {
             }
         };
 
+        let chosen_model = self.effective_model().map(str::to_string);
         if let Some(id) = self.active_agent_id.clone() {
             if let Err(err) = ui::rpc_json::<_, Value>(
                 &json!({ "op": "send_chat", "agent_id": id, "text": text, "media": media }),
@@ -65,13 +96,17 @@ impl ChatView {
                 surface.toast(LogLevel::Error, &err);
                 return;
             }
+            if let Some(model) = chosen_model {
+                self.pending_model = Some(model.clone());
+                pending_model::set(Some(model));
+            }
             return;
         }
 
         match ui::rpc_json::<_, AgentView>(&json!({
             "op": "start_agent",
             "name": "",
-            "model": self.pending_model,
+            "model": chosen_model,
             "effort": null,
             "text": text,
             "media": media,
@@ -80,8 +115,9 @@ impl ChatView {
         {
             Ok(agent) => {
                 let id = agent.id;
-                if self.pending_model.take().is_some() {
-                    pending_model::set(None);
+                if let Some(model) = chosen_model {
+                    self.pending_model = Some(model.clone());
+                    pending_model::set(Some(model));
                 }
                 self.switch_selected_agent(surface, dom, Some(id.clone()))
                     .await;
@@ -157,25 +193,29 @@ impl ChatView {
             SlashRouteDecision::NewAgent { name } if name.is_empty() => {
                 self.start_fresh_view(surface, dom).await;
             }
-            SlashRouteDecision::NewAgent { name } => match ui::rpc_json::<_, AgentView>(&json!({
-                "op": "create_agent",
-                "name": name,
-                "model": self.pending_model,
-                "effort": null,
-            }))
-            .await
-            {
-                Ok(agent) => {
-                    let id = agent.id;
-                    if self.pending_model.take().is_some() {
-                        pending_model::set(None);
+            SlashRouteDecision::NewAgent { name } => {
+                let chosen_model = self.effective_model().map(str::to_string);
+                match ui::rpc_json::<_, AgentView>(&json!({
+                    "op": "create_agent",
+                    "name": name,
+                    "model": chosen_model,
+                    "effort": null,
+                }))
+                .await
+                {
+                    Ok(agent) => {
+                        let id = agent.id;
+                        if let Some(model) = chosen_model {
+                            self.pending_model = Some(model.clone());
+                            pending_model::set(Some(model));
+                        }
+                        self.switch_selected_agent(surface, dom, Some(id.clone()))
+                            .await;
+                        ui::state_set_active_agent(Some(&id)).await;
                     }
-                    self.switch_selected_agent(surface, dom, Some(id.clone()))
-                        .await;
-                    ui::state_set_active_agent(Some(&id)).await;
+                    Err(err) => self.last_error = Some(err),
                 }
-                Err(err) => self.last_error = Some(err),
-            },
+            }
             SlashRouteDecision::OpenModelsModal => {
                 let _ = surface.open_modal(ROUTE_MODELS, None);
             }
@@ -207,7 +247,14 @@ impl ChatView {
                     .await
                     {
                         self.last_error = Some(err);
+                    } else {
+                        self.pending_model = Some(model.clone());
+                        pending_model::set(Some(model));
                     }
+                } else if self.models_loaded && !self.models.iter().any(|m| m.name == model) {
+                    let msg = format!("未知模型 `{model}`（{}）", self.available_models_summary());
+                    self.last_error = Some(msg.clone());
+                    surface.toast(LogLevel::Error, &msg);
                 } else {
                     self.pending_model = Some(model.clone());
                     pending_model::set(Some(model));

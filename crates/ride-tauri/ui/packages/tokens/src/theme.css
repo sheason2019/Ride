@@ -54,6 +54,7 @@
   --color-glass-field-focus: var(--glass-field-focus-bg);
   --color-glass-field-border: var(--glass-field-border);
   --color-glass-inset: var(--glass-inset-bg);
+  --color-glass-overlay: var(--glass-overlay-bg);
   --color-glass-scrim: var(--glass-scrim-bg);
 
   /* Ride extended semantic & M3 compatibility colors */

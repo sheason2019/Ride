@@ -65,10 +65,7 @@ async fn read_catalog() -> Result<CatalogResponse, String> {
     )
     .await?;
     if bytes.is_empty() {
-        return Ok(CatalogResponse {
-            default_model: None,
-            models: Vec::new(),
-        });
+        return Ok(CatalogResponse { models: Vec::new() });
     }
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
@@ -77,28 +74,41 @@ pub(crate) async fn list_models() -> Result<Vec<PublicModel>, String> {
     Ok(read_catalog().await?.models)
 }
 
-pub(crate) async fn resolve_initial_model(requested: Option<&str>) -> Result<String, String> {
-    let catalog = read_catalog().await?;
-    if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-        if !catalog.models.is_empty() && !catalog.models.iter().any(|m| m.name == req) {
-            return Err(format!("unknown model `{req}`"));
-        }
-        return Ok(req.to_string());
+fn validate_model_in_catalog(requested: &str, models: &[PublicModel]) -> Result<String, String> {
+    let clean = requested.trim();
+    if clean.is_empty() {
+        return Err("no narrator model selected; please select a model in save settings".into());
     }
-    catalog
-        .default_model
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            catalog
-                .models
-                .iter()
-                .find(|m| m.is_default)
-                .map(|m| m.name.clone())
-        })
-        .or_else(|| catalog.models.first().map(|m| m.name.clone()))
-        .ok_or_else(|| {
-            "no narrator models configured; please add a model provider in settings".into()
-        })
+    if models.iter().any(|m| m.name == clean) {
+        return Ok(clean.to_string());
+    }
+    if models.is_empty() {
+        Err(format!("unknown model `{clean}` (no models configured)"))
+    } else {
+        let available: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        Err(format!(
+            "unknown model `{clean}` (available: {})",
+            available.join(", ")
+        ))
+    }
+}
+
+pub(crate) async fn validate_optional_model(
+    requested: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let catalog = read_catalog().await?;
+    validate_model_in_catalog(req, &catalog.models).map(Some)
+}
+
+pub(crate) async fn ensure_valid_save_model(model: Option<&str>) -> Result<String, String> {
+    let catalog = read_catalog().await?;
+    let Some(req) = model.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("no narrator model selected; please select a model in save settings".into());
+    };
+    validate_model_in_catalog(req, &catalog.models)
 }
 
 pub(crate) async fn update_save_agent_config(
@@ -132,13 +142,13 @@ pub(crate) async fn update_save_agent_config(
 
 pub(crate) async fn create_save_agent(
     novel_id: &str,
-    model: &str,
+    model: Option<&str>,
     effort: Option<&str>,
 ) -> Result<AgentView, String> {
     let extra = serde_json::json!({ "novel_id": novel_id }).to_string();
     match call_agent(&ApiRequest::Create(CreateRequest {
         name: String::new(),
-        model: Some(model.to_string()),
+        model: model.map(str::to_string),
         effort: effort.map(str::to_string),
         group: Some(NOVEL_GROUP.to_string()),
         extra_json: Some(extra),
@@ -433,5 +443,43 @@ pub(crate) fn resolve_controls(
                 (fallback_choices(), None)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_model(name: &str) -> PublicModel {
+        PublicModel {
+            name: name.into(),
+            provider: "zhipu".into(),
+            id: name.into(),
+            context_length: Some(128_000),
+            max_output_tokens: 8192,
+            efforts: Vec::new(),
+            compact_effort: None,
+            vision: false,
+        }
+    }
+
+    #[test]
+    fn validate_model_in_catalog_requires_exact_match_and_lists_available() {
+        let models = vec![sample_model("glm-5.3-flash"), sample_model("glm-5.4")];
+        assert_eq!(
+            validate_model_in_catalog("glm-5.4", &models).unwrap(),
+            "glm-5.4"
+        );
+        let missing = validate_model_in_catalog("   ", &models).unwrap_err();
+        assert!(missing.contains("no narrator model selected"), "{missing}");
+        let mismatch = validate_model_in_catalog("GLM-5.3-flash", &models).unwrap_err();
+        assert!(
+            mismatch.contains("unknown model `GLM-5.3-flash`"),
+            "{mismatch}"
+        );
+        assert!(mismatch.contains("glm-5.3-flash"), "{mismatch}");
+        assert!(mismatch.contains("glm-5.4"), "{mismatch}");
+        let empty = validate_model_in_catalog("glm-5.4", &[]).unwrap_err();
+        assert!(empty.contains("no models configured"), "{empty}");
     }
 }

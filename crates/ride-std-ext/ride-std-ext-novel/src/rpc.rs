@@ -19,10 +19,13 @@ fn ok_json(data: Value) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) async fn build_save_session(save_id: &str) -> Result<SaveSessionView, String> {
-    let summary = store::get_save(save_id).ok_or_else(|| format!("save `{save_id}` not found"))?;
+    let mut summary =
+        store::get_save(save_id).ok_or_else(|| format!("save `{save_id}` not found"))?;
     let bp = store::get_novel(&summary.novel_id)
         .ok_or_else(|| format!("novel `{}` not found", summary.novel_id))?;
     let agent = get_agent(save_id, true).await?;
+    summary.model = agent.meta.model.clone();
+    summary.effort = agent.meta.effort.clone();
     let records = page_records(save_id).await?;
     let scenes = project_scenes(&records);
     let mut state = read_save_state(save_id)
@@ -96,9 +99,9 @@ async fn handle_create_save(
     title: Option<String>,
     effort: Option<String>,
 ) -> Result<Vec<u8>, String> {
-    let resolved_model = agent_bridge::resolve_initial_model(model.as_deref()).await?;
+    let validated_model = agent_bridge::validate_optional_model(model.as_deref()).await?;
     let bp = store::get_novel(&novel_id).ok_or_else(|| format!("novel `{novel_id}` not found"))?;
-    let agent = create_save_agent(&bp.id, &resolved_model, effort.as_deref()).await?;
+    let agent = create_save_agent(&bp.id, validated_model.as_deref(), effort.as_deref()).await?;
     let save_id = agent.meta.id.clone();
     let first_chapter = bp
         .script
@@ -143,10 +146,15 @@ async fn handle_start_save(save_id: String) -> Result<Vec<u8>, String> {
     let mut state = read_save_state(&save_id)
         .await?
         .ok_or_else(|| "save state not initialized".to_string())?;
+    let agent = get_agent(&save_id, true).await?;
+    agent_bridge::ensure_valid_save_model(agent.meta.model.as_deref().or(summary.model.as_deref()))
+        .await?;
     let records = page_records(&save_id).await?;
     if !records.is_empty() {
         return Err("save has already started".into());
     }
+    summary.model = agent.meta.model.clone();
+    summary.effort = agent.meta.effort.clone();
     state.turn_count = 1;
     state.choices.clear();
     state.free_input = None;
@@ -170,6 +178,8 @@ async fn handle_choose_action(
         .await?
         .ok_or_else(|| "save state not initialized".to_string())?;
     let agent = get_agent(&save_id, true).await?;
+    agent_bridge::ensure_valid_save_model(agent.meta.model.as_deref().or(summary.model.as_deref()))
+        .await?;
     let records = page_records(&save_id).await?;
     let scenes = project_scenes(&records);
     let (available_choices, available_input) =

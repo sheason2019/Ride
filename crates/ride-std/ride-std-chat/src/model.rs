@@ -52,7 +52,9 @@ pub enum PeerStreamEvent {
     Agents {
         data: Vec<AgentView>,
     },
-    Models,
+    Models {
+        data: Vec<ModelView>,
+    },
     Commands {
         data: Vec<SlashCommand>,
     },

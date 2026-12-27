@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Button,
   Chip,
+  CollapsibleContent,
   GlassSection,
   GlassSectionEmpty,
   GlassSectionHeader,
@@ -24,7 +25,6 @@ import {
   createEmptyNamedEntry,
   isFieldVisible,
   nextDraftId,
-  summarizeNamedEntry,
   type ConfigField,
   type ConfigNode,
   type KvPairDraft,
@@ -373,6 +373,7 @@ function NamedMapEditor({
 }) {
   const { t } = useTranslation();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [lastAddedId, setLastAddedId] = useState<string | null>(null);
   const itemLabel = formatCjkSpacing(
     resolveI18nLabel(node.item_label, node.item_label_i18n, language),
   );
@@ -391,6 +392,7 @@ function NamedMapEditor({
 
   const addEntry = () => {
     const created = createEmptyNamedEntry(node.fields);
+    setLastAddedId(created.idKey);
     setExpandedIds((prev) => ({ ...prev, [created.idKey]: true }));
     onChange([...entries, created]);
   };
@@ -441,7 +443,6 @@ function NamedMapEditor({
           const displayName = formatCjkSpacing(
             entry.key.trim() || t('untitledEntry', { item: itemLabel }),
           );
-          const summary = summarizeNamedEntry(entry, node.summary_fields, node.fields);
           return (
             <div key={entry.idKey} className="flex flex-col">
               <div
@@ -463,19 +464,15 @@ function NamedMapEditor({
                 >
                   <ChevronRight
                     size={14}
+                    aria-hidden="true"
                     className={cn(
-                      'shrink-0 text-muted-foreground transition-transform duration-150',
-                      isOpen && 'rotate-90',
+                      'shrink-0 text-muted-foreground transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
+                      isOpen && 'rotate-90 text-foreground',
                     )}
                   />
                   <span className="truncate text-sm font-medium text-foreground">
                     {displayName}
                   </span>
-                  {!isOpen && summary && (
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                      {summary}
-                    </span>
-                  )}
                 </button>
                 {isOpen && (
                   <Button
@@ -491,7 +488,10 @@ function NamedMapEditor({
                   </Button>
                 )}
               </div>
-              {isOpen && (
+              <CollapsibleContent
+                open={isOpen}
+                animateInitialOpen={lastAddedId === entry.idKey}
+              >
                 <div className="flex flex-col gap-3.5 border-t border-glass-lead-line-subtle px-4 py-3.5">
                   <TextField
                     label={keyLabel}
@@ -523,7 +523,7 @@ function NamedMapEditor({
                     depth={depth + 1}
                   />
                 </div>
-              )}
+              </CollapsibleContent>
             </div>
           );
         })

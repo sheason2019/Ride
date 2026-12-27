@@ -1,7 +1,7 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { RideMotionProvider, ToastProvider, TooltipProvider } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
@@ -714,5 +714,287 @@ describe('NovelApp C-End Dynamic Novel MiniApp UI', () => {
     await waitFor(() => {
       expect(screen.getByText('provider unavailable')).toBeInTheDocument();
     });
+  });
+
+  it('requires explicit model selection for unstarted saves and blocks stale mid-story models', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const rpcCalls: Record<string, unknown>[] = [];
+    const saveState: NovelSaveSummary = {
+      save_id: 'save-no-model',
+      novel_id: 'mist-harbor-clocktower',
+      title: '存档 1',
+      chapter_title: '第一幕',
+      turn_count: 0,
+      model: undefined,
+      updated_at: '100',
+    };
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      rpcCalls.push(req);
+      if (req.op === 'list_models') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              models: [
+                { name: 'glm-5.3-flash', provider: 'zhipu', id: 'glm-5.3-flash' },
+                { name: 'glm-5.4', provider: 'zhipu', id: 'glm-5.4' },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (req.op === 'update_save_config') {
+        if (typeof req.model === 'string') saveState.model = req.model;
+        return new Response(JSON.stringify({ ok: true, data: { save: { ...saveState } } }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    sessionStorage.setItem(
+      'ride.novel.route',
+      JSON.stringify({ kind: 'play', novelId: 'mist-harbor-clocktower', saveId: 'save-no-model' }),
+    );
+
+    render(
+      <RideMotionProvider>
+        <TooltipProvider>
+          <ToastProvider>
+            <NovelApp sdk={makeSdk()} />
+          </ToastProvider>
+        </TooltipProvider>
+      </RideMotionProvider>,
+    );
+
+    const es = MockEventSource.instances.find((i) => i.url.includes('save_id=save-no-model'))!;
+    act(() => {
+      es.emit({
+        type: 'snapshot',
+        session: {
+          save: { ...saveState },
+          novel_title: '雾港旧钟楼',
+          state: {
+            novel_id: 'mist-harbor-clocktower',
+            save_id: 'save-no-model',
+            title: '存档 1',
+            chapter_title: '第一幕',
+            turn_count: 0,
+            choices: [],
+          },
+          characters: [],
+          scenes: [],
+          busy: false,
+          status: 'idle',
+          choices: [],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-model-status-badge')).toHaveTextContent('未选择模型');
+      expect(screen.getByTestId('novel-begin-story-btn')).toBeDisabled();
+    });
+
+    await user.click(screen.getByTestId('novel-choose-model-btn'));
+    await user.click(await screen.findByTestId('novel-model-option-glm-5.4'));
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-begin-story-btn')).toBeEnabled();
+    });
+
+    // Mid-story stale model blocks choices until re-selected
+    act(() => {
+      es.emit({
+        type: 'snapshot',
+        session: {
+          save: { ...saveState, model: 'GLM-5.3-flash', turn_count: 2 },
+          novel_title: '雾港旧钟楼',
+          state: {
+            novel_id: 'mist-harbor-clocktower',
+            save_id: 'save-no-model',
+            title: '存档 1',
+            chapter_title: '第二幕',
+            turn_count: 2,
+            last_presented_turn_id: 't2',
+            choices: [
+              { id: 'c1', label: '推门', tone: 'primary' },
+              { id: 'c2', label: '离开', tone: 'cautious' },
+            ],
+          },
+          characters: [],
+          scenes: [{ id: 's1', role: 'narrator', text: '门后传来滴答声。', streaming: false }],
+          busy: false,
+          status: 'idle',
+          choices: [
+            { id: 'c1', label: '推门', tone: 'primary' },
+            { id: 'c2', label: '离开', tone: 'cautious' },
+          ],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('novel-model-alert')).toHaveTextContent('GLM-5.3-flash');
+      expect(screen.getByTestId('novel-choice-submit-btn')).toBeDisabled();
+    });
+
+    await user.click(screen.getByTestId('novel-choice-btn-c1'));
+    expect(screen.getByTestId('novel-choice-submit-btn')).toBeDisabled();
+    expect(rpcCalls.some((c) => c.op === 'choose_action')).toBe(false);
+
+    await user.click(screen.getByTestId('novel-fix-model-btn'));
+    await user.click(await screen.findByTestId('novel-model-option-glm-5.3-flash'));
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('novel-model-alert')).not.toBeInTheDocument();
+      expect(screen.getByTestId('novel-choice-submit-btn')).toBeEnabled();
+    });
+  });
+
+  it('anchors initial snapshot and streaming deltas synchronously without smooth scrollIntoView or upward-scroll yank', async () => {
+    await i18n.changeLanguage('zh');
+    const user = userEvent.setup();
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollIntoViewSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    try {
+      sessionStorage.setItem(
+        'ride.novel.route',
+        JSON.stringify({
+          kind: 'play',
+          novelId: 'mist-harbor-clocktower',
+          saveId: 'save-scroll',
+        }),
+      );
+
+      globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (req.op === 'list_models') {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                models: [{ name: 'glm-5.4', provider: 'zhipu', id: 'glm-5.4' }],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, data: { accepted: true } }), {
+          status: 200,
+        });
+      }) as unknown as typeof fetch;
+
+      render(
+        <RideMotionProvider>
+          <TooltipProvider>
+            <ToastProvider>
+              <NovelApp sdk={makeSdk()} />
+            </ToastProvider>
+          </TooltipProvider>
+        </RideMotionProvider>,
+      );
+
+      const scroller = await screen.findByTestId('novel-play-scroller');
+      let mockScrollHeight = 1600;
+      let mockScrollTop = 0;
+      Object.defineProperty(scroller, 'clientHeight', {
+        configurable: true,
+        get: () => 500,
+      });
+      Object.defineProperty(scroller, 'scrollHeight', {
+        configurable: true,
+        get: () => mockScrollHeight,
+      });
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        get: () => mockScrollTop,
+        set: (value: number) => {
+          mockScrollTop = Math.max(0, Math.min(value, Math.max(0, mockScrollHeight - 500)));
+        },
+      });
+
+      const es = MockEventSource.instances.find((i) => i.url.includes('save_id=save-scroll'))!;
+      const baseSnapshot: SaveSessionView = {
+        save: {
+          save_id: 'save-scroll',
+          novel_id: 'mist-harbor-clocktower',
+          title: '存档 1',
+          chapter_title: '第一幕',
+          turn_count: 2,
+          model: 'glm-5.4',
+          updated_at: '100',
+        },
+        novel_title: '雾港旧钟楼',
+        state: {
+          novel_id: 'mist-harbor-clocktower',
+          save_id: 'save-scroll',
+          title: '存档 1',
+          chapter_title: '第一幕',
+          turn_count: 2,
+          choices: [],
+        },
+        characters: [],
+        scenes: [
+          { id: 's1', role: 'narrator', text: '旧钟楼的雨夜很冷。', streaming: false },
+          { id: 's2', role: 'narrator', text: '潮声撞击石堤。', streaming: false },
+        ],
+        busy: true,
+        status: 'running',
+        choices: [],
+      };
+
+      // 1. Opening an existing multi-scene save lands instantly without smooth scrollIntoView.
+      act(() => {
+        es.emit({ type: 'snapshot', session: baseSnapshot });
+      });
+      expect(scroller.scrollTop).toBe(1100);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+      // 2. Streaming prose follows synchronously while pinned.
+      mockScrollHeight = 1750;
+      act(() => {
+        es.emit({ type: 'prose_delta', turn_id: 't3', delta: '远处传来第十三声钟响。' });
+      });
+      expect(scroller.scrollTop).toBe(1250);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+      // 3. Scrolling up even 50px (inside old 140px threshold) unpins immediately and resists yanking.
+      fireEvent.wheel(scroller, { deltaY: -40 });
+      scroller.scrollTop = 1200; // maxTop = 1750 - 500 = 1250 -> 50px above bottom
+      fireEvent.scroll(scroller);
+
+      mockScrollHeight = 1900;
+      act(() => {
+        es.emit({ type: 'prose_delta', turn_id: 't3', delta: '雾里亮起一盏提灯。' });
+        es.emit({
+          type: 'turn_presented',
+          state: { ...baseSnapshot.state, turn_count: 3, last_presented_turn_id: 't3' },
+          choices: [{ id: 'next', label: '继续前进', tone: 'primary' }],
+        });
+        es.emit({ type: 'status', busy: false, status: 'idle' });
+      });
+      expect(scroller.scrollTop).toBe(1200);
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+      // 4. Explicit player action re-pins to bottom.
+      await user.click(await screen.findByTestId('novel-choice-btn-next'));
+      await waitFor(() => {
+        expect(scroller.scrollTop).toBe(1400);
+      });
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

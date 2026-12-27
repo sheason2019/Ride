@@ -172,7 +172,7 @@ impl MountedDom {
             .map(|r| ListItem {
                 id: r.row_id.clone(),
                 label: r.label.clone(),
-                subtitle: r.subtitle.clone(),
+                subtitle: None,
                 badge: r.badge.clone(),
                 badge_tone: Tone::Secondary,
                 disabled: false,
@@ -251,7 +251,7 @@ pub async fn run_surface(surface: Surface) {
                     continue;
                 }
                 let relevant = match serde_json::from_str::<crate::model::PeerStreamEvent>(&json) {
-                    Ok(crate::model::PeerStreamEvent::Models)
+                    Ok(crate::model::PeerStreamEvent::Models { .. })
                     | Ok(crate::model::PeerStreamEvent::Commands { .. }) => {
                         state.agent_id.is_none()
                     }

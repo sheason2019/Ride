@@ -24,7 +24,7 @@ export function TooltipContent({
         <BaseTooltip.Popup
           data-slot="tooltip-content"
           className={cn(
-            'glass-pane-elevated z-70 max-w-xs origin-[var(--transform-origin)] rounded-lg px-2.5 py-1 text-xs font-medium text-foreground outline-none transition-[scale,opacity] duration-[150ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[100ms]',
+            'glass-pane-overlay z-70 max-w-xs origin-[var(--transform-origin)] rounded-lg px-2.5 py-1 text-xs font-medium text-foreground outline-none transition-[scale,opacity] duration-[150ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[100ms]',
             className,
           )}
           {...props}

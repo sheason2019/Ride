@@ -256,12 +256,11 @@ export function ChatNavDrawer({
               }
             />
             <PopoverContent
-              surface="drawer"
               side="top"
               align="end"
               sideOffset={8}
               data-testid="drawer-preferences-popover"
-              className="flex w-64 flex-col gap-3.5 border-0 p-3.5"
+              className="flex w-64 flex-col gap-3.5 p-3.5"
             >
               <PreferenceRadioGroup
                 label={t('colorTheme')}

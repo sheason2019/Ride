@@ -24,13 +24,12 @@ export interface ScrollAnchorVirtualizer {
 export interface UseChatScrollAnchorOptions {
   selectedAgentId: string | null;
   rowCount: number;
-  totalSize: number;
+  totalSize?: number;
   tickSeq: number;
   trailingSlotRev?: number;
   hasActivity: boolean;
   scrollContainerRef: MutableRefObject<HTMLDivElement | null>;
-  virtualizerRef: MutableRefObject<ScrollAnchorVirtualizer | null>;
-  onPinnedChange?: (pinned: boolean) => void;
+  virtualizerRef?: MutableRefObject<ScrollAnchorVirtualizer | null>;
 }
 
 interface ScrollMetrics {
@@ -49,13 +48,12 @@ function nowMs(): number {
 export function useChatScrollAnchor({
   selectedAgentId,
   rowCount,
-  totalSize,
+  totalSize = 0,
   tickSeq,
   trailingSlotRev = 0,
   hasActivity,
   scrollContainerRef,
   virtualizerRef,
-  onPinnedChange,
 }: UseChatScrollAnchorOptions) {
   const scrollContentRef = useRef<HTMLDivElement>(null);
   const atEndRef = useRef(true);
@@ -63,20 +61,16 @@ export function useChatScrollAnchor({
   totalSizeRef.current = totalSize;
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  const setPinned = useCallback(
-    (next: boolean) => {
-      atEndRef.current = next;
-      onPinnedChange?.(next);
-    },
-    [onPinnedChange],
-  );
+  const setPinned = useCallback((next: boolean) => {
+    atEndRef.current = next;
+  }, []);
 
   const lastScrollMetricsRef = useRef<ScrollMetrics>(EMPTY_METRICS);
   const lastPinTopRef = useRef<number | null>(null);
   const landedAgentRef = useRef<string | null>(null);
   const upwardIntentUntilRef = useRef(0);
   const pointerDownRef = useRef(false);
-  const touchStartYRef = useRef<number | null>(null);
+  const touchLastYRef = useRef<number | null>(null);
 
   const recordMetrics = useCallback(
     (el: HTMLDivElement, topOverride?: number) => {
@@ -84,7 +78,7 @@ export function useChatScrollAnchor({
         top: topOverride ?? el.scrollTop,
         height: el.scrollHeight,
         client: el.clientHeight,
-        virtualTotal: virtualizerRef.current?.getTotalSize?.() ?? totalSizeRef.current,
+        virtualTotal: virtualizerRef?.current?.getTotalSize?.() ?? totalSizeRef.current,
       };
     },
     [virtualizerRef],
@@ -93,7 +87,7 @@ export function useChatScrollAnchor({
   const unpinFromBottom = useCallback(() => {
     setPinned(false);
     lastPinTopRef.current = null;
-    virtualizerRef.current?.cancelScroll();
+    virtualizerRef?.current?.cancelScroll();
   }, [setPinned, virtualizerRef]);
 
   const pinToBottom = useCallback(
@@ -103,8 +97,8 @@ export function useChatScrollAnchor({
         upwardIntentUntilRef.current = 0;
         setShowScrollBottom(false);
       }
-      if (useVirtualEnd && (virtualizerRef.current?.options.count ?? 0) > 0) {
-        virtualizerRef.current?.scrollToEnd({ behavior: 'auto' });
+      if (useVirtualEnd && (virtualizerRef?.current?.options.count ?? 0) > 0) {
+        virtualizerRef?.current?.scrollToEnd({ behavior: 'auto' });
       }
       const el = scrollContainerRef.current;
       if (!el) return;
@@ -145,6 +139,7 @@ export function useChatScrollAnchor({
   useEffect(() => {
     const clearPointer = () => {
       pointerDownRef.current = false;
+      touchLastYRef.current = null;
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowUp' && e.key !== 'PageUp' && e.key !== 'Home') return;
@@ -225,25 +220,31 @@ export function useChatScrollAnchor({
   );
 
   const onTouchStart = useCallback((e: TouchEvent<HTMLDivElement>) => {
-    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    touchLastYRef.current = e.touches[0]?.clientY ?? null;
   }, []);
 
   const onTouchMove = useCallback(
     (e: TouchEvent<HTMLDivElement>) => {
-      const startY = touchStartYRef.current;
+      const lastY = touchLastYRef.current;
       const curY = e.touches[0]?.clientY;
       const el = scrollContainerRef.current;
-      if (startY == null || curY == null || !el) return;
-      const dy = curY - startY;
-      if (dy > 2 && el.scrollHeight > el.clientHeight + 1) {
+      if (lastY == null || curY == null || !el) return;
+      const stepDy = curY - lastY;
+      if (Math.abs(stepDy) <= 1.5) return;
+      touchLastYRef.current = curY;
+      if (stepDy > 1.5 && el.scrollHeight > el.clientHeight + 1) {
         upwardIntentUntilRef.current = nowMs() + UPWARD_INTENT_HOLD_MS;
         unpinFromBottom();
-      } else if (dy < -2) {
+      } else if (stepDy < -1.5) {
         upwardIntentUntilRef.current = 0;
       }
     },
     [scrollContainerRef, unpinFromBottom],
   );
+
+  const onTouchEnd = useCallback(() => {
+    touchLastYRef.current = null;
+  }, []);
 
   const onPointerDown = useCallback(() => {
     pointerDownRef.current = true;
@@ -254,7 +255,7 @@ export function useChatScrollAnchor({
       const el = e.currentTarget;
       const distFromEnd = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
       const prev = lastScrollMetricsRef.current;
-      const virtualTotal = virtualizerRef.current?.getTotalSize?.() ?? totalSizeRef.current;
+      const virtualTotal = virtualizerRef?.current?.getTotalSize?.() ?? totalSizeRef.current;
       const prevDistFromEnd =
         prev.height > 0 ? Math.max(0, prev.height - prev.top - prev.client) : 0;
       const userUpwardActive = nowMs() < upwardIntentUntilRef.current || pointerDownRef.current;
@@ -333,11 +334,13 @@ export function useChatScrollAnchor({
 
   return {
     scrollContentRef,
+    atEndRef,
     showScrollBottom,
     pinToBottom,
     onWheel,
     onTouchStart,
     onTouchMove,
+    onTouchEnd,
     onPointerDown,
     onScroll,
   };

@@ -1326,7 +1326,7 @@ describe('Two-tier Central management & workspace shell (Sparse Two-View Drill-D
       expect(screen.queryByTestId('module-detail-view')).not.toBeInTheDocument();
       const dialog = await screen.findByRole('dialog');
       const dialogSurface = dialog.querySelector('[data-slot="dialog-motion"]') as HTMLElement;
-      expect(dialogSurface.className).toContain('glass-pane-drawer');
+      expect(dialogSurface.className).toContain('glass-pane-overlay');
       expect(dialog).toHaveTextContent('ride-std 版本不兼容');
       expect(dialog).toHaveTextContent('当前 Central 上的 ride-std 版本与 Peer 不兼容');
 

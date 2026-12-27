@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use crate::model::{
-    AgentView, ChromeSlotItem, PeerSnapshot, PeerStreamEvent, ROUTE_CONFIG, chrome_slot_text,
-    format_badges, now_utc_ms, translate_agent_status,
+    AgentView, ChromeSlotItem, ModelView, PeerSnapshot, PeerStreamEvent, ROUTE_CONFIG,
+    chrome_slot_text, format_badges, now_utc_ms, translate_agent_status,
 };
 use crate::pending_model;
 use crate::ride::ratatui::dom::{Node, Surface};
@@ -32,6 +32,7 @@ enum PanelMode {
 #[derive(Default)]
 pub struct AgentsModalState {
     agents: Vec<AgentView>,
+    models: Vec<ModelView>,
     chrome_slots: Vec<ChromeSlotItem>,
     active_agent_id: Option<String>,
     pending_model: Option<String>,
@@ -413,7 +414,13 @@ impl AgentsModalState {
                 disabled: false,
             });
         }
-        let new_desc = match &self.pending_model {
+        let resolved_model = crate::state::resolve_draft_model(
+            &self.models,
+            !self.models.is_empty(),
+            self.pending_model.as_deref(),
+            &self.agents,
+        );
+        let new_desc = match resolved_model {
             Some(m) => format!("当前待选模型：{m}"),
             None => "以空草稿启动全新对话".to_string(),
         };
@@ -431,6 +438,7 @@ impl AgentsModalState {
     async fn refresh(&mut self) {
         if let Ok(snap) = rpc_json::<_, PeerSnapshot>(&json!({ "op": "snapshot" })).await {
             self.agents = snap.agents;
+            self.models = snap.models;
             self.chrome_slots = snap.chrome_slots;
             self.active_agent_id = snap.selected;
         }
@@ -588,15 +596,22 @@ impl AgentsModalState {
     }
 
     async fn create_and_open_agent(&mut self, name: &str, surface: &Surface) {
-        let model = self.pending_model.clone();
+        let model = crate::state::resolve_draft_model(
+            &self.models,
+            !self.models.is_empty(),
+            self.pending_model.as_deref(),
+            &self.agents,
+        )
+        .map(str::to_string);
         match rpc_json::<_, AgentView>(
             &json!({ "op": "create_agent", "name": name, "model": model, "effort": null }),
         )
         .await
         {
             Ok(agent) => {
-                if self.pending_model.take().is_some() {
-                    pending_model::set(None);
+                if let Some(m) = model {
+                    self.pending_model = Some(m.clone());
+                    pending_model::set(Some(m));
                 }
                 let id = agent.id.clone();
                 let label = if agent.name.is_empty() {

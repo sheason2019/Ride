@@ -115,7 +115,8 @@ impl ChatDom {
             primary_meta: primary.as_deref(),
             secondary_meta: secondary.as_deref(),
             active_agent: view.active_agent(),
-            pending_model: view.pending_model.as_deref(),
+            pending_model: view.effective_model(),
+            model_status: view.model_status(),
             last_error: view.last_error.as_deref(),
             following_tail: view.history.following_tail(),
         });

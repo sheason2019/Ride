@@ -26,7 +26,6 @@ pub(crate) fn mcp_schema_json(current: &Value) -> Value {
             "key_label_i18n": { "zh": "服务名称" },
             "key_placeholder": "e.g. filesystem, feishu",
             "key_placeholder_i18n": { "zh": "例如 filesystem、feishu" },
-            "summary_fields": ["type", "command", "url"],
             "fields": [
                 {
                     "key": "enabled",

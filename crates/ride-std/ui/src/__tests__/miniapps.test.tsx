@@ -174,7 +174,7 @@ describe('Chat MiniApps navigation & list view', () => {
     await waitFor(() => {
       expect(navigateApp).toHaveBeenCalledWith(
         '/m/ghcr.io%2Fexample%2Fnotes/miniapp/board?view=all',
-        { push: true },
+        { push: true, title: '笔记看板' },
       );
     });
 

@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ChevronRight, Plus, Power, PowerOff, Store, Trash2 } from 'lucide-react';
-import { AnimatePresence } from 'motion/react';
-import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
+  CollapsibleContent,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -14,7 +13,6 @@ import {
   GlassSectionEmpty,
   GlassSectionHeader,
   ProgressRing,
-  SPRING_DISCLOSURE,
   TextField,
   cn,
 } from '@ride/ui';
@@ -481,37 +479,21 @@ export function CentralExtensionsSection({
                     size={13}
                     aria-hidden="true"
                     className={cn(
-                      'transition-transform duration-150',
+                      'transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
                       incompatibleDetailsOpen && 'rotate-90',
                     )}
                   />
                   <span>{t('technicalDetails')}</span>
                 </button>
 
-                <AnimatePresence initial={false}>
-                  {incompatibleDetailsOpen && (
-                    <m.div
-                      key="incompatible-detail"
-                      data-testid="central-sync-detail"
-                      initial={{ height: 0, opacity: 0 }}
-                      animate={{
-                        height: 'auto',
-                        opacity: 1,
-                        transition: SPRING_DISCLOSURE.enter,
-                      }}
-                      exit={{
-                        height: 0,
-                        opacity: 0,
-                        transition: SPRING_DISCLOSURE.exit,
-                      }}
-                      className="overflow-hidden"
-                    >
-                      <pre className="mt-1.5 mb-0 max-h-36 overflow-auto rounded-xl bg-glass-inset p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
-                        {incompatibleDetailText}
-                      </pre>
-                    </m.div>
-                  )}
-                </AnimatePresence>
+                <CollapsibleContent
+                  open={incompatibleDetailsOpen}
+                  data-testid="central-sync-detail"
+                >
+                  <pre className="mt-1.5 mb-0 max-h-36 overflow-auto rounded-xl bg-glass-inset p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
+                    {incompatibleDetailText}
+                  </pre>
+                </CollapsibleContent>
               </div>
             )}
           </div>

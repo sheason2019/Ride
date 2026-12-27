@@ -14,7 +14,7 @@ import { IconButton, Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/u
 import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import type { ModelView, SlashCommand, TokenMeter } from '../shared/types';
 import { ContextIndicator } from './ContextIndicator';
-import { ModelSelector } from './ModelSelector';
+import { getModelStatus, ModelSelector } from './ModelSelector';
 
 export interface ComposerAttachment {
   id: string;
@@ -39,8 +39,11 @@ export interface ComposerProps {
   onResolveSlash?: (line: string, selected: number) => Promise<string | null>;
   busy: boolean;
   models: ModelView[];
+  modelsLoaded?: boolean;
   selectedModel: string;
   selectedEffort: string | null;
+  modelMenuOpen?: boolean;
+  onModelMenuOpenChange?: (open: boolean) => void;
   onSelectModel: (model: string, effort: string | null) => void;
   onConfigureModels?: () => void;
   usage?: TokenMeter | null;
@@ -66,8 +69,11 @@ export function Composer({
   onResolveSlash,
   busy,
   models,
+  modelsLoaded = true,
   selectedModel,
   selectedEffort,
+  modelMenuOpen,
+  onModelMenuOpenChange,
   onSelectModel,
   onConfigureModels,
   usage,
@@ -109,15 +115,14 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [value]);
 
-  const matchedModel = useMemo(
+  const currentModelObj = useMemo(
     () => models.find((m) => m.name === selectedModel),
     [models, selectedModel],
   );
-  const fallbackModel = useMemo(
-    () => models.find((m) => m.default) ?? models[0],
-    [models],
+  const modelStatus = useMemo(
+    () => getModelStatus(models, selectedModel, modelsLoaded),
+    [models, selectedModel, modelsLoaded],
   );
-  const currentModelObj = matchedModel ?? (selectedModel ? undefined : fallbackModel);
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files: File[] = [];
@@ -231,7 +236,14 @@ export function Composer({
   };
 
   const hasContent = value.trim().length > 0 || attachments.length > 0;
-  const canSubmit = hasContent && !uploading;
+  const isSlash = value.trim().startsWith('/');
+  const modelBlocked =
+    !isSlash &&
+    (modelStatus === 'missing' ||
+      modelStatus === 'invalid' ||
+      modelStatus === 'no_models' ||
+      (modelStatus === 'loading' && !selectedModel.trim()));
+  const canSubmit = hasContent && !uploading && !modelBlocked;
   const showStop = busy && !hasContent;
 
   return (
@@ -240,7 +252,7 @@ export function Composer({
         <div
           data-testid="slash-menu"
           role="listbox"
-          className="glass-pane-card absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col gap-0.5 rounded-2xl p-1.5"
+          className="glass-pane-overlay absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col gap-0.5 rounded-2xl p-1.5"
         >
           {slashMatches.map((cmd, idx) => {
             const active = idx === slashIndex;
@@ -359,8 +371,11 @@ export function Composer({
 
             <ModelSelector
               models={models}
+              modelsLoaded={modelsLoaded}
               selectedModel={selectedModel}
               selectedEffort={selectedEffort}
+              open={modelMenuOpen}
+              onOpenChange={onModelMenuOpenChange}
               onSelect={onSelectModel}
               onConfigureModels={onConfigureModels}
             />

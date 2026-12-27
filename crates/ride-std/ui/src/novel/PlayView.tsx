@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Play, Send, SlidersHorizontal, Square } from 'lucide-react';
+import { AlertTriangle, Check, Play, Send, SlidersHorizontal, Square } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   Badge,
@@ -18,12 +18,12 @@ import {
 } from '@ride/ui';
 import type { RideModuleSdk } from '@ride/sdk';
 import { MarkdownBody } from '../chat/MarkdownBody';
+import { useChatScrollAnchor } from '../chat/useChatScrollAnchor';
 import { L2TopBar } from '../shared/L2TopBar';
 import { novelRpc, subscribeNovelSaveStream } from './api';
 import type { NovelModelOption, NovelSaveSummary, SaveSessionView } from './types';
 
 const CHROME_TOP_EXPR = 'calc(var(--ride-chrome-top, 72px) + var(--inset-top, 0px))';
-const AUTO_SCROLL_THRESHOLD_PX = 140;
 
 export interface PlayViewProps {
   sdk?: RideModuleSdk;
@@ -40,28 +40,33 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
   const [submitting, setSubmitting] = useState(false);
   const [dossierOpen, setDossierOpen] = useState(false);
   const [models, setModels] = useState<NovelModelOption[]>([]);
+  const [modelsLoaded, setModelsLoaded] = useState(false);
   const [savingConfig, setSavingConfig] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
 
   useEffect(() => {
-    if (!dossierOpen) return;
-    setDraftTitle(session?.save.title ?? '');
     let alive = true;
     void novelRpc<{ models: NovelModelOption[] }>({ op: 'list_models' })
       .then((resp) => {
         if (alive && Array.isArray(resp.models)) {
           setModels(resp.models);
+          setModelsLoaded(true);
         }
       })
       .catch((err) => {
-        if (alive) {
+        if (alive && dossierOpen) {
           showToast(err instanceof Error ? err.message : String(err), 'error');
         }
       });
     return () => {
       alive = false;
     };
-  }, [dossierOpen, session?.save.title, showToast]);
+  }, [saveId, dossierOpen, showToast]);
+
+  useEffect(() => {
+    if (!dossierOpen) return;
+    setDraftTitle(session?.save.title ?? '');
+  }, [dossierOpen, session?.save.title]);
 
   const updateSaveConfig = async (
     key: string,
@@ -116,15 +121,6 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
     });
   }, [sdk, dossierOpen]);
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
-  const stickToBottomRef = useRef(true);
-
-  const handleScroll = () => {
-    const el = scrollerRef.current;
-    if (!el) return;
-    stickToBottomRef.current =
-      el.scrollHeight - el.scrollTop - el.clientHeight < AUTO_SCROLL_THRESHOLD_PX;
-  };
 
   useEffect(() => {
     const unsub = subscribeNovelSaveStream(saveId, (ev) => {
@@ -184,31 +180,66 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
     return unsub;
   }, [saveId]);
 
+  const saveModel = session?.save.model?.trim() ?? '';
+  const novelModelStatus: 'loading' | 'valid' | 'missing' | 'invalid' = !saveModel
+    ? 'missing'
+    : !modelsLoaded
+      ? 'loading'
+      : models.some((m) => m.name === saveModel)
+        ? 'valid'
+        : 'invalid';
+  const modelBlocked = novelModelStatus === 'missing' || novelModelStatus === 'invalid';
+
+  const activeFreeInput =
+    session && !session.busy && session.free_input?.enabled ? session.free_input : null;
+
   const lastSceneTextLen = session?.scenes[session.scenes.length - 1]?.text.length ?? 0;
+  const trailingSlotRev =
+    (session?.choices.length ?? 0) +
+    (activeFreeInput ? 100 : 0) +
+    (session?.error ? 1000 : 0) +
+    (modelBlocked ? 2000 : 0);
+
+  const {
+    scrollContentRef,
+    pinToBottom,
+    onWheel,
+    onTouchStart,
+    onTouchMove,
+    onTouchEnd,
+    onPointerDown,
+    onScroll,
+  } = useChatScrollAnchor({
+    selectedAgentId: saveId,
+    rowCount: session?.scenes.length ?? 0,
+    tickSeq: lastSceneTextLen,
+    trailingSlotRev,
+    hasActivity: Boolean(session?.busy),
+    scrollContainerRef: scrollerRef,
+  });
 
   useEffect(() => {
     setSelectedChoiceId(null);
   }, [saveId, session?.state.turn_count, session?.state.last_presented_turn_id]);
 
-  useEffect(() => {
-    if (stickToBottomRef.current) {
-      endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
-    }
-  }, [session?.scenes.length, session?.choices.length, session?.busy, lastSceneTextLen]);
-
-  const activeFreeInput =
-    session && !session.busy && session.free_input?.enabled ? session.free_input : null;
   const selectedChoice = session?.choices.find((c) => c.id === selectedChoiceId) ?? null;
   const trimmedFreeInput = activeFreeInput
     ? inputText.trim().slice(0, activeFreeInput.max_length)
     : '';
   const hasFreeInputText = trimmedFreeInput.length > 0;
   const canSubmit =
-    !submitting && !session?.busy && (selectedChoice !== null || hasFreeInputText);
+    !submitting &&
+    !session?.busy &&
+    !modelBlocked &&
+    (selectedChoice !== null || hasFreeInputText);
 
   const handleSubmitAction = async () => {
+    if (modelBlocked) {
+      setDossierOpen(true);
+      return;
+    }
     if (!canSubmit) return;
-    stickToBottomRef.current = true;
+    pinToBottom(false, true);
     setSubmitting(true);
     try {
       if (activeFreeInput && hasFreeInputText) {
@@ -239,8 +270,12 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
   };
 
   const handleStartStory = async () => {
+    if (modelBlocked) {
+      setDossierOpen(true);
+      return;
+    }
     if (submitting || session?.busy) return;
-    stickToBottomRef.current = true;
+    pinToBottom(false, true);
     setSubmitting(true);
     try {
       const res = await novelRpc<{ save?: NovelSaveSummary }>({
@@ -279,8 +314,12 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
     activeModelObj && Array.isArray(activeModelObj.efforts) ? activeModelObj.efforts : [];
 
   const handleDirectChoice = async (choiceId: string) => {
+    if (modelBlocked) {
+      setDossierOpen(true);
+      return;
+    }
     if (submitting || session?.busy) return;
-    stickToBottomRef.current = true;
+    pinToBottom(false, true);
     setSubmitting(true);
     try {
       await novelRpc({
@@ -318,14 +357,21 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
     >
       <div
         ref={scrollerRef}
-        onScroll={handleScroll}
+        onWheel={onWheel}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
+        onPointerDown={onPointerDown}
+        onScroll={onScroll}
         data-testid="novel-play-scroller"
-        className="h-full flex-1 overflow-y-auto"
+        className="h-full flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:none]"
       >
-        <SafeArea
-          bottomInset="keyboard"
-          minimum={{ top: CHROME_TOP_EXPR, left: 16, right: 16, bottom: 36 }}
-        >
+        <div ref={scrollContentRef}>
+          <SafeArea
+            bottomInset="keyboard"
+            minimum={{ top: CHROME_TOP_EXPR, left: 16, right: 16, bottom: 36 }}
+          >
           <div className="mx-auto flex w-full max-w-[680px] flex-col gap-5 pt-2">
             {!session ? (
               <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -351,26 +397,70 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
                     <div className="flex flex-col gap-3 px-5 pt-4 pb-3.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="secondary">{session.save.title}</Badge>
-                        {session.save.model && (
-                          <Badge variant="glass" className="font-mono text-[11px]">
-                            {session.save.model}
+                        {novelModelStatus === 'invalid' ? (
+                          <Badge
+                            variant="destructive"
+                            data-testid="novel-model-status-badge"
+                            className="font-mono text-[11px]"
+                          >
+                            <AlertTriangle size={12} />
+                            <span>
+                              {saveModel} · {t('modelUnavailable')}
+                            </span>
                           </Badge>
+                        ) : novelModelStatus === 'missing' ? (
+                          <Badge
+                            variant="warning"
+                            data-testid="novel-model-status-badge"
+                            className="text-[11px]"
+                          >
+                            {t('novelModelMissing')}
+                          </Badge>
+                        ) : (
+                          saveModel && (
+                            <Badge variant="glass" className="font-mono text-[11px]">
+                              {saveModel}
+                            </Badge>
+                          )
                         )}
-                        {session.save.effort && (
+                        {novelModelStatus === 'valid' && session.save.effort && (
                           <Badge variant="glass" className="font-mono text-[11px]">
                             {session.save.effort}
                           </Badge>
                         )}
                       </div>
-                      <p className="m-0 text-sm leading-relaxed text-muted-foreground">
-                        {formatCjkSpacing(t('novelPrestartHint'))}
+                      <p
+                        className={cn(
+                          'm-0 text-sm leading-relaxed',
+                          novelModelStatus === 'invalid'
+                            ? 'text-destructive'
+                            : 'text-muted-foreground',
+                        )}
+                      >
+                        {novelModelStatus === 'invalid'
+                          ? formatCjkSpacing(t('novelModelInvalidHint', { model: saveModel }))
+                          : novelModelStatus === 'missing'
+                            ? formatCjkSpacing(t('novelModelRequiredHint'))
+                            : formatCjkSpacing(t('novelPrestartHint'))}
                       </p>
                     </div>
-                    <div className="flex items-center px-5 py-3.5">
+                    <div className="flex flex-wrap items-center gap-2.5 px-5 py-3.5">
+                      {modelBlocked && (
+                        <Button
+                          variant="default"
+                          size="m"
+                          data-testid="novel-choose-model-btn"
+                          onClick={() => setDossierOpen(true)}
+                          className="w-full sm:w-auto sm:min-w-[160px]"
+                        >
+                          <SlidersHorizontal size={15} strokeWidth={2} />
+                          <span>{t('novelChooseModelAction')}</span>
+                        </Button>
+                      )}
                       <Button
-                        variant="default"
+                        variant={modelBlocked ? 'tonal' : 'default'}
                         size="m"
-                        disabled={submitting}
+                        disabled={submitting || modelBlocked}
                         data-testid="novel-begin-story-btn"
                         onClick={() => void handleStartStory()}
                         className="w-full sm:w-auto sm:min-w-[180px]"
@@ -420,6 +510,36 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
                   </div>
                 )}
 
+                {!isUnstarted && modelBlocked && (
+                  <div
+                    role="alert"
+                    data-testid="novel-model-alert"
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs',
+                      novelModelStatus === 'invalid'
+                        ? 'glass-mosaic-rose text-destructive'
+                        : 'glass-pane-card text-amber-700 dark:text-amber-300',
+                    )}
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                      <span>
+                        {novelModelStatus === 'invalid'
+                          ? formatCjkSpacing(t('novelModelInvalidHint', { model: saveModel }))
+                          : formatCjkSpacing(t('novelModelRequiredHint'))}
+                      </span>
+                    </div>
+                    <Button
+                      variant="tonal"
+                      size="xs"
+                      data-testid="novel-fix-model-btn"
+                      onClick={() => setDossierOpen(true)}
+                    >
+                      {t('novelChooseModelAction')}
+                    </Button>
+                  </div>
+                )}
+
                 {session.busy && (
                   <div
                     data-testid="novel-inline-loading"
@@ -455,7 +575,7 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
                         <Button
                           variant="default"
                           size="m"
-                          disabled={submitting}
+                          disabled={submitting || modelBlocked}
                           data-testid={`novel-choice-btn-${onlyChoice.id}`}
                           onClick={() => void handleDirectChoice(onlyChoice.id)}
                           className="w-full sm:w-auto sm:min-w-[160px]"
@@ -599,11 +719,11 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
                   </div>
                 )}
 
-                <div ref={endRef} />
               </>
             )}
           </div>
-        </SafeArea>
+          </SafeArea>
+        </div>
       </div>
 
       <L2TopBar
@@ -656,7 +776,11 @@ export function PlayView({ sdk, saveId, onBack }: PlayViewProps) {
             <GlassSectionHeader
               compact
               title={t('novelSelectModelTitle')}
-              description={t('novelSelectModelHint')}
+              description={
+                novelModelStatus === 'invalid'
+                  ? formatCjkSpacing(t('novelModelInvalidHint', { model: saveModel }))
+                  : t('novelSelectModelHint')
+              }
             />
             {models.length === 0 ? (
               <GlassSectionEmpty compact>{t('novelNoModelsConfigured')}</GlassSectionEmpty>

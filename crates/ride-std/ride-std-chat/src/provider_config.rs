@@ -75,7 +75,6 @@ fn model_fields_schema() -> Value {
         "key_label_i18n": { "zh": "模型名称" },
         "key_placeholder": "e.g. gpt-5.4, claude-sonnet-4-5",
         "key_placeholder_i18n": { "zh": "例如 gpt-5.4、claude-sonnet-4-5" },
-        "summary_fields": ["id"],
         "fields": [
             {
                 "key": "id",
@@ -174,7 +173,6 @@ pub fn providers_config_entry(
         "key_label_i18n": { "zh": "供应商名称" },
         "key_placeholder": "e.g. openai, anthropic, zhipu",
         "key_placeholder_i18n": { "zh": "例如 openai、anthropic、zhipu" },
-        "summary_fields": ["integration", "apiType", "base_url"],
         "fields": [
             {
                 "key": "integration",

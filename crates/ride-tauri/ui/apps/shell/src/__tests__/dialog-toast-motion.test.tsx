@@ -4,6 +4,9 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   DIALOG_MOTION,
   Dialog,
   DialogClose,
@@ -121,9 +124,9 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(viewport.className).toContain('pointer-events-none');
 
     // Verify Stained Glass styling lives directly on the animating m.div (never behind a Backdrop Root ancestor)
-    expect(popup.className).not.toContain('glass-pane-drawer');
+    expect(popup.className).not.toContain('glass-pane-overlay');
     expect(popup.contains(motionEl)).toBe(true);
-    expect(motionEl.className).toContain('glass-pane-drawer');
+    expect(motionEl.className).toContain('glass-pane-overlay');
     expect(motionEl.className).toContain('pointer-events-auto');
     expect(motionEl.className).not.toContain('inset_0_1px_0');
     expect(motionEl.className).not.toContain('-translate-x-1/2');
@@ -290,7 +293,7 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
     expect(shortToast.className).toContain('pointer-events-auto');
     expect(shortToast.className).toContain('w-fit');
     expect(shortToast.className).toContain('max-w-[min(420px,calc(100vw-2rem))]');
-    expect(shortToast.className).toContain('glass-pane-elevated');
+    expect(shortToast.className).toContain('glass-pane-overlay');
     expect(shortToast.className).not.toContain('inset_0_1px_0');
 
     // Trigger long toast with action & warning toast; max 3 stack cleanly
@@ -423,5 +426,60 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
       view.unmount();
       rootEl.remove();
     }
+  });
+
+  it('animates Collapsible context and standalone CollapsibleContent disclosures with aria linking and inert exit', async () => {
+    const user = userEvent.setup();
+
+    function CollapsibleHarness() {
+      const [standaloneOpen, setStandaloneOpen] = useState(false);
+      return (
+        <div>
+          <Collapsible>
+            <CollapsibleTrigger>Toggle Accordion</CollapsibleTrigger>
+            <CollapsibleContent data-testid="ctx-accordion-panel">
+              <div>Accordion body</div>
+            </CollapsibleContent>
+          </Collapsible>
+
+          <Button onClick={() => setStandaloneOpen((v) => !v)}>Toggle Standalone</Button>
+          <CollapsibleContent open={standaloneOpen} data-testid="standalone-accordion">
+            <div>Standalone body</div>
+          </CollapsibleContent>
+        </div>
+      );
+    }
+
+    render(
+      <RideMotionProvider>
+        <CollapsibleHarness />
+      </RideMotionProvider>,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Toggle Accordion' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('ctx-accordion-panel')).not.toBeInTheDocument();
+
+    await user.click(trigger);
+    const panel = await screen.findByTestId('ctx-accordion-panel');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel).toHaveClass('overflow-hidden');
+    expect(panel).toHaveAttribute('data-state', 'open');
+
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByTestId('ctx-accordion-panel')).not.toBeInTheDocument();
+    });
+
+    const standaloneBtn = screen.getByRole('button', { name: 'Toggle Standalone' });
+    expect(screen.queryByTestId('standalone-accordion')).not.toBeInTheDocument();
+    await user.click(standaloneBtn);
+    expect(await screen.findByTestId('standalone-accordion')).toHaveTextContent('Standalone body');
+    await user.click(standaloneBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId('standalone-accordion')).not.toBeInTheDocument();
+    });
   });
 });

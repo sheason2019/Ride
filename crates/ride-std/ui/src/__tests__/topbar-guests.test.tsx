@@ -174,7 +174,6 @@ describe('autonomous L2 top bars and navigation', () => {
               name: 'claude-4',
               provider: 'anthropic',
               id: 'claude-4',
-              default: true,
               context_length: 1000000,
               max_output_tokens: 8192,
               input: ['text'],

@@ -4,6 +4,7 @@ import { App } from '../App';
 import { openAndroidEntryWindow } from '../state/androidEntryBridge';
 import type { HostBridge } from '../state/hostBridge';
 import type { HostEventFrame, ModuleView, PendingApprovalRequest, SyncedUiModule } from '../state/hostTypes';
+import { attachModuleFrameGuest } from './fixtures/moduleFrameHarness';
 
 const CHAT_UI_MODULE: SyncedUiModule = {
   id: 'ride-std-chat',
@@ -369,5 +370,115 @@ describe('Android dedicated entry windows (Scheme B)', () => {
       expect(subscribeHostEvents).toHaveBeenCalledTimes(1);
     });
     second.unmount();
+  });
+
+  it('dispatches cross-module MiniApp opens from Chat into a dedicated Activity and hosts non-entry MiniApps cleanly', async () => {
+    const NOVEL_ID = 'ghcr.io/sheason2019/ride-std-ext-novel';
+    const novelWebTarget: SyncedUiModule = {
+      id: NOVEL_ID,
+      storage_key: 'ride-std-ext-novel',
+      version: '0.1.2-dev.5',
+      origin_url: 'http://ride-std-ext-novel.localhost:41234',
+      host_role: 'peer',
+    };
+
+    // Part A: Chat's dedicated Android entry window dispatches MiniApp open via openEntryWindow.
+    const openEntryWindow = vi.fn(async () => true);
+    (window as unknown as { RideAndroidEntryHost: unknown }).RideAndroidEntryHost = {
+      entryContextJson: () =>
+        JSON.stringify({
+          slotIndex: 0,
+          centralKey: 'http://192.0.2.54:17433',
+          moduleId: 'ride-std-chat',
+          initialSubPath: '/',
+          title: 'Ride 标准 AI 套件',
+        }),
+    };
+    const chatHost = makeBridge({
+      openEntryWindow,
+      moduleWebTarget: async (id) => {
+        if (id === 'ride-std-chat') return CHAT_UI_MODULE;
+        if (id === NOVEL_ID) return novelWebTarget;
+        return null;
+      },
+    });
+    const chatView = render(<App bridge={chatHost.bridge} />);
+    const chatIframe = (await screen.findByTestId(
+      'module-frame-iframe-ride-std-chat',
+    )) as HTMLIFrameElement;
+    const { sdk: chatSdk } = attachModuleFrameGuest(chatIframe);
+
+    await act(async () => {
+      await chatSdk.navigation.navigateApp(
+        `/m/${encodeURIComponent(NOVEL_ID)}`,
+        { push: true, title: '动态小说' },
+      );
+    });
+    expect(openEntryWindow).toHaveBeenCalledWith({
+      centralKey: 'http://192.0.2.54:17433',
+      moduleId: NOVEL_ID,
+      subPath: '/',
+      title: '动态小说',
+    });
+    expect(screen.queryByTestId('module-frame-iframe-ride-std-ext-novel')).not.toBeInTheDocument();
+    chatSdk.dispose?.();
+    chatView.unmount();
+
+    // Part B: Dedicated Android entry window booted for a non-entry MiniApp resolves via moduleWebTarget.
+    window.location.hash = '';
+    const updateTaskTitle = vi.fn();
+    const moveToBack = vi.fn();
+    const closeEntryTask = vi.fn();
+    let resolveNovelTarget!: (value: SyncedUiModule | null) => void;
+    (window as unknown as { RideAndroidEntryHost: unknown }).RideAndroidEntryHost = {
+      entryContextJson: () =>
+        JSON.stringify({
+          slotIndex: 1,
+          centralKey: 'http://192.0.2.54:17433',
+          moduleId: NOVEL_ID,
+          initialSubPath: '/',
+          title: '动态小说',
+        }),
+      updateTaskTitle,
+      moveToBack,
+      closeEntryTask,
+    };
+    const novelHost = makeBridge({
+      uiModulesList: async () => [CHAT_UI_MODULE],
+      moduleWebTarget: async (id) => {
+        if (id === NOVEL_ID) {
+          return new Promise((resolve) => {
+            resolveNovelTarget = resolve;
+          });
+        }
+        return null;
+      },
+    });
+    render(<App bridge={novelHost.bridge} />);
+
+    // While moduleWebTarget is resolving, keep showing booting screen instead of flashing 404.
+    expect(await screen.findByTestId('entry-window-booting')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(typeof resolveNovelTarget).toBe('function');
+    });
+
+    await act(async () => {
+      resolveNovelTarget(novelWebTarget);
+    });
+
+    const novelIframe = (await screen.findByTestId(
+      'module-frame-iframe-ride-std-ext-novel',
+    )) as HTMLIFrameElement;
+    expect(novelIframe.getAttribute('src')).toContain(novelWebTarget.origin_url);
+    expect(updateTaskTitle).toHaveBeenCalledWith('动态小说');
+    expect(closeEntryTask).not.toHaveBeenCalled();
+
+    const { sdk: novelSdk } = attachModuleFrameGuest(novelIframe);
+    await act(async () => {
+      await novelSdk.navigation.goBack();
+    });
+    expect(moveToBack).toHaveBeenCalledTimes(1);
+    novelSdk.dispose?.();
   });
 });

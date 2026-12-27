@@ -8,7 +8,7 @@ export const DropdownMenuTrigger = BaseMenu.Trigger;
 export const DropdownMenuGroup = BaseMenu.Group;
 
 export const MENU_POPUP_CLASS =
-  'glass-pane-elevated z-60 min-w-44 max-w-80 origin-[var(--transform-origin)] overflow-hidden rounded-xl p-1.5 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]';
+  'glass-pane-overlay z-60 min-w-44 max-w-80 origin-[var(--transform-origin)] overflow-hidden rounded-xl p-1.5 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]';
 
 export const MENU_ITEM_CLASS =
   "relative flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-sm outline-none select-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-55 data-[variant=destructive]:text-destructive data-[variant=destructive]:data-[highlighted]:bg-destructive/12 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
@@ -121,7 +121,7 @@ export function DropdownMenuSubContent({
         <BaseMenu.Popup
           data-slot="dropdown-menu-sub-content"
           className={cn(
-            'glass-pane-elevated z-60 min-w-40 max-w-72 origin-[var(--transform-origin)] overflow-hidden rounded-xl p-1.5 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]',
+            'glass-pane-overlay z-60 min-w-40 max-w-72 origin-[var(--transform-origin)] overflow-hidden rounded-xl p-1.5 text-popover-foreground outline-none transition-[scale,opacity] duration-[170ms] ease-[var(--ease-out-quint)] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[ending-style]:duration-[110ms]',
             className,
           )}
           {...props}

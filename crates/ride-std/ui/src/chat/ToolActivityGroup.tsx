@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import {
   Bot,
   Check,
-  ChevronDown,
   ChevronRight,
   Clock,
   Code,
@@ -152,7 +151,7 @@ export function ToolActivityGroup({
           tool.summary && tool.location
             ? t('toolTargetInLocation', { target: tool.summary, location: tool.location })
             : (tool.summary ?? tool.location ?? '');
-        const printedTail = !open && running && tool.preview ? tailLines(tool.preview) : '';
+        const tailText = running && tool.preview ? tailLines(tool.preview) : '';
         const chevronClass = running
           ? 'text-primary/80'
           : failed
@@ -170,11 +169,15 @@ export function ToolActivityGroup({
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              {open ? (
-                <ChevronDown size={14} className={chevronClass} />
-              ) : (
-                <ChevronRight size={14} className={chevronClass} />
-              )}
+              <ChevronRight
+                size={14}
+                aria-hidden="true"
+                className={cn(
+                  'shrink-0 transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
+                  open && 'rotate-90',
+                  chevronClass,
+                )}
+              />
               <span
                 className={cn(
                   'inline-flex shrink-0',
@@ -212,14 +215,16 @@ export function ToolActivityGroup({
               )}
             </CollapsibleTrigger>
 
-            {printedTail && (
-              <pre className="mt-0.5 pl-5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-muted-foreground/80">
-                {printedTail}
-              </pre>
+            {tailText && (
+              <CollapsibleContent open={!open}>
+                <pre className="pt-0.5 pl-5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-muted-foreground/80">
+                  {tailText}
+                </pre>
+              </CollapsibleContent>
             )}
 
             <CollapsibleContent>
-              <div className="mt-1 mb-1.5 flex flex-col gap-2 pl-5">
+              <div className="flex flex-col gap-2 pt-1 pb-1.5 pl-5">
                 {tool.arguments && (
                   <DetailBlock label={t('toolArguments')} text={tool.arguments} />
                 )}

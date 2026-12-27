@@ -269,7 +269,7 @@ export function MorphDrawer({
         transition={morphTransition}
         onKeyDown={onPanelKeyDown}
         className={cn(
-          'glass-pane-drawer pointer-events-auto fixed overflow-hidden text-foreground',
+          'glass-pane-overlay pointer-events-auto fixed overflow-hidden text-foreground',
           open ? 'z-50' : 'z-30',
         )}
         style={{

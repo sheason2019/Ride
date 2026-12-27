@@ -63,8 +63,6 @@ pub enum ConfigNode {
         key_placeholder: Option<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         key_placeholder_i18n: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        summary_fields: Vec<String>,
         fields: Vec<ConfigField>,
     },
     String {
@@ -518,7 +516,6 @@ pub(crate) fn sample_mcp_node() -> ConfigNode {
         "kind": "named_map",
         "item_label": "Server",
         "key_label": "Name",
-        "summary_fields": ["type", "command", "url"],
         "fields": [
             { "key": "enabled", "label": "Enabled", "schema": { "kind": "boolean", "default": true } },
             {

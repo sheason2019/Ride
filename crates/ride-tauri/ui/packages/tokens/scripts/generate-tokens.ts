@@ -42,7 +42,7 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--foreground', '#141722'],
   ['--card', 'rgb(255 255 255 / 0.76)'],
   ['--card-foreground', '#141722'],
-  ['--popover', 'rgb(255 255 255 / 0.90)'],
+  ['--popover', 'var(--glass-overlay-bg)'],
   ['--popover-foreground', '#141722'],
   ['--primary', '#2563eb'],
   ['--primary-foreground', '#ffffff'],
@@ -103,12 +103,10 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-backdrop-enabled', '1'],
   ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
   ['--glass-backdrop-surface', 'blur(20px) saturate(160%)'],
-  ['--glass-backdrop-elevated', 'blur(32px) saturate(180%)'],
   ['--glass-backdrop-canvas', 'blur(18px) saturate(145%)'],
   ['--glass-backdrop-cobalt', 'blur(24px) saturate(165%)'],
   ['--glass-backdrop-vellum', 'blur(22px) saturate(155%)'],
   ['--glass-backdrop-pane', 'blur(20px) saturate(160%)'],
-  ['--glass-backdrop-pane-elevated', 'blur(32px) saturate(185%)'],
 
   // Base 3-tier Glassmorphism tokens (Light)
   ['--glass-subtle-bg', 'rgb(248 250 255 / 0.60)'],
@@ -116,9 +114,6 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-surface-bg', 'rgb(255 255 255 / 0.70)'],
   ['--glass-surface-border', 'rgb(15 23 42 / 0.08)'],
   ['--glass-surface-shadow', '0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -4px rgb(15 23 42 / 0.06)'],
-  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.90)'],
-  ['--glass-elevated-border', 'rgb(15 23 42 / 0.10)'],
-  ['--glass-elevated-shadow', '0 4px 12px rgb(15 23 42 / 0.06), 0 20px 44px -8px rgb(15 23 42 / 0.11)'],
   ['--glass-fallback-bg', '#ffffff'],
 
   // Cathedral Stained Glass Pane Palette (Light)
@@ -143,12 +138,21 @@ const LIGHT_VARS: Array<[string, string]> = [
   ['--glass-pane-card-hover-backdrop', 'blur(32px) saturate(185%)'],
   ['--glass-pane-card-active-backdrop', 'blur(16px) saturate(195%)'],
   ['--glass-pane-card-fallback', '#fafbff'],
-  // Floating drawer surface: near-opaque so page text never bleeds through
-  // the nav panel, with a soft plain blur (no saturate — no reflection).
-  ['--glass-pane-drawer-bg', 'rgb(250 251 255 / 0.92)'],
-  ['--glass-pane-drawer-hover-bg', 'rgb(255 255 255 / 0.97)'],
-  ['--glass-pane-drawer-active-bg', 'rgb(241 245 252 / 0.98)'],
-  ['--glass-pane-drawer-backdrop', 'blur(18px)'],
+  // Unified floating overlay surface (Light): single semantic opacity +
+  // soft plain blur shared by menus, popovers, selects, drawers, dialogs,
+  // toasts, tooltips, slash menus, and floating top-bar FABs.
+  ['--glass-overlay-opacity', '0.92'],
+  ['--glass-overlay-hover-opacity', '0.97'],
+  ['--glass-overlay-active-opacity', '0.98'],
+  ['--glass-overlay-rgb', '250 251 255'],
+  ['--glass-overlay-hover-rgb', '255 255 255'],
+  ['--glass-overlay-active-rgb', '241 245 252'],
+  ['--glass-overlay-bg', 'rgb(var(--glass-overlay-rgb) / var(--glass-overlay-opacity))'],
+  ['--glass-overlay-hover-bg', 'rgb(var(--glass-overlay-hover-rgb) / var(--glass-overlay-hover-opacity))'],
+  ['--glass-overlay-active-bg', 'rgb(var(--glass-overlay-active-rgb) / var(--glass-overlay-active-opacity))'],
+  ['--glass-overlay-shadow', 'var(--glass-pane-card-shadow)'],
+  ['--glass-overlay-backdrop', 'blur(18px)'],
+  ['--glass-overlay-fallback', 'var(--glass-pane-card-fallback)'],
 
   ['--glass-pane-amber-bg', 'rgb(254 240 206 / 0.72)'],
   ['--glass-pane-amber-border', 'rgb(217 119 6 / 0.25)'],
@@ -192,7 +196,7 @@ const DARK_VARS: Array<[string, string]> = [
   ['--foreground', '#eef2fb'],
   ['--card', 'rgb(20 26 42 / 0.74)'],
   ['--card-foreground', '#eef2fb'],
-  ['--popover', 'rgb(18 23 36 / 0.88)'],
+  ['--popover', 'var(--glass-overlay-bg)'],
   ['--popover-foreground', '#eef2fb'],
   ['--primary', '#60a5fa'],
   ['--primary-foreground', '#09152b'],
@@ -248,21 +252,16 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-backdrop-enabled', '1'],
   ['--glass-backdrop-subtle', 'blur(22px) saturate(150%)'],
   ['--glass-backdrop-surface', 'blur(20px) saturate(160%)'],
-  ['--glass-backdrop-elevated', 'blur(32px) saturate(180%)'],
   ['--glass-backdrop-canvas', 'blur(18px) saturate(145%)'],
   ['--glass-backdrop-cobalt', 'blur(24px) saturate(165%)'],
   ['--glass-backdrop-vellum', 'blur(22px) saturate(155%)'],
   ['--glass-backdrop-pane', 'blur(20px) saturate(160%)'],
-  ['--glass-backdrop-pane-elevated', 'blur(32px) saturate(185%)'],
 
   ['--glass-subtle-bg', 'rgb(17 21 34 / 0.60)'],
   ['--glass-subtle-border', 'rgb(255 255 255 / 0.085)'],
   ['--glass-surface-bg', 'rgb(22 27 44 / 0.70)'],
   ['--glass-surface-border', 'rgb(255 255 255 / 0.11)'],
   ['--glass-surface-shadow', '0 1px 2px rgb(0 0 0 / 0.28), 0 12px 28px -6px rgb(0 0 0 / 0.36)'],
-  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.90)'],
-  ['--glass-elevated-border', 'rgb(255 255 255 / 0.15)'],
-  ['--glass-elevated-shadow', '0 8px 20px rgb(0 0 0 / 0.36), 0 24px 52px -10px rgb(0 0 0 / 0.48)'],
   ['--glass-fallback-bg', '#141926'],
 
   ['--glass-pane-canvas-bg', 'rgb(12 16 26 / 0.26)'],
@@ -286,10 +285,18 @@ const DARK_VARS: Array<[string, string]> = [
   ['--glass-pane-card-hover-backdrop', 'blur(32px) saturate(185%)'],
   ['--glass-pane-card-active-backdrop', 'blur(16px) saturate(195%)'],
   ['--glass-pane-card-fallback', '#141926'],
-  ['--glass-pane-drawer-bg', 'rgb(20 26 42 / 0.92)'],
-  ['--glass-pane-drawer-hover-bg', 'rgb(32 40 62 / 0.96)'],
-  ['--glass-pane-drawer-active-bg', 'rgb(40 50 76 / 0.98)'],
-  ['--glass-pane-drawer-backdrop', 'blur(18px)'],
+  ['--glass-overlay-opacity', '0.92'],
+  ['--glass-overlay-hover-opacity', '0.96'],
+  ['--glass-overlay-active-opacity', '0.98'],
+  ['--glass-overlay-rgb', '20 26 42'],
+  ['--glass-overlay-hover-rgb', '32 40 62'],
+  ['--glass-overlay-active-rgb', '40 50 76'],
+  ['--glass-overlay-bg', 'rgb(var(--glass-overlay-rgb) / var(--glass-overlay-opacity))'],
+  ['--glass-overlay-hover-bg', 'rgb(var(--glass-overlay-hover-rgb) / var(--glass-overlay-hover-opacity))'],
+  ['--glass-overlay-active-bg', 'rgb(var(--glass-overlay-active-rgb) / var(--glass-overlay-active-opacity))'],
+  ['--glass-overlay-shadow', 'var(--glass-pane-card-shadow)'],
+  ['--glass-overlay-backdrop', 'blur(18px)'],
+  ['--glass-overlay-fallback', 'var(--glass-pane-card-fallback)'],
 
   ['--glass-pane-amber-bg', 'rgb(64 40 12 / 0.68)'],
   ['--glass-pane-amber-border', 'rgb(251 191 36 / 0.26)'],
@@ -337,7 +344,6 @@ const VIBRANCY_LIGHT_VARS: Array<[string, string]> = [
   ['--ride-caustic-vibrant-amber', 'rgb(217 119 6 / 0.03)'],
   ['--glass-subtle-bg', 'rgb(250 252 255 / 0.42)'],
   ['--glass-surface-bg', 'rgb(252 253 255 / 0.54)'],
-  ['--glass-elevated-bg', 'rgb(255 255 255 / 0.86)'],
   ['--glass-pane-canvas-bg', 'rgb(255 255 255 / 0.14)'],
   ['--glass-pane-cobalt-bg', 'rgb(196 218 255 / 0.72)'],
   ['--glass-pane-vellum-bg', 'rgb(252 253 255 / 0.56)'],
@@ -363,7 +369,6 @@ const VIBRANCY_DARK_VARS: Array<[string, string]> = [
   ['--ride-caustic-vibrant-amber', 'rgb(245 158 11 / 0.04)'],
   ['--glass-subtle-bg', 'rgb(22 28 44 / 0.52)'],
   ['--glass-surface-bg', 'rgb(22 28 44 / 0.60)'],
-  ['--glass-elevated-bg', 'rgb(18 23 36 / 0.88)'],
   ['--glass-pane-canvas-bg', 'rgb(10 14 24 / 0.14)'],
   ['--glass-pane-cobalt-bg', 'rgb(34 66 126 / 0.68)'],
   ['--glass-pane-vellum-bg', 'rgb(18 23 36 / 0.58)'],
@@ -384,23 +389,21 @@ const VIBRANCY_DARK_VARS: Array<[string, string]> = [
 
 // Mobile-alpha tier (Android/iOS WebView): no backdrop-filter at all —
 // layering comes from alpha steps and tint alone, never from blur passes.
-// The single exception is the floating nav drawer: one small soft plain
-// blur keeps page text behind it unreadable; its near-opaque bg var comes
-// from the theme blocks above and is not lowered here.
+// The single exception is floating overlays (--glass-overlay-*): one small
+// soft plain blur keeps page text behind menus/popovers/drawers/dialogs
+// unreadable; their semantic opacity comes from the theme blocks above.
 const MOBILE_ALPHA_VARS: Array<[string, string]> = [
   ['--glass-backdrop-enabled', '0'],
   ['--glass-backdrop-subtle', 'none'],
   ['--glass-backdrop-surface', 'none'],
-  ['--glass-backdrop-elevated', 'none'],
   ['--glass-backdrop-canvas', 'none'],
   ['--glass-backdrop-cobalt', 'none'],
   ['--glass-backdrop-vellum', 'none'],
   ['--glass-backdrop-pane', 'none'],
-  ['--glass-backdrop-pane-elevated', 'none'],
   ['--glass-pane-card-backdrop', 'none'],
   ['--glass-pane-card-hover-backdrop', 'none'],
   ['--glass-pane-card-active-backdrop', 'none'],
-  ['--glass-pane-drawer-backdrop', 'blur(18px)'],
+  ['--glass-overlay-backdrop', 'blur(18px)'],
   ['--glass-backdrop-scrim', 'none'],
   ['--glass-scrim-content-blur', 'none'],
 ];

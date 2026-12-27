@@ -148,7 +148,7 @@ function Snackbar({ item, onDismiss }: { item: ToastItem; onDismiss: () => void 
       exit={shouldReduceMotion ? TOAST_MOTION.reduced.exit : TOAST_MOTION.exit}
       transition={shouldReduceMotion ? undefined : { layout: TOAST_MOTION.layout }}
       className={cn(
-        'glass-pane-elevated pointer-events-auto flex min-h-10 w-fit max-w-[min(420px,calc(100vw-2rem))] items-center gap-2.5 rounded-2xl px-3.5 py-2 text-sm text-foreground',
+        'glass-pane-overlay pointer-events-auto flex min-h-10 w-fit max-w-[min(420px,calc(100vw-2rem))] items-center gap-2.5 rounded-2xl px-3.5 py-2 text-sm text-foreground',
       )}
       style={{ maxWidth: 'min(420px, 100%)' }}
     >

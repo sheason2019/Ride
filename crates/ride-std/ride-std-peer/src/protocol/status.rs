@@ -155,7 +155,6 @@ pub fn model_view(entry: &PublicModel) -> super::ModelView {
         name: entry.name.clone(),
         provider: entry.provider.clone(),
         id: (!entry.id.is_empty()).then(|| entry.id.clone()),
-        default: entry.is_default,
         context_length: entry.context_length,
         max_output_tokens: entry.max_output_tokens,
         input,
@@ -222,7 +221,6 @@ mod tests {
             name: "zeta".into(),
             provider: "p1".into(),
             id: "model-z".into(),
-            is_default: true,
             context_length: Some(128_000),
             max_output_tokens: 8192,
             efforts: vec![Effort::Low, Effort::High],
@@ -233,7 +231,6 @@ mod tests {
             name: "alpha".into(),
             provider: "p2".into(),
             id: String::new(),
-            is_default: false,
             context_length: None,
             max_output_tokens: 4096,
             efforts: Vec::new(),
@@ -243,14 +240,12 @@ mod tests {
 
         let view_v = model_view(&vision);
         assert_eq!(view_v.id.as_deref(), Some("model-z"));
-        assert!(view_v.default);
         assert_eq!(view_v.input, vec!["text", "image"]);
         assert_eq!(view_v.effort, vec!["low", "high"]);
         assert_eq!(view_v.context_label.as_deref(), Some("128k"));
 
         let view_t = model_view(&text_only);
         assert_eq!(view_t.id, None);
-        assert!(!view_t.default);
         assert_eq!(view_t.input, vec!["text"]);
         assert!(view_t.context_label.is_none());
 

@@ -77,7 +77,20 @@ impl ProvidersConfig {
                 efforts: model_efforts(model),
             });
         }
-        Err(format!("unknown model `{name}`"))
+        let available: Vec<String> = self
+            .to_catalog()
+            .models
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        if available.is_empty() {
+            Err(format!("unknown model `{name}` (no models configured)"))
+        } else {
+            Err(format!(
+                "unknown model `{name}` (available: {})",
+                available.join(", ")
+            ))
+        }
     }
 
     pub fn to_catalog(&self) -> CatalogResponse {
@@ -94,7 +107,6 @@ impl ProvidersConfig {
                         name: integrations::IntegrationSpec::exposed_name(provider_name, model),
                         provider: provider_name.clone(),
                         id: model.id.to_string(),
-                        is_default: false,
                         context_length: model.context_length,
                         max_output_tokens: model.max_output_tokens,
                         efforts,
@@ -132,7 +144,6 @@ impl ProvidersConfig {
                     name: model_name.clone(),
                     provider: provider_name.clone(),
                     id,
-                    is_default: false,
                     context_length,
                     max_output_tokens,
                     efforts,
@@ -141,14 +152,7 @@ impl ProvidersConfig {
                 });
             }
         }
-        let default_model = models.first().map(|m| m.name.clone());
-        if let Some(first) = models.first_mut() {
-            first.is_default = true;
-        }
-        CatalogResponse {
-            default_model,
-            models,
-        }
+        CatalogResponse { models }
     }
 
     pub fn to_providers(&self) -> ProvidersResponse {
@@ -689,13 +693,38 @@ mod tests {
         assert_eq!(resolved.model_config(Some(Effort::Max)).effort, None);
 
         let catalog = cfg.to_catalog();
-        assert_eq!(catalog.default_model.as_deref(), Some("small"));
         assert_eq!(catalog.models.len(), 1);
         assert_eq!(catalog.models[0].compact_effort, Some(Effort::Low));
         assert!(catalog.models[0].vision);
         let serialized = serde_json::to_string(&catalog).unwrap();
         assert!(!serialized.contains("super-secret-key"));
         assert!(!serialized.contains("http://localhost:1234"));
+    }
+
+    #[test]
+    fn resolve_model_reports_available_models_without_case_fallback() {
+        let raw = r#"{
+            "providers": {
+                "zhipu": {
+                    "apiType": "openai_chat_complete",
+                    "base_url": "http://localhost:1234",
+                    "api_key": "k",
+                    "models": {
+                        "glm-5.3-flash": {},
+                        "glm-5.4": {}
+                    }
+                }
+            }
+        }"#;
+        let cfg: ProvidersConfig = serde_json::from_str(raw).unwrap();
+        let err = cfg.resolve_model("GLM-5.3-flash").unwrap_err();
+        assert!(err.contains("unknown model `GLM-5.3-flash`"), "{err}");
+        assert!(err.contains("glm-5.3-flash"), "{err}");
+        assert!(err.contains("glm-5.4"), "{err}");
+
+        let empty = ProvidersConfig::default();
+        let empty_err = empty.resolve_model("glm-5.4").unwrap_err();
+        assert!(empty_err.contains("no models configured"), "{empty_err}");
     }
 
     #[test]

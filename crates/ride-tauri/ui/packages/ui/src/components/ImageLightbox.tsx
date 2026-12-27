@@ -89,7 +89,7 @@ export function ImageLightbox({ image, onClose, labels }: ImageLightboxProps) {
         className="fixed bottom-5 left-1/2 max-w-[calc(100vw-2rem-var(--inset-left,0px)-var(--inset-right,0px))] -translate-x-1/2"
       >
         <SafeArea top={false}>
-          <div className="glass-pane-elevated flex items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="glass-pane-overlay flex items-center gap-1 overflow-x-auto rounded-full px-2.5 py-1.5 text-foreground [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <IconButton
               variant="tonal"
               size="sm"

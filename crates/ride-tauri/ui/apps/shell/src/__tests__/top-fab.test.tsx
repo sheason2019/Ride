@@ -20,7 +20,7 @@ describe('TopFab', () => {
     expect(fab.className).toContain('pointer-events-auto');
     expect(fab.className).toContain('select-none');
     expect(fab.className).not.toContain('select-text');
-    expect(fab.className).toContain('glass-pane-drawer');
+    expect(fab.className).toContain('glass-pane-overlay');
     expect(fab.className).not.toContain('glass-pane-card');
     expect(fab.className).toContain('text-foreground');
     expect(fab.className).not.toContain('glass-pane-cobalt');
@@ -47,7 +47,7 @@ describe('TopFab', () => {
     expect(capsule).toHaveAttribute('data-shape', 'capsule');
     expect(capsule).toHaveTextContent('Agent Alpha');
     for (const el of [round, capsule]) {
-      expect(el.className).toContain('glass-pane-drawer');
+      expect(el.className).toContain('glass-pane-overlay');
       expect(el.className).not.toContain('glass-pane-card');
       expect(el.className).toContain('text-foreground');
       expect(el.className).not.toContain('bg-primary');

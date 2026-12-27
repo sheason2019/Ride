@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronDown, Pencil, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/ui';
+import { CollapsibleContent, Tooltip, TooltipContent, TooltipTrigger, cn } from '@ride/ui';
 import { ResolvedMediaImg } from '../shared/useMediaUrl';
 import type { InboxDraft } from '../shared/types';
 
@@ -111,14 +111,15 @@ export function QueuedMessagesCard({
         </div>
         <ChevronDown
           size={15}
+          aria-hidden="true"
           className={cn(
-            'shrink-0 text-muted-foreground transition-transform duration-150',
+            'shrink-0 text-muted-foreground transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
             collapsed && '-rotate-90',
           )}
         />
       </button>
 
-      {!collapsed && (
+      <CollapsibleContent open={!collapsed}>
         <div
           data-testid="inbox-list"
           className="flex max-h-48 flex-col gap-1.5 overflow-y-auto px-3.5 pb-2.5"
@@ -200,7 +201,7 @@ export function QueuedMessagesCard({
             );
           })}
         </div>
-      )}
+      </CollapsibleContent>
     </div>
   );
 }

@@ -82,7 +82,6 @@ pub struct ConfigFieldLite {
 pub struct FlatRow {
     pub row_id: String,
     pub label: String,
-    pub subtitle: Option<String>,
     pub badge: Option<String>,
     pub kind: RowKind,
 }
@@ -393,22 +392,6 @@ fn fields_lite(fields: &[ConfigField]) -> Vec<ConfigFieldLite> {
         .collect()
 }
 
-fn entry_summary(val: &Value, summary_fields: &[String], fields: &[ConfigField]) -> Option<String> {
-    let obj = val.as_object()?;
-    let parts: Vec<&str> = summary_fields
-        .iter()
-        .filter(|k| {
-            fields
-                .iter()
-                .find(|f| f.key == **k)
-                .is_none_or(|f| is_field_visible(f, obj, fields))
-        })
-        .filter_map(|k| obj.get(k).and_then(Value::as_str))
-        .filter(|s| !s.trim().is_empty())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
 struct FlattenCtx<'a> {
     expanded: &'a BTreeSet<String>,
     lang: &'a str,
@@ -466,7 +449,6 @@ fn flatten_fields_ctx(
                 ctx.out.push(FlatRow {
                     row_id: id,
                     label: indent(depth, &format!("{glyph} {label}")),
-                    subtitle: None,
                     badge: None,
                     kind: RowKind::ObjectHeader {
                         path: path.clone(),
@@ -517,7 +499,6 @@ fn flatten_leaf_field(
             FlatRow {
                 row_id,
                 label: indent(depth, &label),
-                subtitle: None,
                 badge: Some(shown.to_string()),
                 kind: RowKind::FieldString {
                     path,
@@ -552,7 +533,6 @@ fn flatten_leaf_field(
             FlatRow {
                 row_id,
                 label: indent(depth, &label),
-                subtitle: None,
                 badge: Some(shown),
                 kind: RowKind::FieldString { path, secret: true },
             }
@@ -565,7 +545,6 @@ fn flatten_leaf_field(
             FlatRow {
                 row_id,
                 label: indent(depth, &label),
-                subtitle: None,
                 badge: Some(shown),
                 kind: RowKind::FieldInteger { path },
             }
@@ -575,7 +554,6 @@ fn flatten_leaf_field(
             FlatRow {
                 row_id,
                 label: indent(depth, &label),
-                subtitle: None,
                 badge: Some(if on { "开启" } else { "关闭" }.into()),
                 kind: RowKind::FieldBool {
                     path,
@@ -596,7 +574,6 @@ fn flatten_leaf_field(
             FlatRow {
                 row_id,
                 label: indent(depth, &label),
-                subtitle: None,
                 badge: Some(shown),
                 kind: RowKind::FieldSelect {
                     path,
@@ -626,7 +603,6 @@ fn flatten_multi_select(
     ctx.out.push(FlatRow {
         row_id: id.to_string(),
         label: indent(depth, &format!("{glyph} {label}")),
-        subtitle: None,
         badge: Some(if selected.is_empty() {
             "未选".into()
         } else {
@@ -649,7 +625,6 @@ fn flatten_multi_select(
                 depth + 1,
                 &format!("{} {opt_label}", if checked { "[x]" } else { "[ ]" }),
             ),
-            subtitle: None,
             badge: None,
             kind: RowKind::MultiSelectOption {
                 path: path.to_vec(),
@@ -673,7 +648,6 @@ fn flatten_string_list(
     ctx.out.push(FlatRow {
         row_id: id.to_string(),
         label: indent(depth, &format!("{glyph} {label}")),
-        subtitle: None,
         badge: Some(format!("{} 项", items.len())),
         kind: RowKind::StringListHeader {
             path: path.to_vec(),
@@ -687,7 +661,6 @@ fn flatten_string_list(
         ctx.out.push(FlatRow {
             row_id: format!("{id}/[{idx}]"),
             label: indent(depth + 1, item.as_str().unwrap_or("")),
-            subtitle: None,
             badge: None,
             kind: RowKind::StringListItem {
                 list_path: path.to_vec(),
@@ -698,7 +671,6 @@ fn flatten_string_list(
     ctx.out.push(FlatRow {
         row_id: format!("{id}/+add"),
         label: indent(depth + 1, "+ 添加一项"),
-        subtitle: None,
         badge: None,
         kind: RowKind::AddStringListItem {
             list_path: path.to_vec(),
@@ -721,7 +693,6 @@ fn flatten_kv_map(
     ctx.out.push(FlatRow {
         row_id: id.to_string(),
         label: indent(depth, &format!("{glyph} {label}")),
-        subtitle: None,
         badge: Some(format!("{count} 项")),
         kind: RowKind::KvMapHeader {
             path: path.to_vec(),
@@ -741,7 +712,6 @@ fn flatten_kv_map(
             ctx.out.push(FlatRow {
                 row_id: format!("{id}/{k}"),
                 label: indent(depth + 1, k),
-                subtitle: None,
                 badge: Some(shown),
                 kind: RowKind::KvMapItem {
                     map_path: path.to_vec(),
@@ -754,7 +724,6 @@ fn flatten_kv_map(
     ctx.out.push(FlatRow {
         row_id: format!("{id}/+add"),
         label: indent(depth + 1, "+ 添加键值"),
-        subtitle: None,
         badge: None,
         kind: RowKind::AddKvMapItem {
             map_path: path.to_vec(),
@@ -778,7 +747,6 @@ fn flatten_node(
         ConfigNode::NamedMap {
             item_label,
             item_label_i18n,
-            summary_fields,
             fields,
             ..
         } => {
@@ -794,7 +762,6 @@ fn flatten_node(
                     out.push(FlatRow {
                         row_id: id,
                         label: indent(depth, &format!("{glyph} {entry_key}")),
-                        subtitle: entry_summary(entry_val, summary_fields, fields),
                         badge: Some(localized_item.clone()),
                         kind: RowKind::MapEntry {
                             map_path: path.to_vec(),
@@ -819,7 +786,6 @@ fn flatten_node(
             out.push(FlatRow {
                 row_id: format!("{}/+add-entry", join_id(path)),
                 label: indent(depth, &format!("+ 添加 {localized_item}")),
-                subtitle: None,
                 badge: None,
                 kind: RowKind::AddMapEntry {
                     map_path: path.to_vec(),
@@ -980,32 +946,22 @@ mod tests {
         tree.load_modules(vec![entry], Some("providers"));
         tree.add_map_entry(&[], "zhipu-work", &defaults).unwrap();
 
-        // Default is the official integration: protocol/base_url/authHeader are hidden,
-        // and the row subtitle must omit hidden custom-only `apiType` default.
+        // Default is the official integration: protocol/base_url/authHeader are hidden.
         let int_rows = tree.rows("zh");
-        let zhipu_row = int_rows.iter().find(|r| r.row_id == "zhipu-work").unwrap();
-        assert_eq!(zhipu_row.subtitle.as_deref(), Some("zhipu"));
+        assert!(int_rows.iter().any(|r| r.row_id == "zhipu-work"));
         assert!(int_rows.iter().any(|r| r.label.contains("提供商")));
         assert!(!int_rows.iter().any(|r| r.label.contains("协议")));
         assert!(!int_rows.iter().any(|r| r.label.contains("接口地址")));
         assert!(!int_rows.iter().any(|r| r.label.contains("鉴权头")));
         assert!(int_rows.iter().any(|r| r.label.contains("API 密钥")));
 
-        // Switching to custom reveals protocol, auth header, base_url, and models,
-        // and surfaces `apiType` in the row subtitle.
+        // Switching to custom reveals protocol, auth header, base_url, and models.
         tree.set_value_at(
             &["zhipu-work".into(), "integration".into()],
             json!("custom"),
         );
         let custom_rows = tree.rows("zh");
-        let custom_row = custom_rows
-            .iter()
-            .find(|r| r.row_id == "zhipu-work")
-            .unwrap();
-        assert_eq!(
-            custom_row.subtitle.as_deref(),
-            Some("custom · openai_chat_complete")
-        );
+        assert!(custom_rows.iter().any(|r| r.row_id == "zhipu-work"));
         assert!(custom_rows.iter().any(|r| r.label.contains("协议")));
         assert!(custom_rows.iter().any(|r| r.label.contains("接口地址")));
         assert!(custom_rows.iter().any(|r| r.label.contains("鉴权头")));

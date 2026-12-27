@@ -61,12 +61,11 @@ export function CentralAppSettingsButton({
       </Tooltip>
 
       <PopoverContent
-        surface="drawer"
         side="top"
         align="end"
         sideOffset={10}
         data-testid="central-settings-popover"
-        className="w-72 p-4 flex flex-col gap-4 border-0"
+        className="w-72 p-4 flex flex-col gap-4"
       >
         <PreferenceRadioGroup
           label={t('colorTheme')}

@@ -115,7 +115,7 @@ pub async fn run_surface(surface: Surface) {
             SurfaceWake::PendingModel => continue,
             SurfaceWake::PeerStream(json) => {
                 match serde_json::from_str::<crate::model::PeerStreamEvent>(&json) {
-                    Ok(crate::model::PeerStreamEvent::Models) => {
+                    Ok(crate::model::PeerStreamEvent::Models { .. }) => {
                         state.load_all().await;
                         (true, false, false)
                     }
@@ -202,15 +202,22 @@ pub async fn run_surface(surface: Surface) {
 
 impl ModelsModalState {
     fn title_text(&self) -> String {
+        let model_label = |raw: Option<&str>| match raw.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(m) if !self.models.is_empty() && !self.models.iter().any(|it| it.name == m) => {
+                format!("{m} (不可用)")
+            }
+            Some(m) => m.to_string(),
+            None => "未选择".to_string(),
+        };
         match &self.agent_info {
             Some(a) => format!(
                 "模型 · {}（{}/{}）",
                 a.name,
-                a.model.as_deref().unwrap_or("默认"),
+                model_label(a.model.as_deref()),
                 a.effort.as_deref().unwrap_or("-")
             ),
             None => match &self.pending_model {
-                Some(m) => format!("模型 · 新会话预设（{m}）"),
+                Some(m) => format!("模型 · 新会话预设（{}）", model_label(Some(m))),
                 None => "模型 · 选择模型".to_string(),
             },
         }
@@ -234,8 +241,6 @@ impl ModelsModalState {
                 };
                 let label = if is_active {
                     format!("{} ✓  ({})", m.name, m.provider)
-                } else if m.default {
-                    format!("{} · 默认  ({})", m.name, m.provider)
                 } else {
                     format!("{}  ({})", m.name, m.provider)
                 };
@@ -319,6 +324,8 @@ impl ModelsModalState {
             .await
             {
                 Ok(_) => {
+                    self.pending_model = Some(model.name.clone());
+                    pending_model::set(Some(model.name.clone()));
                     self.load_agent_info().await;
                     surface.toast(LogLevel::Info, &format!("已切换模型为 {}", model.name));
                     let _ = surface.close_modal();
@@ -386,7 +393,6 @@ mod tests {
                     name: "gpt-5".into(),
                     provider: "openai".into(),
                     id: None,
-                    default: true,
                     context_length: Some(128_000),
                     max_output_tokens: 0,
                     input: vec![],
@@ -397,7 +403,6 @@ mod tests {
                     name: "claude".into(),
                     provider: "anthropic".into(),
                     id: None,
-                    default: false,
                     context_length: Some(200_000),
                     max_output_tokens: 8192,
                     input: vec![],
@@ -413,7 +418,7 @@ mod tests {
         assert_eq!(s.title_text(), "模型 · 新会话预设（claude）");
         let items = s.build_list_items();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].label, "gpt-5 · 默认  (openai)");
+        assert_eq!(items[0].label, "gpt-5  (openai)");
         assert_eq!(items[1].label, "claude ✓  (anthropic)");
         let (provider, model_line) = s.detail_lines().expect("details present");
         assert_eq!(provider, "anthropic");

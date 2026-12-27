@@ -190,7 +190,7 @@ export function DialogContent({
                 }
                 transformTemplate={preserveGpuTransform}
                 className={cn(
-                  'glass-pane-drawer ride-dialog-surface pointer-events-auto relative grid max-h-full w-full gap-4 rounded-2xl p-6 text-foreground outline-none overflow-y-auto',
+                  'glass-pane-overlay ride-dialog-surface pointer-events-auto relative grid max-h-full w-full gap-4 rounded-2xl p-6 text-foreground outline-none overflow-y-auto',
                   className,
                 )}
               >

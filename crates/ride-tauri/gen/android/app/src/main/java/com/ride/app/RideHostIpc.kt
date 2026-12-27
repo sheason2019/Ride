@@ -15,8 +15,7 @@ object RideHostIpc {
   const val TX_INVOKE_RPC = IBinder.FIRST_CALL_TRANSACTION + 3
   const val TX_SUBSCRIBE_EVENTS = IBinder.FIRST_CALL_TRANSACTION + 4
   const val TX_OPEN_SHELL_ASSET = IBinder.FIRST_CALL_TRANSACTION + 5
-  const val TX_OPEN_ENTRY_WINDOW = IBinder.FIRST_CALL_TRANSACTION + 6
-  const val TX_FOCUS_MAIN_ACTIVITY = IBinder.FIRST_CALL_TRANSACTION + 7
+  const val TX_ALLOCATE_ENTRY_SLOT = IBinder.FIRST_CALL_TRANSACTION + 6
 
   const val CLIENT_ON_RPC_RESULT = IBinder.FIRST_CALL_TRANSACTION + 0
   const val CLIENT_ON_HOST_EVENT = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -132,36 +131,18 @@ object RideHostIpc {
       }
     }
 
-    fun openEntryWindow(
-      centralKey: String,
-      moduleId: String,
-      subPath: String,
-      title: String,
-    ): Boolean {
+    fun allocateEntrySlot(centralKey: String, moduleId: String): Int {
       val data = Parcel.obtain()
       val reply = Parcel.obtain()
       try {
         data.writeInterfaceToken(HOST_DESCRIPTOR)
         data.writeString(centralKey)
         data.writeString(moduleId)
-        data.writeString(subPath)
-        data.writeString(title)
-        remote.transact(TX_OPEN_ENTRY_WINDOW, data, reply, 0)
+        remote.transact(TX_ALLOCATE_ENTRY_SLOT, data, reply, 0)
         reply.readException()
-        return reply.readInt() != 0
+        return reply.readInt()
       } finally {
         reply.recycle()
-        data.recycle()
-      }
-    }
-
-    fun focusMainActivity(hashRoute: String) {
-      val data = Parcel.obtain()
-      try {
-        data.writeInterfaceToken(HOST_DESCRIPTOR)
-        data.writeString(hashRoute)
-        remote.transact(TX_FOCUS_MAIN_ACTIVITY, data, null, IBinder.FLAG_ONEWAY)
-      } finally {
         data.recycle()
       }
     }

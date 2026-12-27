@@ -47,6 +47,19 @@ pub(super) fn spec() -> ToolSpec {
     }
 }
 
+fn resolve_reused_child_sync_model(
+    requested_model: Option<&str>,
+    owner_model: Option<&str>,
+    child_current_model: Option<&str>,
+) -> Option<String> {
+    let next = requested_model
+        .or(owner_model)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let current = child_current_model.map(str::trim).filter(|s| !s.is_empty());
+    (current != Some(next)).then(|| next.to_string())
+}
+
 pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, String> {
     let input: SubAgentInput = serde_json::from_str(arguments_json)
         .map_err(|err| format!("invalid sub_agent arguments: {err}"))?;
@@ -66,17 +79,41 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
     let owner_name = crate::state::relation_of(owner)
         .map(|r| r.name)
         .unwrap_or_else(|| owner.meta.name.clone());
-    let owner_model = owner.meta.model.clone();
+    let requested_model = input
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let owner_model = owner
+        .meta
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let existing = api::descendants_of(&views, agent_id)
         .into_iter()
         .find(|row| row.name == requested);
-    let child_id = match existing {
-        Some(row) => row.agent_id,
+    let (child_id, child_current_model, reused) = match existing {
+        Some(row) => {
+            let current_model = views
+                .iter()
+                .find(|v| v.meta.id == row.agent_id)
+                .and_then(|v| v.meta.model.clone());
+            (row.agent_id, current_model, true)
+        }
         None => {
-            let model = input.model.or(owner_model);
+            let model = requested_model.clone().or_else(|| owner_model.clone());
+            if model.is_none() {
+                return Err(
+                    "no model specified and parent agent has no model; pass `model` explicitly"
+                        .into(),
+                );
+            }
             let child = api::create(&requested, model.as_deref(), agent_id).await?;
-            child.meta.id
+            (child.meta.id, child.meta.model, false)
         }
     };
 
@@ -88,7 +125,23 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         ContentBlock::Info(format!("[source: {source}] [kind: task]")),
         ContentBlock::Text(prompt),
     ];
-    let item = api::post(&child_id, content, extra, false).await?;
+    let item = match api::post_structured(&child_id, content.clone(), extra.clone(), false).await {
+        Ok(id) => id,
+        Err(err) if reused && err.is_model_error() => {
+            let Some(next_model) = resolve_reused_child_sync_model(
+                requested_model.as_deref(),
+                owner_model.as_deref(),
+                child_current_model.as_deref(),
+            ) else {
+                return Err(err.message);
+            };
+            api::set_model(&child_id, &next_model).await?;
+            api::post_structured(&child_id, content, extra, false)
+                .await
+                .map_err(|e| e.message)?
+        }
+        Err(err) => return Err(err.message),
+    };
     api::watch_task(&child_id, &item).await;
 
     Ok(json!({
@@ -97,4 +150,37 @@ pub(super) async fn run(agent_id: &str, arguments_json: &str) -> Result<Value, S
         "item_id": item,
         "status": "started"
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_child_sync_model_prefers_explicit_then_owner_and_avoids_noop() {
+        assert_eq!(
+            resolve_reused_child_sync_model(None, Some("glm-5.3-flash"), Some("GLM-5.3-flash")),
+            Some("glm-5.3-flash".into())
+        );
+        assert_eq!(
+            resolve_reused_child_sync_model(
+                Some("glm-5.4"),
+                Some("glm-5.3-flash"),
+                Some("GLM-5.3-flash")
+            ),
+            Some("glm-5.4".into())
+        );
+        assert_eq!(
+            resolve_reused_child_sync_model(None, Some("glm-5.3-flash"), Some("glm-5.3-flash")),
+            None
+        );
+        assert_eq!(
+            resolve_reused_child_sync_model(None, Some("   "), Some("GLM-5.3-flash")),
+            None
+        );
+        assert_eq!(
+            resolve_reused_child_sync_model(None, Some("glm-5.4"), None),
+            Some("glm-5.4".into())
+        );
+    }
 }

@@ -1,5 +1,5 @@
 import { Fragment, memo } from 'react';
-import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
+import { ChevronRight, FileText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   ResolvedMediaImg,
@@ -107,19 +107,26 @@ export const ChatRow = memo(function ChatRow({
         {headerBadges.length > 0 && <SlotBadges badges={headerBadges} />}
         {row.images.length > 0 && (
           <div className="flex flex-wrap justify-end gap-2">
-            {row.images.map((img, idx) => (
-              <ResolvedMediaImg
-                key={`${img.url}-${idx}`}
-                scope={agentId}
-                handle={img.url}
-                alt=""
-                onClickResolved={onPreviewImage ? (src) => onPreviewImage(src, '') : undefined}
-                className={cn(
-                  'max-h-44 max-w-60 rounded-xl object-cover',
-                  onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
-                )}
-              />
-            ))}
+            {row.images.map((img, idx) => {
+              const hasDims =
+                img.width != null && img.height != null && img.width > 0 && img.height > 0;
+              return (
+                <ResolvedMediaImg
+                  key={`${img.url}-${idx}`}
+                  scope={agentId}
+                  handle={img.url}
+                  alt=""
+                  width={hasDims ? img.width! : undefined}
+                  height={hasDims ? img.height! : undefined}
+                  style={hasDims ? { aspectRatio: `${img.width} / ${img.height}` } : undefined}
+                  onClickResolved={onPreviewImage ? (src) => onPreviewImage(src, '') : undefined}
+                  className={cn(
+                    'max-h-44 max-w-60 rounded-xl object-cover',
+                    onPreviewImage ? 'cursor-zoom-in' : 'cursor-default',
+                  )}
+                />
+              );
+            })}
           </div>
         )}
         {hasUserText && (
@@ -169,11 +176,15 @@ export const ChatRow = memo(function ChatRow({
                   'w-fit font-medium text-muted-foreground hover:text-foreground',
                 )}
               >
-                {open ? (
-                  <ChevronDown size={14} className={chevronClass} />
-                ) : (
-                  <ChevronRight size={14} className={chevronClass} />
-                )}
+                <ChevronRight
+                  size={14}
+                  aria-hidden="true"
+                  className={cn(
+                    'shrink-0 transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
+                    open && 'rotate-90',
+                    chevronClass,
+                  )}
+                />
                 {running && <ProgressRing size={13} className="shrink-0 text-primary" />}
                 <span className={cn(running && 'animate-pulse')}>
                   {running ? t('agentStatusThinking') : t('thinking')}
@@ -182,7 +193,7 @@ export const ChatRow = memo(function ChatRow({
               </CollapsibleTrigger>
               {hasText && (
                 <CollapsibleContent>
-                  <div className="mt-1 pl-5">
+                  <div className="pt-1 pl-5">
                     <MarkdownBody
                       text={seg.part.text}
                       streaming={running}
@@ -230,7 +241,14 @@ export const ChatRow = memo(function ChatRow({
                   'w-fit font-medium text-muted-foreground hover:text-foreground',
                 )}
               >
-                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <ChevronRight
+                  size={14}
+                  aria-hidden="true"
+                  className={cn(
+                    'shrink-0 transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
+                    open && 'rotate-90',
+                  )}
+                />
                 <span>{header}</span>
                 {fold.summary && (
                   <span className="font-normal text-muted-foreground/85">{fold.summary}</span>
@@ -239,7 +257,7 @@ export const ChatRow = memo(function ChatRow({
               </CollapsibleTrigger>
               {fold.text.trim().length > 0 && (
                 <CollapsibleContent>
-                  <div className="mt-1 pl-5">
+                  <div className="pt-1 pl-5">
                     <MarkdownBody
                       text={fold.text}
                       streaming={false}
@@ -267,6 +285,11 @@ export const ChatRow = memo(function ChatRow({
         }
 
         if ('Video' in part) {
+          const hasDims =
+            part.Video.width != null &&
+            part.Video.height != null &&
+            part.Video.width > 0 &&
+            part.Video.height > 0;
           return (
             <ResolvedMediaVideo
               key={`${row.id}-part-${seg.index}`}
@@ -274,6 +297,11 @@ export const ChatRow = memo(function ChatRow({
               handle={part.Video.url}
               controls
               aria-label={part.Video.alt}
+              width={hasDims ? part.Video.width! : undefined}
+              height={hasDims ? part.Video.height! : undefined}
+              style={
+                hasDims ? { aspectRatio: `${part.Video.width} / ${part.Video.height}` } : undefined
+              }
               className="max-w-full rounded-xl bg-glass-inset"
             />
           );

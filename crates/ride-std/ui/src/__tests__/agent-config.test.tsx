@@ -172,7 +172,7 @@ describe('Agent-scoped dynamic config schema UI', () => {
           return {
             selected: 'agent-1',
             agents: [alpha, beta],
-            models: [{ name: 'gpt-5', provider: 'openai', default: true, input: ['text'], effort: [] }],
+            models: [{ name: 'gpt-5', provider: 'openai', input: ['text'], effort: [] }],
             commands: [],
             live_state: {
               busy: false,

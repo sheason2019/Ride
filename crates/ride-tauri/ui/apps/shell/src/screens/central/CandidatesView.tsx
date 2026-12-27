@@ -8,11 +8,11 @@ import {
   Plus,
   ShieldAlert,
 } from 'lucide-react';
-import { AnimatePresence } from 'motion/react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
+  CollapsibleContent,
   DRILL_SLIDE_VARIANTS,
   Dialog,
   GlassSection,
@@ -20,7 +20,6 @@ import {
   GlassSectionHeader,
   IconButton,
   ProgressRing,
-  SPRING_DISCLOSURE,
   Switch,
   TextField,
   Tooltip,
@@ -429,7 +428,7 @@ export function CandidatesView({
               size={14}
               aria-hidden="true"
               className={cn(
-                'shrink-0 text-muted-foreground transition-transform duration-150',
+                'shrink-0 text-muted-foreground transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
                 sourcesOpen && 'rotate-90',
               )}
             />
@@ -442,24 +441,7 @@ export function CandidatesView({
           </div>
         </button>
 
-        <AnimatePresence initial={false}>
-          {sourcesOpen && (
-            <m.div
-              key="candidates-sources-body"
-              data-testid="candidates-sources-body"
-              initial={{ height: 0, opacity: 0 }}
-              animate={{
-                height: 'auto',
-                opacity: 1,
-                transition: SPRING_DISCLOSURE.enter,
-              }}
-              exit={{
-                height: 0,
-                opacity: 0,
-                transition: SPRING_DISCLOSURE.exit,
-              }}
-              className="overflow-hidden"
-            >
+        <CollapsibleContent open={sourcesOpen} data-testid="candidates-sources-body">
               <div className="divide-y divide-glass-lead-line-subtle">
                 {snapshot.sources.map((src) => {
                   const isBusy = busySource === src.reference;
@@ -542,9 +524,7 @@ export function CandidatesView({
                   />
                 </button>
               </div>
-            </m.div>
-          )}
-        </AnimatePresence>
+        </CollapsibleContent>
       </GlassSection>
 
       <GlassSection variant="card" aria-label={t('candidateModulesTitle')} data-testid="candidates-modules-card">

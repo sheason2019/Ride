@@ -111,7 +111,13 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     );
     expect(tokensCss).toMatch(/html\s*\{[^}]*font-size:\s*100%/);
     expect(tokensCss).toContain('--glass-surface-bg');
-    expect(tokensCss).toContain('--glass-elevated-bg');
+    expect(tokensCss).toContain('--glass-overlay-opacity');
+    expect(tokensCss).toContain('--glass-overlay-bg');
+    expect(tokensCss).toContain('--glass-overlay-backdrop');
+    expect(tokensCss).toContain('--glass-overlay-fallback');
+    expect(tokensCss).toContain('--popover: var(--glass-overlay-bg);');
+    expect(tokensCss).not.toContain('--glass-elevated-bg');
+    expect(tokensCss).not.toContain('--glass-pane-drawer-bg');
     expect(tokensCss).toContain('--glass-lead-line');
     expect(tokensCss).not.toContain('--glass-specular');
     expect(tokensCss).not.toMatch(/--glass-[a-z-]+-highlight/);
@@ -180,7 +186,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       ),
     ).toHaveLength(2);
     expect(glassCss).toContain('.glass-pane-cobalt');
-    expect(glassCss).toContain('.glass-pane-elevated');
+    expect(glassCss).toContain('.glass-pane-overlay');
+    expect(glassCss).not.toContain('.glass-pane-elevated');
+    expect(glassCss).not.toContain('.glass-pane-drawer');
     expect(glassCss).toContain('prefers-reduced-motion: reduce');
     expect(glassCss).not.toContain('.ride-l1-module-host');
 
@@ -191,7 +199,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(indexCss).not.toContain('streamdown/styles.css');
     expect(indexCss).not.toContain('katex/dist/katex.min.css');
 
-    // The 19 glass utilities have one source in @ride/tokens; neither the
+    // The 20 glass utilities have one source in @ride/tokens; neither the
     // shell nor the ride-std guest entry may hand-copy a definition.
     const utilitiesCss = fs.readFileSync(
       path.resolve(import.meta.dirname, '../../../../packages/tokens/src/glass-utilities.css'),
@@ -199,8 +207,11 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     );
     expect(utilitiesCss).toContain('@utility glass-subtle');
     expect(utilitiesCss).toContain('@utility glass-surface');
-    expect(utilitiesCss).toContain('@utility glass-elevated');
-    expect(utilitiesCss.match(/@utility glass-/g)).toHaveLength(22);
+    expect(utilitiesCss).toContain('@utility glass-pane-overlay');
+    expect(utilitiesCss).not.toContain('@utility glass-elevated');
+    expect(utilitiesCss).not.toContain('@utility glass-pane-elevated');
+    expect(utilitiesCss).not.toContain('@utility glass-pane-drawer');
+    expect(utilitiesCss.match(/@utility glass-/g)).toHaveLength(20);
     expect(indexCss).not.toMatch(/@utility glass-/);
     for (const pane of [
       'canvas',
@@ -208,13 +219,12 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       'sapphire',
       'vellum',
       'card',
-      'drawer',
+      'overlay',
       'mosaic',
       'amber',
       'emerald',
       'amethyst',
       'rose',
-      'elevated',
     ]) {
       expect(utilitiesCss).toContain(`@utility glass-pane-${pane}`);
     }
@@ -252,16 +262,16 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(mosaicUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-card-backdrop');
     expect(mosaicUtility).toContain('backdrop-filter: var(--glass-pane-card-backdrop');
 
-    const drawerUtilityMatch = utilitiesCss.match(/@utility glass-pane-drawer\s*\{[^}]+\}/);
-    expect(drawerUtilityMatch).not.toBeNull();
-    const drawerUtility = drawerUtilityMatch![0];
-    expect(drawerUtility).toContain('background-color: var(--glass-pane-drawer-bg);');
-    expect(drawerUtility).toContain('border: none;');
-    expect(drawerUtility).toContain('box-shadow: var(--glass-pane-card-shadow);');
-    expect(drawerUtility).toContain('-webkit-backdrop-filter: var(--glass-pane-drawer-backdrop');
-    expect(drawerUtility).toContain('backdrop-filter: var(--glass-pane-drawer-backdrop');
-    expect(drawerUtility).not.toContain('saturate');
-    expect(drawerUtility).not.toContain('inset 0 1px 0');
+    const overlayUtilityMatch = utilitiesCss.match(/@utility glass-pane-overlay\s*\{[^}]+\}/);
+    expect(overlayUtilityMatch).not.toBeNull();
+    const overlayUtility = overlayUtilityMatch![0];
+    expect(overlayUtility).toContain('background-color: var(--glass-overlay-bg);');
+    expect(overlayUtility).toContain('border: none;');
+    expect(overlayUtility).toContain('box-shadow: var(--glass-overlay-shadow);');
+    expect(overlayUtility).toContain('-webkit-backdrop-filter: var(--glass-overlay-backdrop');
+    expect(overlayUtility).toContain('backdrop-filter: var(--glass-overlay-backdrop');
+    expect(overlayUtility).not.toContain('saturate');
+    expect(overlayUtility).not.toContain('inset 0 1px 0');
 
     for (const pane of ['card', 'cobalt', 'amber', 'emerald', 'amethyst', 'rose']) {
       const m = utilitiesCss.match(new RegExp(`@utility glass-mosaic-${pane}\\s*\\{[^}]+\\}`));
@@ -272,12 +282,9 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
       expect(m![0]).not.toContain('background-image');
     }
 
-    const elevatedUtilityMatch = utilitiesCss.match(/@utility glass-pane-elevated\s*\{[^}]+\}/);
-    expect(elevatedUtilityMatch).not.toBeNull();
-    expect(elevatedUtilityMatch![0]).toContain('border: none;');
     expect(
       glassCss.match(
-        /\.glass-pane-elevated\s*\{\s*background-color:\s*var\(--glass-fallback-bg\)\s*!important;\s*border:\s*1px solid var\(--border\)\s*!important;\s*\}/g,
+        /\.glass-pane-overlay\s*\{\s*background-color:\s*var\(--glass-overlay-fallback\)\s*!important;\s*border:\s*1px solid var\(--border\)\s*!important;\s*\}/g,
       ),
     ).toHaveLength(2);
     expect(glassCss).toContain('.glass-mosaic-amethyst');
@@ -480,7 +487,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(guestBootstrapTsx).toContain('className="ride-ambient-canvas"');
   });
 
-  it('renders CentralAppSettingsButton trigger as TopFab and popover with borderless glass-pane-drawer', async () => {
+  it('renders CentralAppSettingsButton trigger as TopFab and popover with unified borderless glass-pane-overlay', async () => {
     await i18n.changeLanguage('zh');
     const user = userEvent.setup();
     render(
@@ -496,18 +503,74 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
 
     const btn = screen.getByTestId('central-settings-btn');
     expect(btn).toHaveAttribute('data-slot', 'top-fab');
-    expect(btn.className.split(/\s+/)).toContain('glass-pane-drawer');
+    expect(btn.className.split(/\s+/)).toContain('glass-pane-overlay');
     expect(btn.className.split(/\s+/)).toContain('ride-pressable');
     expect(btn.className.split(/\s+/)).not.toContain('glass-pane-card');
-    expect(btn.className.split(/\s+/)).not.toContain('glass-pane-elevated');
 
     await user.click(btn);
     const popover = await screen.findByTestId('central-settings-popover');
     const tokens = popover.className.split(/\s+/);
-    expect(tokens).toContain('glass-pane-drawer');
-    expect(tokens).toContain('border-0');
-    expect(tokens).not.toContain('glass-pane-elevated');
+    expect(tokens).toContain('glass-pane-overlay');
     expect(tokens.some((tok) => /^border($|-(?!0$))/.test(tok))).toBe(false);
+  });
+
+  it('unifies all floating overlays on glass-pane-overlay with no legacy drawer/elevated surface tokens', () => {
+    const uiComp = (name: string) =>
+      fs.readFileSync(
+        path.resolve(import.meta.dirname, '../../../../packages/ui/src/components', name),
+        'utf8',
+      );
+    for (const comp of [
+      'dropdown-menu.tsx',
+      'popover.tsx',
+      'select.tsx',
+      'dialog.tsx',
+      'MorphDrawer.tsx',
+      'TopFab.tsx',
+      'Toast.tsx',
+      'tooltip.tsx',
+      'ImageLightbox.tsx',
+    ]) {
+      expect(uiComp(comp)).toContain('glass-pane-overlay');
+    }
+    expect(uiComp('popover.tsx')).not.toContain('surface');
+
+    const composerTsx = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src/chat/Composer.tsx'),
+      'utf8',
+    );
+    expect(composerTsx).toContain('glass-pane-overlay');
+
+    const bannedOverlayPattern =
+      /\bglass-pane-(?:drawer|elevated)\b|\bglass-elevated\b|--glass-(?:pane-drawer|elevated)\b|\bsurface=["']drawer["']/;
+    const scanRoots = [
+      path.resolve(import.meta.dirname, '../../../../../../ride-std/ui/src'),
+      path.resolve(import.meta.dirname, '..'),
+      path.resolve(import.meta.dirname, '../../../../packages/ui/src'),
+      path.resolve(import.meta.dirname, '../../../../packages/tokens/src'),
+    ];
+    const walkSource = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkSource(full));
+        else if (/\.(?:ts|tsx|css)$/.test(entry.name)) out.push(full);
+      }
+      return out;
+    };
+    const legacyHits: string[] = [];
+    for (const root of scanRoots) {
+      for (const file of walkSource(root)) {
+        const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+        lines.forEach((line, idx) => {
+          if (bannedOverlayPattern.test(line)) {
+            legacyHits.push(`${path.relative(root, file)}:${idx + 1}: ${line.trim()}`);
+          }
+        });
+      }
+    }
+    expect(legacyHits).toEqual([]);
   });
 
   it('keeps ride-std chat, machines and models on borderless mosaic seams (stage 2)', () => {
@@ -537,7 +600,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(chatRow).toContain('glass-mosaic-cobalt');
 
     const composer = stdSrc('chat/Composer.tsx');
-    expect(composer).not.toContain('glass-pane-elevated');
+    expect(composer).toContain('glass-pane-overlay');
     expect(composer).toContain('glass-pane-card');
 
     const queuedCard = stdSrc('chat/QueuedMessagesCard.tsx');
@@ -566,7 +629,7 @@ describe('Glassmorphism shadcn/ui components, CSS degradation & L2 token sync', 
     expect(markdownCss).toContain('[data-streamdown="code-block-body"]');
     expect(markdownCss).toContain('[data-streamdown="code-block-actions"]');
     expect(markdownCss).toContain('[data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-actions"]');
-    expect(markdownCss).toContain('var(--glass-elevated-border, var(--glass-lead-line))');
+    expect(markdownCss).toContain('border: 1px solid var(--glass-lead-line);');
     expect(markdownCss).toContain('rgb(255 255 255 / 0.96)');
     expect(markdownCss).toContain('width: max-content;');
     expect(markdownCss).toContain('[data-streamdown="raw-code-block"]');

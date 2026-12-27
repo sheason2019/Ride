@@ -138,6 +138,9 @@ export {
   Collapsible,
   CollapsibleTrigger,
   CollapsibleContent,
+  type CollapsibleProps,
+  type CollapsibleTriggerProps,
+  type CollapsibleContentProps,
 } from './components/collapsible';
 export {
   PreferenceRadioGroup,

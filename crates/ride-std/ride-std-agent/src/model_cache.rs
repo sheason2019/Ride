@@ -22,12 +22,8 @@ pub(crate) struct RunConfig {
     pub(crate) group: Option<String>,
 }
 
-static CATALOG: LazyLock<RwLock<CatalogResponse>> = LazyLock::new(|| {
-    RwLock::new(CatalogResponse {
-        default_model: None,
-        models: Vec::new(),
-    })
-});
+static CATALOG: LazyLock<RwLock<CatalogResponse>> =
+    LazyLock::new(|| RwLock::new(CatalogResponse { models: Vec::new() }));
 
 pub(crate) fn update(catalog: CatalogResponse) {
     *CATALOG.write().unwrap_or_else(|e| e.into_inner()) = catalog;
@@ -59,9 +55,10 @@ pub(crate) async fn refresh() {
 
 pub(crate) async fn ensure_fresh_for(model: Option<&str>) {
     let clean = model.map(str::trim).filter(|m| !m.is_empty());
-    let needs_refresh = match clean {
-        Some(name) => model_entry(name).is_none(),
-        None => default_model().is_none(),
+    let needs_refresh = {
+        let catalog = CATALOG.read().unwrap_or_else(|e| e.into_inner());
+        catalog.models.is_empty()
+            || clean.is_some_and(|name| !catalog.models.iter().any(|m| m.name == name))
     };
     if needs_refresh {
         refresh().await;
@@ -78,12 +75,40 @@ pub(crate) fn model_entry(name: &str) -> Option<PublicModel> {
         .cloned()
 }
 
-pub(crate) fn default_model() -> Option<String> {
+pub(crate) fn available_model_names() -> Vec<String> {
     CATALOG
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .default_model
-        .clone()
+        .models
+        .iter()
+        .map(|m| m.name.clone())
+        .collect()
+}
+
+fn format_available_suffix(names: &[String]) -> String {
+    if names.is_empty() {
+        " (no models configured)".to_string()
+    } else {
+        format!(" (available: {})", names.join(", "))
+    }
+}
+
+pub(crate) fn unknown_model_error(name: &str) -> AgentError {
+    let suffix = format_available_suffix(&available_model_names());
+    AgentError::agent(
+        "unknown_model",
+        format!("unknown model `{name}`{suffix}"),
+        400,
+    )
+}
+
+pub(crate) fn no_model_error(agent_id: &str) -> AgentError {
+    let suffix = format_available_suffix(&available_model_names());
+    AgentError::agent(
+        "no_model",
+        format!("agent `{agent_id}` has no model selected{suffix}"),
+        400,
+    )
 }
 
 pub(crate) fn context_window_of(model: Option<&str>) -> Option<u32> {
@@ -95,9 +120,7 @@ pub(crate) fn check_model_effort(
     effort: Option<&str>,
 ) -> Result<Option<Effort>, AgentError> {
     let resolved = match model {
-        Some(name) => Some(model_entry(name).ok_or_else(|| {
-            AgentError::agent("unknown_model", format!("unknown model `{name}`"), 400)
-        })?),
+        Some(name) => Some(model_entry(name).ok_or_else(|| unknown_model_error(name))?),
         None => None,
     };
     let Some(effort) = effort else {
@@ -138,16 +161,12 @@ pub(crate) fn resolve_run_config(
     effort: Option<&str>,
     group: Option<&str>,
 ) -> Result<RunConfig, AgentError> {
-    let model_name = model.map(str::to_string).ok_or_else(|| {
-        AgentError::agent("no_model", format!("agent `{agent_id}` has no model"), 400)
-    })?;
-    let entry = model_entry(&model_name).ok_or_else(|| {
-        AgentError::agent(
-            "unknown_model",
-            format!("unknown model `{model_name}`"),
-            400,
-        )
-    })?;
+    let model_name = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| no_model_error(agent_id))?;
+    let entry = model_entry(&model_name).ok_or_else(|| unknown_model_error(&model_name))?;
     let effort = effort
         .and_then(effort_from_name)
         .filter(|e| entry.efforts.contains(e));
@@ -185,4 +204,51 @@ pub(crate) fn effort_from_name(name: &str) -> Option<Effort> {
         "max" => Effort::Max,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_model(name: &str) -> PublicModel {
+        PublicModel {
+            name: name.into(),
+            provider: "stub".into(),
+            id: name.into(),
+            context_length: Some(128_000),
+            max_output_tokens: 8192,
+            efforts: Vec::new(),
+            compact_effort: None,
+            vision: false,
+        }
+    }
+
+    #[test]
+    fn model_errors_list_available_models_and_reject_case_mismatch() {
+        update(CatalogResponse {
+            models: vec![sample_model("glm-5.3-flash"), sample_model("glm-5.4")],
+        });
+
+        let err = resolve_run_config("agent-1", Some("GLM-5.3-flash"), None, None)
+            .expect_err("case mismatch must fail");
+        match err {
+            AgentError::Agent { code, message, .. } => {
+                assert_eq!(code, "unknown_model");
+                assert!(message.contains("GLM-5.3-flash"), "{message}");
+                assert!(message.contains("glm-5.3-flash"), "{message}");
+                assert!(message.contains("glm-5.4"), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        let missing =
+            resolve_run_config("agent-1", None, None, None).expect_err("missing model must fail");
+        match missing {
+            AgentError::Agent { code, message, .. } => {
+                assert_eq!(code, "no_model");
+                assert!(message.contains("glm-5.3-flash"), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
 }

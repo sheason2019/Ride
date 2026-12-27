@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { AnimatePresence } from 'motion/react';
-import * as m from 'motion/react-m';
-import { SPRING_DISCLOSURE } from '@ride/ui';
+import { CollapsibleContent } from '@ride/ui';
 
 export function StatusMosaicPane({
   tone,
@@ -54,31 +52,23 @@ export function StatusMosaicPane({
 
       <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-3">{actions}</div>
 
-      <AnimatePresence initial={false}>
-        {detailsOpen && detailContent && (
-          <m.div
-            key="status-mosaic-detail"
-            data-testid={detailTestId}
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1, transition: SPRING_DISCLOSURE.enter }}
-            exit={{ height: 0, opacity: 0, transition: SPRING_DISCLOSURE.exit }}
-            className="overflow-hidden"
-          >
-            <div
-              className={
-                isRose
-                  ? 'border-t border-rose-500/20 pt-2.5 text-xs'
-                  : 'border-t border-amber-500/20 pt-2.5 text-xs'
-              }
-            >
-              <pre className="m-0 max-h-32 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
-                {detailContent}
-              </pre>
-              {detailFooter}
-            </div>
-          </m.div>
-        )}
-      </AnimatePresence>
+      <CollapsibleContent
+        open={Boolean(detailsOpen && detailContent)}
+        data-testid={detailTestId}
+      >
+        <div
+          className={
+            isRose
+              ? 'border-t border-rose-500/20 pt-2.5 text-xs'
+              : 'border-t border-amber-500/20 pt-2.5 text-xs'
+          }
+        >
+          <pre className="m-0 max-h-32 overflow-auto font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground/85">
+            {detailContent}
+          </pre>
+          {detailFooter}
+        </div>
+      </CollapsibleContent>
     </div>
   );
 }

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::composer::ComposerAction;
 use crate::dom::ChatDom;
-use crate::model::{CHAT_EXT_PASTE, PeerStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
+use crate::model::{CHAT_EXT_PASTE, PeerSnapshot, PeerStreamEvent, ROUTE_AGENTS, ROUTE_MODELS};
 use crate::panel_slot::PanelAction;
 use crate::pending_model;
 use crate::ride::kernel::bus;
@@ -191,6 +191,12 @@ impl ChatView {
     }
 
     async fn init_session(&mut self, surface: &Surface, dom: &mut ChatDom) {
+        if !self.models_loaded
+            && let Ok(snap) = ui::rpc_json::<_, PeerSnapshot>(&json!({ "op": "snapshot" })).await
+        {
+            self.models = snap.models;
+            self.models_loaded = true;
+        }
         self.sync_topics(surface, dom).await;
     }
 
@@ -271,7 +277,12 @@ impl ChatView {
                 dom.sync_chrome(surface, self);
                 true
             }
-            PeerStreamEvent::Models => false,
+            PeerStreamEvent::Models { data } => {
+                self.models = data;
+                self.models_loaded = true;
+                dom.sync_chrome(surface, self);
+                true
+            }
             PeerStreamEvent::Commands { data } => {
                 self.commands = data;
                 dom.sync_chrome(surface, self);

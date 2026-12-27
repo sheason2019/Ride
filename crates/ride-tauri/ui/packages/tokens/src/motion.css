@@ -36,8 +36,8 @@
     -webkit-backdrop-filter: var(--glass-pane-card-hover-backdrop, blur(32px) saturate(185%));
     backdrop-filter: var(--glass-pane-card-hover-backdrop, blur(32px) saturate(185%));
   }
-  .ride-pressable.glass-pane-drawer:hover:not(:disabled) {
-    background-color: var(--glass-pane-drawer-hover-bg);
+  .ride-pressable.glass-pane-overlay:hover:not(:disabled) {
+    background-color: var(--glass-overlay-hover-bg);
   }
 }
 
@@ -51,8 +51,8 @@
   backdrop-filter: var(--glass-pane-card-active-backdrop, blur(16px) saturate(195%));
 }
 
-.ride-pressable.glass-pane-drawer:active:not(:disabled) {
-  background-color: var(--glass-pane-drawer-active-bg);
+.ride-pressable.glass-pane-overlay:active:not(:disabled) {
+  background-color: var(--glass-overlay-active-bg);
 }
 
 .ride-pressable-row {

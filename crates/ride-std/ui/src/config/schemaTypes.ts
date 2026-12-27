@@ -33,7 +33,6 @@ export type ConfigNode =
       key_label_i18n?: I18nMap;
       key_placeholder?: string | null;
       key_placeholder_i18n?: I18nMap;
-      summary_fields?: string[];
       fields: ConfigField[];
     }
   | {
@@ -387,24 +386,4 @@ export function collectDraftIssues(
       break;
   }
   return issues;
-}
-
-export function summarizeNamedEntry(
-  entry: NamedEntryDraft,
-  summaryFields?: string[],
-  fields?: ConfigField[],
-): string {
-  if (!summaryFields || summaryFields.length === 0) return '';
-  const parts: string[] = [];
-  for (const key of summaryFields) {
-    if (fields) {
-      const decl = fields.find((f) => f.key === key);
-      if (decl && !isFieldVisible(decl, entry.fields, fields)) continue;
-    }
-    const val = entry.fields[key];
-    if (typeof val === 'string' && val.trim().length > 0) {
-      parts.push(val.trim());
-    }
-  }
-  return parts.join(' · ');
 }

@@ -309,28 +309,18 @@ class RideHostService : Service() {
           }
           true
         }
-        RideHostIpc.TX_OPEN_ENTRY_WINDOW -> {
+        RideHostIpc.TX_ALLOCATE_ENTRY_SLOT -> {
           data.enforceInterface(RideHostIpc.HOST_DESCRIPTOR)
           val centralKey = data.readString().orEmpty()
           val moduleId = data.readString().orEmpty()
-          val subPath = data.readString().orEmpty()
-          val title = data.readString().orEmpty()
-          val ok = EntrySlotCoordinator.openOrFocusEntry(
+          val slot = EntrySlotCoordinator.allocateSlot(
             this@RideHostService,
             centralKey,
             moduleId,
-            title,
-            subPath,
-            notifyClientClose = { slot, central, mod -> closeClientTarget(slot, central, mod) },
+            notifyClientClose = { slotIdx, central, mod -> closeClientTarget(slotIdx, central, mod) },
           )
           reply?.writeNoException()
-          reply?.writeInt(if (ok) 1 else 0)
-          true
-        }
-        RideHostIpc.TX_FOCUS_MAIN_ACTIVITY -> {
-          data.enforceInterface(RideHostIpc.HOST_DESCRIPTOR)
-          val hashRoute = data.readString().orEmpty()
-          EntrySlotCoordinator.focusMainActivity(this@RideHostService, hashRoute)
+          reply?.writeInt(slot)
           true
         }
         else -> super.onTransact(code, data, reply, flags)

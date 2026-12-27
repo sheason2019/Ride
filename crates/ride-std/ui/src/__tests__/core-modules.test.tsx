@@ -44,6 +44,7 @@ let activeMock: MockStreamHandle | null = null;
 afterEach(() => {
   activeMock?.restore();
   activeMock = null;
+  localStorage.clear();
   cleanup();
 });
 
@@ -117,7 +118,6 @@ const sampleModels: ModelView[] = [
     id: 'claude-4',
     name: 'claude-4',
     provider: 'anthropic',
-    default: true,
     input: ['text', 'image'],
     effort: ['low', 'medium', 'high'],
   },
@@ -380,7 +380,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     });
     expect(screen.getByTestId('inbox-count-badge')).toHaveTextContent('3');
     await user.click(screen.getByTestId('inbox-collapse-toggle'));
-    expect(screen.queryByTestId('inbox-list')).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-list')).toBeNull();
+    });
     await user.click(screen.getByTestId('inbox-collapse-toggle'));
     expect(screen.getByTestId('inbox-item-0')).toHaveTextContent('first queued');
 
@@ -438,7 +440,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
               busy: false,
             },
           ],
-          models: [{ name: 'claude-3-5-sonnet', default: true }],
+          models: [{ name: 'claude-3-5-sonnet' }],
           commands: [],
           chrome_slots: [],
           selected: 'agent-1',
@@ -528,7 +530,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
               busy: true,
             },
           ],
-          models: [{ name: 'claude-3-5-sonnet', default: true }],
+          models: [{ name: 'claude-3-5-sonnet' }],
           commands: [],
           chrome_slots: [],
           selected: 'agent-1',
@@ -1163,10 +1165,13 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(provSection).toHaveTextContent('openai');
     expect(provSection).toHaveTextContent('zhipu');
 
-    // Collapsed summaries must omit hidden custom-only fields on integration rows.
+    // Collapsed accordion headers render only the entry title without trailing raw field summaries.
     const openaiExpandBtn = screen.getByRole('button', { name: /expand provider openai/i });
     const zhipuExpandBtn = screen.getByRole('button', { name: /expand provider zhipu/i });
-    expect(openaiExpandBtn).toHaveTextContent('custom · openai_responses · https://api.openai.com/v1');
+    expect(openaiExpandBtn).toHaveTextContent('openai');
+    expect(openaiExpandBtn.textContent).not.toContain('custom');
+    expect(openaiExpandBtn.textContent).not.toContain('openai_responses');
+    expect(openaiExpandBtn.textContent).not.toContain('https://api.openai.com/v1');
     expect(zhipuExpandBtn).toHaveTextContent('zhipu');
     expect(zhipuExpandBtn.textContent).not.toContain('openai_responses');
     expect(zhipuExpandBtn.textContent).not.toContain('openai_chat_complete');
@@ -1315,6 +1320,9 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(activityGroupBeforeExpand).not.toHaveClass('py-0.5');
     expect(activityGroupBeforeExpand).toHaveClass('gap-2.5');
     expect(assistantRowEl).toHaveClass('gap-2.5', 'py-[5px]');
+    expect(thinkingTrigger.querySelector('svg')?.getAttribute('class')).toContain('transition-transform');
+    expect(thinkingTrigger.querySelector('svg')?.getAttribute('class')).not.toContain('rotate-90');
+    expect(toolTrigger.querySelector('svg')?.getAttribute('class')).toContain('transition-transform');
     fireEvent.click(thinkingTrigger);
     expect(onToggleActivity).toHaveBeenCalledWith('a-1:thinking:0');
 
@@ -1325,6 +1333,7 @@ describe('Chat, Workspace, Models & Settings modules', () => {
       </div>,
     );
     expect(screen.getByText('Inspecting working tree...').closest('.ride-markdown-muted')).not.toBeNull();
+    expect(screen.getByTestId('thinking-block').querySelector('button svg')?.getAttribute('class')).toContain('rotate-90');
 
     const emptyBadgesThinkingRow: PromptView = {
       id: 'a-no-time',
@@ -1400,6 +1409,8 @@ describe('Chat, Workspace, Models & Settings modules', () => {
     expect(screen.getByText('Alice')).toBeInTheDocument();
     const tableWrapper = table.closest('[data-streamdown="table-wrapper"]');
     expect(tableWrapper?.querySelectorAll('button') ?? []).toHaveLength(0);
+    const tableScrollBox = table.parentElement as HTMLElement;
+    expect(tableScrollBox.style.maxHeight).toBe('');
 
     // Measure-Once verification: mock viewport clientHeight/clientWidth + offsetHeight so @tanstack/react-virtual renders and caches row 0's measured height
     cleanup();

@@ -14,7 +14,6 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
     item_label: 'Provider',
     key_label: 'Provider name',
     key_placeholder: 'e.g. openai, anthropic, zhipu',
-    summary_fields: ['integration', 'apiType', 'base_url'],
     fields: [
       {
         key: 'integration',
@@ -68,7 +67,6 @@ export const SAMPLE_PROVIDERS_ENTRY: ModuleConfigEntry = {
           item_label: 'Model',
           key_label: 'Model name',
           key_placeholder: 'e.g. gpt-5.4, claude-sonnet-4-5',
-          summary_fields: ['id'],
           fields: [
             {
               key: 'id',
@@ -125,7 +123,6 @@ export const SAMPLE_MCP_ENTRY: ModuleConfigEntry = {
     kind: 'named_map',
     item_label: 'MCP server',
     key_label: 'Server name',
-    summary_fields: ['type', 'command', 'url'],
     fields: [
       { key: 'enabled', label: 'Enabled', schema: { kind: 'boolean', default: true } },
       {

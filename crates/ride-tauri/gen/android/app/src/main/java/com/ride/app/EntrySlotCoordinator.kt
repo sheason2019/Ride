@@ -77,7 +77,7 @@ object EntrySlotCoordinator {
     return result
   }
 
-  private fun buildEntryIntent(
+  fun buildEntryIntent(
     context: Context,
     slotIndex: Int,
     centralKey: String,
@@ -108,19 +108,15 @@ object EntrySlotCoordinator {
     }
   }
 
-  fun openOrFocusEntry(
+  fun allocateSlot(
     context: Context,
     rawCentralKey: String,
     rawModuleId: String,
-    rawTitle: String,
-    rawSubPath: String,
     notifyClientClose: ((Int, String, String) -> Unit)? = null,
-  ): Boolean {
+  ): Int {
     val moduleId = rawModuleId.trim()
-    if (moduleId.isEmpty()) return false
+    if (moduleId.isEmpty()) return -1
     val centralKey = normalizeCentralKey(rawCentralKey)
-    val subPath = normalizeSubPath(rawSubPath)
-    val title = rawTitle.trim().ifEmpty { moduleId }
 
     val tasks = activeEntryTasks(context)
     val existing = tasks.firstOrNull {
@@ -134,7 +130,7 @@ object EntrySlotCoordinator {
       if (freeSlot != null) {
         freeSlot
       } else {
-        val victim = tasks.minByOrNull { lastUsedAt(context, it.slotIndex) } ?: return false
+        val victim = tasks.minByOrNull { lastUsedAt(context, it.slotIndex) } ?: return -1
         notifyClientClose?.invoke(victim.slotIndex, victim.centralKey, victim.moduleId)
         runCatching { victim.appTask.finishAndRemoveTask() }
         victim.slotIndex
@@ -142,6 +138,24 @@ object EntrySlotCoordinator {
     }
 
     touchSlot(context, chosenSlot)
+    return chosenSlot
+  }
+
+  fun openOrFocusEntry(
+    context: Context,
+    rawCentralKey: String,
+    rawModuleId: String,
+    rawTitle: String,
+    rawSubPath: String,
+    notifyClientClose: ((Int, String, String) -> Unit)? = null,
+  ): Boolean {
+    val moduleId = rawModuleId.trim()
+    if (moduleId.isEmpty()) return false
+    val centralKey = normalizeCentralKey(rawCentralKey)
+    val subPath = normalizeSubPath(rawSubPath)
+    val title = rawTitle.trim().ifEmpty { moduleId }
+    val chosenSlot = allocateSlot(context, centralKey, moduleId, notifyClientClose)
+    if (chosenSlot !in 0 until SLOT_COUNT) return false
     val intent = buildEntryIntent(context, chosenSlot, centralKey, moduleId, title, subPath)
     return runCatching {
       context.startActivity(intent)

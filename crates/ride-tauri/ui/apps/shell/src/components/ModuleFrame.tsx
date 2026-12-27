@@ -264,12 +264,15 @@ export function ModuleFrame({
       const actions = hostRef.current;
       switch (kind) {
         case 'navigation:navigateApp': {
-          const p = (payload ?? {}) as { targetRoute?: unknown; push?: unknown };
+          const p = (payload ?? {}) as { targetRoute?: unknown; push?: unknown; title?: unknown };
           if (typeof p.targetRoute !== 'string') {
             throw new Error('Invalid navigation targetRoute');
           }
-          if (p.push === true) {
-            await actions?.navigateApp?.(p.targetRoute, { push: true });
+          const navOpts: NavigateAppOptions = {};
+          if (p.push === true) navOpts.push = true;
+          if (typeof p.title === 'string' && p.title.trim()) navOpts.title = p.title.trim();
+          if (navOpts.push || navOpts.title) {
+            await actions?.navigateApp?.(p.targetRoute, navOpts);
           } else {
             await actions?.navigateApp?.(p.targetRoute);
           }

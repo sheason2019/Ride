@@ -104,7 +104,6 @@ export interface ModelView {
   name: string;
   provider: string;
   id?: string | null;
-  default: boolean;
   context_length?: number | null;
   max_output_tokens?: number | null;
   input: string[];

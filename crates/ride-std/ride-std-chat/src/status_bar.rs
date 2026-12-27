@@ -3,6 +3,7 @@
 use crate::model::{AgentView, translate_agent_status};
 use crate::ride::ratatui::dom::{Node, Surface};
 use crate::ride::ratatui::types::{Dimension, Justify, SurfaceTone, TextAlign, TextWrap, Tone};
+use crate::state::ModelStatus;
 use crate::ui;
 
 pub struct StatusBarInput<'a> {
@@ -10,6 +11,7 @@ pub struct StatusBarInput<'a> {
     pub secondary_meta: Option<&'a str>,
     pub active_agent: Option<&'a AgentView>,
     pub pending_model: Option<&'a str>,
+    pub model_status: ModelStatus,
     pub last_error: Option<&'a str>,
     pub following_tail: bool,
 }
@@ -61,19 +63,27 @@ impl StatusBarNodes {
     pub fn update(&self, input: &StatusBarInput<'_>) {
         let path_str = input.primary_meta.unwrap_or_default();
 
-        let (agent_label, agent_status) = match input.active_agent {
+        let (scope_name, model_name, agent_status) = match input.active_agent {
             Some(a) => {
-                let model = a.model.as_deref().unwrap_or("未设置");
                 let status = if !a.status_label.is_empty() {
                     a.status_label.as_str()
                 } else {
                     translate_agent_status(&a.state_label)
                 };
-                (format!("({}) {model}", a.name), status.to_string())
+                (a.name.as_str(), a.model.as_deref(), status.to_string())
             }
-            None => (
-                format!("(新会话) {}", input.pending_model.unwrap_or("未设置")),
-                String::new(),
+            None => ("新会话", input.pending_model, String::new()),
+        };
+        let (agent_label, right1_tone) = match input.model_status {
+            ModelStatus::Invalid => (
+                format!("({scope_name}) {} [模型不可用]", model_name.unwrap_or("")),
+                Tone::Error,
+            ),
+            ModelStatus::NoModels => (format!("({scope_name}) 无可用模型"), Tone::Warning),
+            ModelStatus::Missing => (format!("({scope_name}) 未选择模型"), Tone::Warning),
+            ModelStatus::Valid | ModelStatus::Loading => (
+                format!("({scope_name}) {}", model_name.unwrap_or("未选择模型")),
+                Tone::Muted,
             ),
         };
 
@@ -91,6 +101,9 @@ impl StatusBarNodes {
 
         self.left1
             .set_text(path_str, TextWrap::Truncate, TextAlign::Left);
+        let mut r1_s = ui::col();
+        r1_s.fg = right1_tone;
+        self.right1.set_style(&r1_s);
         self.right1
             .set_text(&agent_label, TextWrap::Wrap, TextAlign::Left);
         let mut l2_s = ui::col();

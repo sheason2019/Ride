@@ -64,8 +64,11 @@ export function MiniAppsView({ sdk, onBack, externalRevision }: MiniAppsViewProp
       const key = `${entry.module_id}:${entry.id}`;
       setOpeningKey(key);
       try {
+        const rawTitle = resolveI18nLabel(entry.title, entry.title_i18n, i18n.language).trim();
+        const title = rawTitle ? formatCjkSpacing(rawTitle) : entry.module_id;
         await sdk.navigation.navigateApp(makeMiniAppRoute(entry.module_id, entry.path), {
           push: true,
+          title,
         });
       } catch (err) {
         showToast(
@@ -80,7 +83,7 @@ export function MiniAppsView({ sdk, onBack, externalRevision }: MiniAppsViewProp
         setOpeningKey((prev) => (prev === key ? null : prev));
       }
     },
-    [sdk, showToast, t],
+    [sdk, showToast, t, i18n.language],
   );
 
   return (

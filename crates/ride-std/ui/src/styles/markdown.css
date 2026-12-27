@@ -92,7 +92,9 @@
   gap: 0;
 }
 .ride-markdown-prose [data-streamdown="table-wrapper"] > div {
+  max-height: none;
   overflow-x: auto;
+  overflow-y: hidden;
   border: none;
   border-radius: 0;
   background: transparent;
@@ -225,7 +227,7 @@
 }
 .ride-markdown-prose [data-streamdown="code-block"][data-language=""] [data-streamdown="code-block-actions"] {
   padding: 0.125rem;
-  border: 1px solid var(--glass-elevated-border, var(--glass-lead-line));
+  border: 1px solid var(--glass-lead-line);
   border-radius: 8px;
   background-color: rgb(255 255 255 / 0.96);
   background-clip: padding-box;

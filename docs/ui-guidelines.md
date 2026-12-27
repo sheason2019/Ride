@@ -10,6 +10,7 @@
 - **顶层分组只有一个容器原语**：所有设置分组、列表分组、资源集合一律使用 `@ride/ui` 的 **`<GlassSection variant="card">`**（底层为无边框 `glass-pane-card divide-y divide-glass-lead-line-subtle overflow-hidden rounded-2xl`）。
   - Header、每一条数据行、空状态提示、错误横幅**全部收拢在同一张 `GlassSection` 卡片内部**，依靠内部 `1px` 铅线 `divide-glass-lead-line-subtle` 分隔。
 - **卡片内部的子集合使用 `variant="inset"`**：嵌套列表（例如供应商展开后的模型列表）使用 `<GlassSection variant="inset">`，仅保留 `rounded-xl border border-glass-lead-line-subtle` 细线轮廓，**严禁在 `glass-pane-*` 内再嵌套另一层 `glass-pane-*`**（禁止双重模糊与双重阴影）。
+- **浮动浮层统一材质（`glass-pane-overlay`）**：所有浮动浮层（`DropdownMenu`、`ContextMenu`、`Popover`、`Select`、`Dialog`、`MorphDrawer`、`TopFab`、`Toast`、`Tooltip`、`slash-menu`、图片灯箱工具条）一律共享唯一语义类 `glass-pane-overlay`，由 `@ride/tokens` 中的 `--glass-overlay-opacity` / `--glass-overlay-bg` / `--glass-overlay-backdrop` 统一控制透明度与柔和模糊（且在 `mobile-alpha` 档位下保留该模糊），**严禁**在各组件或调用处各自覆盖浮层透明度或模糊。
 - **语义化玻璃面**：仅用于状态提示条（如错误横幅 `glass-mosaic-rose`）或气泡高亮，不用于普通表单卡片背景。
 
 ---

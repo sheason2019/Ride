@@ -2,8 +2,8 @@
 
 use crate::contract::ContentBlock;
 use crate::contract::{
-    AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, GetRequest, PageRead, PostRequest,
-    RecordByIdRead, SearchRead,
+    AgentView, ApiReply, ApiRequest, ApiResponse, CreateRequest, FieldPatch, GetRequest, PageRead,
+    PostRequest, PutRequest, RecordByIdRead, SearchRead,
 };
 use crate::contract::{RecordEntry, Status as WireStatus};
 use crate::ride::kernel::bus::{self, RequestOptions};
@@ -68,10 +68,51 @@ async fn call_raw<Req: Serialize, Resp: DeserializeOwned>(
     serde_json::from_slice(&answer).map_err(|err| err.to_string())
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ApiCallError {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+impl ApiCallError {
+    pub(crate) fn is_model_error(&self) -> bool {
+        self.code == "unknown_model" || self.code == "no_model"
+    }
+}
+
+async fn call_agent_structured(request: &ApiRequest) -> Result<ApiReply, ApiCallError> {
+    match call_raw::<_, ApiResponse>(AGENT_API, request).await {
+        Ok(ApiResponse::Ok(reply)) => Ok(reply),
+        Ok(ApiResponse::Err(failure)) => Err(ApiCallError {
+            code: failure.code,
+            message: failure.message,
+        }),
+        Err(message) => Err(ApiCallError {
+            code: "transport".into(),
+            message,
+        }),
+    }
+}
+
 async fn call_agent(request: &ApiRequest) -> Result<ApiReply, String> {
-    match call_raw::<_, ApiResponse>(AGENT_API, request).await? {
-        ApiResponse::Ok(reply) => Ok(reply),
-        ApiResponse::Err(failure) => Err(failure.message),
+    call_agent_structured(request).await.map_err(|e| e.message)
+}
+
+pub(crate) async fn set_model(id: &str, model: &str) -> Result<AgentView, String> {
+    match call_agent(&ApiRequest::Put(PutRequest {
+        id: id.to_string(),
+        name: None,
+        model: Some(FieldPatch::Set(model.to_string())),
+        effort: Some(FieldPatch::Clear),
+        description: None,
+        avatar: None,
+        group: None,
+        extra_json: None,
+    }))
+    .await?
+    {
+        ApiReply::View(view) => Ok(view),
+        _ => Err("the agent answered put with something else".into()),
     }
 }
 
@@ -124,18 +165,21 @@ pub(crate) async fn delete(id: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) async fn post(
+pub(crate) async fn post_structured(
     id: &str,
     content: Vec<ContentBlock>,
     extra: serde_json::Map<String, serde_json::Value>,
     notification: bool,
-) -> Result<String, String> {
+) -> Result<String, ApiCallError> {
     let extra_json = if extra.is_empty() {
         None
     } else {
-        Some(serde_json::to_string(&extra).map_err(|err| err.to_string())?)
+        Some(serde_json::to_string(&extra).map_err(|err| ApiCallError {
+            code: "usage".into(),
+            message: err.to_string(),
+        })?)
     };
-    match call_agent(&ApiRequest::Post(PostRequest {
+    match call_agent_structured(&ApiRequest::Post(PostRequest {
         id: id.to_string(),
         content,
         extra_json,
@@ -144,8 +188,22 @@ pub(crate) async fn post(
     .await?
     {
         ApiReply::ItemId(id) => Ok(id),
-        _ => Err("the agent answered post with something else".into()),
+        _ => Err(ApiCallError {
+            code: "transport".into(),
+            message: "the agent answered post with something else".into(),
+        }),
     }
+}
+
+pub(crate) async fn post(
+    id: &str,
+    content: Vec<ContentBlock>,
+    extra: serde_json::Map<String, serde_json::Value>,
+    notification: bool,
+) -> Result<String, String> {
+    post_structured(id, content, extra, notification)
+        .await
+        .map_err(|e| e.message)
 }
 
 pub(crate) async fn last_answer(agent_id: &str) -> Option<String> {

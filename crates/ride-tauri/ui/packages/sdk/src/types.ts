@@ -82,9 +82,11 @@ export function detectPlatform(): PlatformName {
 }
 
 export interface NavigateAppOptions {
-  /** Push the target route onto the shell's native stack while keeping the
-   *  underlying page alive so `goBack()` / system back returns without reload. */
+  /** Open in a dedicated host window/Activity when supported, or push onto the
+   *  shell's native stack while keeping the underlying page alive. */
   push?: boolean;
+  /** Optional localized display title for the target window / Android Recents task card. */
+  title?: string;
 }
 
 export interface RideModuleSdk {

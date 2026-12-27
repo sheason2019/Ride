@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Looper
 import android.os.Message
 import android.os.ParcelFileDescriptor
 import android.view.ViewGroup
@@ -196,17 +197,53 @@ abstract class EntryHostActivity : AppCompatActivity() {
       subPath: String,
       title: String,
     ): Boolean {
-      val proxy = hostProxy ?: return false
-      return runCatching {
-        proxy.openEntryWindow(centralKey, moduleId, subPath, title)
-      }.getOrDefault(false)
+      val cleanModule = moduleId.trim()
+      if (cleanModule.isEmpty()) return false
+      val cleanCentral = EntrySlotCoordinator.normalizeCentralKey(centralKey)
+      val cleanSub = EntrySlotCoordinator.normalizeSubPath(subPath)
+      val cleanTitle = title.trim().ifEmpty { cleanModule }
+      val proxy = blockingHostProxy() ?: return false
+      val slot = runCatching {
+        proxy.allocateEntrySlot(cleanCentral, cleanModule)
+      }.getOrDefault(-1)
+      if (slot !in 0 until EntrySlotCoordinator.SLOT_COUNT) return false
+      val intent = EntrySlotCoordinator.buildEntryIntent(
+        this@EntryHostActivity,
+        slot,
+        cleanCentral,
+        cleanModule,
+        cleanTitle,
+        cleanSub,
+      )
+      if (Looper.myLooper() == Looper.getMainLooper()) {
+        return runCatching {
+          startActivity(intent)
+          true
+        }.getOrDefault(false)
+      }
+      val launched = AtomicBoolean(false)
+      val latch = CountDownLatch(1)
+      runOnUiThread {
+        try {
+          if (!isFinishing && !isDestroyed) {
+            startActivity(intent)
+            launched.set(true)
+          }
+        } catch (err: Throwable) {
+          android.util.Log.e("EntryHostActivity", "startActivity failed for $cleanModule", err)
+        } finally {
+          latch.countDown()
+        }
+      }
+      runCatching { latch.await(3, TimeUnit.SECONDS) }
+      return launched.get()
     }
 
     @JavascriptInterface
     fun focusMainActivity(hashRoute: String) {
-      hostProxy?.let { proxy ->
-        runCatching { proxy.focusMainActivity(hashRoute) }
-      } ?: EntrySlotCoordinator.focusMainActivity(this@EntryHostActivity, hashRoute)
+      runOnUiThread {
+        EntrySlotCoordinator.focusMainActivity(this@EntryHostActivity, hashRoute)
+      }
     }
 
     @JavascriptInterface
