@@ -4943,11 +4943,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ride-asyncapi-bundle"
+version = "0.1.2-dev.5"
+dependencies = [
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+]
+
+[[package]]
 name = "ride-cli"
 version = "0.1.2-dev.5"
 dependencies = [
  "clap",
+ "ride-asyncapi-bundle",
  "ride-kernel",
+ "ride-license-build",
  "ride-ratatui",
  "rpassword",
  "serde_json",
@@ -4960,6 +4971,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "proc-macro2",
  "quote",
+ "ride-asyncapi-bundle",
  "serde_json",
  "syn 2.0.118",
 ]
@@ -4994,6 +5006,7 @@ dependencies = [
  "oci-spec",
  "rand 0.10.2",
  "reqwest",
+ "ride-asyncapi-bundle",
  "rusqlite",
  "rustls",
  "semver",
@@ -5015,6 +5028,17 @@ dependencies = [
  "webpki-root-certs",
  "webpki-roots",
  "zenoh",
+]
+
+[[package]]
+name = "ride-license-build"
+version = "0.1.2-dev.5"
+dependencies = [
+ "cfg-expr",
+ "semver",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -5051,6 +5075,7 @@ dependencies = [
  "futures",
  "infer",
  "ride-contract",
+ "ride-license-build",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5068,6 +5093,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "ride-contract",
+ "ride-license-build",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5078,6 +5104,7 @@ name = "ride-std-ext-counter"
 version = "0.1.2-dev.5"
 dependencies = [
  "ride-contract",
+ "ride-license-build",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5093,6 +5120,7 @@ dependencies = [
  "infer",
  "regex",
  "ride-contract",
+ "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde-saphyr",
@@ -5109,6 +5137,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "flate2",
  "ride-contract",
+ "ride-license-build",
  "rquickjs",
  "serde",
  "serde_json",
@@ -5125,6 +5154,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "futures",
  "ride-contract",
+ "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5137,6 +5167,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "futures",
  "ride-contract",
+ "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5150,6 +5181,7 @@ name = "ride-std-ext-subagents"
 version = "0.1.2-dev.5"
 dependencies = [
  "ride-contract",
+ "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5163,6 +5195,7 @@ version = "0.1.2-dev.5"
 dependencies = [
  "chrono",
  "ride-contract",
+ "ride-license-build",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5178,6 +5211,7 @@ dependencies = [
  "image",
  "infer",
  "ride-contract",
+ "ride-license-build",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5194,6 +5228,7 @@ dependencies = [
  "async-stream",
  "futures",
  "ride-contract",
+ "ride-license-build",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -5205,10 +5240,15 @@ dependencies = [
 name = "ride-tauri"
 version = "0.1.2-dev.5"
 dependencies = [
+ "block2",
  "chrono",
  "futures",
  "jni 0.21.1",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "ride-kernel",
+ "ride-license-build",
  "serde",
  "serde_json",
  "sys-locale",

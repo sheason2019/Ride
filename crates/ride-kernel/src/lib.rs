@@ -4,6 +4,7 @@
 //! Component Model execution, and native host OS/HTTP/WebSocket capabilities
 //! ([`host`]).
 
+pub mod about;
 pub mod asyncapi;
 pub mod auth;
 mod auth_store;
@@ -18,6 +19,7 @@ pub mod permissions;
 pub mod runtime;
 pub mod shared_config;
 pub mod shared_state;
+mod standard_licenses;
 pub mod storage;
 pub mod wasm;
 pub mod zenoh_net;
@@ -84,4 +86,10 @@ pub use wasm::{
 /// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
 /// transports and OCI clients read it via `CryptoProvider::get_default()`;
 /// idempotent across calls.
-pub use foundation::ensure_rustls_provider;
+pub use about::{
+    APP_LICENSE, AboutGatherWarning, AboutReport, AboutSourceKind, AboutSourceSummary,
+    AggregatedDependency, CentralAboutInfo, DeclaredDependency, LicenseGroup,
+    ModuleLicenseContribution,
+};
+pub use foundation::{KERNEL_EXT_LICENSES_CHANNEL, ensure_rustls_provider};
+pub use standard_licenses::standard_license_text;

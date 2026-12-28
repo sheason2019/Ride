@@ -1,6 +1,8 @@
 [workspace]
 members = [
+    "crates/ride-asyncapi-bundle",
     "crates/ride-contract",
+    "crates/ride-license-build",
     "crates/ride-kernel",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-provider",
@@ -22,7 +24,9 @@ resolver = "2"
 # The ride-std modules are wasm-only components built for wasm32-wasip3 and
 # exercised through ride-kernel integration tests.
 default-members = [
+    "crates/ride-asyncapi-bundle",
     "crates/ride-contract",
+    "crates/ride-license-build",
     "crates/ride-kernel",
     "crates/ride-ratatui",
     "crates/ride-cli",

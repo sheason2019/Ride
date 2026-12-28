@@ -105,6 +105,7 @@ fn sample_modules() -> Vec<ModuleView> {
                 last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
+            warnings: vec![],
             last_error: Some("wasm init trapped: missing kernel/host/exec permission".to_string()),
         },
         ModuleView {
@@ -125,6 +126,7 @@ fn sample_modules() -> Vec<ModuleView> {
             order: 1,
             source: ModuleSource::Binary,
             installed_at: String::new(),
+            warnings: vec![],
             last_error: None,
         },
     ]
@@ -532,6 +534,7 @@ fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
         order: 0,
         source: ModuleSource::Binary,
         installed_at: String::new(),
+        warnings: vec![],
         last_error: Some("module init failed: acl denied".to_string()),
     }]);
     screen.sub_view = super::central::CentralSubView::Detail;
@@ -564,6 +567,7 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
         order: 0,
         source: ModuleSource::Binary,
         installed_at: String::new(),
+        warnings: vec![],
         last_error: None,
     }]);
     screen.sub_view = super::central::CentralSubView::Detail;

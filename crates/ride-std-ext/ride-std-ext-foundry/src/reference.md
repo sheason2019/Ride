@@ -28,13 +28,15 @@ A single module can expose Agent tools (live-available on the next turn for self
         "description": "Execute counter tools for the agent",
         "x-default-permissions": "approve",
         "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"]
-      }
+      },
+      "kernelExtLicenses": { "address": "kernel/ext/licenses" }
     },
     "operations": {
       "serveRpc": { "action": "receive", "channel": { "$ref": "#/channels/serviceRpc" }, "x-mode": "request", "x-locality": "central" },
       "onMiniapps": { "action": "receive", "channel": { "$ref": "#/channels/chatExtMiniapps" }, "x-mode": "gather", "x-locality": "any" },
       "onToolCatalog": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolCatalog" }, "x-mode": "gather", "x-locality": "local" },
-      "serveToolExecuteSelf": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" }, "x-mode": "request", "x-locality": "central" }
+      "serveToolExecuteSelf": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" }, "x-mode": "request", "x-locality": "central" },
+      "onLicenses": { "action": "receive", "channel": { "$ref": "#/channels/kernelExtLicenses" }, "x-mode": "gather", "x-locality": "any" }
     }
   }
 }
@@ -42,6 +44,7 @@ A single module can expose Agent tools (live-available on the next turn for self
 
 ### `assets/main.js`
 ```js
+const THIRD_PARTY_DEPS = []; // Add { name, version, license, ecosystem, repository } for bundled third-party deps.
 const EXEC_CHANNEL = "agent/ext/tool-execute/local/counter";
 const TOOL_SPEC = {
   name: "counter_op",
@@ -85,6 +88,7 @@ export async function start(ctx) {
   const miniSub = await ctx.subscribe("chat/ext/miniapps");
   const catSub = await ctx.subscribe("agent/ext/tool-catalog");
   const execSub = await ctx.subscribe(EXEC_CHANNEL);
+  const licensesSub = await ctx.subscribe("kernel/ext/licenses");
 
   (async () => { for await (const d of rpcSub) { const b = d.json() || {}; d.replyJson(runOp(b.op || "list", b.key, b.by)); } })();
   (async () => { for await (const d of miniSub) d.replyJson({ miniapps: [{ id: "counter", title: "Counter", path: "/", order: 20 }] }); })();
@@ -96,6 +100,7 @@ export async function start(ctx) {
       d.replyJson({ content_json: JSON.stringify([{ Text: JSON.stringify(runOp(args.op, args.key, args.by)) }]), is_error: false });
     }
   })();
+  (async () => { for await (const d of licensesSub) d.replyJson({ dependencies: THIRD_PARTY_DEPS }); })();
 }
 ```
 
@@ -138,6 +143,10 @@ export async function start(ctx) {
 ### `tauri/ext/entries` (gather reply)
 - Reply: `{ title: "App", title_i18n?: { "zh": "应用" }, order: 50 }`
 
+### `kernel/ext/licenses` (gather reply)
+- Declare `{ "action": "receive", "x-mode": "gather", "x-locality": "any" }` on channel `kernel/ext/licenses` (`default_permission: "allow"`) so Ride's About page and `ride about` can credit third-party dependencies.
+- Reply is validated by the kernel schema at runtime (`name` and `license` are required non-empty strings): `{ dependencies: [{ name: "pkg", version?: "1.0.0", license: "MIT", ecosystem?: "npm", repository?: "https://...", authors?: "...", notice?: "..." }] }` (or `{ dependencies: [] }` when zero third-party deps are bundled).
+
 ## 3. Outbound Bus RPC & Permissions
 
 To call another module's channel (e.g. `other/rpc`), declare an outbound `"action": "send"` operation in `module.json`:
@@ -153,7 +162,7 @@ Then invoke:
 ```js
 const data = await ride.bus.requestJson("other/rpc", { op: "ping" }, { node: "central", timeoutMs: 30000 });
 ```
-- **`default_permission: "allow"`**: auto-allowed (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `agent/ext/tool-catalog`).
+- **`default_permission: "allow"`**: auto-allowed (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `kernel/ext/licenses`, `agent/ext/tool-catalog`).
 - **`default_permission: "approve"`**: requires user approval in the shell unless the caller ID is in the provider's `"x-allow-list"`.
 - **Authority polarity (`gather` / `publish` / `liveliness` vs `request`)**:
   - For `request` / `request_stream`, `"action": "receive"` is the single channel owner and `"action": "send"` is for callers.

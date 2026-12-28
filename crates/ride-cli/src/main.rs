@@ -1,3 +1,4 @@
+mod about;
 mod candidate;
 mod cli;
 mod doctor;

@@ -1,5 +1,7 @@
-//! Minimal central/peer WASM guest: lifecycle hooks plus an AsyncAPI 3.0
-//! `example/rpc` channel echoing the caller's stamped identity back as JSON.
+//! Minimal central/peer WASM guest: lifecycle hooks, an AsyncAPI 3.0
+//! `example/rpc` channel echoing the caller's stamped identity back as JSON,
+//! and a `kernel/ext/licenses` gather responder declaring third-party open-source
+//! dependencies for `ride about` and the shell About view.
 //!
 //! The guest's private sandbox is `/module` (`identity` is written there by
 //! the host). No host virtual channel permission is needed for sandbox + own bus access.
@@ -15,8 +17,28 @@ mod bindings {
 
 use bindings::exports::ride::kernel::module_guest::Guest;
 use bindings::ride::kernel::bus::{Delivery, ModuleContext};
-use futures::StreamExt;
 use wit_bindgen::rt::async_support::spawn_local;
+
+/// Third-party open-source dependency declarations returned on `kernel/ext/licenses`.
+///
+/// Replace `[]` with objects matching the kernel-validated schema whenever you
+/// link or bundle third-party crates, npm packages, fonts, or static assets:
+/// ```json
+/// {
+///   "dependencies": [
+///     {
+///       "name": "serde_json",
+///       "version": "1.0.140",
+///       "license": "MIT OR Apache-2.0",
+///       "ecosystem": "cargo",
+///       "repository": "https://github.com/serde-rs/json",
+///       "authors": "Erick Tryzelaar, David Tolnay",
+///       "notice": null
+///     }
+///   ]
+/// }
+/// ```
+const LICENSES_JSON: &[u8] = br#"{"dependencies":[]}"#;
 
 struct Module;
 
@@ -48,12 +70,18 @@ fn handle(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
 impl Guest for Module {
     async fn start(ctx: ModuleContext) -> Result<(), String> {
         let mut sub = ctx.subscribe("example/rpc".to_string()).await?;
+        let mut licenses_sub = ctx.subscribe("kernel/ext/licenses".to_string()).await?;
         spawn_local(async move {
             while let Some(d) = sub.next().await {
                 match handle("example/rpc", &d) {
                     Ok(bytes) => d.reply(&bytes),
                     Err(err) => d.fail(&err),
                 }
+            }
+        });
+        spawn_local(async move {
+            while let Some(d) = licenses_sub.next().await {
+                d.reply(LICENSES_JSON);
             }
         });
         ctx.ready();

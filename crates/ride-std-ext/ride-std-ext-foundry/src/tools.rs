@@ -113,7 +113,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "foundry_check".into(),
-            description: "Validate a workspace: checks `module.json`, QuickJS syntax, relative ES `import` targets, HTML CSP rules (inline `<script>` and `on*=` handlers), Peer-activation and headless warnings, and kernel `inspect_manifest`.".into(),
+            description: "Validate a workspace: checks `module.json`, QuickJS syntax, relative ES `import` targets, HTML CSP rules (inline `<script>` and `on*=` handlers), Peer-activation, headless, and `kernel/ext/licenses` warnings, and kernel `inspect_manifest`.".into(),
             input_schema_json: json!({
                 "type": "object",
                 "required": ["workspace"],
@@ -148,7 +148,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "path": { "type": "string", "description": "Request path (+ optional `?query`) starting with `/` for `http_probe` (default `/`, e.g. `/api/items`)." },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional request headers for `http_probe` (e.g. `{\"content-type\":\"application/json\"}`)." },
                     "body": { "type": "string", "description": "Optional UTF-8 request body string for `http_probe`." },
-                    "channel": { "type": "string", "description": "Target receive channel on the module for `bus_probe` (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `agent/ext/tool-catalog`, or `<ns>/rpc`)." },
+                    "channel": { "type": "string", "description": "Target receive channel on the module for `bus_probe` (e.g. `kernel/ext/licenses`, `chat/ext/miniapps`, `tauri/ext/entries`, `agent/ext/tool-catalog`, or `<ns>/rpc`)." },
                     "payload": { "type": "string", "description": "Optional UTF-8/JSON request payload string for `bus_probe` (defaults to `\"{}\"`)." },
                     "tail_lines": { "type": "integer", "description": "Maximum log lines to return for `logs` (default 100, max 500)." },
                     "clear": { "type": "boolean", "description": "When `action` is `logs`, clear `.ride-js.log` after reading." },
@@ -186,6 +186,7 @@ fn reply_ok(v: &Value) -> ToolExecuteResponse {
             json!([{ "Text": serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into()) }])
                 .to_string(),
         is_error: false,
+        stop_turn: None,
     }
 }
 
@@ -193,6 +194,7 @@ fn reply_err(msg: String) -> ToolExecuteResponse {
     ToolExecuteResponse {
         content_json: json!([{ "Text": msg }]).to_string(),
         is_error: true,
+        stop_turn: None,
     }
 }
 

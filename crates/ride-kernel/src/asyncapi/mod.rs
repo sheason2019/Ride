@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::identity::{CanonicalId, channel_pattern_matches, compile_address_template};
-pub use schema::{PayloadValidator, SchemaCompiler, are_payloads_compatible};
+pub use schema::{PayloadValidator, SchemaCompiler, check_sender_to_receiver};
 
 /// Default channel access policy declared by the channel authority (`x-default-permissions`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

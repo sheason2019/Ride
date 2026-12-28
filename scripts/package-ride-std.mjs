@@ -301,11 +301,316 @@ function buildDeterministicTarGz(entries) {
   return gz;
 }
 
-function readManifest(root, modCfg) {
+function findExternalRef(val) {
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const hit = findExternalRef(item);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (val && typeof val === "object") {
+    if (typeof val.$ref === "string" && !val.$ref.startsWith("#/")) {
+      return val.$ref;
+    }
+    for (const v of Object.values(val)) {
+      const hit = findExternalRef(v);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function unescapePointer(seg) {
+  return seg.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+function escapePointer(seg) {
+  return seg.replace(/~/g, "~0").replace(/\//g, "~1");
+}
+
+function resolveJsonPointer(doc, pointer) {
+  if (!pointer.startsWith("#/")) {
+    throw new Error(`JSON pointer must start with #/: ${pointer}`);
+  }
+  const stripped = pointer.slice(2);
+  let cur;
+  let rest;
+  if (stripped.startsWith("asyncapi/")) {
+    cur = doc.asyncapi;
+    rest = stripped.slice("asyncapi/".length);
+  } else if (stripped === "asyncapi") {
+    return doc.asyncapi;
+  } else if (stripped.startsWith("channels/") || stripped.startsWith("components/")) {
+    cur = doc.asyncapi ?? doc;
+    rest = stripped;
+  } else {
+    cur = doc;
+    rest = stripped;
+  }
+  for (const rawSeg of rest.split("/")) {
+    const seg = unescapePointer(rawSeg);
+    if (!cur || typeof cur !== "object" || !(seg in cur)) {
+      throw new Error(`JSON pointer not found: ${pointer} (missing ${seg})`);
+    }
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+function extractSchemaName(pointer) {
+  let rest = null;
+  if (pointer.startsWith("#/asyncapi/components/schemas/")) {
+    rest = pointer.slice("#/asyncapi/components/schemas/".length);
+  } else if (pointer.startsWith("#/components/schemas/")) {
+    rest = pointer.slice("#/components/schemas/".length);
+  }
+  if (!rest || rest.includes("/")) return null;
+  return unescapePointer(rest);
+}
+
+function stableStringify(val) {
+  if (Array.isArray(val)) return `[${val.map(stableStringify).join(",")}]`;
+  if (val && typeof val === "object") {
+    const keys = Object.keys(val).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(val[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(val);
+}
+
+function singleRefString(val) {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return null;
+  const keys = Object.keys(val);
+  return keys.length === 1 && typeof val.$ref === "string" ? val.$ref : null;
+}
+
+function bundleLocalManifest(manifestPath) {
+  const rootFile = fs.realpathSync(manifestPath);
+  const rawBuf = fs.readFileSync(rootFile);
+  const rootVal = JSON.parse(rawBuf.toString("utf8"));
+  if (!rootVal.asyncapi || !findExternalRef(rootVal.asyncapi)) {
+    return { manifestPath, raw: rawBuf, manifest: rootVal };
+  }
+
+  const docs = new Map([[rootFile, rootVal]]);
+  const loadDoc = (filePath) => {
+    const canon = fs.realpathSync(filePath);
+    if (!docs.has(canon)) {
+      docs.set(canon, JSON.parse(fs.readFileSync(canon, "utf8")));
+    }
+    return { docId: canon, doc: docs.get(canon) };
+  };
+  const resolveTarget = (curDoc, rawRef) => {
+    const hashIdx = rawRef.indexOf("#");
+    const docPart = hashIdx >= 0 ? rawRef.slice(0, hashIdx) : rawRef;
+    const fragPart = hashIdx >= 0 ? rawRef.slice(hashIdx) : "";
+    if (!docPart) return { docId: curDoc, pointer: fragPart };
+    if (docPart.includes("://") || path.isAbsolute(docPart)) {
+      throw new Error(`package-ride-std.mjs only bundles local relative $ref, got: ${rawRef}`);
+    }
+    const resolved = fs.realpathSync(path.resolve(path.dirname(curDoc), docPart));
+    return { docId: resolved, pointer: fragPart };
+  };
+
+  const aliasMap = new Map();
+  const importedMap = new Map();
+  const localInlineSchemas = new Map();
+  const finalSchemas = new Map();
+  const aliasKey = (docId, name) => `${docId}\0${name}`;
+
+  const followChain = (startDoc, startPtr) => {
+    let curDoc = startDoc;
+    let curPtr = startPtr;
+    const seen = new Set();
+    while (true) {
+      const schemaName = extractSchemaName(curPtr);
+      if (!schemaName) {
+        throw new Error(`expected schema pointer in ${curDoc}, got ${curPtr}`);
+      }
+      const k = aliasKey(curDoc, schemaName);
+      if (seen.has(k)) {
+        throw new Error(`cyclic schema $ref chain involving ${schemaName}`);
+      }
+      seen.add(k);
+      const { doc } = loadDoc(curDoc);
+      const target = resolveJsonPointer(doc, curPtr);
+      const nextRef = singleRefString(target);
+      if (!nextRef) return { docId: curDoc, name: schemaName };
+      const next = resolveTarget(curDoc, nextRef);
+      curDoc = next.docId;
+      curPtr = next.pointer;
+    }
+  };
+
+  const rewriteRef = (rawRef, curDoc) => {
+    if (curDoc === rootFile && (rawRef.startsWith("#/channels/") || rawRef.startsWith("#/components/"))) {
+      return { $ref: rawRef };
+    }
+    const { docId, pointer } = resolveTarget(curDoc, rawRef);
+    if (docId === rootFile && (pointer.startsWith("#/channels/") || pointer.startsWith("#/components/messages/"))) {
+      return { $ref: pointer };
+    }
+    const canon = followChain(docId, pointer);
+    if (canon.docId === rootFile) {
+      return { $ref: `#/components/schemas/${canon.name}` };
+    }
+    const k = aliasKey(canon.docId, canon.name);
+    const rootName = importedMap.get(k) ?? aliasMap.get(k) ?? canon.name;
+    importSchemaAs(canon.docId, canon.name, rootName);
+    return { $ref: `#/components/schemas/${rootName}` };
+  };
+
+  const rewriteValue = (val, curDoc) => {
+    if (Array.isArray(val)) return val.map((item) => rewriteValue(item, curDoc));
+    if (val && typeof val === "object") {
+      if (typeof val.$ref === "string") {
+        if (Object.keys(val).length === 1) return rewriteRef(val.$ref, curDoc);
+        const out = {};
+        for (const [k, v] of Object.entries(val)) {
+          out[k] = k === "$ref" ? rewriteRef(v, curDoc).$ref : rewriteValue(v, curDoc);
+        }
+        return out;
+      }
+      const out = {};
+      for (const [k, v] of Object.entries(val)) out[k] = rewriteValue(v, curDoc);
+      return out;
+    }
+    return val;
+  };
+
+  const importSchemaAs = (docId, schemaName, rootName) => {
+    const k = aliasKey(docId, schemaName);
+    if (importedMap.has(k)) return;
+    const { doc } = loadDoc(docId);
+    const rawSchema = structuredClone(
+      resolveJsonPointer(doc, `#/components/schemas/${escapePointer(schemaName)}`),
+    );
+    importedMap.set(k, rootName);
+    const rewritten = rewriteValue(rawSchema, docId);
+    if (localInlineSchemas.has(rootName) && stableStringify(localInlineSchemas.get(rootName)) !== stableStringify(rewritten)) {
+      throw new Error(`schema name collision on ${rootName} imported from ${docId}`);
+    }
+    if (finalSchemas.has(rootName) && stableStringify(finalSchemas.get(rootName)) !== stableStringify(rewritten)) {
+      throw new Error(`schema name collision on ${rootName} imported from ${docId}`);
+    }
+    finalSchemas.set(rootName, rewritten);
+  };
+
+  const expandMessage = (msgVal, curDoc) => {
+    if (!msgVal || typeof msgVal !== "object" || Array.isArray(msgVal)) return msgVal;
+    const msgObj = { ...msgVal };
+    if (typeof msgObj.$ref !== "string") return rewriteValue(msgObj, curDoc);
+    if (msgObj.$ref.startsWith("#") && curDoc === rootFile) return msgObj;
+    const r = msgObj.$ref;
+    delete msgObj.$ref;
+    const { docId, pointer } = resolveTarget(curDoc, r);
+    const { doc } = loadDoc(docId);
+    const target = resolveJsonPointer(doc, pointer);
+    const expanded = { ...expandMessage(structuredClone(target), docId) };
+    for (const [k, v] of Object.entries(msgObj)) expanded[k] = rewriteValue(v, curDoc);
+    return expanded;
+  };
+
+  const expandChannel = (chVal) => {
+    if (!chVal || typeof chVal !== "object" || Array.isArray(chVal)) return chVal;
+    const chObj = { ...chVal };
+    let baseDoc = rootFile;
+    let merged = {};
+    if (typeof chObj.$ref === "string") {
+      const r = chObj.$ref;
+      delete chObj.$ref;
+      const { docId, pointer } = resolveTarget(rootFile, r);
+      const { doc } = loadDoc(docId);
+      const target = structuredClone(resolveJsonPointer(doc, pointer));
+      delete target["x-default-permissions"];
+      delete target["x-allow-list"];
+      baseDoc = docId;
+      merged = target;
+    }
+    if (merged.messages && typeof merged.messages === "object") {
+      const newMsgs = {};
+      for (const [mk, mv] of Object.entries(merged.messages)) {
+        newMsgs[mk] = expandMessage(mv, baseDoc);
+      }
+      merged.messages = newMsgs;
+    }
+    for (const [k, v] of Object.entries(chObj)) {
+      if (k === "messages" && v && typeof v === "object") {
+        merged.messages = merged.messages ?? {};
+        for (const [mk, mv] of Object.entries(v)) {
+          merged.messages[mk] = expandMessage(mv, rootFile);
+        }
+      } else {
+        merged[k] = rewriteValue(v, rootFile);
+      }
+    }
+    return merged;
+  };
+
+  const origSchemas = rootVal.asyncapi.components?.schemas ?? {};
+  const aliasTargets = [];
+  for (const [localName, val] of Object.entries(origSchemas)) {
+    const extRef = singleRefString(val);
+    if (extRef && !extRef.startsWith("#")) {
+      const target = resolveTarget(rootFile, extRef);
+      const canon = followChain(target.docId, target.pointer);
+      aliasMap.set(aliasKey(canon.docId, canon.name), localName);
+      aliasTargets.push([localName, canon.docId, canon.name]);
+    } else {
+      localInlineSchemas.set(localName, val);
+    }
+  }
+
+  const outAsync = { ...rootVal.asyncapi };
+  if (outAsync.channels) {
+    outAsync.channels = Object.fromEntries(
+      Object.entries(outAsync.channels).map(([k, v]) => [k, expandChannel(v)]),
+    );
+  }
+  if (outAsync.operations) {
+    outAsync.operations = Object.fromEntries(
+      Object.entries(outAsync.operations).map(([k, v]) => [k, rewriteValue(v, rootFile)]),
+    );
+  }
+  const outComponents = { ...(outAsync.components ?? {}) };
+  if (outComponents.messages) {
+    outComponents.messages = Object.fromEntries(
+      Object.entries(outComponents.messages).map(([k, v]) => [k, expandMessage(v, rootFile)]),
+    );
+  }
+  for (const [localName, docId, name] of aliasTargets) {
+    importSchemaAs(docId, name, localName);
+  }
+  for (const [localName, val] of localInlineSchemas.entries()) {
+    finalSchemas.set(localName, rewriteValue(val, rootFile));
+  }
+  if (finalSchemas.size === 0) {
+    delete outComponents.schemas;
+  } else {
+    outComponents.schemas = Object.fromEntries(
+      [...finalSchemas.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    );
+  }
+  if (Object.keys(outComponents).length === 0) {
+    delete outAsync.components;
+  } else {
+    outAsync.components = outComponents;
+  }
+  rootVal.asyncapi = outAsync;
+  const leftover = findExternalRef(rootVal.asyncapi);
+  if (leftover) {
+    throw new Error(`external $ref remains after bundling: ${leftover}`);
+  }
+  return {
+    manifestPath,
+    raw: Buffer.from(`${JSON.stringify(rootVal, null, 2)}\n`, "utf8"),
+    manifest: rootVal,
+  };
+}
+
+export function readManifest(root, modCfg) {
   const manifestPath = path.join(root, modCfg.manifestPath);
-  const raw = fs.readFileSync(manifestPath);
-  const manifest = JSON.parse(raw.toString("utf8"));
-  return { manifestPath, raw, manifest };
+  return bundleLocalManifest(manifestPath);
 }
 
 function resolveWasmSource(wasmDir, wasmRel) {
@@ -325,7 +630,7 @@ function resolveWasmSource(wasmDir, wasmRel) {
 }
 
 function stageModule(root, wasmDir, modName, modCfg, allowMissingAssets = false) {
-  const { manifestPath, manifest } = readManifest(root, modCfg);
+  const { raw, manifest } = readManifest(root, modCfg);
   const targetDir = path.join(wasmDir, "staged", modName);
   fs.rmSync(targetDir, { recursive: true, force: true });
   fs.mkdirSync(targetDir, { recursive: true });
@@ -335,7 +640,7 @@ function stageModule(root, wasmDir, modName, modCfg, allowMissingAssets = false)
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);
   }
-  fs.copyFileSync(manifestPath, path.join(targetDir, "module.json"));
+  fs.writeFileSync(path.join(targetDir, "module.json"), raw);
   const assets = collectAssets(root, wasmDir, modName, manifest, modCfg, allowMissingAssets);
   if (assets) {
     for (const { src, arcname } of assets.files) {

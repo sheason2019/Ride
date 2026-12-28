@@ -8,6 +8,13 @@ use tauri::State;
 
 use crate::error::Failure;
 use crate::ext_host::{TauriUiModuleDto, gather_tauri_ui_modules, resolve_tauri_web_module};
+use ride_kernel::zenoh_proto::{GatherOptions, GatherScope};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+const HOST_TAURI_LICENSES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json"));
+const ABOUT_GATHER_TIMEOUT_MS: u64 = 1_500;
+const ABOUT_VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 use super::HostState;
 
@@ -241,6 +248,126 @@ pub async fn module_version(state: State<'_, HostState>) -> Result<Value, Failur
     Ok(module_version_json(&state).await)
 }
 
+pub async fn about_info_inner(state: &HostState) -> ride_kernel::AboutReport {
+    let Some(peer) = state.optional_peer() else {
+        return ride_kernel::about::build_about_report(
+            ride_kernel::BUILD_INFO,
+            None,
+            (
+                "host/tauri",
+                ride_kernel::BUILD_INFO.version,
+                HOST_TAURI_LICENSES,
+            ),
+            &BTreeMap::new(),
+            &[],
+            Vec::new(),
+        );
+    };
+
+    let mut module_versions = BTreeMap::new();
+    for m in peer.current_modules() {
+        module_versions.insert(m.id, m.version);
+    }
+
+    let mut warnings = Vec::new();
+    let is_remote = match state.active_central_key() {
+        Ok(k) => !k.is_empty(),
+        Err(err) => {
+            eprintln!(
+                "tauri: failed to read active central prefs: {}",
+                err.message
+            );
+            warnings.push(ride_kernel::AboutGatherWarning {
+                source: "centrals.json".to_string(),
+                message: err.message,
+            });
+            false
+        }
+    };
+    let bus = peer.bus();
+    let version_fut = async {
+        if !peer.connection_ready() {
+            return Ok(None);
+        }
+        let ch = peer.module_channel().map_err(|err| err.to_string())?;
+        let ver = tokio::time::timeout(ABOUT_VERSION_TIMEOUT, ch.version())
+            .await
+            .map_err(|_| "central version query timed out".to_string())?
+            .map_err(|err| err.to_string())?;
+        Ok::<Option<serde_json::Value>, String>(Some(ver))
+    };
+    let gather_fut = bus.gather(
+        ride_kernel::KERNEL_EXT_LICENSES_CHANNEL,
+        b"{}".to_vec(),
+        GatherOptions {
+            scope: GatherScope::All,
+            timeout_ms: Some(ABOUT_GATHER_TIMEOUT_MS),
+            trace_id: None,
+        },
+    );
+    let (central_ver_res, gather_res) = tokio::join!(version_fut, gather_fut);
+
+    let central_ver = match central_ver_res {
+        Ok(ver) => ver,
+        Err(msg) => {
+            eprintln!("tauri: central version query failed: {msg}");
+            warnings.push(ride_kernel::AboutGatherWarning {
+                source: "central".to_string(),
+                message: msg,
+            });
+            None
+        }
+    };
+
+    let central = central_ver.map(|ver| {
+        if let Some(mods) = ver["modules"].as_array() {
+            for m in mods {
+                if let (Some(id), Some(v)) = (m["id"].as_str(), m["version"].as_str()) {
+                    module_versions.insert(id.to_string(), v.to_string());
+                }
+            }
+        }
+        ride_kernel::CentralAboutInfo {
+            url: peer.url().to_string(),
+            is_remote,
+            version: ver["version"].as_str().map(str::to_string),
+            protocol: ver["protocol"].as_str().map(str::to_string),
+            git_sha: ver["git_sha"].as_str().map(str::to_string),
+            build_time: ver["build_time"].as_str().map(str::to_string),
+        }
+    });
+
+    let gathered = match gather_res {
+        Ok(items) => items,
+        Err(err) => {
+            eprintln!("tauri: license gather failed: {err}");
+            warnings.push(ride_kernel::AboutGatherWarning {
+                source: "kernel/ext/licenses".to_string(),
+                message: err,
+            });
+            Vec::new()
+        }
+    };
+
+    ride_kernel::about::build_about_report(
+        ride_kernel::BUILD_INFO,
+        central,
+        (
+            "host/tauri",
+            ride_kernel::BUILD_INFO.version,
+            HOST_TAURI_LICENSES,
+        ),
+        &module_versions,
+        &gathered,
+        warnings,
+    )
+}
+
+#[tauri::command]
+pub async fn about_info(state: State<'_, HostState>) -> Result<ride_kernel::AboutReport, Failure> {
+    Ok(about_info_inner(&state).await)
+}
+
 pub async fn ui_modules_list_inner(state: &HostState) -> Vec<TauriUiModuleDto> {
     let Some(peer) = state.optional_peer() else {
         return Vec::new();
@@ -346,5 +473,74 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    struct LicenseResponder {
+        id: &'static str,
+        payload: &'static [u8],
+    }
+
+    impl ride_kernel::wasm::BusModule for LicenseResponder {
+        fn manifest(&self) -> ride_kernel::wasm::ModuleManifest {
+            ride_kernel::wasm::ModuleManifest::new(self.id)
+        }
+
+        fn subscriptions(&self) -> Vec<String> {
+            vec![ride_kernel::KERNEL_EXT_LICENSES_CHANNEL.to_string()]
+        }
+
+        fn deliver(
+            &self,
+            _bus: &ride_kernel::wasm::Bus,
+            _delivery: ride_kernel::wasm::Delivery,
+        ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, String>> {
+            let bytes = self.payload.to_vec();
+            Box::pin(async move { Ok(bytes) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn about_info_aggregates_host_and_live_gathered_module_licenses() {
+        let tmp =
+            std::env::temp_dir().join(format!("ride-tauri-about-test-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let peer = ride_kernel::KernelRuntime::start(
+            ride_kernel::KernelConfig::peer("http://127.0.0.1:1")
+                .with_paths(ride_kernel::RidePaths::new(&tmp)),
+        )
+        .await
+        .expect("peer starts");
+        peer.bus()
+            .mount_local(std::sync::Arc::new(LicenseResponder {
+                id: "local/demo-license-mod",
+                payload: br#"{"dependencies":[{"name":"demo-gather-dep","version":"9.9.9","license":"ISC","ecosystem":"npm","repository":"https://example.com/demo"}]}"#,
+            }))
+            .expect("mount license responder");
+
+        let state = HostState::new(ride_kernel::RidePaths::new(&tmp));
+        state.replace_peer(peer);
+
+        let report = about_info_inner(&state).await;
+        assert!(report.sources.iter().any(|s| s.id == "host/tauri"));
+        assert!(
+            report
+                .sources
+                .iter()
+                .any(|s| s.id == "local/demo-license-mod" && s.dependency_count == 1)
+        );
+        let isc = report
+            .license_groups
+            .iter()
+            .find(|g| g.license == "ISC")
+            .expect("ISC group");
+        assert!(
+            isc.dependencies
+                .iter()
+                .any(|d| d.name == "demo-gather-dep" && d.used_by == ["local/demo-license-mod"])
+        );
+        assert!(report.license_texts.contains_key("ISC"));
+
+        state.shutdown_peer();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

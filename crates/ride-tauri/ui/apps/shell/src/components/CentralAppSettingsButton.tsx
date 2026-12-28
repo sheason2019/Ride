@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Languages, Monitor, Settings } from 'lucide-react';
+import { Info, Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
 import {
+  Button,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -23,11 +24,13 @@ export function CentralAppSettingsButton({
   locale,
   onChangeTheme,
   onChangeLocale,
+  onOpenAbout,
 }: {
   theme: ThemePreference;
   locale: LocalePreference;
   onChangeTheme: (theme: ThemePreference) => void;
   onChangeLocale: (locale: LocalePreference) => void;
+  onOpenAbout?: () => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -83,6 +86,23 @@ export function CentralAppSettingsButton({
           testIdPrefix="settings-locale"
           onChange={onChangeLocale}
         />
+        {onOpenAbout && (
+          <div className="border-t border-glass-lead-line-subtle pt-3">
+            <Button
+              variant="tonal"
+              size="sm"
+              data-testid="settings-open-about-btn"
+              leadingIcon={<Info size={14} aria-hidden="true" />}
+              className="w-full justify-start"
+              onClick={() => {
+                setOpen(false);
+                onOpenAbout();
+              }}
+            >
+              {t('aboutRide')}
+            </Button>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
     </SafeArea>

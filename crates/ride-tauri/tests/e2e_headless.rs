@@ -10,9 +10,15 @@ fn host_state_tracks_window_dedup_and_suspend_flush() {
     assert_eq!(initial.module_sync, ModuleSyncState::Connecting);
 
     // Window state deduplication emits only on real (fullscreen, maximized) transitions.
-    assert!(state.record_window_state(false, false));
-    assert!(!state.record_window_state(false, false));
-    assert!(state.record_window_state(true, false));
+    assert_eq!(
+        state.record_window_state_transition(false, false),
+        Some(None)
+    );
+    assert_eq!(state.record_window_state_transition(false, false), None);
+    assert_eq!(
+        state.record_window_state_transition(true, false),
+        Some(Some(false))
+    );
 
     // Flushing without a connected peer is a safe no-op.
     state.flush_on_suspend();

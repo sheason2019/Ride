@@ -18,6 +18,7 @@ oci-client = { version = "0.18", default-features = false, features = ["rustls-t
 oci-spec = { version = "0.10", default-features = false, features = ["image"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+ride-asyncapi-bundle = { path = "../ride-asyncapi-bundle" }
 rusqlite = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"

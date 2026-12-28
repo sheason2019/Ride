@@ -240,14 +240,32 @@ fn module_checks(version: &Value) -> Vec<Check> {
         // a user's choice — it is the central running at all — so reporting it
         // as a switchable module would invite a switch that cannot happen.
         let essential = module["essential"].as_bool().unwrap_or(false);
+        let warnings: Vec<String> = module["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
         if essential {
             // An essential module is part of the platform, but it can still
-            // fail to start: report that instead of silently skipping it.
+            // fail to start or drift in contract: report that instead of skipping.
             if let Some(error) = module["last_error"].as_str() {
                 checks.push(Check::fail(
                     "modules",
                     format!("essential module {name}: {error}"),
                     "reinstall the platform module or check the central log",
+                ));
+            } else if !warnings.is_empty() {
+                checks.push(Check::warn(
+                    "modules",
+                    format!(
+                        "{name}: running with contract warning(s): {}",
+                        warnings.join("; ")
+                    ),
+                    format!(
+                        "upgrade `{name}` or its channel authority so their AsyncAPI schemas match"
+                    ),
                 ));
             } else {
                 let version = module["version"].as_str().unwrap_or("");
@@ -283,6 +301,19 @@ fn module_checks(version: &Value) -> Vec<Check> {
                 format!(
                     "`ride module enable {name} --approve {}`",
                     pending.join(" --approve ")
+                ),
+            ));
+            continue;
+        }
+        if !warnings.is_empty() {
+            checks.push(Check::warn(
+                "modules",
+                format!(
+                    "{name}: running with contract warning(s): {}",
+                    warnings.join("; ")
+                ),
+                format!(
+                    "upgrade `{name}` or its channel authority so their AsyncAPI schemas match"
                 ),
             ));
             continue;
@@ -457,6 +488,31 @@ mod tests {
         assert_eq!(checks[0].level, Level::Ok);
         assert!(checks[0].detail.contains("serving"));
         assert!(checks[0].next.is_none());
+    }
+
+    #[test]
+    fn a_module_with_contract_warnings_warns_without_failing() {
+        let version = json!({
+            "modules": [{
+                "id": "local/drift",
+                "version": "0.1.0",
+                "enabled": true,
+                "warnings": ["incompatible event schema on `agent/events/bus` with `ghcr.io/sheason2019/ride-std-agent`: missing required property `foo`"]
+            }],
+        });
+        let checks = module_checks(&version);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, Level::Warn);
+        assert!(
+            checks[0].detail.contains("contract warning"),
+            "{}",
+            checks[0].detail
+        );
+        assert!(
+            checks[0].detail.contains("missing required property"),
+            "{}",
+            checks[0].detail
+        );
     }
 
     #[test]

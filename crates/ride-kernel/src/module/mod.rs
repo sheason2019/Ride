@@ -63,7 +63,8 @@ pub use oci_contract::{
 };
 pub use pack::{
     LocalModulePayload, pack_module_dir_to_oci_tar, pack_module_dir_to_oci_tar_with_digest,
-    pack_oci_layout_dir_to_tar, prepare_local_install, snapshot_watch_tree,
+    pack_module_dir_to_oci_tar_with_digest_and_cache, pack_oci_layout_dir_to_tar,
+    prepare_local_install, snapshot_watch_tree,
 };
 pub use state::{ModuleSource, ModuleState, STATE_FORMAT};
 
@@ -126,6 +127,8 @@ pub struct ModuleView {
     pub order: usize,
     pub source: ModuleSource,
     pub installed_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub last_error: Option<String>,
 }
 
@@ -133,9 +136,14 @@ pub struct ModuleView {
 /// and optional `.wasm` / `assets/`. All declared `uses` permissions are approved —
 /// shipping the bytes is the trust act.
 pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
-    let raw = std::fs::read_to_string(source_dir.join(archive::MANIFEST))
-        .map_err(|err| format!("{}: {err}", source_dir.join(archive::MANIFEST).display()))?;
-    let manifest = ModuleManifest::parse(&raw).map_err(|err| format!("module.json: {err}"))?;
+    let manifest_path = source_dir.join(archive::MANIFEST);
+    let bundled = ride_asyncapi_bundle::bundle_manifest_file(
+        &manifest_path,
+        Some(&paths.asyncapi_oci_cache()),
+    )
+    .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let manifest =
+        ModuleManifest::parse(&bundled.json).map_err(|err| format!("module.json: {err}"))?;
     let dirs = ModuleDirs::new(paths, &manifest.id);
     if let Ok(Some(existing)) = ModuleState::load(&dirs.state())
         && existing.version == manifest.version
@@ -151,11 +159,8 @@ pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|err| err.to_string())?;
     let copy_result = (|| -> Result<(), String> {
-        std::fs::copy(
-            source_dir.join(archive::MANIFEST),
-            staging.join(archive::MANIFEST),
-        )
-        .map_err(|err| err.to_string())?;
+        std::fs::write(staging.join(archive::MANIFEST), bundled.json.as_bytes())
+            .map_err(|err| err.to_string())?;
         if let Some(wasm) = manifest.wasm.as_deref() {
             let rel = archive::safe_relative(wasm)?;
             let src = confined_source_file(&canon_source, source_dir, &rel)?;

@@ -36,7 +36,10 @@ export function findIncompatibleModuleNames(
 ): Set<string> {
   const incompatible = new Set<string>();
   for (const module of modules) {
-    if (module.last_error && INCOMPATIBLE_MESSAGE_PATTERN.test(module.last_error)) {
+    if (
+      (module.last_error && INCOMPATIBLE_MESSAGE_PATTERN.test(module.last_error)) ||
+      (module.warnings?.length ?? 0) > 0
+    ) {
       incompatible.add(module.id);
     }
   }
@@ -126,7 +129,9 @@ export function CentralExtensionsSection({
       ) ?? null)
     : null;
   const incompatibleDetailText = incompatibleModule
-    ? incompatibleModule.last_error || syncErrorMessage
+    ? incompatibleModule.last_error ||
+      (incompatibleModule.warnings?.length ? incompatibleModule.warnings.join('\n') : '') ||
+      syncErrorMessage
     : '';
   const isIncompatibleBusy = incompatibleModule
     ? manager.busyName === incompatibleModule.id

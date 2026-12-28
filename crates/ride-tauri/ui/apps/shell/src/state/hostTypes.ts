@@ -163,6 +163,7 @@ export interface ModuleView {
   order: number;
   source: ModuleSourceInfo | unknown;
   installed_at: string;
+  warnings?: string[];
   last_error: string | null;
 }
 
@@ -310,3 +311,59 @@ export type HostEventFrame =
   | { type: 'modules_updated'; data: ModulesUpdatedEvent }
   | { type: 'error'; error: HostFailure }
   | { type: 'stream_end'; reason: string };
+
+export interface BuildInfoSnapshot {
+  version: string;
+  protocol: string;
+  git_sha: string;
+  build_time: string;
+}
+
+export interface CentralAboutInfo {
+  url: string;
+  is_remote: boolean;
+  version?: string;
+  protocol?: string;
+  git_sha?: string;
+  build_time?: string;
+}
+
+export interface AboutSourceSummary {
+  id: string;
+  kind: 'host' | 'module';
+  version?: string;
+  dependency_count: number;
+}
+
+export interface AboutGatherWarning {
+  source: string;
+  message: string;
+}
+
+export interface AggregatedDependency {
+  name: string;
+  version?: string;
+  license: string;
+  ecosystems?: string[];
+  repository?: string;
+  authors?: string;
+  notices?: string[];
+  used_by: string[];
+}
+
+export interface LicenseGroup {
+  license: string;
+  spdx_ids: string[];
+  dependencies: AggregatedDependency[];
+}
+
+export interface AboutReport {
+  app_license: string;
+  peer: BuildInfoSnapshot;
+  central?: CentralAboutInfo;
+  sources: AboutSourceSummary[];
+  license_groups: LicenseGroup[];
+  license_texts?: Record<string, string>;
+  total_dependencies: number;
+  warnings?: AboutGatherWarning[];
+}

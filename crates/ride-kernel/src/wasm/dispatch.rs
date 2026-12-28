@@ -5,15 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use zenoh::query::{ConsolidationMode, QueryTarget};
 use zenoh::sample::Locality;
 
 use crate::asyncapi::{ChannelLocality, OperationAction, OperationMode};
 use crate::identity::{channel_pattern_matches, is_wildcard_channel, pattern_specificity_key};
 use crate::zenoh_proto::{
     CENTRAL_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
-    bus_pub_key, gather_selector, map_congestion, map_priority, node_pub_key, node_query_key,
-    peer_node_seg, query_remote_stream, query_remote_unary,
+    bus_pub_key, collect_gather, gather_selector, map_congestion, map_priority, node_pub_key,
+    node_query_key, peer_node_seg, query_remote_stream, query_remote_unary,
 };
 
 use super::{
@@ -98,44 +97,6 @@ fn pick_request_handler<'a>(
         .map(|(_, _, _, key, instance_id, module, sub, retired)| {
             (instance_id, key, module, sub, retired)
         })
-}
-
-async fn collect_gather(
-    session: &zenoh::Session,
-    selector: &str,
-    locality: Locality,
-    timeout: Duration,
-    att: Vec<u8>,
-    payload: Vec<u8>,
-) -> Result<Vec<ContributionData>, String> {
-    let replies = session
-        .get(selector)
-        .target(QueryTarget::All)
-        .consolidation(ConsolidationMode::None)
-        .allowed_destination(locality)
-        .timeout(timeout)
-        .attachment(att)
-        .payload(payload)
-        .await
-        .map_err(|err| err.to_string())?;
-    let mut items = Vec::new();
-    while let Ok(reply) = replies.recv_async().await {
-        let Ok(sample) = reply.result() else {
-            continue;
-        };
-        let Some(att) = sample.attachment() else {
-            continue;
-        };
-        let source = ModuleKey::new(String::from_utf8_lossy(&att.to_bytes()).into_owned());
-        let raw = sample.payload().to_bytes();
-        let outcome = if sample.encoding() == &zenoh::bytes::Encoding::TEXT_PLAIN {
-            Err(String::from_utf8_lossy(&raw).into_owned())
-        } else {
-            Ok(raw.into_owned())
-        };
-        items.push(ContributionData { source, outcome });
-    }
-    Ok(items)
 }
 
 fn delivery_meta(

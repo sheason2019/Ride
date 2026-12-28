@@ -15,10 +15,14 @@ use super::{
     ModuleDirs, layout, module_defined_permissions, module_effectively_enabled,
     module_pending_permissions, oci,
 };
-use crate::asyncapi::{are_payloads_compatible, kernel_spec::is_reserved_namespace};
+use crate::asyncapi::{
+    OperationAction, OperationMode, check_sender_to_receiver,
+    kernel_spec::{is_reserved_namespace, lookup_builtin_rule},
+};
 use crate::identity::channel_pattern_matches;
 use crate::permissions::{PermissionDefinitionView, builtin_kernel_definitions};
 use crate::wasm::ModuleManifest;
+use crate::wasm::bus::patterns_overlap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DepBlockReason {
@@ -34,6 +38,8 @@ pub(super) struct DependencyPlan {
     pub(super) active_ids: HashSet<String>,
     /// Reason why a locally runnable module is blocked from activating.
     pub(super) blocked: HashMap<String, DepBlockReason>,
+    /// Non-blocking directional AsyncAPI schema/mode compatibility warnings per module ID.
+    pub(super) warnings: HashMap<String, Vec<String>>,
 }
 
 pub(super) fn resolve_channel_providers(
@@ -49,7 +55,7 @@ pub(super) fn resolve_channel_providers(
             continue;
         }
         let mut matched_id: Option<String> = None;
-        let mut schema_err: Option<String> = None;
+        let mut mode_err: Option<String> = None;
         for &(prov_state, prov_manifest) in entries {
             if prov_state.id == consumer.id {
                 continue;
@@ -64,25 +70,9 @@ pub(super) fn resolve_channel_providers(
                 continue;
             };
             if p_op.mode != op.mode {
-                schema_err = Some(format!(
+                mode_err = Some(format!(
                     "incompatible mode on `{}`: expected {:?}, provider `{}` offers {:?}",
                     op.pattern, op.mode, pm.id, p_op.mode
-                ));
-                continue;
-            }
-            if let Err(err) =
-                are_payloads_compatible(&op.request_validator, &p_op.request_validator)
-            {
-                schema_err = Some(format!(
-                    "incompatible request schema on `{}` with `{}`: {err}",
-                    op.pattern, pm.id
-                ));
-                continue;
-            }
-            if let Err(err) = are_payloads_compatible(&op.reply_validator, &p_op.reply_validator) {
-                schema_err = Some(format!(
-                    "incompatible reply schema on `{}` with `{}`: {err}",
-                    op.pattern, pm.id
                 ));
                 continue;
             }
@@ -93,7 +83,7 @@ pub(super) fn resolve_channel_providers(
             if !deps.contains(&id) {
                 deps.push(id);
             }
-        } else if let Some(err) = schema_err {
+        } else if let Some(err) = mode_err {
             return (deps, Some(DepBlockReason::Hard(err)));
         } else {
             return (
@@ -106,6 +96,122 @@ pub(super) fn resolve_channel_providers(
         }
     }
     (deps, None)
+}
+
+/// Checks directional AsyncAPI payload/mode compatibility (`Sender → Receiver`)
+/// across all four bus primitives (`request`, `request_stream`, `publish`, `gather`)
+/// without blocking activation.
+pub(super) fn collect_module_schema_warnings(
+    consumer: &ModuleManifest,
+    entries: &[(&ModuleState, Option<&ModuleManifest>)],
+) -> Vec<String> {
+    let Some(spec) = consumer.compiled_asyncapi() else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for (op, _) in spec.external_access_operations() {
+        if is_reserved_namespace(&op.pattern) {
+            if let Some(rule) = lookup_builtin_rule(&op.pattern) {
+                if rule.mode != op.mode {
+                    warnings.push(format!(
+                        "incompatible mode on `{}`: expected {:?}, host offers {:?}",
+                        op.pattern, op.mode, rule.mode
+                    ));
+                } else if op.mode == OperationMode::Gather
+                    && op.action == OperationAction::Receive
+                    && let Err(err) =
+                        check_sender_to_receiver(&op.reply_validator, &rule.reply_validator)
+                {
+                    warnings.push(format!(
+                        "incompatible gather reply schema on `{}` with host: {err}",
+                        op.pattern
+                    ));
+                }
+            }
+            continue;
+        }
+        for &(prov_state, prov_manifest) in entries {
+            if prov_state.disabled || prov_state.id == consumer.id {
+                continue;
+            }
+            let Some(pm) = prov_manifest else {
+                continue;
+            };
+            let Some(p_spec) = pm.compiled_asyncapi() else {
+                continue;
+            };
+            for p_op in p_spec
+                .operations
+                .iter()
+                .filter(|cand| cand.is_authority() && patterns_overlap(&cand.pattern, &op.pattern))
+            {
+                check_op_pair_warnings(&mut warnings, op, p_op, &pm.id);
+            }
+        }
+    }
+    warnings.sort();
+    warnings.dedup();
+    warnings
+}
+
+fn check_op_pair_warnings(
+    warnings: &mut Vec<String>,
+    op: &crate::asyncapi::CompiledOperation,
+    p_op: &crate::asyncapi::CompiledOperation,
+    provider_id: &str,
+) {
+    if p_op.mode != op.mode {
+        warnings.push(format!(
+            "incompatible mode on `{}`: expected {:?}, provider `{provider_id}` offers {:?}",
+            op.pattern, op.mode, p_op.mode
+        ));
+        return;
+    }
+    match (op.mode, op.action) {
+        (OperationMode::Request | OperationMode::RequestStream, OperationAction::Send) => {
+            if let Err(err) =
+                check_sender_to_receiver(&op.request_validator, &p_op.request_validator)
+            {
+                warnings.push(format!(
+                    "incompatible request schema on `{}` with `{provider_id}`: {err}",
+                    op.pattern
+                ));
+            }
+            if let Err(err) = check_sender_to_receiver(&p_op.reply_validator, &op.reply_validator) {
+                warnings.push(format!(
+                    "incompatible reply schema on `{}` with `{provider_id}`: {err}",
+                    op.pattern
+                ));
+            }
+        }
+        (OperationMode::Publish, OperationAction::Receive) => {
+            if let Err(err) =
+                check_sender_to_receiver(&p_op.request_validator, &op.request_validator)
+            {
+                warnings.push(format!(
+                    "incompatible event schema on `{}` with `{provider_id}`: {err}",
+                    op.pattern
+                ));
+            }
+        }
+        (OperationMode::Gather, OperationAction::Receive) => {
+            if let Err(err) =
+                check_sender_to_receiver(&p_op.request_validator, &op.request_validator)
+            {
+                warnings.push(format!(
+                    "incompatible gather query schema on `{}` with `{provider_id}`: {err}",
+                    op.pattern
+                ));
+            }
+            if let Err(err) = check_sender_to_receiver(&op.reply_validator, &p_op.reply_validator) {
+                warnings.push(format!(
+                    "incompatible gather reply schema on `{}` with `{provider_id}`: {err}",
+                    op.pattern
+                ));
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn effective_required_dep_ids(
@@ -242,10 +348,25 @@ pub(super) fn compute_dependency_plan(
         }
     }
 
+    // 5. Collect non-blocking directional schema/mode compatibility warnings.
+    let mut warnings = HashMap::new();
+    for &(state, manifest) in entries {
+        if state.disabled {
+            continue;
+        }
+        if let Some(m) = manifest {
+            let mod_warnings = collect_module_schema_warnings(m, entries);
+            if !mod_warnings.is_empty() {
+                warnings.insert(state.id.clone(), mod_warnings);
+            }
+        }
+    }
+
     DependencyPlan {
         start_order,
         active_ids,
         blocked,
+        warnings,
     }
 }
 
@@ -1089,9 +1210,119 @@ mod tests {
             (&s_agent, Some(&m_bad_agent)),
             (&s_provider, Some(&m_obj_provider)),
         ]);
+        assert!(
+            !mismatch.blocked.contains_key("ghcr.io/acme/agent"),
+            "payload schema drift must warn without hard-blocking activation: {:?}",
+            mismatch.blocked
+        );
+        assert!(
+            mismatch.active_ids.contains("ghcr.io/acme/agent"),
+            "agent should remain active when only payload schema drifts"
+        );
+        assert!(
+            mismatch
+                .warnings
+                .get("ghcr.io/acme/agent")
+                .is_some_and(|w| w
+                    .iter()
+                    .any(|msg| msg.contains("incompatible request schema"))),
+            "expected request schema warning, got {:?}",
+            mismatch.warnings
+        );
+
+        // Publish event drift also warns without blocking.
+        let m_pub_auth = m_provider
+            .clone()
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "ev": {
+                        "address": "provider/events",
+                        "x-default-permissions": "allow",
+                        "messages": {
+                            "e": { "payload": { "type": "object", "required": ["a"], "properties": { "a": { "type": "string" } } } }
+                        }
+                    }
+                }),
+                json!({
+                    "pubEv": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/ev" },
+                        "x-mode": "publish",
+                        "messages": [{ "$ref": "#/channels/ev/messages/e" }]
+                    }
+                }),
+            ))
+            .unwrap();
+        let m_pub_sub = ModuleManifest::new("ghcr.io/acme/sub")
+            .with_version("0.1.0")
+            .with_wasm("sub.wasm")
+            .with_asyncapi(test_asyncapi(
+                json!({
+                    "ev": {
+                        "address": "provider/events",
+                        "messages": {
+                            "e": { "payload": { "type": "object", "required": ["a", "b"], "properties": { "a": { "type": "string" }, "b": { "type": "integer" } } } }
+                        }
+                    }
+                }),
+                json!({
+                    "onEv": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/ev" },
+                        "x-mode": "publish",
+                        "messages": [{ "$ref": "#/channels/ev/messages/e" }]
+                    }
+                }),
+            ))
+            .unwrap();
+        let s_sub = ModuleState::new("ghcr.io/acme/sub", "0.1.0");
+        let pub_plan = compute_dependency_plan(&[
+            (&s_provider, Some(&m_pub_auth)),
+            (&s_sub, Some(&m_pub_sub)),
+        ]);
+        assert!(pub_plan.active_ids.contains("ghcr.io/acme/sub"));
+        assert!(
+            pub_plan.warnings.get("ghcr.io/acme/sub").is_some_and(|w| w
+                .iter()
+                .any(|msg| msg.contains("incompatible event schema"))),
+            "{:?}",
+            pub_plan.warnings
+        );
+
+        // Transport mode mismatch remains a Hard block.
+        let m_wrong_mode = m_agent
+            .clone()
+            .with_asyncapi(test_asyncapi(
+                json!({ "models": { "address": "provider/models/list" } }),
+                json!({
+                    "callModels": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request_stream"
+                    }
+                }),
+            ))
+            .unwrap();
+        let m_req_mode_prov = m_provider
+            .clone()
+            .with_asyncapi(test_asyncapi(
+                json!({ "models": { "address": "provider/models/list", "x-default-permissions": "allow" } }),
+                json!({
+                    "serveModels": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/models" },
+                        "x-mode": "request"
+                    }
+                }),
+            ))
+            .unwrap();
+        let mode_plan = compute_dependency_plan(&[
+            (&s_agent, Some(&m_wrong_mode)),
+            (&s_provider, Some(&m_req_mode_prov)),
+        ]);
         assert!(matches!(
-            mismatch.blocked.get("ghcr.io/acme/agent"),
-            Some(DepBlockReason::Hard(msg)) if msg.contains("incompatible")
+            mode_plan.blocked.get("ghcr.io/acme/agent"),
+            Some(DepBlockReason::Hard(msg)) if msg.contains("incompatible mode")
         ));
 
         // Required dependency cycle A <-> B hard-blocks both modules.
@@ -1649,9 +1880,10 @@ mod tests {
         let mut parsed = Vec::with_capacity(wasm_paths.len());
         let mut states = Vec::with_capacity(wasm_paths.len());
         for rel in wasm_paths {
-            let raw = std::fs::read_to_string(repo_root.join(rel))
-                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
-            let m = ModuleManifest::parse(&raw).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
+            let bundled = ride_asyncapi_bundle::bundle_manifest_file(&repo_root.join(rel), None)
+                .unwrap_or_else(|e| panic!("bundle {rel}: {e}"));
+            let m =
+                ModuleManifest::parse(&bundled.json).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
             assert!(
                 m.compiled_asyncapi().is_some(),
                 "{rel} must have compiled AsyncAPI 3.0 spec"
@@ -1727,6 +1959,11 @@ mod tests {
             "no real ride-std/ride-std-ext module should be blocked after approval: {:?}",
             plan.blocked
         );
+        assert!(
+            plan.warnings.is_empty(),
+            "no real ride-std/ride-std-ext module should emit schema drift warnings: {:?}",
+            plan.warnings
+        );
         assert_eq!(
             plan.active_ids.len(),
             wasm_paths.len(),
@@ -1774,8 +2011,9 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-foundry/module.json",
         ];
         for rel in wasm_paths {
-            let raw = std::fs::read_to_string(repo_root.join(rel)).unwrap();
-            let m = ModuleManifest::parse(&raw).unwrap();
+            let bundled =
+                ride_asyncapi_bundle::bundle_manifest_file(&repo_root.join(rel), None).unwrap();
+            let m = ModuleManifest::parse(&bundled.json).unwrap();
             let compiled = m.compiled_asyncapi().unwrap();
             let has_real_validator = compiled.operations.iter().any(|op| {
                 !matches!(op.request_validator, crate::asyncapi::PayloadValidator::Any)
@@ -1801,8 +2039,9 @@ mod tests {
                 "peer/session/control",
             ),
         ] {
-            let raw = std::fs::read_to_string(repo_root.join(rel)).unwrap();
-            let m = ModuleManifest::parse(&raw).unwrap();
+            let bundled =
+                ride_asyncapi_bundle::bundle_manifest_file(&repo_root.join(rel), None).unwrap();
+            let m = ModuleManifest::parse(&bundled.json).unwrap();
             let compiled = m.compiled_asyncapi().unwrap();
             let (op, _) = compiled
                 .find_authority(channel)

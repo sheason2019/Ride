@@ -37,7 +37,8 @@
             }
           }
         }
-      }
+      },
+      "kernelExtLicenses": { "address": "kernel/ext/licenses" }
     },
     "operations": {
       "onMiniappsGather": {
@@ -50,7 +51,8 @@
           "channel": { "$ref": "#/channels/chatExtMiniapps" },
           "messages": [{ "$ref": "#/channels/chatExtMiniapps/messages/reply" }]
         }
-      }
+      },
+      "onKernelLicenses": { "action": "receive", "channel": { "$ref": "#/channels/kernelExtLicenses" }, "x-mode": "gather", "x-locality": "any" }
     }
   }
 }

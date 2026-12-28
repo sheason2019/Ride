@@ -49,8 +49,25 @@ pub fn generate(spec: &TemplateSpec<'_>) -> Vec<GeneratedFile> {
     }
 }
 
-fn manifest_agent_tools(spec: &TemplateSpec<'_>) -> GeneratedFile {
-    let exec_addr = format!("agent/ext/tool-execute/{}", spec.id);
+fn build_manifest(
+    spec: &TemplateSpec<'_>,
+    description: String,
+    channels: &mut serde_json::Map<String, serde_json::Value>,
+    operations: &mut serde_json::Map<String, serde_json::Value>,
+) -> GeneratedFile {
+    channels.insert(
+        "kernelExtLicenses".into(),
+        json!({ "address": "kernel/ext/licenses" }),
+    );
+    operations.insert(
+        "onLicenses".into(),
+        json!({
+            "action": "receive",
+            "channel": { "$ref": "#/channels/kernelExtLicenses" },
+            "x-mode": "gather",
+            "x-locality": "any"
+        }),
+    );
     let doc = json!({
         "id": spec.id,
         "version": spec.version,
@@ -62,104 +79,108 @@ fn manifest_agent_tools(spec: &TemplateSpec<'_>) -> GeneratedFile {
             "info": {
                 "title": spec.title,
                 "version": spec.version,
-                "description": format!("JavaScript Agent tool extension: {}", spec.title)
+                "description": description
             },
-            "channels": {
-                "agentExtToolCatalog": { "address": "agent/ext/tool-catalog" },
-                "agentExtToolExecuteSelf": {
-                    "address": exec_addr,
-                    "description": format!("Execute tools provided by {}", spec.title),
-                    "x-default-permissions": "approve",
-                    "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"]
-                }
-            },
-            "operations": {
-                "onToolCatalog": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolCatalog" }, "x-mode": "gather", "x-locality": "local" },
-                "serveToolExecuteSelf": { "action": "receive", "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" }, "x-mode": "request", "x-locality": "central" }
-            }
+            "channels": channels,
+            "operations": operations
         }
     });
     json_file("module.json", doc)
+}
+
+fn manifest_agent_tools(spec: &TemplateSpec<'_>) -> GeneratedFile {
+    let exec_addr = format!("agent/ext/tool-execute/{}", spec.id);
+    let mut channels = serde_json::Map::new();
+    channels.insert(
+        "agentExtToolCatalog".into(),
+        json!({ "address": "agent/ext/tool-catalog" }),
+    );
+    channels.insert(
+        "agentExtToolExecuteSelf".into(),
+        json!({
+            "address": exec_addr,
+            "description": format!("Execute tools provided by {}", spec.title),
+            "x-default-permissions": "approve",
+            "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"]
+        }),
+    );
+    let mut operations = serde_json::Map::new();
+    operations.insert(
+        "onToolCatalog".into(),
+        json!({ "action": "receive", "channel": { "$ref": "#/channels/agentExtToolCatalog" }, "x-mode": "gather", "x-locality": "local" }),
+    );
+    operations.insert(
+        "serveToolExecuteSelf".into(),
+        json!({ "action": "receive", "channel": { "$ref": "#/channels/agentExtToolExecuteSelf" }, "x-mode": "request", "x-locality": "central" }),
+    );
+    build_manifest(
+        spec,
+        format!("JavaScript Agent tool extension: {}", spec.title),
+        &mut channels,
+        &mut operations,
+    )
 }
 
 fn manifest_mini_app(spec: &TemplateSpec<'_>) -> GeneratedFile {
-    let doc = json!({
-        "id": spec.id,
-        "version": spec.version,
-        "protocol": DEFAULT_PROTOCOL,
-        "wasm": JS_RUNTIME_WASM,
-        "assets": "assets",
-        "asyncapi": {
-            "asyncapi": "3.0.0",
-            "info": {
-                "title": spec.title,
-                "version": spec.version,
-                "description": format!("JavaScript MiniApp module: {}", spec.title)
-            },
-            "channels": {
-                "chatExtMiniapps": { "address": "chat/ext/miniapps" }
-            },
-            "operations": {
-                "onMiniapps": { "action": "receive", "channel": { "$ref": "#/channels/chatExtMiniapps" }, "x-mode": "gather", "x-locality": "any" }
-            }
-        }
-    });
-    json_file("module.json", doc)
+    let mut channels = serde_json::Map::new();
+    channels.insert(
+        "chatExtMiniapps".into(),
+        json!({ "address": "chat/ext/miniapps" }),
+    );
+    let mut operations = serde_json::Map::new();
+    operations.insert(
+        "onMiniapps".into(),
+        json!({ "action": "receive", "channel": { "$ref": "#/channels/chatExtMiniapps" }, "x-mode": "gather", "x-locality": "any" }),
+    );
+    build_manifest(
+        spec,
+        format!("JavaScript MiniApp module: {}", spec.title),
+        &mut channels,
+        &mut operations,
+    )
 }
 
 fn manifest_tauri_entry(spec: &TemplateSpec<'_>) -> GeneratedFile {
-    let doc = json!({
-        "id": spec.id,
-        "version": spec.version,
-        "protocol": DEFAULT_PROTOCOL,
-        "wasm": JS_RUNTIME_WASM,
-        "assets": "assets",
-        "asyncapi": {
-            "asyncapi": "3.0.0",
-            "info": {
-                "title": spec.title,
-                "version": spec.version,
-                "description": format!("JavaScript Tauri entry module: {}", spec.title)
-            },
-            "channels": {
-                "tauriExtEntries": { "address": "tauri/ext/entries" }
-            },
-            "operations": {
-                "onEntries": { "action": "receive", "channel": { "$ref": "#/channels/tauriExtEntries" }, "x-mode": "gather", "x-locality": "any" }
-            }
-        }
-    });
-    json_file("module.json", doc)
+    let mut channels = serde_json::Map::new();
+    channels.insert(
+        "tauriExtEntries".into(),
+        json!({ "address": "tauri/ext/entries" }),
+    );
+    let mut operations = serde_json::Map::new();
+    operations.insert(
+        "onEntries".into(),
+        json!({ "action": "receive", "channel": { "$ref": "#/channels/tauriExtEntries" }, "x-mode": "gather", "x-locality": "any" }),
+    );
+    build_manifest(
+        spec,
+        format!("JavaScript Tauri entry module: {}", spec.title),
+        &mut channels,
+        &mut operations,
+    )
 }
 
 fn manifest_service(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let addr = format!("{}/rpc", spec.slug.to_ascii_lowercase());
-    let doc = json!({
-        "id": spec.id,
-        "version": spec.version,
-        "protocol": DEFAULT_PROTOCOL,
-        "wasm": JS_RUNTIME_WASM,
-        "assets": "assets",
-        "asyncapi": {
-            "asyncapi": "3.0.0",
-            "info": {
-                "title": spec.title,
-                "version": spec.version,
-                "description": format!("JavaScript RPC service module: {}", spec.title)
-            },
-            "channels": {
-                "serviceRpc": {
-                    "address": addr,
-                    "description": format!("RPC endpoint for {}", spec.title),
-                    "x-default-permissions": "approve"
-                }
-            },
-            "operations": {
-                "serveRpc": { "action": "receive", "channel": { "$ref": "#/channels/serviceRpc" }, "x-mode": "request", "x-locality": "central" }
-            }
-        }
-    });
-    json_file("module.json", doc)
+    let mut channels = serde_json::Map::new();
+    channels.insert(
+        "serviceRpc".into(),
+        json!({
+            "address": addr,
+            "description": format!("RPC endpoint for {}", spec.title),
+            "x-default-permissions": "approve"
+        }),
+    );
+    let mut operations = serde_json::Map::new();
+    operations.insert(
+        "serveRpc".into(),
+        json!({ "action": "receive", "channel": { "$ref": "#/channels/serviceRpc" }, "x-mode": "request", "x-locality": "central" }),
+    );
+    build_manifest(
+        spec,
+        format!("JavaScript RPC service module: {}", spec.title),
+        &mut channels,
+        &mut operations,
+    )
 }
 
 fn json_file(rel_path: &str, val: serde_json::Value) -> GeneratedFile {
@@ -169,11 +190,22 @@ fn json_file(rel_path: &str, val: serde_json::Value) -> GeneratedFile {
     }
 }
 
+const THIRD_PARTY_DEPS_DECL: &str = r#"// Declare any bundled third-party JS/CSS/font/library dependencies with SPDX license identifiers.
+const THIRD_PARTY_DEPS = [];"#;
+
+const LICENSES_SUBSCRIBE_BLOCK: &str = r#"  const licensesSub = await ctx.subscribe("kernel/ext/licenses");
+  (async () => {
+    for await (const d of licensesSub) {
+      d.replyJson({ dependencies: THIRD_PARTY_DEPS });
+    }
+  })();"#;
+
 fn js_agent_tools(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let tool_name = format!("{}_hello", spec.slug.replace('-', "_"));
     let exec_ch = format!("agent/ext/tool-execute/{}", spec.id);
     let content = format!(
-        r#"const EXEC_CHANNEL = "{exec_ch}";
+        r#"{THIRD_PARTY_DEPS_DECL}
+const EXEC_CHANNEL = "{exec_ch}";
 const TOOL_SPEC = {{
   name: "{tool_name}",
   description: "Example tool provided by {title}.",
@@ -210,6 +242,7 @@ export async function start(ctx) {{
   (async () => {{
     for await (const d of execSub) handleExecute(d);
   }})();
+{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#,
         title = spec.title
@@ -243,7 +276,9 @@ fn sqlite_items_http_block() -> &'static str {
 fn js_mini_app(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let http_block = sqlite_items_http_block();
     let content = format!(
-        r#"export async function start(ctx) {{
+        r#"{THIRD_PARTY_DEPS_DECL}
+
+export async function start(ctx) {{
   if (ctx.role !== "central") return;
 {http_block}
 
@@ -256,6 +291,7 @@ fn js_mini_app(spec: &TemplateSpec<'_>) -> GeneratedFile {
       d.replyJson(descriptor);
     }}
   }})();
+{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#,
         slug = spec.slug,
@@ -270,7 +306,9 @@ fn js_mini_app(spec: &TemplateSpec<'_>) -> GeneratedFile {
 fn js_tauri_entry(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let http_block = sqlite_items_http_block();
     let content = format!(
-        r#"export async function start(ctx) {{
+        r#"{THIRD_PARTY_DEPS_DECL}
+
+export async function start(ctx) {{
   if (ctx.role !== "central") return;
 {http_block}
 
@@ -281,6 +319,7 @@ fn js_tauri_entry(spec: &TemplateSpec<'_>) -> GeneratedFile {
       d.replyJson(entry);
     }}
   }})();
+{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#,
         title = spec.title
@@ -294,7 +333,9 @@ fn js_tauri_entry(spec: &TemplateSpec<'_>) -> GeneratedFile {
 fn js_service(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let addr = format!("{}/rpc", spec.slug.to_ascii_lowercase());
     let content = format!(
-        r#"export async function start(ctx) {{
+        r#"{THIRD_PARTY_DEPS_DECL}
+
+export async function start(ctx) {{
   if (ctx.role !== "central") return;
   const sub = await ctx.subscribe("{addr}");
   (async () => {{
@@ -302,6 +343,7 @@ fn js_service(spec: &TemplateSpec<'_>) -> GeneratedFile {
       d.replyJson({{ ok: true, echo: d.text() }});
     }}
   }})();
+{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#
     );

@@ -85,7 +85,12 @@ impl ModuleLoader {
         let pending = module_pending_permissions(&manifest, &state, &all_defs);
         let plan = self.current_dependency_plan();
         let effective_enabled = plan.active_ids.contains(id);
-        let mut report = self.report(&manifest, effective_enabled, pending, Vec::new());
+        let mut report = self.report(
+            &manifest,
+            effective_enabled,
+            pending,
+            plan.warnings.get(id).cloned().unwrap_or_default(),
+        );
         report.last_error = ModuleState::load(&dirs.state())?.and_then(|s| s.last_error);
         Ok(report)
     }
@@ -156,7 +161,7 @@ impl ModuleLoader {
         let updated_state = ModuleState::load(&dirs.state())?.unwrap_or(state);
         let plan = self.current_dependency_plan();
         let effective_enabled = plan.active_ids.contains(id);
-        let mut warnings = Vec::new();
+        let mut warnings = plan.warnings.get(id).cloned().unwrap_or_default();
         if let Some(reason) = plan.blocked.get(id) {
             let msg = match reason {
                 DepBlockReason::PendingApproval(m) | DepBlockReason::Hard(m) => m.clone(),
@@ -725,6 +730,7 @@ impl ModuleLoader {
             order: 0,
             source: ModuleSource::default(),
             installed_at: String::new(),
+            warnings: Vec::new(),
             last_error: Some(err),
         }
     }
@@ -765,6 +771,7 @@ impl ModuleLoader {
                     order: 0,
                     source: state.source.clone(),
                     installed_at: state.installed_at.clone(),
+                    warnings: plan.warnings.get(&manifest.id).cloned().unwrap_or_default(),
                     last_error,
                 }
             }
@@ -786,6 +793,7 @@ impl ModuleLoader {
                 order: 0,
                 source: state.source.clone(),
                 installed_at: state.installed_at.clone(),
+                warnings: Vec::new(),
                 last_error: Some(state.last_error.unwrap_or(err)),
             },
         }

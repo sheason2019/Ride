@@ -769,6 +769,7 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                     PROMPT_INGEST,
                     TOOL_ANNOTATE,
                     ASSISTANT_ANNOTATE,
+                    crate::contract::channels::KERNEL_EXT_LICENSES,
                 ] {
                     let mut sub = ctx.subscribe(ch.to_string()).await?;
                     spawn_local(async move {
@@ -777,6 +778,10 @@ impl exports::ride::kernel::module_guest::Guest for TimeComponent {
                                 INSTRUCTION => handle_instruction(&d),
                                 PROMPT_INGEST => handle_ingest(&d),
                                 TOOL_ANNOTATE => handle_tool_annotate(&d),
+                                crate::contract::channels::KERNEL_EXT_LICENSES => {
+                                    Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json"))
+                                        .to_vec())
+                                }
                                 _ => handle_assistant_annotate(&d),
                             };
                             match res {

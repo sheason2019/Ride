@@ -83,6 +83,7 @@ mod tests {
             response: ToolExecuteResponse {
                 content_json: "[]".into(),
                 is_error: false,
+                stop_turn: None,
             },
         };
         let done_json = serde_json::to_value(&done).unwrap();

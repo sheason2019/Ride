@@ -226,10 +226,12 @@ impl ModuleLoader {
         .await;
         self.prune_orphan_dependencies(bus).await;
         self.reconcile_runtime(bus).await;
-        report.enabled = self
-            .current_dependency_plan()
-            .active_ids
-            .contains(&pkg.manifest.id);
+        let plan = self.current_dependency_plan();
+        report.enabled = plan.active_ids.contains(&pkg.manifest.id);
+        super::install_helpers::append_plan_warnings(
+            &mut report.warnings,
+            plan.warnings.get(&pkg.manifest.id),
+        );
         Ok(report)
     }
 
@@ -293,10 +295,12 @@ impl ModuleLoader {
         .await;
         self.prune_orphan_dependencies(bus).await;
         self.reconcile_runtime(bus).await;
-        report.enabled = self
-            .current_dependency_plan()
-            .active_ids
-            .contains(&pulled.manifest.id);
+        let plan = self.current_dependency_plan();
+        report.enabled = plan.active_ids.contains(&pulled.manifest.id);
+        super::install_helpers::append_plan_warnings(
+            &mut report.warnings,
+            plan.warnings.get(&pulled.manifest.id),
+        );
         Ok(report)
     }
 
@@ -434,6 +438,10 @@ impl ModuleLoader {
             for (res_idx, manifest, _) in &committed_deps {
                 if let Some(item_report) = report.results[*res_idx].report.as_mut() {
                     item_report.enabled = plan.active_ids.contains(&manifest.id);
+                    super::install_helpers::append_plan_warnings(
+                        &mut item_report.warnings,
+                        plan.warnings.get(&manifest.id),
+                    );
                 }
             }
         }
@@ -543,10 +551,12 @@ impl ModuleLoader {
         .await;
         self.prune_orphan_dependencies(bus).await;
         self.reconcile_runtime(bus).await;
-        report.enabled = self
-            .current_dependency_plan()
-            .active_ids
-            .contains(&pkg.manifest.id);
+        let plan = self.current_dependency_plan();
+        report.enabled = plan.active_ids.contains(&pkg.manifest.id);
+        super::install_helpers::append_plan_warnings(
+            &mut report.warnings,
+            plan.warnings.get(&pkg.manifest.id),
+        );
         Ok(report)
     }
 

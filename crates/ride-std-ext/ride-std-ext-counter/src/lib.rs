@@ -115,10 +115,17 @@ impl ModuleGuest for CounterComponent {
         }
         let mut miniapps_rx =
             bus::subscribe(contract::channels::CHAT_EXT_MINIAPPS.to_string()).await?;
+        let mut licenses_rx =
+            bus::subscribe(contract::channels::KERNEL_EXT_LICENSES.to_string()).await?;
         let payload = miniapps_descriptor_bytes();
         spawn_local(async move {
             while let Some(delivery) = miniapps_rx.next().await {
                 delivery.reply(&payload);
+            }
+        });
+        spawn_local(async move {
+            while let Some(delivery) = licenses_rx.next().await {
+                delivery.reply(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")));
             }
         });
         ctx.ready();

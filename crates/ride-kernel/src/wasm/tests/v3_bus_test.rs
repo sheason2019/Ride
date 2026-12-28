@@ -430,16 +430,21 @@ async fn liveliness_enforces_asyncapi_acl_and_history_on_local_bus() {
 
 #[tokio::test]
 async fn paste_channel_enforces_dispatch_authority_and_chat_optional_dependency() {
-    let dispatch_json = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../ride-std-ext/ride-std-ext-dispatch/module.json"
-    ));
-    let chat_json = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../ride-std/ride-std-chat/module.json"
-    ));
-    let dispatch_manifest = ModuleManifest::parse(dispatch_json).unwrap();
-    let chat_manifest = ModuleManifest::parse(chat_json).unwrap();
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dispatch_json = ride_asyncapi_bundle::bundle_manifest_file(
+        &repo_root.join("crates/ride-std-ext/ride-std-ext-dispatch/module.json"),
+        None,
+    )
+    .unwrap()
+    .json;
+    let chat_json = ride_asyncapi_bundle::bundle_manifest_file(
+        &repo_root.join("crates/ride-std/ride-std-chat/module.json"),
+        None,
+    )
+    .unwrap()
+    .json;
+    let dispatch_manifest = ModuleManifest::parse(&dispatch_json).unwrap();
+    let chat_manifest = ModuleManifest::parse(&chat_json).unwrap();
 
     let chat_compiled =
         CompiledAsyncApi::compile(chat_manifest.asyncapi.as_ref().unwrap()).unwrap();

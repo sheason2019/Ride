@@ -6,4 +6,8 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-z,common-page-size=16384");
     }
     tauri_build::build();
+    ride_license_build::emit_for_build_script(
+        &["ride-tauri"],
+        ride_license_build::FrontendDeps::PnpmImporter("apps/shell"),
+    );
 }

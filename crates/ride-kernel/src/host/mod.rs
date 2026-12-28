@@ -197,6 +197,10 @@ impl RidePaths {
         self.root.join("cwasm-cache")
     }
 
+    pub fn asyncapi_oci_cache(&self) -> PathBuf {
+        self.root.join("cache").join("asyncapi-oci")
+    }
+
     pub fn registry_auth_path(&self) -> PathBuf {
         self.root.join("registry-auth.json")
     }

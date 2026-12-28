@@ -121,7 +121,8 @@ function DependencyFlatList({
         if (node.module && status) {
           const mod = node.module;
           const isPending = hasPendingApprovals(mod);
-          const isAbnormal = isPending || !mod.enabled || status.hasError;
+          const hasWarnings = (mod.warnings?.length ?? 0) > 0;
+          const isAbnormal = isPending || hasWarnings || !mod.enabled || status.hasError;
           return (
             <div
               key={mod.id}
@@ -144,6 +145,11 @@ function DependencyFlatList({
                 {mod.last_error && (
                   <div className="mt-1 text-[11px] text-destructive select-text">
                     {mod.last_error}
+                  </div>
+                )}
+                {mod.warnings && mod.warnings.length > 0 && (
+                  <div className="mt-1 font-mono text-[11px] text-amber-600 dark:text-amber-400 select-text">
+                    {mod.warnings.join('\n')}
                   </div>
                 )}
               </div>
@@ -306,6 +312,14 @@ export function ModuleDetailView({
 
           {module.last_error && (
             <div className="text-xs text-destructive select-text">{module.last_error}</div>
+          )}
+          {module.warnings && module.warnings.length > 0 && (
+            <pre
+              data-testid="module-detail-warnings"
+              className="m-0 overflow-auto rounded-xl bg-glass-inset p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-amber-600 dark:text-amber-400 select-text"
+            >
+              {module.warnings.join('\n')}
+            </pre>
           )}
         </div>
 

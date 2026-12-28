@@ -24,6 +24,7 @@ import { ModuleFrame, type ModuleFrameHostActions } from './components/ModuleFra
 import { PermissionApprovalDialog } from './components/PermissionApprovalDialog';
 import { DesktopTabStrip } from './layout/DesktopTabStrip';
 import {
+  DESKTOP_TITLEBAR_HEIGHT_PX,
   DesktopWindowChromeOverlay,
   useDesktopWindowChrome,
 } from './layout/DesktopWindowChrome';
@@ -111,7 +112,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const windowChromeTopPx = desktopChrome.windowChromeTopPx;
   const dedicatedEntry = useMemo(() => getDedicatedEntryContext(), []);
   const showDesktopTabs = desktopChrome.isDesktopTauri && !dedicatedEntry;
-  const contentTopOffsetPx = showDesktopTabs ? windowChromeTopPx : 0;
+  const contentTopOffsetPx = showDesktopTabs ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
   const guestWindowChromeTopPx = showDesktopTabs ? 0 : windowChromeTopPx;
 
   const entryBaseModule = useMemo(() => {
@@ -228,7 +229,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
 
   const viewKind = useMemo<'central' | 'workspace' | 'not-found'>(() => {
     const p = location.pathname;
-    if (p === '/' || p === '/central' || p === '/central/detail' || p === '/central/candidates') {
+    if (
+      p === '/' ||
+      p === '/central' ||
+      p === '/central/detail' ||
+      p === '/central/candidates' ||
+      p === '/central/about'
+    ) {
       return 'central';
     }
     if (p.startsWith('/central/modules/')) {

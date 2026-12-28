@@ -166,6 +166,23 @@ impl ModuleManifest {
             })
     }
 
+    /// Returns whether this module receives `kernel/ext/licenses` gather queries
+    /// with cross-node locality (`any`), so both Central and Peer gathers see it.
+    pub fn declares_license_gather(&self) -> bool {
+        let Some(spec) = self.compiled_asyncapi() else {
+            return false;
+        };
+        spec.operations.iter().any(|op| {
+            op.action == crate::asyncapi::OperationAction::Receive
+                && op.mode == crate::asyncapi::OperationMode::Gather
+                && op.locality == crate::asyncapi::ChannelLocality::Any
+                && crate::identity::channel_pattern_matches(
+                    &op.pattern,
+                    crate::foundation::KERNEL_EXT_LICENSES_CHANNEL,
+                )
+        })
+    }
+
     /// Filters raw persisted grants down to external channels declared by this module.
     pub fn effective_grants(&self, raw: &PermissionGrants) -> PermissionGrants {
         raw.iter()
@@ -191,6 +208,14 @@ impl ModuleManifest {
 
     /// Parse and strictly validate a packaged `module.json` manifest.
     pub fn parse(raw: &str) -> Result<Self, String> {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
+            && let Some(asyncapi) = val.get("asyncapi")
+            && let Some(ext_ref) = ride_asyncapi_bundle::find_external_ref(asyncapi)
+        {
+            return Err(format!(
+                "external $ref `{ext_ref}` in `asyncapi` must be bundled at pack time before runtime parsing"
+            ));
+        }
         let mut manifest: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
         let canonical = CanonicalId::parse(&manifest.id)?;
         manifest.id = canonical.into_string();
@@ -538,5 +563,156 @@ mod tests {
             "listens": ["old/rpc"]
         }"#;
         assert!(ModuleManifest::parse(with_listens).is_err());
+    }
+
+    #[test]
+    fn declares_license_gather_requires_receive_gather_on_licenses_channel() {
+        let absent = r#"{
+            "id": "local/no-lic",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm"
+        }"#;
+        assert!(
+            !ModuleManifest::parse(absent)
+                .unwrap()
+                .declares_license_gather()
+        );
+
+        let wrong_mode = r##"{
+            "id": "local/wrong-mode",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "wrong", "version": "0.1.0" },
+                "channels": { "lic": { "address": "kernel/ext/licenses" } },
+                "operations": {
+                    "req": { "action": "receive", "x-mode": "request", "channel": { "$ref": "#/channels/lic" } }
+                }
+            }
+        }"##;
+        assert!(ModuleManifest::parse(wrong_mode).is_err());
+
+        let send_request = r##"{
+            "id": "local/send-req",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "wrong", "version": "0.1.0" },
+                "channels": { "lic": { "address": "kernel/ext/licenses" } },
+                "operations": {
+                    "req": { "action": "send", "x-mode": "request", "channel": { "$ref": "#/channels/lic" } }
+                }
+            }
+        }"##;
+        assert!(
+            !ModuleManifest::parse(send_request)
+                .unwrap()
+                .declares_license_gather()
+        );
+
+        let wrong_action = r##"{
+            "id": "local/wrong-action",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "wrong", "version": "0.1.0" },
+                "channels": { "lic": { "address": "kernel/ext/licenses" } },
+                "operations": {
+                    "send": { "action": "send", "x-mode": "gather", "channel": { "$ref": "#/channels/lic" } }
+                }
+            }
+        }"##;
+        assert!(ModuleManifest::parse(wrong_action).is_err());
+
+        let local_only = r##"{
+            "id": "local/local-only-lic",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "local", "version": "0.1.0" },
+                "channels": { "lic": { "address": "kernel/ext/licenses" } },
+                "operations": {
+                    "onLicenses": {
+                        "action": "receive",
+                        "x-mode": "gather",
+                        "x-locality": "local",
+                        "channel": { "$ref": "#/channels/lic" }
+                    }
+                }
+            }
+        }"##;
+        assert!(
+            !ModuleManifest::parse(local_only)
+                .unwrap()
+                .declares_license_gather()
+        );
+
+        let valid = r##"{
+            "id": "local/with-lic",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "wasm": "mod.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "ok", "version": "0.1.0" },
+                "channels": { "lic": { "address": "kernel/ext/licenses" } },
+                "operations": {
+                    "onLicenses": {
+                        "action": "receive",
+                        "x-mode": "gather",
+                        "x-locality": "any",
+                        "channel": { "$ref": "#/channels/lic" }
+                    }
+                }
+            }
+        }"##;
+        assert!(
+            ModuleManifest::parse(valid)
+                .unwrap()
+                .declares_license_gather()
+        );
+    }
+
+    #[test]
+    fn manifest_parse_rejects_unbundled_external_asyncapi_refs() {
+        for ext in [
+            "../ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent",
+            "oci://ghcr.io/sheason2019/ride-std-agent:protocol-0.1.2#/asyncapi/components/schemas/AgentEvent",
+        ] {
+            let raw = format!(
+                r##"{{
+                    "id": "local/ext-ref",
+                    "version": "0.1.0",
+                    "protocol": "0.1.2",
+                    "wasm": "mod.wasm",
+                    "asyncapi": {{
+                        "asyncapi": "3.0.0",
+                        "info": {{ "title": "ext", "version": "0.1.0" }},
+                        "channels": {{
+                            "ev": {{
+                                "address": "agent/events/bus",
+                                "messages": {{
+                                    "event": {{ "payload": {{ "$ref": "{ext}" }} }}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}"##
+            );
+            let err = ModuleManifest::parse(&raw).unwrap_err();
+            assert!(
+                err.contains("external $ref") && err.contains("must be bundled at pack time"),
+                "{err}"
+            );
+        }
     }
 }

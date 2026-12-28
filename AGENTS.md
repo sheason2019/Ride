@@ -55,7 +55,7 @@
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
   2. 4 个纯安全 `ride-std` + 5 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
      （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time` / `ride-std-ext-counter`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust（含 `crates/ride-contract/src`）、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust（含 `crates/ride-asyncapi-bundle/src`、`crates/ride-contract/src`、`crates/ride-license-build/src`）、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
   4. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
   5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）的 `version` 一致，且 `"protocol"` 未漂移）
   6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）

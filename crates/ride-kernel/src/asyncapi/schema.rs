@@ -79,6 +79,7 @@ pub struct SchemaNode {
     pub int_format: Option<IntFormat>,
     pub const_val: Option<Value>,
     pub enum_vals: Option<Vec<Value>>,
+    pub x_open: bool,
     pub properties: BTreeMap<String, usize>,
     pub required: BTreeSet<String>,
     pub additional_props: AdditionalProps,
@@ -240,6 +241,7 @@ impl<'a> SchemaCompiler<'a> {
         if let Some(arr) = obj.get("enum").and_then(Value::as_array) {
             node.enum_vals = Some(arr.clone());
         }
+        node.x_open = obj.get("x-open").and_then(Value::as_bool).unwrap_or(false);
 
         if let Some(props) = obj.get("properties").and_then(Value::as_object) {
             for (k, v) in props {
@@ -325,6 +327,7 @@ fn empty_node() -> SchemaNode {
         int_format: None,
         const_val: None,
         enum_vals: None,
+        x_open: false,
         properties: BTreeMap::new(),
         required: BTreeSet::new(),
         additional_props: AdditionalProps::Allow,
@@ -406,6 +409,7 @@ fn validate_node(
     }
     if let Some(allowed) = &node.enum_vals
         && !allowed.contains(value)
+        && !(node.x_open && value.is_string())
     {
         return Err(format!("value at `{path}` is not an allowed enum variant"));
     }
@@ -519,7 +523,11 @@ fn validate_combinators(
             .iter()
             .filter(|&&b| validate_node(nodes, b, value, path, depth + 1).is_ok())
             .count();
-        if matched != 1 {
+        if matched != 1
+            && !(node.x_open
+                && matched == 0
+                && matches!(value, Value::String(_) | Value::Object(_)))
+        {
             return Err(format!(
                 "value at `{path}` matched {matched} oneOf branches (expected 1)"
             ));
@@ -528,13 +536,16 @@ fn validate_combinators(
     Ok(())
 }
 
-/// Checks structural compatibility between a consumer's expected payload schema
-/// and the provider's authoritative schema at dependency resolution time.
-pub fn are_payloads_compatible(
-    consumer: &PayloadValidator,
-    provider: &PayloadValidator,
+/// Checks directional structural compatibility from a `sender`'s emitted payload
+/// schema to a `receiver`'s expected payload schema (`Sender → Receiver`).
+///
+/// Uses coinductive cycle tracking so self- and mutually-recursive schemas
+/// terminate cleanly.
+pub fn check_sender_to_receiver(
+    sender: &PayloadValidator,
+    receiver: &PayloadValidator,
 ) -> Result<(), String> {
-    match (consumer, provider) {
+    match (sender, receiver) {
         (PayloadValidator::Any, _)
         | (_, PayloadValidator::Any)
         | (PayloadValidator::Binary { .. }, PayloadValidator::Binary { .. }) => Ok(()),
@@ -544,20 +555,23 @@ pub fn are_payloads_compatible(
         }
         (
             PayloadValidator::Json {
-                root: c_root,
-                nodes: c_nodes,
+                root: s_root,
+                nodes: s_nodes,
                 ..
             },
             PayloadValidator::Json {
-                root: p_root,
-                nodes: p_nodes,
+                root: r_root,
+                nodes: r_nodes,
                 ..
             },
-        ) => compare_nodes(c_nodes, *c_root, p_nodes, *p_root, 0),
+        ) => {
+            let mut visited = BTreeSet::new();
+            check_nodes(s_nodes, *s_root, r_nodes, *r_root, &mut visited, 0)
+        }
     }
 }
 
-fn resolve_ref(nodes: &[SchemaNode], mut idx: usize) -> &SchemaNode {
+fn resolve_ref_idx(nodes: &[SchemaNode], mut idx: usize) -> usize {
     for _ in 0..MAX_VALIDATION_DEPTH {
         if let Some(next) = nodes[idx].ref_idx {
             idx = next;
@@ -565,55 +579,218 @@ fn resolve_ref(nodes: &[SchemaNode], mut idx: usize) -> &SchemaNode {
             break;
         }
     }
-    &nodes[idx]
+    idx
 }
 
-fn compare_nodes(
-    c_nodes: &[SchemaNode],
-    c_idx: usize,
-    p_nodes: &[SchemaNode],
-    p_idx: usize,
+fn int_format_widens(sender: IntFormat, receiver: IntFormat) -> bool {
+    sender == receiver
+        || matches!(
+            (sender, receiver),
+            (
+                IntFormat::Uint16,
+                IntFormat::Uint32 | IntFormat::Uint64 | IntFormat::Int32 | IntFormat::Int64
+            ) | (IntFormat::Uint32, IntFormat::Uint64 | IntFormat::Int64)
+                | (IntFormat::Int32, IntFormat::Int64)
+        )
+}
+
+fn json_type_compatible(sender: JsonType, receiver: JsonType) -> bool {
+    sender == receiver || (sender == JsonType::Integer && receiver == JsonType::Number)
+}
+
+fn union_branches(node: &SchemaNode) -> Option<&[usize]> {
+    if !node.one_of.is_empty() {
+        Some(&node.one_of)
+    } else if !node.any_of.is_empty() {
+        Some(&node.any_of)
+    } else {
+        None
+    }
+}
+
+/// Extracts a discriminator label `(tag_kind, value)` for `oneOf`/`anyOf` branches
+/// (string `const`, single-property externally tagged object, or internally tagged
+/// object with a `const` string field such as `op` / `type` / `kind`).
+fn branch_tag(nodes: &[SchemaNode], node: &SchemaNode) -> Option<(String, String)> {
+    if let Some(Value::String(s)) = &node.const_val {
+        return Some(("const".to_string(), s.clone()));
+    }
+    if node.properties.len() == 1
+        && node.required.len() == 1
+        && matches!(node.additional_props, AdditionalProps::Deny)
+        && let Some((key, _)) = node.properties.iter().next()
+        && node.required.contains(key)
+    {
+        return Some(("ext".to_string(), key.clone()));
+    }
+    for candidate in ["op", "type", "kind"] {
+        if let Some(&prop_idx) = node.properties.get(candidate)
+            && node.required.contains(candidate)
+            && let Some(Value::String(v)) = &nodes[resolve_ref_idx(nodes, prop_idx)].const_val
+        {
+            return Some((format!("tag:{candidate}"), v.clone()));
+        }
+    }
+    None
+}
+
+fn check_nodes(
+    s_nodes: &[SchemaNode],
+    s_idx: usize,
+    r_nodes: &[SchemaNode],
+    r_idx: usize,
+    visited: &mut BTreeSet<(usize, usize)>,
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_VALIDATION_DEPTH {
         return Err("schema compatibility check exceeded max nesting depth".to_string());
     }
-    let c = resolve_ref(c_nodes, c_idx);
-    let p = resolve_ref(p_nodes, p_idx);
+    let s_resolved = resolve_ref_idx(s_nodes, s_idx);
+    let r_resolved = resolve_ref_idx(r_nodes, r_idx);
+    if !visited.insert((s_resolved, r_resolved)) {
+        return Ok(());
+    }
+    let s = &s_nodes[s_resolved];
+    let r = &r_nodes[r_resolved];
 
-    if !c.types.is_empty() && !p.types.is_empty() && !c.types.iter().all(|ct| p.types.contains(ct))
+    // 1. Sender union: every branch emitted by sender must be accepted by receiver.
+    if let Some(s_branches) = union_branches(s) {
+        for &sb in s_branches {
+            let sb_node = &s_nodes[resolve_ref_idx(s_nodes, sb)];
+            if let Err(err) = check_nodes(s_nodes, sb, r_nodes, r_resolved, visited, depth + 1) {
+                let tag_label = branch_tag(s_nodes, sb_node).map(|(_, v)| v);
+                if let Some(tag) = tag_label {
+                    return Err(format!("variant `{tag}`: {err}"));
+                }
+                return Err(err);
+            }
+        }
+        return Ok(());
+    }
+
+    // 2. Receiver union: match by discriminator tag when available, else find any accepting branch.
+    if let Some(r_branches) = union_branches(r) {
+        let s_tag = branch_tag(s_nodes, s);
+        if let Some(ref st) = s_tag
+            && let Some(&matched_rb) = r_branches.iter().find(|&&rb| {
+                branch_tag(r_nodes, &r_nodes[resolve_ref_idx(r_nodes, rb)]).as_ref() == Some(st)
+            })
+        {
+            return check_nodes(s_nodes, s_resolved, r_nodes, matched_rb, visited, depth + 1);
+        }
+        // Check nullable `anyOf: [T, { type: "null" }]` without misleading variant errors.
+        if r_branches.iter().any(|&rb| {
+            let mut probe = visited.clone();
+            check_nodes(s_nodes, s_resolved, r_nodes, rb, &mut probe, depth + 1).is_ok()
+        }) {
+            return Ok(());
+        }
+        // Handle multi-type sender (e.g. `type: ["string", "null"]`) against receiver union.
+        if s.types.len() > 1
+            && s.types.iter().all(|st| {
+                r_branches.iter().any(|&rb| {
+                    let mut single = s.clone();
+                    single.types = vec![*st];
+                    let mut probe = visited.clone();
+                    let rb_node = &r_nodes[resolve_ref_idx(r_nodes, rb)];
+                    check_scalar_and_container(
+                        s_nodes,
+                        &single,
+                        r_nodes,
+                        rb_node,
+                        &mut probe,
+                        depth + 1,
+                    )
+                    .is_ok()
+                })
+            })
+        {
+            return Ok(());
+        }
+        if r.x_open && s_tag.is_some() {
+            return Ok(());
+        }
+        return if let Some((_, tag)) = s_tag {
+            Err(format!(
+                "sender emits variant `{tag}` not accepted by receiver"
+            ))
+        } else {
+            Err("sender payload does not match any receiver union branch".to_string())
+        };
+    }
+
+    check_scalar_and_container(s_nodes, s, r_nodes, r, visited, depth)
+}
+
+fn check_scalar_and_container(
+    s_nodes: &[SchemaNode],
+    s: &SchemaNode,
+    r_nodes: &[SchemaNode],
+    r: &SchemaNode,
+    visited: &mut BTreeSet<(usize, usize)>,
+    depth: usize,
+) -> Result<(), String> {
+    if !s.types.is_empty()
+        && !r.types.is_empty()
+        && !s
+            .types
+            .iter()
+            .all(|st| r.types.iter().any(|rt| json_type_compatible(*st, *rt)))
     {
         return Err("incompatible JSON types".to_string());
     }
-    if let (Some(cf), Some(pf)) = (c.int_format, p.int_format)
-        && cf != pf
+    if let (Some(sf), Some(rf)) = (s.int_format, r.int_format)
+        && !int_format_widens(sf, rf)
     {
-        return Err(format!("incompatible integer formats: {cf:?} vs {pf:?}"));
+        return Err(format!("incompatible integer formats: {sf:?} vs {rf:?}"));
     }
-    if let (Some(c_enum), Some(p_enum)) = (&c.enum_vals, &p.enum_vals)
-        && !c_enum.iter().all(|cv| p_enum.contains(cv))
+    if let (Some(sc), Some(rc)) = (&s.const_val, &r.const_val)
+        && sc != rc
     {
-        return Err("consumer expects enum variant not offered by provider".to_string());
+        return Err(format!("const mismatch: {sc} vs {rc}"));
     }
-    // Every required field demanded by provider must exist in consumer's declared properties
-    // when consumer declares an explicit object shape.
-    if !c.properties.is_empty() && !p.required.is_empty() {
-        for req in &p.required {
-            if !c.properties.contains_key(req) {
+    if let (Some(s_enum), Some(r_enum)) = (&s.enum_vals, &r.enum_vals)
+        && !r.x_open
+        && let Some(missing) = s_enum.iter().find(|sv| !r_enum.contains(sv))
+    {
+        return Err(format!(
+            "sender emits enum variant {missing} not accepted by receiver"
+        ));
+    }
+
+    let sender_has_shape = !s.properties.is_empty()
+        || !s.required.is_empty()
+        || matches!(s.additional_props, AdditionalProps::Deny);
+    if sender_has_shape {
+        for req in &r.required {
+            if !s.properties.contains_key(req) || !s.required.contains(req) {
                 return Err(format!(
-                    "missing required property `{req}` expected by provider"
+                    "missing required property `{req}` expected by receiver"
                 ));
             }
         }
     }
-    for (prop, &c_prop_idx) in &c.properties {
-        if let Some(&p_prop_idx) = p.properties.get(prop) {
-            compare_nodes(c_nodes, c_prop_idx, p_nodes, p_prop_idx, depth + 1)
+    for (prop, &s_prop_idx) in &s.properties {
+        if let Some(&r_prop_idx) = r.properties.get(prop) {
+            check_nodes(s_nodes, s_prop_idx, r_nodes, r_prop_idx, visited, depth + 1)
                 .map_err(|err| format!("property `{prop}`: {err}"))?;
+        } else {
+            match r.additional_props {
+                AdditionalProps::Allow => {}
+                AdditionalProps::Deny => {
+                    return Err(format!(
+                        "sender provides unexpected property `{prop}` rejected by receiver"
+                    ));
+                }
+                AdditionalProps::Schema(r_addl) => {
+                    check_nodes(s_nodes, s_prop_idx, r_nodes, r_addl, visited, depth + 1)
+                        .map_err(|err| format!("property `{prop}`: {err}"))?;
+                }
+            }
         }
     }
-    if let (Some(c_item), Some(p_item)) = (c.items, p.items) {
-        compare_nodes(c_nodes, c_item, p_nodes, p_item, depth + 1)
+    if let (Some(s_item), Some(r_item)) = (s.items, r.items) {
+        check_nodes(s_nodes, s_item, r_nodes, r_item, visited, depth + 1)
             .map_err(|err| format!("items: {err}"))?;
     }
     Ok(())
@@ -668,46 +845,136 @@ mod tests {
         assert!(validator.validate_bytes(br#"not-json"#).is_err());
     }
 
+    fn compile_validator(val: Value, root_name: &str) -> PayloadValidator {
+        let schemas: Map<String, Value> =
+            serde_json::from_value(json!({ root_name: val })).unwrap();
+        let (nodes, names) = SchemaCompiler::compile_all(&schemas).unwrap();
+        PayloadValidator::Json {
+            root: names[root_name],
+            nodes,
+            names,
+            max_bytes: None,
+        }
+    }
+
     #[test]
-    fn compatibility_rejects_binary_vs_json_and_missing_required_fields() {
+    fn compatibility_checks_direction_unions_x_open_and_recursion() {
         let bin = PayloadValidator::Binary { max_bytes: None };
-        let schemas_p: Map<String, Value> = serde_json::from_value(json!({
-            "Req": {
+        let pv = compile_validator(
+            json!({
                 "type": "object",
                 "required": ["id", "text"],
                 "properties": {
                     "id": { "type": "string" },
                     "text": { "type": "string" }
                 }
-            }
-        }))
-        .unwrap();
-        let (pn, pnames) = SchemaCompiler::compile_all(&schemas_p).unwrap();
-        let pv = PayloadValidator::Json {
-            root: pnames["Req"],
-            nodes: pn,
-            names: pnames,
-            max_bytes: None,
-        };
-        assert!(are_payloads_compatible(&bin, &pv).is_err());
+            }),
+            "Req",
+        );
+        assert!(check_sender_to_receiver(&bin, &pv).is_err());
 
-        let schemas_c: Map<String, Value> = serde_json::from_value(json!({
-            "Req": {
+        // Missing required field & extra optional field allowed when receiver allows additionalProps.
+        let missing = compile_validator(
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": { "id": { "type": "string" } }
+            }),
+            "Req",
+        );
+        assert!(check_sender_to_receiver(&missing, &pv).is_err());
+        let with_extra = compile_validator(
+            json!({
+                "type": "object",
+                "required": ["id", "text"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "text": { "type": "string" },
+                    "extra": { "type": ["boolean", "null"] }
+                }
+            }),
+            "Req",
+        );
+        assert!(check_sender_to_receiver(&with_extra, &pv).is_ok());
+
+        // Nullable sender -> non-null receiver rejected.
+        let nullable_text = compile_validator(
+            json!({
+                "type": "object",
+                "required": ["id", "text"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "text": { "type": ["string", "null"] }
+                }
+            }),
+            "Req",
+        );
+        assert!(check_sender_to_receiver(&nullable_text, &pv).is_err());
+
+        // oneOf subset accepted; unknown variant rejected unless receiver has x-open: true;
+        // known variant with wrong inner field type still rejected even with x-open: true.
+        let sender_ev = compile_validator(
+            json!({
+                "oneOf": [
+                    { "type": "object", "required": ["A"], "additionalProperties": false, "properties": { "A": { "type": "string" } } },
+                    { "type": "object", "required": ["B"], "additionalProperties": false, "properties": { "B": { "type": "integer", "format": "int32" } } }
+                ]
+            }),
+            "Ev",
+        );
+        let recv_closed = compile_validator(
+            json!({
+                "oneOf": [
+                    { "type": "object", "required": ["A"], "additionalProperties": false, "properties": { "A": { "type": "string" } } }
+                ]
+            }),
+            "Ev",
+        );
+        let err = check_sender_to_receiver(&sender_ev, &recv_closed).unwrap_err();
+        assert!(err.contains("B"), "{err}");
+
+        let recv_open = compile_validator(
+            json!({
+                "x-open": true,
+                "oneOf": [
+                    { "type": "object", "required": ["A"], "additionalProperties": false, "properties": { "A": { "type": "string" } } }
+                ]
+            }),
+            "Ev",
+        );
+        assert!(check_sender_to_receiver(&sender_ev, &recv_open).is_ok());
+
+        let recv_open_wrong_a = compile_validator(
+            json!({
+                "x-open": true,
+                "oneOf": [
+                    { "type": "object", "required": ["A"], "additionalProperties": false, "properties": { "A": { "type": "integer" } } }
+                ]
+            }),
+            "Ev",
+        );
+        let bad_a = check_sender_to_receiver(&sender_ev, &recv_open_wrong_a).unwrap_err();
+        assert!(bad_a.contains("A"), "{bad_a}");
+
+        // Self-recursive schema terminates cleanly.
+        let rec_schemas: Map<String, Value> = serde_json::from_value(json!({
+            "Node": {
                 "type": "object",
                 "required": ["id"],
                 "properties": {
-                    "id": { "type": "string" }
+                    "id": { "type": "string" },
+                    "next": { "anyOf": [{ "$ref": "#/components/schemas/Node" }, { "type": "null" }] }
                 }
             }
         }))
         .unwrap();
-        let (cn, cnames) = SchemaCompiler::compile_all(&schemas_c).unwrap();
-        let cv = PayloadValidator::Json {
-            root: cnames["Req"],
-            nodes: cn,
-            names: cnames,
+        let (rn, rnames) = SchemaCompiler::compile_all(&rec_schemas).unwrap();
+        let rec_v = PayloadValidator::Json {
+            root: rnames["Node"],
+            nodes: rn,
+            names: rnames,
             max_bytes: None,
         };
-        assert!(are_payloads_compatible(&cv, &pv).is_err());
+        assert!(check_sender_to_receiver(&rec_v, &rec_v).is_ok());
     }
 }

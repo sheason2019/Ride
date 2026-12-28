@@ -429,3 +429,54 @@ pub(super) async fn pull_to_cas(paths: &RidePaths, spec: &str) -> Result<CachedO
 pub async fn pull_and_stage(paths: &RidePaths, spec: &str) -> Result<PulledOciModule, String> {
     pull_to_cas(paths, spec).await?.stage(paths)
 }
+
+/// Fetches only the verified `application/vnd.ride.module.v1+json` metadata layer
+/// for `normalized_spec` over HTTP(S) (no `.wasm` or `assets` download) and writes
+/// it atomically into `<home>/cache/asyncapi-oci/<sha256>.json`.
+pub async fn pull_oci_manifest_metadata_to_cache(
+    paths: &RidePaths,
+    normalized_spec: &str,
+) -> Result<PathBuf, String> {
+    let (_session, cas, fetched) = fetch_remote(paths, normalized_spec).await?;
+    let meta_layer = fetched.validated.metadata_layer().ok_or_else(|| {
+        format!("OCI package `{normalized_spec}` has no module.json metadata layer")
+    })?;
+    let bytes = cas
+        .read_verified(&meta_layer.digest_hex)?
+        .ok_or_else(|| format!("missing verified metadata blob for `{normalized_spec}`"))?;
+    let cache_dir = paths.asyncapi_oci_cache();
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|err| format!("create `{}`: {err}", cache_dir.display()))?;
+    let dest = ride_asyncapi_bundle::oci_cache_file(&cache_dir, normalized_spec);
+    let tmp = dest.with_extension(format!("json.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(|err| format!("write `{}`: {err}", tmp.display()))?;
+    std::fs::rename(&tmp, &dest)
+        .map_err(|err| format!("rename `{}` -> `{}`: {err}", tmp.display(), dest.display()))?;
+    Ok(dest)
+}
+
+/// Recursively pulls and caches every uncached `oci://` AsyncAPI `$ref` referenced
+/// by `manifest_path` (including transitive `oci://` refs inside pulled metadata).
+pub async fn ensure_manifest_oci_refs_cached(
+    paths: &RidePaths,
+    manifest_path: &std::path::Path,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let cache_dir = paths.asyncapi_oci_cache();
+    let mut pulled = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let missing = ride_asyncapi_bundle::collect_uncached_oci_specs(manifest_path, &cache_dir)?;
+        let next: Vec<String> = missing
+            .into_iter()
+            .filter(|spec| seen.insert(spec.clone()))
+            .collect();
+        if next.is_empty() {
+            break;
+        }
+        for spec in next {
+            let file = pull_oci_manifest_metadata_to_cache(paths, &spec).await?;
+            pulled.push((spec, file));
+        }
+    }
+    Ok(pulled)
+}

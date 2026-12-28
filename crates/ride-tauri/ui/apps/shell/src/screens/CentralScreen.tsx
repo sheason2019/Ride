@@ -50,6 +50,7 @@ import {
   INCOMPATIBLE_MESSAGE_PATTERN,
   findIncompatibleModuleNames,
 } from './central/CentralExtensionsSection';
+import { AboutView } from './central/AboutView';
 import { CandidatesView } from './central/CandidatesView';
 import { CentralStatusStrip } from './central/CentralStatusStrip';
 import { ModuleDetailView } from './central/ModuleDetailView';
@@ -79,7 +80,7 @@ export interface CentralScreenProps {
   onOpenEntry: (moduleId: string) => void;
 }
 
-type CentralSubView = 'list' | 'detail' | 'module' | 'candidates';
+type CentralSubView = 'list' | 'detail' | 'module' | 'candidates' | 'about';
 
 const ADD_FORM_TRANSITION = {
   enter: {
@@ -144,6 +145,9 @@ export function CentralScreen({
       }
       return { subView: 'detail' as CentralSubView, activeModuleId: null };
     }
+    if (pathname === '/central/about') {
+      return { subView: 'about' as CentralSubView, activeModuleId: null };
+    }
     if (pathname === '/central/candidates') {
       return { subView: 'candidates' as CentralSubView, activeModuleId: null };
     }
@@ -166,6 +170,7 @@ export function CentralScreen({
   const [addFailure, setAddFailure] = useState<HostFailure | null>(null);
   const addFormRef = useRef<HTMLFormElement | null>(null);
   const addUrlInputRef = useRef<HTMLInputElement | null>(null);
+  const aboutReturnPathRef = useRef('/central');
 
   const incompatibleModuleNames = useMemo(
     () => findIncompatibleModuleNames(modules, ready, moduleSync),
@@ -343,6 +348,27 @@ export function CentralScreen({
       return true;
     },
     subView === 'module',
+  );
+
+  const openAbout = () => {
+    if (location.pathname !== '/central/about') {
+      aboutReturnPathRef.current = location.pathname;
+    }
+    setDrillDirection(1);
+    navigate('/central/about');
+  };
+
+  const backFromAbout = () => {
+    setDrillDirection(-1);
+    navigate(aboutReturnPathRef.current || '/central');
+  };
+
+  useBackHandler(
+    () => {
+      backFromAbout();
+      return true;
+    },
+    subView === 'about',
   );
 
   useBackHandler(
@@ -765,6 +791,13 @@ export function CentralScreen({
 
               <div className="flex flex-col items-center justify-start pt-4" />
             </m.section>
+          ) : subView === 'about' ? (
+            <AboutView
+              key="about"
+              bridge={bridge}
+              drillDirection={drillDirection}
+              onBack={backFromAbout}
+            />
           ) : subView === 'candidates' ? (
             <CandidatesView
               key="candidates"
@@ -929,12 +962,13 @@ export function CentralScreen({
         </div>
       </main>
 
-      {subView !== 'candidates' && (
+      {subView !== 'candidates' && subView !== 'about' && (
         <CentralAppSettingsButton
           theme={theme}
           locale={locale}
           onChangeTheme={onChangeTheme}
           onChangeLocale={onChangeLocale}
+          onOpenAbout={openAbout}
         />
       )}
 

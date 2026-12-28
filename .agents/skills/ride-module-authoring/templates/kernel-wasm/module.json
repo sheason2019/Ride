@@ -22,6 +22,9 @@
             "payload": { "type": "object" }
           }
         }
+      },
+      "kernelExtLicenses": {
+        "address": "kernel/ext/licenses"
       }
     },
     "operations": {
@@ -35,6 +38,12 @@
           "channel": { "$ref": "#/channels/rpc" },
           "messages": [{ "$ref": "#/channels/rpc/messages/reply" }]
         }
+      },
+      "on_licenses": {
+        "action": "receive",
+        "x-mode": "gather",
+        "x-locality": "any",
+        "channel": { "$ref": "#/channels/kernelExtLicenses" }
       }
     }
   }

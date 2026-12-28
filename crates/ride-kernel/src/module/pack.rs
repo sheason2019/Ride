@@ -105,11 +105,25 @@ pub fn snapshot_watch_tree(root: &Path) -> BTreeMap<PathBuf, (u64, u128)> {
 }
 
 pub fn pack_module_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
-    Ok(pack_module_dir(dir)?.0)
+    Ok(pack_module_dir(
+        dir,
+        ride_asyncapi_bundle::default_oci_cache_dir().as_deref(),
+    )?
+    .0)
 }
 
 pub fn pack_module_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
-    pack_module_dir(dir)
+    pack_module_dir(
+        dir,
+        ride_asyncapi_bundle::default_oci_cache_dir().as_deref(),
+    )
+}
+
+pub fn pack_module_dir_to_oci_tar_with_digest_and_cache(
+    dir: &Path,
+    oci_cache_dir: Option<&Path>,
+) -> Result<(Vec<u8>, String), String> {
+    pack_module_dir(dir, oci_cache_dir)
 }
 
 pub fn pack_oci_layout_dir_to_tar(dir: &Path) -> Result<Vec<u8>, String> {
@@ -170,7 +184,7 @@ pub fn prepare_local_install(
     ))
 }
 
-fn pack_module_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
+fn pack_module_dir(dir: &Path, oci_cache_dir: Option<&Path>) -> Result<(Vec<u8>, String), String> {
     let canon_root = dir
         .canonicalize()
         .map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -178,11 +192,11 @@ fn pack_module_dir(dir: &Path) -> Result<(Vec<u8>, String), String> {
         return Err(format!("`{}` is not a directory", dir.display()));
     }
     let manifest_path = confined_source_file(&canon_root, dir, Path::new(archive::MANIFEST))?;
-    let metadata_bytes = std::fs::read(&manifest_path)
-        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let bundled = ride_asyncapi_bundle::bundle_manifest_file(&manifest_path, oci_cache_dir)?;
+    let metadata_bytes = bundled.json.into_bytes();
     if metadata_bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
-            "module.json is {} bytes, exceeding {MAX_CONFIG_BYTES} byte limit",
+            "bundled module.json is {} bytes, exceeding {MAX_CONFIG_BYTES} byte limit",
             metadata_bytes.len()
         ));
     }
@@ -473,5 +487,76 @@ mod tests {
         let verified = load_oci_tar_bytes(&tar_bytes).unwrap();
         assert_eq!(verified.manifest_digest, expected_digest);
         assert_eq!(verified.manifest.id, "local/hello-module");
+    }
+
+    #[test]
+    fn pack_bundles_external_relative_asyncapi_refs_into_self_contained_oci_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = tmp.path().join("upstream");
+        std::fs::create_dir_all(&upstream).unwrap();
+        std::fs::write(
+            upstream.join("module.json"),
+            json!({
+                "id": "local/upstream",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "wasm": "u.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "u", "version": "0.1.0" },
+                    "components": {
+                        "schemas": {
+                            "SharedPayload": {
+                                "type": "object",
+                                "required": ["msg"],
+                                "properties": { "msg": { "type": "string" } }
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let consumer = tmp.path().join("consumer");
+        write_module_dir(
+            &consumer,
+            json!({
+                "id": "local/consumer",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "wasm": "c.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "c", "version": "0.1.0" },
+                    "channels": {
+                        "rpc": {
+                            "address": "consumer/rpc",
+                            "messages": {
+                                "req": {
+                                    "payload": {
+                                        "$ref": "../upstream/module.json#/asyncapi/components/schemas/SharedPayload"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            &[("c.wasm", b"\x00asm\x01\x00\x00\x00")],
+        );
+
+        let tar = pack_module_dir_to_oci_tar(&consumer).expect("packs with bundled refs");
+        let verified = load_oci_tar_bytes(&tar).expect("verifies self-contained oci");
+        let meta_layer = verified.validated.metadata_layer().expect("meta layer");
+        let meta_val: serde_json::Value =
+            serde_json::from_slice(&verified.blobs[&meta_layer.digest_hex]).unwrap();
+        assert!(ride_asyncapi_bundle::find_external_ref(&meta_val["asyncapi"]).is_none());
+        assert!(
+            meta_val["asyncapi"]["components"]["schemas"]
+                .get("SharedPayload")
+                .is_some()
+        );
     }
 }

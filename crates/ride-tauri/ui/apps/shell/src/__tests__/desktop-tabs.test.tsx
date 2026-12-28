@@ -654,4 +654,149 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     novelSdk.dispose?.();
     chatSdk.dispose?.();
   });
+
+  it('keeps desktop tab bar visible and collapses traffic-light left inset in macOS fullscreen', async () => {
+    const user = userEvent.setup();
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    let nextCbId = 1;
+    let windowStateHandlerId: number | null = null;
+
+    Object.defineProperty(Navigator.prototype, 'userAgent', {
+      configurable: true,
+      get: () => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    });
+    const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'plugin:event|listen') {
+        if (args?.event === 'ride://window-state' && typeof args.handler === 'number') {
+          windowStateHandlerId = args.handler;
+        }
+        return args?.handler ?? 1;
+      }
+      return false;
+    });
+    win.__TAURI_INTERNALS__ = {
+      transformCallback: vi.fn((cb: (ev: { payload: unknown }) => void) => {
+        const id = nextCbId++;
+        callbacks.set(id, cb);
+        return id;
+      }),
+      unregisterCallback: vi.fn((id: number) => {
+        callbacks.delete(id);
+      }),
+      invoke: invokeSpy,
+    };
+
+    const { bridge } = makeBridge();
+    render(<App bridge={bridge} />);
+
+    const spacer = await screen.findByTestId('macos-traffic-light-spacer');
+    expect(spacer).toHaveClass('pl-[80px]');
+    expect(spacer).toHaveClass('transition-[padding-left]');
+    expect(spacer).toHaveClass('duration-[280ms]');
+    expect(spacer).toHaveClass('ease-[var(--ease-drawer)]');
+    expect(spacer).toHaveClass('motion-reduce:transition-none');
+    expect(spacer).toHaveAttribute('data-tauri-drag-region');
+    expect(spacer).toContainElement(screen.getByTestId('desktop-tab-central'));
+
+    await user.click(await screen.findByTestId('central-item-__local__'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-enter-server-btn')).toBeEnabled();
+    });
+    await user.click(screen.getByTestId('central-enter-server-btn'));
+    await user.click(await screen.findByTestId('central-entry-ride-std-chat'));
+
+    await screen.findByTestId('module-frame-iframe-ride-std-chat');
+    expect(spacer).toContainElement(screen.getByTestId('desktop-tab-ride-std-chat'));
+    expect(screen.getByTestId('tier-layer-workspace')).toHaveStyle({ top: '40px' });
+
+    const chatTabWrapper = screen
+      .getByTestId('desktop-tab-ride-std-chat')
+      .closest('[data-winui-tab-active="true"]') as HTMLElement;
+    expect(chatTabWrapper).not.toBeNull();
+    let simulatedLeft = 88;
+    const spacerRectSpy = vi.spyOn(spacer, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 1200, 40),
+    );
+    const tabRectSpy = vi.spyOn(chatTabWrapper, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(simulatedLeft, 8, 200, 32),
+    );
+
+    await waitFor(() => {
+      expect(windowStateHandlerId).not.toBeNull();
+    });
+
+    // Enter macOS native fullscreen: tab bar stays mounted, left inset collapses, drag region disabled.
+    simulatedLeft = 8;
+    act(() => {
+      callbacks.get(windowStateHandlerId!)?.({
+        payload: { fullscreen: true, maximized: false },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('macos-traffic-light-spacer')).toHaveClass('pl-0');
+      expect(screen.getByTestId('winui-titlebar-contour').getAttribute('d')).toContain('H 4.5');
+    });
+    const fsSpacer = screen.getByTestId('macos-traffic-light-spacer');
+    expect(fsSpacer).not.toHaveClass('pl-[80px]');
+    expect(fsSpacer).not.toHaveAttribute('data-tauri-drag-region');
+    expect(fsSpacer).toContainElement(screen.getByTestId('desktop-tab-central'));
+    expect(fsSpacer).toContainElement(screen.getByTestId('desktop-tab-ride-std-chat'));
+    expect(screen.getByTestId('tier-layer-workspace')).toHaveStyle({ top: '40px' });
+    expect(invokeSpy).not.toHaveBeenCalledWith(
+      'window_action',
+      { action: 'reveal_traffic_lights' },
+      undefined,
+    );
+
+    // Switching tabs still works in fullscreen.
+    await user.click(screen.getByTestId('desktop-tab-central'));
+    await waitFor(() => {
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
+    });
+    await user.click(screen.getByTestId('desktop-tab-ride-std-chat'));
+    await waitFor(() => {
+      expect(screen.getByTestId('desktop-tab-ride-std-chat')).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+    });
+
+    // Exit fullscreen: left traffic-light inset, drag region, and SVG contour are restored;
+    // traffic lights wait until the padding-left transition finishes before fading in.
+    simulatedLeft = 88;
+    act(() => {
+      callbacks.get(windowStateHandlerId!)?.({
+        payload: { fullscreen: false, maximized: false },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('macos-traffic-light-spacer')).toHaveClass('pl-[80px]');
+      expect(screen.getByTestId('winui-titlebar-contour').getAttribute('d')).toContain('H 84.5');
+    });
+    expect(invokeSpy).not.toHaveBeenCalledWith(
+      'window_action',
+      { action: 'reveal_traffic_lights' },
+      undefined,
+    );
+
+    const transitionEnd = new Event('transitionend', { bubbles: true });
+    Object.defineProperty(transitionEnd, 'propertyName', { value: 'padding-left' });
+    fireEvent(screen.getByTestId('macos-traffic-light-spacer'), transitionEnd);
+
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'window_action',
+        { action: 'reveal_traffic_lights' },
+        undefined,
+      );
+    });
+    expect(screen.getByTestId('macos-traffic-light-spacer')).toHaveAttribute(
+      'data-tauri-drag-region',
+    );
+    spacerRectSpy.mockRestore();
+    tabRectSpy.mockRestore();
+  });
 });

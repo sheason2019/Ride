@@ -30,6 +30,7 @@ impl exports::ride::kernel::module_guest::Guest for FoundryComponent {
             crate::contract::channels::AGENT_EXT_INSTRUCTION,
             crate::contract::channels::AGENT_EXT_TOOL_CATALOG,
             crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF,
+            crate::contract::channels::KERNEL_EXT_LICENSES,
         ];
         let mut tasks = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -86,6 +87,9 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
                 serde_json::from_slice(&d.payload()).map_err(|e| e.to_string())?;
             let resp = tools::execute(&req).await;
             serde_json::to_vec(&resp).map_err(|e| e.to_string())
+        }
+        crate::contract::channels::KERNEL_EXT_LICENSES => {
+            Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")).to_vec())
         }
         other => Err(format!("unhandled foundry channel `{other}`")),
     }

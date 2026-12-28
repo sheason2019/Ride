@@ -74,6 +74,14 @@ impl HostState {
     }
 }
 
+fn monotonic_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 pub struct HostStateInner {
     paths: RidePaths,
     shared_state: Arc<SharedStateStore>,
@@ -89,6 +97,7 @@ pub struct HostStateInner {
     presence: ride_kernel::CentralPresenceWatcher,
     presence_stream_stop: Mutex<Option<watch::Sender<bool>>>,
     last_window_state: Mutex<Option<(bool, bool)>>,
+    macos_entering_fullscreen_until_ms: AtomicU64,
 }
 
 impl HostStateInner {
@@ -118,6 +127,7 @@ impl HostStateInner {
             presence,
             presence_stream_stop: Mutex::new(None),
             last_window_state: Mutex::new(None),
+            macos_entering_fullscreen_until_ms: AtomicU64::new(0),
         }
     }
 
@@ -364,17 +374,39 @@ impl HostStateInner {
         }
     }
 
-    pub fn record_window_state(&self, fullscreen: bool, maximized: bool) -> bool {
+    pub fn mark_macos_entering_fullscreen(&self) {
+        self.macos_entering_fullscreen_until_ms
+            .store(monotonic_ms().saturating_add(1500), Ordering::Release);
+    }
+
+    pub fn clear_macos_entering_fullscreen(&self) {
+        self.macos_entering_fullscreen_until_ms
+            .store(0, Ordering::Release);
+    }
+
+    pub fn is_macos_entering_fullscreen(&self) -> bool {
+        let until = self
+            .macos_entering_fullscreen_until_ms
+            .load(Ordering::Acquire);
+        until != 0 && monotonic_ms() < until
+    }
+
+    pub fn record_window_state_transition(
+        &self,
+        fullscreen: bool,
+        maximized: bool,
+    ) -> Option<Option<bool>> {
         let mut guard = self
             .last_window_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let next = Some((fullscreen, maximized));
         if *guard == next {
-            false
+            None
         } else {
+            let prev_fullscreen = guard.map(|(fs, _)| fs);
             *guard = next;
-            true
+            Some(prev_fullscreen)
         }
     }
 }
@@ -417,14 +449,6 @@ mod tests {
             failed.error.map(|err| err.message),
             Some("central offline".to_string())
         );
-    }
-
-    #[test]
-    fn host_state_window_state_deduplicates_without_peer() {
-        let state = HostState::default();
-        assert!(state.record_window_state(false, true));
-        assert!(!state.record_window_state(false, true));
-        assert!(state.record_window_state(true, true));
     }
 
     #[test]
@@ -499,5 +523,29 @@ mod tests {
             .expect_err("corrupt prefs must fail");
         assert_eq!(err.code, "pref_io");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_state_transition_reports_previous_fullscreen_and_tracks_enter_guard() {
+        let state = HostState::default();
+        assert_eq!(
+            state.record_window_state_transition(false, false),
+            Some(None)
+        );
+        assert_eq!(state.record_window_state_transition(false, false), None);
+        assert_eq!(
+            state.record_window_state_transition(true, false),
+            Some(Some(false))
+        );
+        assert_eq!(
+            state.record_window_state_transition(false, false),
+            Some(Some(true))
+        );
+
+        assert!(!state.is_macos_entering_fullscreen());
+        state.mark_macos_entering_fullscreen();
+        assert!(state.is_macos_entering_fullscreen());
+        state.clear_macos_entering_fullscreen();
+        assert!(!state.is_macos_entering_fullscreen());
     }
 }

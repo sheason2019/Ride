@@ -9,6 +9,9 @@ description = "Example shared counter MiniApp extension for ride-std-chat."
 [lib]
 crate-type = ["cdylib"]
 
+[build-dependencies]
+ride-license-build = { path = "../../ride-license-build" }
+
 [dependencies]
 ride-contract = { path = "../../ride-contract" }
 serde = { version = "1", features = ["derive"] }

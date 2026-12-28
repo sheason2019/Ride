@@ -64,5 +64,6 @@ pub(crate) async fn execute(request: &ToolExecuteRequest) -> Result<ToolExecuteR
     Ok(ToolExecuteResponse {
         content_json: serde_json::to_string(&content).map_err(|err| err.to_string())?,
         is_error,
+        stop_turn: None,
     })
 }

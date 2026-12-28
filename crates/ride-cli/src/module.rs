@@ -11,6 +11,8 @@
 //! directly: the central's routing, authentication, and reconnection are what a
 //! peer here already has.
 
+#[path = "module_authoring.rs"]
+mod authoring;
 #[path = "module_permissions.rs"]
 mod permissions;
 
@@ -19,12 +21,12 @@ use std::io::{IsTerminal, Write};
 use clap::{Args, Subcommand};
 use ride_kernel::module::{
     LocalModulePayload, ModuleReport, ModuleSource, ModuleView, RemoteModulePreview, is_oci_spec,
-    oci_auth, pack_module_dir_to_oci_tar_with_digest, prepare_local_install,
+    oci_auth, pack_module_dir_to_oci_tar_with_digest_and_cache, prepare_local_install,
 };
 use ride_kernel::permissions::resolve_channel_definition;
 use ride_kernel::{
-    ModuleManifest, ModuleRpcExt, PackageDependency, PermissionDecision, PermissionDefinitionView,
-    PermissionRpcExt, RidePaths, ZenohRpc, storage_key,
+    ModuleRpcExt, PackageDependency, PermissionDecision, PermissionDefinitionView,
+    PermissionRpcExt, RidePaths, ZenohRpc,
 };
 use serde_json::Value;
 
@@ -79,6 +81,18 @@ enum ModuleCommand {
         #[arg(long, default_value_t = 300)]
         interval_ms: u64,
     },
+    /// Print the built-in authoring spec, channel contracts, or host WIT files (offline)
+    Spec(authoring::SpecArgs),
+    /// Validate a local module directory offline (and optionally check Central conflicts)
+    Check(authoring::CheckArgs),
+    /// Pull and cache external `oci://` AsyncAPI schema references declared in `module.json`
+    PullDeps(authoring::PullDepsArgs),
+    /// Probe a mounted module's bus receive channel or loopback HTTP route on Central
+    Probe(authoring::ProbeArgs),
+    /// Read a mounted module's runtime log and Central mount diagnostics
+    Logs(authoring::LogsArgs),
+    /// Export an installed module's `module.json` and UTF-8 assets into a local directory
+    Export(authoring::ExportArgs),
     /// Pack a plain module directory (`module.json` + optional assets + wasm) into an OCI tar archive
     Pack {
         /// Plain module directory to pack
@@ -221,6 +235,7 @@ fn flatten_approvals(specs: Vec<Vec<String>>) -> Vec<String> {
 /// `cli.rs` can launch `live::dev_push_loop` without a `module <-> live` cycle.
 pub struct DevWatch {
     pub peer: ZenohRpc,
+    pub paths: RidePaths,
     pub source: String,
     pub approve: Vec<String>,
     pub interval_ms: u64,
@@ -258,10 +273,21 @@ impl ModuleArgs {
                 run_mirror(&paths, action)?;
                 return Ok(None);
             }
-            // Packing is a pure local filesystem operation: no central, no
-            // session, so it runs before the peer is built.
+            // Pure local/offline commands run before building a Central peer.
+            ModuleCommand::Spec(args) => {
+                authoring::run_spec(args)?;
+                return Ok(None);
+            }
+            ModuleCommand::Check(args) if !args.online => {
+                authoring::run_check(&paths, args, None).await?;
+                return Ok(None);
+            }
+            ModuleCommand::PullDeps(args) => {
+                authoring::run_pull_deps(&paths, args).await?;
+                return Ok(None);
+            }
             ModuleCommand::Pack { dir, output } => {
-                run_pack(dir, output.as_deref())?;
+                authoring::run_pack(&paths, dir, output.as_deref()).await?;
                 return Ok(None);
             }
             ModuleCommand::Candidate { action }
@@ -272,13 +298,14 @@ impl ModuleArgs {
             _ => {}
         }
         let peer = ride_kernel::ZenohRpc::for_home(self.url, &paths)?;
-        run_central_command(self.command, peer).await
+        run_central_command(self.command, peer, &paths).await
     }
 }
 
 async fn run_central_command(
     command: ModuleCommand,
     peer: ZenohRpc,
+    paths: &RidePaths,
 ) -> Result<Option<DevWatch>, Box<dyn std::error::Error>> {
     match command {
         ModuleCommand::List => {
@@ -297,7 +324,15 @@ async fn run_central_command(
             yes,
             no_mount,
         } => {
-            install(&peer, &source, flatten_approvals(approve), yes, no_mount).await?;
+            install(
+                &peer,
+                paths,
+                &source,
+                flatten_approvals(approve),
+                yes,
+                no_mount,
+            )
+            .await?;
             Ok(None)
         }
         ModuleCommand::Dev {
@@ -311,9 +346,10 @@ async fn run_central_command(
             if !source_path.exists() {
                 return Err(format!("`{source}` does not exist on disk").into());
             }
-            install(&peer, &source, flat.clone(), yes, false).await?;
+            install(&peer, paths, &source, flat.clone(), yes, false).await?;
             Ok(Some(DevWatch {
                 peer,
+                paths: paths.clone(),
                 source,
                 approve: flat,
                 interval_ms,
@@ -390,9 +426,27 @@ async fn run_central_command(
             crate::candidate::run_central_candidate(action, &peer).await?;
             Ok(None)
         }
+        ModuleCommand::Check(args) => {
+            authoring::run_check(paths, &args, Some(&peer)).await?;
+            Ok(None)
+        }
+        ModuleCommand::Probe(args) => {
+            authoring::run_probe(&args, &peer).await?;
+            Ok(None)
+        }
+        ModuleCommand::Logs(args) => {
+            authoring::run_logs(&args, &peer).await?;
+            Ok(None)
+        }
+        ModuleCommand::Export(args) => {
+            authoring::run_export(&args, &peer).await?;
+            Ok(None)
+        }
         ModuleCommand::Login { .. }
         | ModuleCommand::Logout { .. }
         | ModuleCommand::Mirror { .. }
+        | ModuleCommand::Spec(_)
+        | ModuleCommand::PullDeps(_)
         | ModuleCommand::Pack { .. } => unreachable!(),
     }
 }
@@ -455,34 +509,27 @@ fn update_config_mirrors(
     Ok(changed)
 }
 
-fn run_pack(
-    dir: &std::path::Path,
-    output: Option<&std::path::Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (archive, manifest_digest) = pack_module_dir_to_oci_tar_with_digest(dir)?;
-    let out = match output {
-        Some(path) => path.to_path_buf(),
-        None => {
-            let raw = std::fs::read_to_string(dir.join("module.json"))?;
-            let manifest = ModuleManifest::parse(&raw)?;
-            std::path::PathBuf::from(format!("{}.oci.tar", storage_key(&manifest.id)))
-        }
-    };
-    std::fs::write(&out, archive)?;
-    println!("packed {} -> {}", dir.display(), out.display());
-    println!("manifestDigest {manifest_digest}");
-    Ok(())
-}
-
 pub(crate) async fn push_local_module(
     peer: &ZenohRpc,
+    paths: &RidePaths,
     path: &std::path::Path,
     approve: &[String],
 ) -> Result<ModuleReport, Box<dyn std::error::Error>> {
+    if path.is_dir()
+        && !ride_kernel::module::is_oci_layout_path(path)
+        && path.join("module.json").is_file()
+    {
+        authoring::ensure_dir_oci_deps(paths, path).await?;
+        let (archive, _) = pack_module_dir_to_oci_tar_with_digest_and_cache(
+            path,
+            Some(&paths.asyncapi_oci_cache()),
+        )?;
+        return Ok(peer.install(archive, approve).await?);
+    }
     let report = match prepare_local_install(
         path,
         ride_kernel::locator_is_loopback(peer.locator()),
-        true,
+        false,
     )? {
         LocalModulePayload::Path(abs) => peer.install_path(&abs.to_string_lossy(), approve).await?,
         LocalModulePayload::Archive(archive) => peer.install(archive, approve).await?,
@@ -492,6 +539,7 @@ pub(crate) async fn push_local_module(
 
 async fn install(
     peer: &ZenohRpc,
+    paths: &RidePaths,
     source: &str,
     mut approve: Vec<String>,
     yes: bool,
@@ -506,7 +554,7 @@ async fn install(
     let initial: &[String] = if ask_or_auto { &[] } else { &approve };
     let trimmed = source.trim();
     let report = if std::path::Path::new(source).exists() {
-        push_local_module(peer, std::path::Path::new(source), initial).await?
+        push_local_module(peer, paths, std::path::Path::new(source), initial).await?
     } else if is_oci_spec(trimmed) && interactive && ask_or_auto {
         let preview = peer.inspect_remote(trimmed).await?;
         let defs = peer.list_permission_definitions().await.unwrap_or_default();
@@ -880,6 +928,9 @@ fn print_modules(modules: &[ModuleView]) {
         }
         if let Some(error) = &module.last_error {
             println!("  last error: {error}");
+        }
+        for warning in &module.warnings {
+            println!("  warning: {warning}");
         }
     }
 }

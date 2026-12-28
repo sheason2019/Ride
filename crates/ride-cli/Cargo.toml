@@ -9,12 +9,16 @@ license.workspace = true
 name = "ride"
 path = "src/main.rs"
 
+[build-dependencies]
+ride-license-build = { path = "../ride-license-build" }
+
 [dependencies]
 # Argument parsing only. The terminal UI lives in `ride-ratatui` (thin host shell);
 # the Wasmtime microkernel host & peer proxy live in `ride-kernel`.
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 serde_json = "1"
+ride-asyncapi-bundle = { path = "../ride-asyncapi-bundle" }
 ride-kernel = { path = "../ride-kernel" }
 ride-ratatui = { path = "../ride-ratatui" }
 

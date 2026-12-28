@@ -216,6 +216,34 @@ pub fn window_action(window: WebviewWindow, action: String) -> Result<bool, Fail
             }
             "is_fullscreen" => Ok(window.is_fullscreen()?),
             "is_maximized" => Ok(window.is_maximized()?),
+            "reveal_traffic_lights" => {
+                #[cfg(target_os = "macos")]
+                {
+                    let win = window.clone();
+                    window.run_on_main_thread(move || {
+                        crate::vibrancy::fade_in_traffic_lights(&win);
+                    })?;
+                    Ok(true)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Ok(false)
+                }
+            }
+            "unmask_traffic_lights" => {
+                #[cfg(target_os = "macos")]
+                {
+                    let win = window.clone();
+                    window.run_on_main_thread(move || {
+                        crate::vibrancy::restore_traffic_lights_immediately(&win);
+                    })?;
+                    Ok(true)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Ok(false)
+                }
+            }
             other => Err(Failure::invalid(format!("unknown window action `{other}`"))),
         }
     }
@@ -223,8 +251,14 @@ pub fn window_action(window: WebviewWindow, action: String) -> Result<bool, Fail
     {
         let _ = window;
         match action.as_str() {
-            "minimize" | "toggle_maximize" | "close" | "toggle_fullscreen" | "is_fullscreen"
-            | "is_maximized" => Ok(false),
+            "minimize"
+            | "toggle_maximize"
+            | "close"
+            | "toggle_fullscreen"
+            | "is_fullscreen"
+            | "is_maximized"
+            | "reveal_traffic_lights"
+            | "unmask_traffic_lights" => Ok(false),
             other => Err(Failure::invalid(format!("unknown window action `{other}`"))),
         }
     }

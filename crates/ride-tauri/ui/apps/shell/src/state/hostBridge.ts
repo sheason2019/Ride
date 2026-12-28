@@ -5,6 +5,7 @@ import {
 } from './androidEntryBridge';
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
+  AboutReport,
   BatchInstallReport,
   BootStatus,
   ModuleReport,
@@ -41,6 +42,7 @@ export interface HostBridge {
   moduleSetEnabled(id: string, enabled: boolean, approve?: string[]): Promise<ModuleReport>;
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
+  aboutInfo?(): Promise<AboutReport>;
   permissionsPending?(): Promise<PendingApprovalRequest[]>;
   permissionResolve?(requestId: string, decision: RuntimeApprovalDecision): Promise<boolean>;
   permissionSetGrant?(
@@ -107,6 +109,20 @@ function createBrowserDevStub(): HostBridge {
       pending: [],
     }),
     modulesList: async () => [],
+    aboutInfo: async () => ({
+      app_license: 'MIT OR Apache-2.0',
+      peer: {
+        version: '0.0.0',
+        protocol: '0.1.2',
+        git_sha: 'dev',
+        build_time: '',
+      },
+      sources: [],
+      license_groups: [],
+      license_texts: {},
+      total_dependencies: 0,
+      warnings: [{ source: 'host/tauri', message: 'Tauri runtime unavailable' }],
+    }),
     uiModulesList: async () => [],
     moduleWebTarget: async () => null,
     syncModules: async () => ({ phase: 'error', message: 'Tauri runtime unavailable' }),

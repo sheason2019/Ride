@@ -76,6 +76,7 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
             schema::SCHEMA_CHANNEL,
             schema::APPLY_SELF_CHANNEL,
             CONFIG_CHANGED_CHANNEL,
+            crate::contract::channels::KERNEL_EXT_LICENSES,
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -113,6 +114,10 @@ impl exports::ride::kernel::module_guest::Guest for McpComponent {
                             CONFIG_CHANGED_CHANNEL => handle_config_changed(&d.payload())
                                 .await
                                 .map(|()| Vec::new()),
+                            crate::contract::channels::KERNEL_EXT_LICENSES => {
+                                Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json"))
+                                    .to_vec())
+                            }
                             other => Err(format!("ride-std-ext-mcp does not listen on `{other}`")),
                         };
                         match res {
@@ -293,6 +298,7 @@ async fn execute(d: &Delivery) -> Result<Vec<u8>, String> {
     let response = ToolExecuteResponse {
         content_json: serde_json::to_string(&blocks).map_err(|err| err.to_string())?,
         is_error,
+        stop_turn: None,
     };
     serde_json::to_vec(&response).map_err(|err| err.to_string())
 }

@@ -8,8 +8,8 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use zenoh::query::{ConsolidationMode, Query};
-use zenoh::sample::SampleKind;
+use zenoh::query::{ConsolidationMode, Query, QueryTarget};
+use zenoh::sample::{Locality, SampleKind};
 
 use crate::auth::{PeerAuth, RouterAuth};
 use crate::foundation::{KernelError, ModuleKey, ensure_rustls_provider};
@@ -103,6 +103,53 @@ pub struct LivelinessEventData {
     pub caller: ModuleKey,
     pub peer: Option<String>,
     pub alive: bool,
+}
+
+/// One module reply yielded by a `gather` query on the Zenoh message bus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributionData {
+    pub source: ModuleKey,
+    pub outcome: Result<Vec<u8>, String>,
+}
+
+/// Sends a Zenoh `gather` query with `ConsolidationMode::None` and collects all
+/// contributor replies tagged by their attachment source `ModuleKey`.
+pub(crate) async fn collect_gather(
+    session: &zenoh::Session,
+    selector: &str,
+    locality: Locality,
+    timeout: Duration,
+    att: Vec<u8>,
+    payload: Vec<u8>,
+) -> Result<Vec<ContributionData>, String> {
+    let replies = session
+        .get(selector)
+        .target(QueryTarget::All)
+        .consolidation(ConsolidationMode::None)
+        .allowed_destination(locality)
+        .timeout(timeout)
+        .attachment(att)
+        .payload(payload)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut items = Vec::new();
+    while let Ok(reply) = replies.recv_async().await {
+        let Ok(sample) = reply.result() else {
+            continue;
+        };
+        let Some(att) = sample.attachment() else {
+            continue;
+        };
+        let source = ModuleKey::new(String::from_utf8_lossy(&att.to_bytes()).into_owned());
+        let raw = sample.payload().to_bytes();
+        let outcome = if sample.encoding() == &zenoh::bytes::Encoding::TEXT_PLAIN {
+            Err(String::from_utf8_lossy(&raw).into_owned())
+        } else {
+            Ok(raw.into_owned())
+        };
+        items.push(ContributionData { source, outcome });
+    }
+    Ok(items)
 }
 
 /// Abstract link implemented by `ZenohCentral` and `ZenohPeer` so `wasm::Bus`

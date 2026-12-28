@@ -23,8 +23,8 @@ pub use crate::permissions::{
 };
 pub use crate::zenoh_proto::wasm_executor;
 pub use crate::zenoh_proto::{
-    BusCongestion, BusPriority, DeliveryStream, GatherOptions, GatherScope, LivelinessEventData,
-    PublishTarget, RequestNode, RequestOptions,
+    BusCongestion, BusPriority, ContributionData, DeliveryStream, GatherOptions, GatherScope,
+    LivelinessEventData, PublishTarget, RequestNode, RequestOptions,
 };
 pub(crate) use crate::zenoh_proto::{ZenohGuard, run_zenoh_sync};
 pub use bindings::ride::kernel::{process, sys};
@@ -65,12 +65,6 @@ pub struct Delivery {
     pub meta: DeliveryMeta,
     pub subscription: String,
     pub payload: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContributionData {
-    pub source: ModuleKey,
-    pub outcome: Result<Vec<u8>, String>,
 }
 
 /// Options governing `Bus::publish_from`.

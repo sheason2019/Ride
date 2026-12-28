@@ -1117,6 +1117,7 @@ mod tests {
             order: 0,
             source: super::super::ModuleSource::Binary,
             installed_at: String::new(),
+            warnings: Vec::new(),
             last_error: None,
         };
 

@@ -10,8 +10,9 @@ use crate::host::RidePaths;
 use crate::host::lock::running_central_url;
 use crate::locator::{local_locator, normalize_locator};
 use crate::zenoh_proto::{
-    CENTRAL_NODE_SEG, ProbeReply, RemoteQuery, RequestOptions, ZenohGuard, build_peer_config,
-    classify_zenoh_connect_error, node_query_key, query_info_ready, query_remote_unary,
+    CENTRAL_NODE_SEG, ContributionData, ProbeReply, RemoteQuery, RequestOptions, WireQueryMeta,
+    ZenohGuard, build_peer_config, classify_zenoh_connect_error, collect_gather, gather_selector,
+    node_query_key, query_info_ready, query_remote_unary,
 };
 
 use super::ws_tunnel::{WsZenohTunnel, fetch_verified_http_blob};
@@ -169,6 +170,44 @@ impl ZenohRpc {
             opts: &opts,
         })
         .await;
+        self.clear_if_transport_err(result).await
+    }
+
+    pub async fn gather(
+        &self,
+        channel: &str,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<ContributionData>, KernelError> {
+        let session = self.ensure_session().await?;
+        let selector = gather_selector(CENTRAL_NODE_SEG, channel).map_err(KernelError::invalid)?;
+        let caller = ModuleKey::host("cli");
+        let att = serde_json::to_vec(&WireQueryMeta {
+            peer_uid: Some("cli".to_string()),
+            caller: Some(caller.as_str().to_string()),
+            call_chain: vec![caller.as_str().to_string()],
+            timeout_ms: Some(
+                u64::try_from(timeout.as_millis())
+                    .map_err(|_| KernelError::invalid("gather timeout_ms overflows u64"))?,
+            ),
+            ..Default::default()
+        })
+        .map_err(|err| KernelError::internal(err.to_string()))?;
+        let result = collect_gather(
+            &session,
+            &selector,
+            zenoh::sample::Locality::Remote,
+            timeout.saturating_add(Duration::from_millis(500)),
+            att,
+            payload,
+        )
+        .await
+        .map_err(KernelError::Transport)
+        .map(|mut items| {
+            items.sort_by(|a, b| a.source.cmp(&b.source));
+            items.dedup_by(|a, b| a.source == b.source);
+            items
+        });
         self.clear_if_transport_err(result).await
     }
 

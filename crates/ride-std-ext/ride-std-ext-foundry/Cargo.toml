@@ -9,9 +9,12 @@ description = "Foundry: zero-dispatch JS module authoring workspace using the bu
 [lib]
 crate-type = ["cdylib"]
 
+[build-dependencies]
+ride-license-build = { path = "../../ride-license-build" }
+
 [dependencies]
 ride-contract = { path = "../../ride-contract" }
-rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "loader"] }
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }

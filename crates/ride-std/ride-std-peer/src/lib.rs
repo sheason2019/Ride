@@ -40,6 +40,7 @@ impl exports::ride::kernel::module_guest::Guest for PeerComponent {
             peer::rpc_bridge::STREAM_CHANNEL,
             peer::rpc_bridge::MEDIA_CHANNEL,
             view::slots::CHAT_EXT_CHANGED,
+            crate::contract::channels::KERNEL_EXT_LICENSES,
         ];
         for ch in channels {
             let mut sub = ctx.subscribe(ch.to_string()).await?;
@@ -86,6 +87,9 @@ async fn dispatch_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String
         network::LINK_UP_CH => {
             network::notify_link_up();
             Ok(Vec::new())
+        }
+        crate::contract::channels::KERNEL_EXT_LICENSES => {
+            Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")).to_vec())
         }
         other => Err(format!("ride-std-peer does not listen on `{other}`")),
     }

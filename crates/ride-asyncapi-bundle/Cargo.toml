@@ -1,0 +1,18 @@
+[package]
+name = "ride-asyncapi-bundle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Build- and pack-time AsyncAPI 3.0 external $ref bundler (local relative files and cached oci:// metadata)."
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.11"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -464,4 +464,29 @@ describe('Single-module OCI package toggles and approvals', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText('ghcr.io/acme/disabled-mod is now off')).not.toBeInTheDocument();
   });
+
+  it('surfaces non-blocking runtime contract warnings via the incompatible badge and dialog', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    const warning =
+      'incompatible event schema on `agent/events/bus` with `ghcr.io/sheason2019/ride-std-agent`: missing required property `seq`';
+    renderExtensions(
+      [
+        makeModule({
+          id: 'ghcr.io/acme/drifting-mod',
+          enabled: true,
+          last_error: null,
+          warnings: [warning],
+        }),
+      ],
+      makeBridge(),
+    );
+
+    const badgeBtn = await screen.findByTestId('module-incompatible-btn-ghcr.io/acme/drifting-mod');
+    expect(badgeBtn).toHaveTextContent('Incompatible');
+    await user.click(badgeBtn);
+    expect(await screen.findByTestId('module-incompatible-dialog')).toBeInTheDocument();
+    await user.click(screen.getByTestId('central-details-toggle'));
+    expect(await screen.findByTestId('central-sync-detail')).toHaveTextContent(warning);
+  });
 });

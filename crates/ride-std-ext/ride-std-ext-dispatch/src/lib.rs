@@ -64,6 +64,7 @@ impl exports::ride::kernel::module_guest::Guest for DispatchComponent {
                     crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF,
                     crate::contract::channels::AGENT_EXT_COMPACTION_FACTS,
                     crate::contract::channels::AGENT_EXT_INSTRUCTION,
+                    crate::contract::channels::KERNEL_EXT_LICENSES,
                 ]
             }
             NodeRole::Peer => &[
@@ -238,6 +239,9 @@ async fn handle_channel(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> 
         CHAT_EXT_DECORATE_ROW => listing::chat_decorate_row(d),
         wire::IDENTITY_CHANNEL => {
             serde_json::to_vec(&machines::own().identity).map_err(|err| err.to_string())
+        }
+        crate::contract::channels::KERNEL_EXT_LICENSES => {
+            Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")).to_vec())
         }
         other => Err(format!(
             "ride-std-ext-dispatch does not listen on `{other}`"

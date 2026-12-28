@@ -40,6 +40,8 @@ pub(super) struct ManifestInspection {
     pub pending_permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authority_conflicts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compatibility_warnings: Vec<String>,
 }
 
 /// UTF-8 package files exported for importing an installed module into a draft workspace.
@@ -544,6 +546,10 @@ pub(super) fn inspect_manifest(
     let required_permissions = module_grant_views(&manifest, &provisional, &all_defs);
     let pending_permissions = module_pending_permissions(&manifest, &provisional, &all_defs);
     let authority_conflicts = collect_authority_conflicts(loader, &manifest);
+    let records = loader.scan_module_records();
+    let refs: Vec<(&ModuleState, Option<&ModuleManifest>)> =
+        records.iter().map(|(s, m)| (s, m.as_ref())).collect();
+    let compatibility_warnings = super::deps::collect_module_schema_warnings(&manifest, &refs);
 
     Ok(ManifestInspection {
         id: manifest.id.clone(),
@@ -557,7 +563,18 @@ pub(super) fn inspect_manifest(
         required_permissions,
         pending_permissions,
         authority_conflicts,
+        compatibility_warnings,
     })
+}
+
+pub(super) fn append_plan_warnings(warnings: &mut Vec<String>, extra: Option<&Vec<String>>) {
+    if let Some(items) = extra {
+        for item in items {
+            if !warnings.contains(item) {
+                warnings.push(item.clone());
+            }
+        }
+    }
 }
 
 fn collect_authority_conflicts(loader: &ModuleLoader, candidate: &ModuleManifest) -> Vec<String> {

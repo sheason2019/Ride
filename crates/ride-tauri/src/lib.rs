@@ -56,6 +56,12 @@ pub fn run() {
                 .and_then(|s| s.shared_state().get("theme"))
                 .and_then(|v| v.as_str().map(str::to_string));
             vibrancy::apply_native_window_chrome(&window, initial_theme.as_deref());
+            #[cfg(target_os = "macos")]
+            vibrancy::install_macos_fullscreen_observers(
+                &window,
+                app.handle().clone(),
+                sync_main_window_state,
+            );
         }
         #[cfg(desktop)]
         {
@@ -103,6 +109,7 @@ pub fn run() {
         commands::modules::module_set_enabled,
         commands::modules::module_remove,
         commands::modules::module_version,
+        commands::modules::about_info,
         commands::modules::ui_modules_list,
         commands::modules::module_web_target,
         commands::modules::permissions_pending,
@@ -174,6 +181,41 @@ fn create_main_window(
     builder.build()
 }
 
+#[cfg(desktop)]
+fn sync_main_window_state(app_handle: &tauri::AppHandle) {
+    let Some(window) = app_handle.get_webview_window("main") else {
+        return;
+    };
+    let Some(state) = app_handle.try_state::<HostState>() else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    if state.is_macos_entering_fullscreen() {
+        return;
+    }
+    let (Ok(fullscreen), Ok(maximized)) = (window.is_fullscreen(), window.is_maximized()) else {
+        return;
+    };
+    if let Some(prev_fullscreen) = state.record_window_state_transition(fullscreen, maximized) {
+        #[cfg(target_os = "macos")]
+        if vibrancy::should_hide_traffic_lights_on_transition(prev_fullscreen, fullscreen) {
+            vibrancy::hide_traffic_lights_for_fullscreen_exit(&window, 900);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = prev_fullscreen;
+        let _ = app_handle.emit(
+            "ride://window-state",
+            serde_json::json!({
+                "fullscreen": fullscreen,
+                "maximized": maximized,
+            }),
+        );
+    } else {
+        #[cfg(target_os = "macos")]
+        vibrancy::enforce_traffic_lights_hidden_if_awaiting(&window);
+    }
+}
+
 fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
     #[cfg(target_os = "android")]
     if let RunEvent::ActivityRequested { activity_id, .. } = &event {
@@ -192,18 +234,8 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
         ..
     } = &event
         && label == "main"
-        && let Some(window) = app_handle.get_webview_window("main")
-        && let (Ok(fullscreen), Ok(maximized)) = (window.is_fullscreen(), window.is_maximized())
-        && let Some(state) = app_handle.try_state::<HostState>()
-        && state.record_window_state(fullscreen, maximized)
     {
-        let _ = app_handle.emit(
-            "ride://window-state",
-            serde_json::json!({
-                "fullscreen": fullscreen,
-                "maximized": maximized,
-            }),
-        );
+        sync_main_window_state(app_handle);
     }
 
     #[cfg(desktop)]

@@ -4,6 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type { SystemInsets } from '@ride/sdk';
 import { openAndroidEntryWindow, type OpenEntryWindowOptions } from './androidEntryBridge';
 import type {
+  AboutReport,
   BatchInstallReport,
   BootStatus,
   ModuleReport,
@@ -137,7 +138,9 @@ export const hostApi = {
       | 'close'
       | 'toggle_fullscreen'
       | 'is_fullscreen'
-      | 'is_maximized',
+      | 'is_maximized'
+      | 'reveal_traffic_lights'
+      | 'unmask_traffic_lights',
   ) => invoke<boolean>('window_action', { action }),
   windowSetTheme: (theme: 'system' | 'light' | 'dark') =>
     invoke<void>('window_set_theme', { theme }),
@@ -188,6 +191,7 @@ export const hostApi = {
   moduleRemove: (id: string, purge = false) =>
     invoke<unknown>('module_remove', { id, purge }),
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
+  aboutInfo: () => invoke<AboutReport>('about_info'),
   permissionsPending: () => invoke<PendingApprovalRequest[]>('permissions_pending'),
   permissionResolve: (requestId: string, decision: RuntimeApprovalDecision) =>
     invoke<boolean>('permission_resolve', { requestId, decision }),

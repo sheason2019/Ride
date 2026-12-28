@@ -99,6 +99,7 @@ function isCentralPath(pathname: string): boolean {
     pathname === '/central' ||
     pathname === '/central/detail' ||
     pathname === '/central/candidates' ||
+    pathname === '/central/about' ||
     pathname.startsWith('/central/modules/')
   );
 }

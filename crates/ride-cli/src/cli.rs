@@ -33,6 +33,8 @@ enum Command {
     Module(crate::module::ModuleArgs),
     /// Check that this central and its modules are well, as a program reads it
     Doctor(crate::doctor::DoctorArgs),
+    /// Show build information and open-source dependency licenses
+    About(crate::about::AboutArgs),
 }
 
 /// The environment variable a remote central's secret is read from before it
@@ -84,6 +86,7 @@ impl Cli {
                 if let Some(watch) = args.run().await? {
                     crate::live::dev_push_loop(
                         &watch.peer,
+                        &watch.paths,
                         &watch.source,
                         &watch.approve,
                         watch.interval_ms,
@@ -93,6 +96,7 @@ impl Cli {
                 Ok(())
             }
             Command::Doctor(args) => args.run().await,
+            Command::About(args) => args.run().await,
         }
     }
 

@@ -7,7 +7,8 @@ use std::path::{Component, Path, PathBuf};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use rquickjs::{CatchResultExt, CaughtError, Context, Module, Runtime};
+use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Module, Result as JsResult, Runtime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -319,6 +320,7 @@ pub fn validate_workspace(root: &Path, name: &str) -> Result<CheckReport, String
     }
     if errors.is_empty() {
         check_headless_surface(&val, &assets_dir.join("main.js"), &mut warnings);
+        check_license_declaration(&val, &mut warnings);
     }
 
     Ok(CheckReport {
@@ -332,6 +334,63 @@ pub fn validate_workspace(root: &Path, name: &str) -> Result<CheckReport, String
     })
 }
 
+#[derive(Clone)]
+struct WorkspaceAssetsLoader {
+    assets_dir: PathBuf,
+}
+
+impl WorkspaceAssetsLoader {
+    fn resolve_path(&self, base: &str, name: &str) -> Option<PathBuf> {
+        if let Some(rest) = name.strip_prefix("/assets/") {
+            resolve_checked_spec(&self.assets_dir, Path::new(""), rest, true)
+        } else if name.starts_with("./") || name.starts_with("../") {
+            let base_rel = base.strip_prefix("/assets/").unwrap_or("main.js");
+            let parent = Path::new(base_rel)
+                .parent()
+                .unwrap_or_else(|| Path::new(""));
+            resolve_checked_spec(&self.assets_dir, parent, name, true)
+        } else {
+            None
+        }
+    }
+}
+
+impl Resolver for WorkspaceAssetsLoader {
+    fn resolve<'js>(
+        &mut self,
+        _ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> JsResult<String> {
+        let full = self
+            .resolve_path(base, name)
+            .ok_or_else(|| rquickjs::Error::new_resolving(base, name))?;
+        let rel = full
+            .strip_prefix(&self.assets_dir)
+            .map(slash_rel)
+            .map_err(|_| rquickjs::Error::new_resolving(base, name))?;
+        Ok(format!("/assets/{rel}"))
+    }
+}
+
+impl Loader for WorkspaceAssetsLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        path: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> JsResult<Module<'js>> {
+        let rel = path
+            .strip_prefix("/assets/")
+            .ok_or_else(|| rquickjs::Error::new_loading(path))?;
+        let full = resolve_checked_spec(&self.assets_dir, Path::new(""), rel, false)
+            .ok_or_else(|| rquickjs::Error::new_loading(path))?;
+        let src = std::fs::read(&full)?;
+        Module::declare(ctx.clone(), path, src)
+    }
+}
+
 fn check_js_and_html(assets_dir: &Path, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
     let rt = match Runtime::new() {
         Ok(r) => r,
@@ -340,6 +399,10 @@ fn check_js_and_html(assets_dir: &Path, errors: &mut Vec<String>, warnings: &mut
             return;
         }
     };
+    let loader = WorkspaceAssetsLoader {
+        assets_dir: assets_dir.to_path_buf(),
+    };
+    rt.set_loader(loader.clone(), loader);
     let ctx = match Context::full(&rt) {
         Ok(c) => c,
         Err(e) => {
@@ -516,6 +579,39 @@ fn check_headless_surface(manifest: &Value, main_js: &Path, warnings: &mut Vec<S
     warnings.push(
         "headless service module: declares no UI entry (`chat/ext/miniapps` / `tauri/ext/entries`), TUI route (`ride.ratatui`), or Agent tools (`agent/ext/tool-catalog`); combine with `agent_tools` or `mini_app` if direct Agent or user interaction is expected.".into(),
     );
+}
+
+fn check_license_declaration(manifest: &Value, warnings: &mut Vec<String>) {
+    let channels = manifest
+        .pointer("/asyncapi/channels")
+        .and_then(Value::as_object);
+    let operations = manifest
+        .pointer("/asyncapi/operations")
+        .and_then(Value::as_object);
+    let declared = match (channels, operations) {
+        (Some(ch_map), Some(op_map)) => op_map.values().any(|op| {
+            op.get("action").and_then(Value::as_str) == Some("receive")
+                && op.get("x-mode").and_then(Value::as_str) == Some("gather")
+                && matches!(
+                    op.get("x-locality").and_then(Value::as_str),
+                    None | Some("any")
+                )
+                && op
+                    .pointer("/channel/$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|r| r.strip_prefix("#/channels/"))
+                    .and_then(|k| ch_map.get(k))
+                    .and_then(|ch| ch.get("address"))
+                    .and_then(Value::as_str)
+                    == Some(crate::contract::channels::KERNEL_EXT_LICENSES)
+        }),
+        _ => false,
+    };
+    if !declared {
+        warnings.push(
+            "missing `kernel/ext/licenses` gather declaration: add channel `kernelExtLicenses` (`address: \"kernel/ext/licenses\"`) with operation `action: \"receive\"`, `x-mode: \"gather\"`, `x-locality: \"any\"`, and reply `{ dependencies: [...] }` (or `[]` when zero third-party deps) so `ride about` and the About view can credit dependencies.".into(),
+        );
+    }
 }
 
 fn check_import_targets(assets_dir: &Path, rel: &str, src: &str, errors: &mut Vec<String>) {
@@ -896,6 +992,14 @@ mod tests {
 
         let report = validate_workspace(tmp.path(), "notes").unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.contains("kernel/ext/licenses")),
+            "generated template should declare kernel/ext/licenses: {:?}",
+            report.warnings
+        );
 
         let dummy_wasm = b"\0asm\x0d\x00\x01\x00";
         let (t1, s1) = pack_workspace_oci_tar(tmp.path(), "notes", dummy_wasm).unwrap();
@@ -1118,6 +1222,48 @@ mod tests {
                 .any(|e| e.contains("inline DOM event handler")),
             "{:?}",
             inline.errors
+        );
+    }
+
+    #[test]
+    fn warns_when_kernel_ext_licenses_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spec = TemplateSpec {
+            id: "local/no-lic",
+            slug: "no-lic",
+            version: "0.1.0",
+            title: "No Lic",
+            template: TemplateKind::MiniApp,
+        };
+        init_workspace(tmp.path(), "no-lic", &spec, false).unwrap();
+        let ok = validate_workspace(tmp.path(), "no-lic").unwrap();
+        assert!(
+            !ok.warnings
+                .iter()
+                .any(|w| w.contains("kernel/ext/licenses")),
+            "{:?}",
+            ok.warnings
+        );
+
+        write_or_edit_file(
+            tmp.path(),
+            "no-lic",
+            "module.json",
+            WriteOp::Edit {
+                old_string: "\"action\": \"receive\"".into(),
+                new_string: "\"action\": \"send\"".into(),
+                replace_all: true,
+            },
+        )
+        .unwrap();
+        let missing = validate_workspace(tmp.path(), "no-lic").unwrap();
+        assert!(
+            missing
+                .warnings
+                .iter()
+                .any(|w| w.contains("missing `kernel/ext/licenses`")),
+            "{:?}",
+            missing.warnings
         );
     }
 }

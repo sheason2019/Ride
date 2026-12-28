@@ -29,18 +29,25 @@ pub fn generate(input: TokenStream) -> TokenStream {
         }
     };
     let full_path = manifest_dir.join(&rel_path);
-    let raw = match std::fs::read_to_string(&full_path) {
-        Ok(text) => text,
+    let cache_dir = ride_asyncapi_bundle::default_oci_cache_dir();
+    let bundled = match ride_asyncapi_bundle::bundle_manifest_file(&full_path, cache_dir.as_deref())
+    {
+        Ok(b) => b,
         Err(err) => {
             let msg = format!(
-                "ride_contract::generate! failed to read `{}`: {err}",
+                "ride_contract::generate! failed to bundle `{}`: {err}",
                 full_path.display()
             );
             return quote::quote!(compile_error!(#msg);).into();
         }
     };
-    let path_str = full_path.to_string_lossy().into_owned();
-    match codegen::generate_module_contract(&raw, Some(&path_str)) {
+    let include_paths: Vec<String> = bundled
+        .local_files_read
+        .iter()
+        .chain(bundled.cache_files_read.iter())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    match codegen::generate_module_contract(&bundled.json, &include_paths) {
         Ok(tokens) => tokens.into(),
         Err(err) => {
             let msg = format!("ride_contract::generate! invalid `{rel_path}`: {err}");

@@ -134,6 +134,7 @@ pub fn answered(answer: Result<Vec<ContentBlock>, String>) -> ToolExecuteRespons
     ToolExecuteResponse {
         content_json: serde_json::to_string(&content).unwrap_or_else(|_| "[]".into()),
         is_error,
+        stop_turn: None,
     }
 }
 

@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 pub(crate) fn generate_module_contract(
     manifest_json: &str,
-    include_path: Option<&str>,
+    include_paths: &[String],
 ) -> Result<TokenStream, String> {
     let root: Value = serde_json::from_str(manifest_json).map_err(|err| err.to_string())?;
     let asyncapi = root
@@ -18,7 +18,7 @@ pub(crate) fn generate_module_contract(
         .ok_or_else(|| "missing `asyncapi` object in module manifest".to_string())?;
 
     let mut out = TokenStream::new();
-    if let Some(path) = include_path {
+    for path in include_paths {
         out.extend(quote! {
             const _: &str = include_str!(#path);
         });
@@ -166,11 +166,12 @@ fn generate_named_schema(name: &str, schema: &Value) -> Result<TokenStream, Stri
         return Err(format!("schema `{name}` must be a JSON object"));
     };
 
+    let x_open = obj.get("x-open").and_then(Value::as_bool).unwrap_or(false);
     if let Some(variants) = obj.get("enum").and_then(Value::as_array) {
-        return generate_string_enum(&ident, name, variants);
+        return generate_string_enum(&ident, name, variants, x_open);
     }
     if let Some(one_of) = obj.get("oneOf").and_then(Value::as_array) {
-        return generate_one_of_enum(&ident, name, one_of);
+        return generate_one_of_enum(&ident, name, one_of, x_open);
     }
     if is_object_with_properties(obj) {
         return generate_struct(&ident, name, obj);
@@ -192,8 +193,9 @@ fn generate_string_enum(
     ident: &Ident,
     schema_name: &str,
     variants: &[Value],
+    x_open: bool,
 ) -> Result<TokenStream, String> {
-    let mut arms = Vec::with_capacity(variants.len());
+    let mut arms = Vec::with_capacity(variants.len() + usize::from(x_open));
     let mut used = BTreeSet::new();
     for v in variants {
         let Some(s) = v.as_str() else {
@@ -214,6 +216,12 @@ fn generate_string_enum(
         arms.push(quote! {
             #[serde(rename = #s)]
             #var_ident
+        });
+    }
+    if x_open && !used.contains("Unknown") {
+        arms.push(quote! {
+            #[serde(other)]
+            Unknown
         });
     }
     Ok(quote! {
@@ -322,14 +330,15 @@ fn generate_one_of_enum(
     ident: &Ident,
     schema_name: &str,
     one_of: &[Value],
+    x_open: bool,
 ) -> Result<TokenStream, String> {
     if one_of.is_empty() {
         return Err(format!("schema `{schema_name}` oneOf cannot be empty"));
     }
     if let Some(tag_key) = detect_internal_tag(one_of) {
-        return generate_internally_tagged_enum(ident, schema_name, &tag_key, one_of);
+        return generate_internally_tagged_enum(ident, schema_name, &tag_key, one_of, x_open);
     }
-    generate_externally_tagged_enum(ident, schema_name, one_of)
+    generate_externally_tagged_enum(ident, schema_name, one_of, x_open)
 }
 
 fn detect_internal_tag(one_of: &[Value]) -> Option<String> {
@@ -380,8 +389,10 @@ fn generate_internally_tagged_enum(
     schema_name: &str,
     tag_key: &str,
     one_of: &[Value],
+    x_open: bool,
 ) -> Result<TokenStream, String> {
-    let mut variants = Vec::with_capacity(one_of.len());
+    let mut variants = Vec::with_capacity(one_of.len() + usize::from(x_open));
+    let mut has_unknown = false;
     for branch in one_of {
         let obj = branch
             .as_object()
@@ -396,7 +407,11 @@ fn generate_internally_tagged_enum(
             .and_then(|o| o.get("const"))
             .and_then(Value::as_str)
             .ok_or_else(|| format!("schema `{schema_name}` branch missing const `{tag_key}`"))?;
-        let var_ident = format_ident!("{}", to_pascal_case(tag_val));
+        let var_name = to_pascal_case(tag_val);
+        if var_name == "Unknown" {
+            has_unknown = true;
+        }
+        let var_ident = format_ident!("{var_name}");
         let req: BTreeSet<&str> = obj
             .get("required")
             .and_then(Value::as_array)
@@ -449,6 +464,12 @@ fn generate_internally_tagged_enum(
             });
         }
     }
+    if x_open && !has_unknown {
+        variants.push(quote! {
+            #[serde(other)]
+            Unknown
+        });
+    }
     Ok(quote! {
         #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(tag = #tag_key)]
@@ -462,14 +483,20 @@ fn generate_externally_tagged_enum(
     ident: &Ident,
     schema_name: &str,
     one_of: &[Value],
+    x_open: bool,
 ) -> Result<TokenStream, String> {
-    let mut variants = Vec::with_capacity(one_of.len());
+    let mut variants = Vec::with_capacity(one_of.len() + usize::from(x_open));
+    let mut has_unknown = false;
     for branch in one_of {
         let obj = branch
             .as_object()
             .ok_or_else(|| format!("schema `{schema_name}` oneOf branch must be object"))?;
         if let Some(tag_val) = obj.get("const").and_then(Value::as_str) {
-            let var_ident = format_ident!("{}", to_pascal_case(tag_val));
+            let var_name = to_pascal_case(tag_val);
+            if var_name == "Unknown" {
+                has_unknown = true;
+            }
+            let var_ident = format_ident!("{var_name}");
             variants.push(quote! {
                 #[serde(rename = #tag_val)]
                 #var_ident
@@ -489,11 +516,21 @@ fn generate_externally_tagged_enum(
         let payload_obj = payload_schema
             .as_object()
             .ok_or_else(|| format!("schema `{schema_name}.{tag_val}` must be object"))?;
-        let var_ident = format_ident!("{}", to_pascal_case(tag_val));
+        let var_name = to_pascal_case(tag_val);
+        if var_name == "Unknown" {
+            has_unknown = true;
+        }
+        let var_ident = format_ident!("{var_name}");
         let payload_ty = schema_to_type(payload_obj, schema_name, true)?;
         variants.push(quote! {
             #[serde(rename = #tag_val)]
             #var_ident(#payload_ty)
+        });
+    }
+    if x_open && !has_unknown {
+        variants.push(quote! {
+            #[serde(untagged)]
+            Unknown(serde_json::Value)
         });
     }
     Ok(quote! {
@@ -747,7 +784,7 @@ mod tests {
             }
         }"##;
 
-        let ts = generate_module_contract(raw, None).expect("codegen succeeds");
+        let ts = generate_module_contract(raw, &[]).expect("codegen succeeds");
         let parsed: syn::File = syn::parse2(ts).expect("generated tokens parse as valid Rust");
         let rendered = quote!(#parsed).to_string();
         assert!(
@@ -779,5 +816,44 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.contains("pub tags : Vec < String >"), "{rendered}");
+    }
+
+    #[test]
+    fn generates_tolerant_unknown_variant_when_x_open_is_true() {
+        let raw = r#"{
+            "id": "local/open",
+            "version": "0.1.0",
+            "protocol": "0.1.2",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "open", "version": "0.1.0" },
+                "components": {
+                    "schemas": {
+                        "OpenKind": { "type": "string", "enum": ["a", "b"], "x-open": true },
+                        "OpenInternal": {
+                            "x-open": true,
+                            "oneOf": [
+                                { "type": "object", "required": ["op"], "properties": { "op": { "const": "ping" } } }
+                            ]
+                        },
+                        "OpenExternal": {
+                            "x-open": true,
+                            "oneOf": [
+                                { "const": "Ready" },
+                                { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }
+                            ]
+                        }
+                    }
+                }
+            }
+        }"#;
+        let ts = generate_module_contract(raw, &[]).expect("open codegen succeeds");
+        let parsed: syn::File = syn::parse2(ts).expect("valid rust syntax");
+        let rendered = quote!(#parsed).to_string();
+        assert!(rendered.contains("# [serde (other)] Unknown"), "{rendered}");
+        assert!(
+            rendered.contains("# [serde (untagged)] Unknown (serde_json :: Value)"),
+            "{rendered}"
+        );
     }
 }

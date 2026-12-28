@@ -74,7 +74,9 @@ if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
         --ignore "**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**" \
         --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
         --reporters console --no-tips \
+        crates/ride-asyncapi-bundle/src \
         crates/ride-contract/src \
+        crates/ride-license-build/src \
         crates/ride-kernel/src \
         crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
         crates/ride-std/ride-std-peer/src \
