@@ -1,8 +1,10 @@
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Runtime};
 
 pub const TRAY_ID: &str = "ride-tray";
+const TRAY_ICON: Image<'_> = tauri::include_image!("./icons/64x64.png");
 const MENU_SHOW_ID: &str = "tray_show";
 const MENU_QUIT_ID: &str = "tray_quit";
 
@@ -83,7 +85,8 @@ pub fn update_tray_locale<R: Runtime>(app: &AppHandle<R>, locale_pref: Option<&s
 
 pub fn setup_tray(app: &App, initial_locale: Option<&str>) -> tauri::Result<()> {
     let menu = build_tray_menu(app.handle(), initial_locale)?;
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(TRAY_ICON)
         .tooltip("Ride")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -101,11 +104,8 @@ pub fn setup_tray(app: &App, initial_locale: Option<&str>) -> tauri::Result<()> 
             {
                 show_main_window(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
-    builder.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 
