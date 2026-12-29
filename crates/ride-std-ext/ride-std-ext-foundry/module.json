@@ -1,6 +1,6 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-foundry",
-  "version": "0.1.2-rc.1",
+  "version": "0.1.2-rc.2",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_foundry.wasm",
   "assets": "runtime",
@@ -8,7 +8,7 @@
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-ext-foundry",
-      "version": "0.1.2-rc.1",
+      "version": "0.1.2-rc.2",
       "description": "Zero-dispatch JavaScript module authoring, validation, OCI packing, and hot-install extension."
     },
     "channels": {
