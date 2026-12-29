@@ -308,16 +308,24 @@ mod tests {
     #[test]
     fn macos_info_plist_exempts_localhost_subdomains_only() {
         let plist = include_str!("../Info.plist");
+        let compact: String = plist.chars().filter(|c| !c.is_whitespace()).collect();
+        let localhost_idx = compact
+            .find(
+                "<key>NSAppTransportSecurity</key><dict><key>NSExceptionDomains</key><dict><key>localhost</key><dict>",
+            )
+            .expect(
+                "Info.plist must configure NSAppTransportSecurity.NSExceptionDomains.localhost",
+            );
+        let localhost_dict = &compact[localhost_idx..];
+        let dict_end = localhost_dict
+            .find("</dict>")
+            .expect("localhost exception dict must be closed");
+        let localhost_entries = &localhost_dict[..dict_end];
         assert!(
-            plist.contains("<key>NSAppTransportSecurity</key>"),
-            "Info.plist must configure NSAppTransportSecurity for Peer *.localhost module iframes"
-        );
-        assert!(
-            plist.contains("<key>NSExceptionDomains</key>")
-                && plist.contains("<key>localhost</key>")
-                && plist.contains("<key>NSIncludesSubdomains</key>")
-                && plist.contains("<key>NSExceptionAllowsInsecureHTTPLoads</key>"),
-            "Info.plist must allow insecure HTTP loads for localhost and *.localhost subdomains"
+            localhost_entries.contains("<key>NSIncludesSubdomains</key><true/>")
+                && localhost_entries
+                    .contains("<key>NSExceptionAllowsInsecureHTTPLoads</key><true/>"),
+            "Info.plist localhost exception must set NSIncludesSubdomains and NSExceptionAllowsInsecureHTTPLoads to <true/>"
         );
         assert!(
             !plist.contains("NSAllowsArbitraryLoads"),
