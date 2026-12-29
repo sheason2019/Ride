@@ -35,7 +35,7 @@ pub use auth::{
     RouterAuth, derive_remote_token, forget_central, list_centrals, load_central_prefs,
     peer_connect_id, remember_central, remember_token, set_current_central, stored_token,
 };
-pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo};
+pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo, REPO_URL};
 
 pub use host::{DEFAULT_PORT, RidePaths};
 

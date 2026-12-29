@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "CLI and terminal UI client/central host for Ride workspaces."
+keywords = ["ride", "cli", "tui", "agent", "wasm"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "ride"
@@ -15,12 +19,22 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 serde_json = "1"
-ride-kernel = { path = "../ride-kernel" }
-ride-ratatui = { path = "../ride-ratatui" }
+ride-kernel = { workspace = true }
+ride-ratatui = { workspace = true }
 
 [dependencies.tokio]
 version = "1"
 features = ["macros", "rt-multi-thread", "signal", "time"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/ride-v{ version }-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+disabled-strategies = ["quick-install"]
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/ride-v{ version }-{ target }.zip"
+pkg-fmt = "zip"
 
 [lints]
 workspace = true

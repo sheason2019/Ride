@@ -21,6 +21,10 @@ pub const BUILD_INFO: BuildInfo = BuildInfo {
     build_time: env!("RIDE_BUILD_TIME"),
 };
 
+/// Repository URL resolved at build time (`RIDE_REPO_URL`, GitHub Actions env,
+/// or `CARGO_PKG_REPOSITORY` from `Cargo.toml`).
+pub const REPO_URL: &str = env!("RIDE_REPO_URL");
+
 /// Human-readable version line for `ride --version`.
 pub const BUILD_VERSION_LONG: &str = concat!(
     env!("CARGO_PKG_VERSION"),
@@ -42,6 +46,8 @@ mod tests {
         assert_eq!(BUILD_INFO.protocol, PROTOCOL_VERSION);
         assert!(BUILD_VERSION_LONG.contains(BUILD_INFO.protocol));
         assert!(!BUILD_INFO.git_sha.is_empty());
+        assert!(!REPO_URL.is_empty());
+        assert!(!REPO_URL.ends_with('/'));
         assert_eq!(BUILD_INFO.build_time.len(), 20, "{}", BUILD_INFO.build_time);
         assert!(BUILD_INFO.build_time.ends_with('Z'));
         assert_eq!(&BUILD_INFO.build_time[4..5], "-");

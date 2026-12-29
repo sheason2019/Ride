@@ -1,5 +1,5 @@
-//! Emits build provenance (`RIDE_GIT_SHA`, `RIDE_BUILD_TIME`) for `ride-kernel`.
-//! Pure Rust stdlib only; no codegen and zero embedded artifacts.
+//! Emits build provenance (`RIDE_GIT_SHA`, `RIDE_BUILD_TIME`, `RIDE_REPO_URL`)
+//! for `ride-kernel`. Pure Rust stdlib only; no codegen and zero embedded artifacts.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,6 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     println!("cargo:rerun-if-env-changed=RIDE_BUILD_TIME");
     println!("cargo:rerun-if-env-changed=RIDE_GIT_SHA");
+    println!("cargo:rerun-if-env-changed=RIDE_REPO_URL");
+    println!("cargo:rerun-if-env-changed=GITHUB_SERVER_URL");
+    println!("cargo:rerun-if-env-changed=GITHUB_REPOSITORY");
 
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
@@ -16,9 +19,11 @@ fn main() {
 
     let git_sha = non_empty_env("RIDE_GIT_SHA").unwrap_or_else(|| git_short_sha(&manifest_dir));
     let build_time = non_empty_env("RIDE_BUILD_TIME").unwrap_or_else(current_utc_rfc3339);
+    let repo_url = resolve_repo_url();
 
     println!("cargo:rustc-env=RIDE_GIT_SHA={git_sha}");
     println!("cargo:rustc-env=RIDE_BUILD_TIME={build_time}");
+    println!("cargo:rustc-env=RIDE_REPO_URL={repo_url}");
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -26,6 +31,23 @@ fn non_empty_env(name: &str) -> Option<String> {
         .ok()
         .map(|val| val.trim().to_string())
         .filter(|val| !val.is_empty())
+}
+
+fn resolve_repo_url() -> String {
+    let raw = non_empty_env("RIDE_REPO_URL")
+        .or_else(|| {
+            let repo = non_empty_env("GITHUB_REPOSITORY")?;
+            let server = non_empty_env("GITHUB_SERVER_URL")
+                .unwrap_or_else(|| "https://github.com".to_string());
+            Some(format!(
+                "{}/{}",
+                server.trim_end_matches('/'),
+                repo.trim_start_matches('/')
+            ))
+        })
+        .or_else(|| non_empty_env("CARGO_PKG_REPOSITORY"))
+        .unwrap_or_default();
+    raw.trim_end_matches('/').to_string()
 }
 
 fn git_short_sha(dir: &Path) -> String {

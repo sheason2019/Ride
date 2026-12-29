@@ -161,12 +161,11 @@ mod platform {
 
     fn parse_kib_field(status: &str, prefix: &str) -> u64 {
         for line in status.lines() {
-            if let Some(rest) = line.strip_prefix(prefix) {
-                if let Some(tok) = rest.split_whitespace().next()
-                    && let Ok(kib) = tok.parse::<u64>()
-                {
-                    return kib.saturating_mul(1024);
-                }
+            if let Some(rest) = line.strip_prefix(prefix)
+                && let Some(tok) = rest.split_whitespace().next()
+                && let Ok(kib) = tok.parse::<u64>()
+            {
+                return kib.saturating_mul(1024);
             }
         }
         0

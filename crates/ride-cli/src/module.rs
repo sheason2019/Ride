@@ -32,7 +32,22 @@ use serde_json::Value;
 
 use permissions::{GrantDecisionArg, RuntimeDecisionArg, run_permissions};
 
+pub(crate) fn module_authoring_skill_url() -> String {
+    format!(
+        "{}/raw/main/.agents/skills/ride-module-authoring/SKILL.md",
+        ride_kernel::REPO_URL
+    )
+}
+
+fn module_after_help() -> String {
+    format!(
+        "Module Authoring Guide (for developers and Agents):\n  {}",
+        module_authoring_skill_url()
+    )
+}
+
 #[derive(Debug, Args)]
+#[command(after_help = module_after_help())]
 pub struct ModuleArgs {
     /// Central to talk to [default: this machine's, or 127.0.0.1:17433]
     #[arg(long, global = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
@@ -80,8 +95,6 @@ enum ModuleCommand {
         #[arg(long, default_value_t = 300)]
         interval_ms: u64,
     },
-    /// Print the built-in authoring spec, channel contracts, or host WIT files (offline)
-    Spec(authoring::SpecArgs),
     /// Validate a local module directory offline (and optionally check Central conflicts)
     Check(authoring::CheckArgs),
     /// Pull and cache external `oci://` AsyncAPI schema references declared in `module.json`
@@ -277,10 +290,6 @@ impl ModuleArgs {
                 return Ok(None);
             }
             // Pure local/offline commands run before building a Central peer.
-            ModuleCommand::Spec(args) => {
-                authoring::run_spec(args)?;
-                return Ok(None);
-            }
             ModuleCommand::Check(args) if !args.online => {
                 authoring::run_check(&paths, args, None).await?;
                 return Ok(None);
@@ -460,7 +469,6 @@ async fn run_central_command(
         ModuleCommand::Login { .. }
         | ModuleCommand::Logout { .. }
         | ModuleCommand::Mirror { .. }
-        | ModuleCommand::Spec(_)
         | ModuleCommand::PullDeps(_)
         | ModuleCommand::Bundle(_)
         | ModuleCommand::Pack { .. } => unreachable!(),
@@ -1154,5 +1162,28 @@ mod tests {
         let second = ride_kernel::module::snapshot_watch_tree(&dir);
         assert_ne!(first, second);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn module_help_links_to_github_authoring_skill() {
+        use clap::CommandFactory as _;
+
+        let expected_url = module_authoring_skill_url();
+        assert!(expected_url.starts_with(ride_kernel::REPO_URL));
+        assert!(expected_url.ends_with("/raw/main/.agents/skills/ride-module-authoring/SKILL.md"));
+
+        let mut root = crate::cli::Cli::command();
+        let module_cmd = root
+            .find_subcommand_mut("module")
+            .expect("module subcommand exists");
+        assert!(module_cmd.find_subcommand("spec").is_none());
+        let module_help = module_cmd.render_long_help().to_string();
+        assert!(module_help.contains(&expected_url));
+
+        let about_cmd = root
+            .find_subcommand_mut("about")
+            .expect("about subcommand exists");
+        let about_help = about_cmd.render_long_help().to_string();
+        assert!(about_help.contains(&expected_url));
     }
 }

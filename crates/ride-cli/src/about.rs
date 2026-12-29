@@ -13,17 +13,22 @@ use ride_kernel::{
 
 const HOST_CLI_LICENSES: &[u8] = include_bytes!("../license.json");
 
-const ABOUT_AFTER_HELP: &str = "\
+fn about_after_help() -> String {
+    format!(
+        "\
 Module Open-Source Attribution (`license.json`):
   Modules may place an optional `license.json` next to `module.json` to declare
   their own SPDX license and credit bundled third-party open-source dependencies:
-    {\"license\":\"MIT\",\"dependencies\":[{\"name\":\"pkg\",\"version\":\"1.0.0\",\"license\":\"MIT\",\"ecosystem\":\"cargo|npm\"}]}
+    {{\"license\":\"MIT\",\"dependencies\":[{{\"name\":\"pkg\",\"version\":\"1.0.0\",\"license\":\"MIT\",\"ecosystem\":\"cargo|npm\"}}]}}
   Optional dependency fields: `version`, `ecosystem`, `repository`, `authors`, `notice`.
   Packed automatically into OCI layer `application/vnd.ride.license.v1+json` (zero runtime code).
-  Full guide: `ride module spec`";
+  Full guide: {}",
+        crate::module::module_authoring_skill_url()
+    )
+}
 
 #[derive(Debug, Args)]
-#[command(after_help = ABOUT_AFTER_HELP)]
+#[command(after_help = about_after_help())]
 pub struct AboutArgs {
     /// Central URL to gather mounted module licenses from [default: this machine's central]
     #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
