@@ -32,9 +32,11 @@ pub fn run() {
     let mut builder = tauri::Builder::default();
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                tray::show_main_window(app);
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
     let builder = apply_platform_init_script(
         builder
@@ -121,6 +123,8 @@ pub fn run() {
         commands::modules::permissions_pending,
         commands::modules::permission_resolve,
         commands::modules::permission_set_grant,
+        commands::updater::app_update_check,
+        commands::updater::app_update_install,
     ]);
 
     let app = builder

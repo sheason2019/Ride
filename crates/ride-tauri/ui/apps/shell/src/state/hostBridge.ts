@@ -6,6 +6,9 @@ import {
 import { hostApi, isTauriEnvironment } from './hostApi';
 import type {
   AboutReport,
+  AppUpdateCheckResult,
+  AppUpdateInstallOutcome,
+  AppUpdateProgressEvent,
   BatchInstallReport,
   BootStatus,
   ClusterResourceSnapshot,
@@ -24,6 +27,7 @@ import type {
   RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
+  UpdateChannel,
 } from './hostTypes';
 
 export interface HostBridge {
@@ -44,6 +48,14 @@ export interface HostBridge {
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
   aboutInfo?(): Promise<AboutReport>;
+  appUpdateCheck?(channel?: UpdateChannel | null): Promise<AppUpdateCheckResult>;
+  appUpdateInstall?(
+    channel: UpdateChannel | null,
+    onProgress: (event: AppUpdateProgressEvent) => void,
+  ): Promise<AppUpdateInstallOutcome>;
+  installAndroidApk?(
+    apkPath: string,
+  ): 'started' | 'permission_required' | { error: string } | null;
   subscribeResourceStats?(
     targetUrl: string | null,
     onSnapshot: (snapshot: ClusterResourceSnapshot) => void,

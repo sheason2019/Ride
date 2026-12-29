@@ -3,6 +3,7 @@ import { Activity, Info, Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
 import {
+  Badge,
   Button,
   Popover,
   PopoverContent,
@@ -22,6 +23,7 @@ import { useBackHandler } from '../state/backStack';
 export function CentralAppSettingsButton({
   theme,
   locale,
+  availableUpdateVersion,
   onChangeTheme,
   onChangeLocale,
   onOpenResources,
@@ -29,6 +31,7 @@ export function CentralAppSettingsButton({
 }: {
   theme: ThemePreference;
   locale: LocalePreference;
+  availableUpdateVersion?: string | null;
   onChangeTheme: (theme: ThemePreference) => void;
   onChangeLocale: (locale: LocalePreference) => void;
   onOpenResources?: () => void;
@@ -46,8 +49,19 @@ export function CentralAppSettingsButton({
   );
 
   const triggerBtn = (
-    <TopFab label={t('appSettings')} data-testid="central-settings-btn">
+    <TopFab
+      label={t('appSettings')}
+      data-testid="central-settings-btn"
+      className="relative"
+    >
       <Settings size={18} strokeWidth={1.75} />
+      {availableUpdateVersion ? (
+        <span
+          aria-hidden="true"
+          data-testid="central-settings-update-dot"
+          className="pointer-events-none absolute top-1 right-1 size-2 rounded-full bg-primary ring-2 ring-background"
+        />
+      ) : null}
     </TopFab>
   );
 
@@ -117,7 +131,16 @@ export function CentralAppSettingsButton({
                   onOpenAbout();
                 }}
               >
-                {t('aboutRide')}
+                <span className="truncate">{t('aboutRide')}</span>
+                {availableUpdateVersion ? (
+                  <Badge
+                    variant="default"
+                    data-testid="settings-about-update-badge"
+                    className="ml-auto shrink-0 font-mono tabular-nums"
+                  >
+                    v{availableUpdateVersion}
+                  </Badge>
+                ) : null}
               </Button>
             )}
           </div>

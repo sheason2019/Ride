@@ -155,7 +155,7 @@ pub fn state_load(state: State<'_, HostState>) -> SharedStateMap {
     state.shared_state().snapshot()
 }
 
-const SHELL_STATE_KEYS: &[&str] = &["theme", "locale", "glass_tier"];
+const SHELL_STATE_KEYS: &[&str] = &["theme", "locale", "glass_tier", "update_channel"];
 
 pub async fn patch_shell_state(
     state: &HostState,

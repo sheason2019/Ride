@@ -37,6 +37,7 @@ interface RideAndroidMainGlobal {
     title: string,
   ) => boolean;
   consumeInitialHashRoute?: () => string;
+  installApk?: (apkPath: string) => string;
 }
 
 interface RideAndroidEntryHostGlobal {
@@ -121,6 +122,20 @@ export function consumeAndroidInitialHashRoute(): string | null {
   if (!raw) return null;
   const cleaned = raw.trim().replace(/^#/, '');
   return cleaned || null;
+}
+
+export function installAndroidApk(
+  apkPath: string,
+): 'started' | 'permission_required' | { error: string } | null {
+  const fn = getGlobals()?.RideAndroidMain?.installApk;
+  if (!fn) return null;
+  const raw = fn(apkPath)?.trim() ?? '';
+  if (raw === 'started') return 'started';
+  if (raw === 'permission_required') return 'permission_required';
+  if (raw.startsWith('error:')) {
+    return { error: raw.slice('error:'.length).trim() || 'failed to launch Android installer' };
+  }
+  return { error: raw || 'unexpected response from Android installer' };
 }
 
 export function focusAndroidMainActivity(hashRoute: string): boolean {

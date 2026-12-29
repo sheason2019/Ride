@@ -425,3 +425,34 @@ export interface AboutReport {
   total_dependencies: number;
   warnings?: AboutGatherWarning[];
 }
+
+export type UpdateChannel = 'stable' | 'beta';
+
+export type AppUpdateStatus = 'up_to_date' | 'update_available' | 'unsupported_platform';
+
+export interface AppUpdateCheckResult {
+  status: AppUpdateStatus;
+  channel: UpdateChannel;
+  current_version: string;
+  version?: string | null;
+  notes?: string | null;
+  pub_date?: string | null;
+  download_url?: string | null;
+  release_page_url: string;
+  can_install_in_app: boolean;
+}
+
+export type AppUpdateProgressEvent =
+  | { phase: 'downloading'; bytes_done: number; bytes_total?: number | null }
+  | { phase: 'verifying' }
+  | { phase: 'installing' }
+  | { phase: 'restarting' }
+  | { phase: 'apk_ready'; apk_path: string };
+
+export type AppUpdateInstallOutcome =
+  | { status: 'restarting' }
+  | { status: 'apk_ready'; apk_path: string }
+  | { status: 'up_to_date' }
+  | { status: 'android_installer_started' }
+  | { status: 'android_permission_required'; apk_path: string };
+

@@ -2,9 +2,16 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { SystemInsets } from '@ride/sdk';
-import { openAndroidEntryWindow, type OpenEntryWindowOptions } from './androidEntryBridge';
+import {
+  installAndroidApk,
+  openAndroidEntryWindow,
+  type OpenEntryWindowOptions,
+} from './androidEntryBridge';
 import type {
   AboutReport,
+  AppUpdateCheckResult,
+  AppUpdateInstallOutcome,
+  AppUpdateProgressEvent,
   BatchInstallReport,
   BootStatus,
   ClusterResourceSnapshot,
@@ -22,6 +29,7 @@ import type {
   RuntimeApprovalDecision,
   SharedStateMap,
   SyncedUiModule,
+  UpdateChannel,
 } from './hostTypes';
 
 export type * from './hostTypes';
@@ -193,6 +201,37 @@ export const hostApi = {
     invoke<unknown>('module_remove', { id, purge }),
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
   aboutInfo: () => invoke<AboutReport>('about_info'),
+  appUpdateCheck: (channel?: UpdateChannel | null) =>
+    invoke<AppUpdateCheckResult>('app_update_check', { channel: channel ?? null }),
+  appUpdateInstall: async (
+    channel: UpdateChannel | null,
+    onProgress: (event: AppUpdateProgressEvent) => void,
+  ): Promise<AppUpdateInstallOutcome> => {
+    const progressChannel = new Channel<AppUpdateProgressEvent>();
+    progressChannel.onmessage = onProgress;
+    const outcome = await invoke<AppUpdateInstallOutcome>('app_update_install', {
+      channel: channel ?? null,
+      onEvent: progressChannel,
+    });
+    if (outcome.status === 'apk_ready') {
+      const handoff = installAndroidApk(outcome.apk_path);
+      if (handoff === 'started') {
+        return { status: 'android_installer_started' };
+      }
+      if (handoff === 'permission_required') {
+        return { status: 'android_permission_required', apk_path: outcome.apk_path };
+      }
+      if (handoff && typeof handoff === 'object' && 'error' in handoff) {
+        throw { code: 'update_android_install', message: handoff.error };
+      }
+      throw {
+        code: 'update_android_install',
+        message: 'Android installer bridge is unavailable',
+      };
+    }
+    return outcome;
+  },
+  installAndroidApk,
   subscribeResourceStats: async (
     targetUrl: string | null,
     onSnapshot: (snapshot: ClusterResourceSnapshot) => void,

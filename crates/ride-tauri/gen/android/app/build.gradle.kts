@@ -14,6 +14,35 @@ val tauriProperties = Properties().apply {
     }
 }
 
+fun computeSemverVersionCode(versionName: String, fallback: Int): Int {
+    val match = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$""")
+        .matchEntire(versionName.trim().removePrefix("v"))
+        ?: return fallback
+    val major = match.groupValues[1].toIntOrNull() ?: return fallback
+    val minor = match.groupValues[2].toIntOrNull() ?: return fallback
+    val patch = match.groupValues[3].toIntOrNull() ?: return fallback
+    if (major > 200 || minor > 99 || patch > 99) return fallback
+    val pre = match.groupValues[4]
+    val preOffset = if (pre.isEmpty()) {
+        999
+    } else {
+        val parts = pre.split('.')
+        val label = parts.firstOrNull()?.lowercase().orEmpty()
+        val num = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        when (label) {
+            "dev" -> 100 + num.coerceAtMost(99)
+            "alpha" -> 200 + num.coerceAtMost(199)
+            "beta" -> 400 + num.coerceAtMost(199)
+            "rc" -> 600 + num.coerceAtMost(398)
+            else -> 50 + num.coerceAtMost(49)
+        }
+    }
+    return (major * 10_000 + minor * 100 + patch) * 1_000 + preOffset
+}
+
+val resolvedVersionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+val fallbackVersionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
+
 android {
     compileSdk = System.getenv("ANDROID_COMPILE_SDK")?.toIntOrNull() ?: 36
     namespace = "com.ride.app"
@@ -22,8 +51,8 @@ android {
         applicationId = "com.ride.app"
         minSdk = 24
         targetSdk = System.getenv("ANDROID_TARGET_SDK")?.toIntOrNull() ?: 35
-        versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
-        versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        versionCode = computeSemverVersionCode(resolvedVersionName, fallbackVersionCode)
+        versionName = resolvedVersionName
     }
     buildTypes {
         getByName("debug") {

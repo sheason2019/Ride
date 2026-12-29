@@ -48,6 +48,7 @@ import {
   resolveAppRouteTarget,
 } from './state/moduleRoutes';
 import { installRideBackHandler, useBackHandler } from './state/backStack';
+import { useAppUpdater } from './state/useAppUpdater';
 import { useBreakpoint } from './state/useBreakpoint';
 import { useHostShell } from './state/useHostShell';
 import { hasPendingApprovals } from './state/useModuleManager';
@@ -110,6 +111,12 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
   const desktopChrome = useDesktopWindowChrome();
   const windowChromeTopPx = desktopChrome.windowChromeTopPx;
   const dedicatedEntry = useMemo(() => getDedicatedEntryContext(), []);
+  const appUpdater = useAppUpdater({
+    bridge: shell.bridge,
+    channelPref: shell.updateChannel,
+    onChangeChannelPref: shell.setUpdateChannel,
+    enabled: !dedicatedEntry && shell.sharedStateLoaded,
+  });
   const showDesktopTabs = desktopChrome.isDesktopTauri && !dedicatedEntry;
   const contentTopOffsetPx = showDesktopTabs ? DESKTOP_TITLEBAR_HEIGHT_PX : 0;
   const guestWindowChromeTopPx = showDesktopTabs ? 0 : windowChromeTopPx;
@@ -766,6 +773,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
           <TierLayer key="tier-1-central" topOffsetPx={contentTopOffsetPx}>
             <CentralScreen
               bridge={shell.bridge}
+              updater={appUpdater}
               booting={shell.booting}
               ready={shell.ready}
               connectionReady={shell.connectionReady}
