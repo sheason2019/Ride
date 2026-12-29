@@ -17,7 +17,7 @@ tauri-build = { version = "2.8", features = [] }
 tauri = { version = "2.13", features = ["macos-private-api", "tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-ride-kernel = { path = "../ride-kernel" }
+ride-kernel = { workspace = true }
 chrono = { workspace = true }
 futures = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }

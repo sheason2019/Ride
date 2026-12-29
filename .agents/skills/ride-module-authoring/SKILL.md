@@ -14,47 +14,43 @@ Everything an Agent needs to discover, build, validate, probe, debug, and mainta
 Run these commands anywhere—no `ride` checkout required:
 
 ```sh
-# 1. Read this guide + live built-in kernel channel rules straight from the CLI
-ride module spec
-ride module spec --channels
-ride module spec --json
-
-# 2. Export verbatim host & WASI WIT contracts into wit/deps/ (for native Rust WASM builds)
+# 1. Fetch verbatim host & WASI WIT contracts into wit/deps/ (for native Rust WASM builds)
+RAW="${RIDE_REPO_URL:-https://github.com/sheason2019/Ride}/raw/main"
 mkdir -p wit/deps
-ride module spec --wit kernel      > wit/deps/kernel.wit
-ride module spec --wit wasi-http   > wit/deps/http.wit     # if exporting wasi:http/handler@0.3.0 or calling fetch
-ride module spec --wit wasi-clocks > wit/deps/clocks.wit   # required by wasi:http or monotonic-clock
-ride module spec --wit ratatui     > wit/deps/ratatui.wit  # if rendering a Ratatui TUI view
+curl -fsSL "$RAW/crates/ride-kernel/wit/kernel.wit"                     -o wit/deps/kernel.wit
+curl -fsSL "$RAW/crates/ride-std/ride-std-provider/wit/deps/http.wit"   -o wit/deps/http.wit    # if exporting wasi:http/handler@0.3.0 or calling fetch
+curl -fsSL "$RAW/crates/ride-std/ride-std-provider/wit/deps/clocks.wit" -o wit/deps/clocks.wit  # required by wasi:http or monotonic-clock
+curl -fsSL "$RAW/crates/ride-ratatui/wit/ratatui.wit"                   -o wit/deps/ratatui.wit # if rendering a Ratatui TUI view
 
-# 3. Discover installed or remote OCI upstream contracts before writing module.json
+# 2. Discover installed or remote OCI upstream contracts before writing module.json
 ride module list                                                    # installed modules, status, warnings
 ride module manifest ghcr.io/sheason2019/ride-std-agent             # complete module.json of an installed module on Central
 ride module manifest oci://ghcr.io/acme/billing                     # remote OCI module.json (offline from Central; --refresh bypasses cache)
 ride module login ghcr.io                                           # save credentials for private OCI registries
 
-# 4. Pull/refresh oci:// $refs and inspect your compiled self-contained module.json
+# 3. Pull/refresh oci:// $refs and inspect your compiled self-contained module.json
 ride module pull-deps ./my-module                                   # cache oci:// metadata (--refresh re-fetches floating tags)
 ride module bundle ./my-module                                      # print compiled self-contained module.json (-o out.json, --refresh)
 
-# 5. Validate manifest, optional license.json, WASM component, and assets confinement
+# 4. Validate manifest, optional license.json, WASM component, and assets confinement
 ride module check ./my-module --manifest-only                       # before compiling .wasm
 ride module check ./my-module                                       # full local pack validation
 ride module check ./my-module --online --json                       # also check Central authority conflicts & schema drift warnings
 
-# 6. Install or hot-reload against a running Central, and manage channel permissions
+# 5. Install or hot-reload against a running Central, and manage channel permissions
 ride module install ./my-module [--approve <channel>...]            # e.g. --approve agent/session/api,kernel/host/fs
 ride module dev ./my-module                                         # watch & hot-install on edit
 ride module permissions [<id>]                                      # view grants & pending prompts
 ride module grant <id> <channel> allow|ask|deny                     # persist channel grant
 ride module approve <request-id> allow-once|allow-always|deny-once|deny-always
 
-# 7. Self-verify live subscriptions, HTTP endpoints, logs, and About license aggregation
+# 6. Self-verify live subscriptions, HTTP endpoints, logs, and About license aggregation
 ride module probe <module-id> --channel <ns>/rpc --payload '{"op":"ping"}'
 ride module probe <module-id> --http / --method GET
 ride module logs <module-id> --tail 100
 ride about
 
-# 8. Export an installed module's UTF-8 manifest and assets for inspection/editing
+# 7. Export an installed module's UTF-8 manifest and assets for inspection/editing
 #    (binary files such as `.wasm` and images are skipped; re-packing native modules requires supplying the rebuilt `.wasm`)
 ride module export <module-id> ./draft
 ```
@@ -75,7 +71,7 @@ Note: every executable module MUST declare `"wasm"`. Zero-WASM manifests without
 
 Inside your module directory (containing `module.json`), run steps 1–4 verbatim:
 
-1. Export WIT deps into `wit/deps/` (see §1 step 2) and create `wit/world.wit`:
+1. Export WIT deps into `wit/deps/` (see §1 step 1) and create `wit/world.wit`:
    ```wit
    package local:my-module@0.1.0;
 
@@ -316,7 +312,6 @@ Advertise MiniApp entries inside Chat's MiniApp panel:
   - `kernel/state/read` (`request`, `allow`): `{"op":"snapshot"}` → `{ "<key>": <value>, ... }`, or `{"op":"get","key":"<k>"}` → `<value|null>`.
   - `kernel/state/write/<key>` (`request`, `approve`): `{"value":<json>}` → updates key and publishes `{"state":{...},"changed_keys":["<key>"]}` on `kernel/state/changed`.
 - **Lifecycle**: `kernel/flush` (`publish`, `local`, `allow`, empty payload before shutdown), `kernel/link/up` (`publish`, `local`, `allow`, Peer link established).
-- Run `ride module spec --channels` or `ride module spec --json` to inspect the live policy table compiled into this `ride` binary.
 
 ## 5. Sandbox, HTTP Routing, Logging & WebView CSP Iron Rules
 

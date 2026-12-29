@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Pure WASIp3 microkernel host and Zenoh/OCI module runtime for Ride."
+keywords = ["ride", "wasm", "wasip3", "zenoh", "oci"]
+categories = ["wasm", "network-programming"]
+exclude = ["tests/"]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }

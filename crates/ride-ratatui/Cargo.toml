@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Declarative Terminal DOM engine and two-tier Ratatui/taffy host shell for Ride (ride:ratatui@0.1.2)."
+keywords = ["ride", "tui", "ratatui", "terminal", "wasm"]
+categories = ["command-line-interface", "gui"]
+exclude = ["tests/"]
 
 [dependencies]
 arboard = "3"
@@ -13,7 +17,7 @@ futures = "0.3"
 png = "0.18"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
-ride-kernel = { path = "../ride-kernel" }
+ride-kernel = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }

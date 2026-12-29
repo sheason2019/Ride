@@ -1,50 +1,15 @@
-//! Self-contained module authoring, discovery, validation, and runtime
-//! debugging subcommands under `ride module` so external Agents can build and
-//! maintain modules without cloning the `ride` repository.
+//! Module validation, manifest bundling, and runtime debugging subcommands
+//! under `ride module`.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::{ArgGroup, Args, ValueEnum};
-use ride_kernel::asyncapi::kernel_spec::{RESERVED_HOST_NAMESPACES, builtin_kernel_rules};
+use clap::{ArgGroup, Args};
 use ride_kernel::module::channel::ModuleOp;
 use ride_kernel::module::{oci, pack_module_dir_to_oci_tar_with_digest_and_cache, safe_relative};
-use ride_kernel::{
-    BUILD_INFO, ChannelLocality, DefaultPermission, ModuleManifest, ModuleRpcExt, OperationMode,
-    RidePaths, ZenohRpc, storage_key,
-};
+use ride_kernel::{ModuleManifest, ModuleRpcExt, RidePaths, ZenohRpc, storage_key};
 use serde_json::{Value, json};
-
-const AUTHORING_SKILL_MD: &str =
-    include_str!("../../../.agents/skills/ride-module-authoring/SKILL.md");
-const KERNEL_WIT: &str = include_str!("../../ride-kernel/wit/kernel.wit");
-const RATATUI_WIT: &str = include_str!("../../ride-ratatui/wit/ratatui.wit");
-const WASI_HTTP_WIT: &str = include_str!("../../ride-std/ride-std-provider/wit/deps/http.wit");
-const WASI_CLOCKS_WIT: &str = include_str!("../../ride-std/ride-std-provider/wit/deps/clocks.wit");
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum WitTarget {
-    Kernel,
-    Ratatui,
-    WasiHttp,
-    WasiClocks,
-}
-
-#[derive(Debug, Args)]
-pub struct SpecArgs {
-    /// Print the verbatim host/WASI WIT interface (`kernel`, `ratatui`, `wasi-http`, or `wasi-clocks`)
-    #[arg(long, value_enum, conflicts_with_all = ["channels", "json"])]
-    pub wit: Option<WitTarget>,
-
-    /// Print only the built-in kernel and extension channel contract table
-    #[arg(long)]
-    pub channels: bool,
-
-    /// Print the machine-readable specification as JSON
-    #[arg(long)]
-    pub json: bool,
-}
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
@@ -202,211 +167,6 @@ pub fn write_stdout(text: &str) -> Result<(), std::io::Error> {
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(err) => Err(err),
     }
-}
-
-fn strip_frontmatter(md: &str) -> &str {
-    let Some(after_open) = md.strip_prefix("---\n") else {
-        return md;
-    };
-    match after_open.find("\n---\n") {
-        Some(end) => after_open[end + 5..].trim_start_matches('\n'),
-        None => md,
-    }
-}
-
-fn mode_str(mode: OperationMode) -> &'static str {
-    match mode {
-        OperationMode::Request => "request",
-        OperationMode::RequestStream => "request_stream",
-        OperationMode::Gather => "gather",
-        OperationMode::Publish => "publish",
-        OperationMode::Liveliness => "liveliness",
-        OperationMode::Virtual => "virtual",
-    }
-}
-
-fn locality_str(locality: ChannelLocality) -> &'static str {
-    match locality {
-        ChannelLocality::Any => "any",
-        ChannelLocality::Local => "local",
-        ChannelLocality::Central => "central",
-    }
-}
-
-fn permission_str(perm: DefaultPermission) -> &'static str {
-    match perm {
-        DefaultPermission::Allow => "allow",
-        DefaultPermission::Approve => "approve",
-        DefaultPermission::Reject => "reject",
-    }
-}
-
-fn extension_contracts_json() -> Vec<Value> {
-    vec![
-        json!({
-            "channel": "tauri/ext/entries",
-            "mode": "gather",
-            "locality": "any",
-            "default_permission": "allow",
-            "reply_example": {
-                "title": "My App",
-                "title_i18n": { "zh": "我的应用" },
-                "order": 50
-            }
-        }),
-        json!({
-            "channel": "chat/ext/miniapps",
-            "mode": "gather",
-            "locality": "any",
-            "default_permission": "allow",
-            "reply_example": {
-                "miniapps": [{
-                    "id": "slug",
-                    "title": "App",
-                    "title_i18n": { "zh": "应用" },
-                    "description": "Short summary",
-                    "icon": "hash",
-                    "path": "/",
-                    "order": 50
-                }]
-            }
-        }),
-        json!({
-            "channel": "agent/ext/tool-catalog",
-            "mode": "gather",
-            "locality": "local",
-            "default_permission": "allow",
-            "reply_example": {
-                "specs": [{
-                    "name": "my_tool",
-                    "description": "What this tool does",
-                    "input_schema_json": "{\"type\":\"object\",\"properties\":{}}"
-                }]
-            }
-        }),
-        json!({
-            "channel": "agent/ext/tool-execute/<module-id>",
-            "mode": "request",
-            "locality": "central",
-            "default_permission": "approve",
-            "reply_example": {
-                "content_json": "[{\"Text\":\"result\"}]",
-                "is_error": false
-            }
-        }),
-        json!({
-            "channel": "agent/ext/instruction",
-            "mode": "gather",
-            "locality": "local",
-            "default_permission": "allow",
-            "reply_example": {
-                "sections": [{
-                    "id": "my-section",
-                    "priority": 50,
-                    "content": "Concise instructions..."
-                }]
-            }
-        }),
-    ]
-}
-
-fn spec_json_value() -> Value {
-    let builtin_channels: Vec<Value> = builtin_kernel_rules()
-        .into_iter()
-        .map(|r| {
-            json!({
-                "pattern": r.pattern,
-                "mode": mode_str(r.mode),
-                "locality": locality_str(r.locality),
-                "default_permission": permission_str(r.default_permission),
-                "allow_list": r.allow_list,
-                "description": r.description,
-            })
-        })
-        .collect();
-    json!({
-        "protocol": BUILD_INFO.protocol,
-        "reserved_namespaces": RESERVED_HOST_NAMESPACES,
-        "wit_packages": [
-            format!("ride:kernel@{}", BUILD_INFO.protocol),
-            format!("ride:ratatui@{}", BUILD_INFO.protocol),
-            "wasi:http@0.3.0",
-            "wasi:clocks@0.3.0"
-        ],
-        "builtin_channels": builtin_channels,
-        "extension_contracts": extension_contracts_json(),
-    })
-}
-
-fn render_channels_markdown() -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "## Built-in Kernel Channels (protocol {})",
-        BUILD_INFO.protocol
-    );
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "| Channel pattern | Mode | Locality | Default | Description |"
-    );
-    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
-    for rule in builtin_kernel_rules() {
-        let _ = writeln!(
-            out,
-            "| `{}` | `{}` | `{}` | `{}` | {} |",
-            rule.pattern,
-            mode_str(rule.mode),
-            locality_str(rule.locality),
-            permission_str(rule.default_permission),
-            rule.description
-        );
-    }
-    let _ = writeln!(out);
-    let _ = writeln!(out, "## Extension Channel Contracts");
-    let _ = writeln!(out);
-    for contract in extension_contracts_json() {
-        let ch = contract["channel"].as_str().unwrap_or("");
-        let mode = contract["mode"].as_str().unwrap_or("");
-        let loc = contract["locality"].as_str().unwrap_or("");
-        let perm = contract["default_permission"].as_str().unwrap_or("");
-        let example = serde_json::to_string(&contract["reply_example"]).unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "- `{ch}` (`{mode}`, `x-locality: \"{loc}\"`, default `{perm}`): `{example}`"
-        );
-    }
-    out
-}
-
-pub fn render_spec(args: &SpecArgs) -> Result<String, Box<dyn std::error::Error>> {
-    if let Some(target) = args.wit {
-        return Ok(match target {
-            WitTarget::Kernel => KERNEL_WIT.to_string(),
-            WitTarget::Ratatui => RATATUI_WIT.to_string(),
-            WitTarget::WasiHttp => WASI_HTTP_WIT.to_string(),
-            WitTarget::WasiClocks => WASI_CLOCKS_WIT.to_string(),
-        });
-    }
-    if args.json {
-        return Ok(serde_json::to_string_pretty(&spec_json_value())?);
-    }
-    if args.channels {
-        return Ok(render_channels_markdown());
-    }
-    Ok(format!(
-        "{}\n{}",
-        strip_frontmatter(AUTHORING_SKILL_MD),
-        render_channels_markdown()
-    ))
-}
-
-pub fn run_spec(args: &SpecArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let text = render_spec(args)?;
-    write_stdout(&text)?;
-    Ok(())
 }
 
 pub async fn ensure_dir_oci_deps(
@@ -838,59 +598,6 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn spec_renders_guide_channels_json_and_verbatim_wit() {
-        let guide = render_spec(&SpecArgs {
-            wit: None,
-            channels: false,
-            json: false,
-        })
-        .unwrap();
-        assert!(!guide.starts_with("---\n"));
-        assert!(guide.contains("license.json"));
-        assert!(guide.contains("ride module probe"));
-
-        let channels = render_spec(&SpecArgs {
-            wit: None,
-            channels: true,
-            json: false,
-        })
-        .unwrap();
-        assert!(channels.contains("tauri/ext/entries"));
-
-        let json_text = render_spec(&SpecArgs {
-            wit: None,
-            channels: false,
-            json: true,
-        })
-        .unwrap();
-        let val: Value = serde_json::from_str(&json_text).unwrap();
-        assert_eq!(val["protocol"].as_str(), Some(BUILD_INFO.protocol));
-        assert!(
-            val["builtin_channels"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|c| c["pattern"].as_str() == Some("tauri/ext/entries"))
-        );
-
-        let kernel = render_spec(&SpecArgs {
-            wit: Some(WitTarget::Kernel),
-            channels: false,
-            json: false,
-        })
-        .unwrap();
-        assert_eq!(kernel, KERNEL_WIT);
-
-        let ratatui = render_spec(&SpecArgs {
-            wit: Some(WitTarget::Ratatui),
-            channels: false,
-            json: false,
-        })
-        .unwrap();
-        assert_eq!(ratatui, RATATUI_WIT);
-    }
-
-    #[test]
     fn check_validates_example_modules_and_optional_license_json() {
         let tmp_home = std::env::temp_dir().join(format!(
             "ride-cli-check-home-{}-{}",
@@ -955,15 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_spec_check_probe_logs_and_export_subcommands() {
-        #[derive(Parser)]
-        struct SpecCli {
-            #[command(flatten)]
-            args: SpecArgs,
-        }
-        assert!(SpecCli::try_parse_from(["spec", "--wit", "kernel"]).is_ok());
-        assert!(SpecCli::try_parse_from(["spec", "--wit", "kernel", "--json"]).is_err());
-
+    fn cli_parses_check_probe_logs_and_export_subcommands() {
         #[derive(Parser)]
         struct CheckCli {
             #[command(flatten)]
@@ -1048,27 +747,6 @@ mod tests {
         assert_eq!(manifest.args.id, "oci://ghcr.io/sheason2019/ride-std-agent");
         assert!(manifest.args.refresh);
         assert!(manifest.args.output.is_none());
-
-        assert!(SpecCli::try_parse_from(["spec", "--wit", "wasi-http"]).is_ok());
-        assert!(SpecCli::try_parse_from(["spec", "--wit", "wasi-clocks"]).is_ok());
-        assert!(
-            render_spec(&SpecArgs {
-                wit: Some(WitTarget::WasiHttp),
-                channels: false,
-                json: false,
-            })
-            .unwrap()
-            .contains("package wasi:http")
-        );
-        assert!(
-            render_spec(&SpecArgs {
-                wit: Some(WitTarget::WasiClocks),
-                channels: false,
-                json: false,
-            })
-            .unwrap()
-            .contains("package wasi:clocks")
-        );
     }
 
     #[tokio::test]

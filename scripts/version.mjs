@@ -87,6 +87,8 @@ function readProtocolVersion(root) {
   return match[1];
 }
 
+const WORKSPACE_LOCAL_DEPS = ["ride-kernel", "ride-ratatui"];
+
 function parseWorkspacePackageVersion(tomlText) {
   const lines = tomlText.split(/\r?\n/);
   let inWorkspacePackage = false;
@@ -107,6 +109,30 @@ function parseWorkspacePackageVersion(tomlText) {
   return null;
 }
 
+function parseWorkspaceLocalDeps(tomlText) {
+  const lines = tomlText.split(/\r?\n/);
+  let inWorkspaceDeps = false;
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[")) {
+      inWorkspaceDeps = trimmed === "[workspace.dependencies]";
+      continue;
+    }
+    if (!inWorkspaceDeps || trimmed.startsWith("#")) continue;
+    const keyMatch = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{.*\bpath\s*=\s*"crates\/[^"]+".*\}/);
+    if (!keyMatch) continue;
+    const verMatch = line.match(/(\bversion\s*=\s*")([^"]+)(")/);
+    found.push({
+      name: keyMatch[1],
+      lineIndex: i,
+      version: verMatch ? verMatch[2] : null,
+    });
+  }
+  return found;
+}
+
 function readAllManifests(root) {
   const expectedProtocol = readProtocolVersion(root);
   const cargoRaw = fs.readFileSync(path.join(root, "Cargo.toml"), "utf8");
@@ -114,6 +140,7 @@ function readAllManifests(root) {
   if (!cargoParsed) {
     throw new Error("Could not locate [workspace.package] version in Cargo.toml");
   }
+  const workspaceLocalDeps = parseWorkspaceLocalDeps(cargoRaw);
 
   const manifests = [
     {
@@ -144,7 +171,12 @@ function readAllManifests(root) {
     });
   }
 
-  return { expectedProtocol, expectedVersion: cargoParsed.version, manifests };
+  return {
+    expectedProtocol,
+    expectedVersion: cargoParsed.version,
+    workspaceLocalDeps,
+    manifests,
+  };
 }
 
 function discoverPnpmWorkspacePackages(root) {
@@ -190,11 +222,29 @@ function discoverPnpmWorkspacePackages(root) {
 }
 
 function evaluateLockstep(root) {
-  const { expectedProtocol, expectedVersion, manifests } = readAllManifests(root);
+  const { expectedProtocol, expectedVersion, workspaceLocalDeps, manifests } =
+    readAllManifests(root);
   const errors = [];
 
   if (!parseSemver(expectedVersion)) {
     errors.push(`Cargo.toml: invalid SemVer "[workspace.package] version = ${expectedVersion}"`);
+  }
+
+  const expectedExact = `=${expectedVersion}`;
+  const localDepMap = new Map(workspaceLocalDeps.map((d) => [d.name, d]));
+  for (const requiredDep of WORKSPACE_LOCAL_DEPS) {
+    if (!localDepMap.has(requiredDep)) {
+      errors.push(
+        `Cargo.toml: [workspace.dependencies] is missing local crate "${requiredDep}"`,
+      );
+    }
+  }
+  for (const dep of workspaceLocalDeps) {
+    if (dep.version !== expectedExact) {
+      errors.push(
+        `Cargo.toml: [workspace.dependencies].${dep.name} expected version "${expectedExact}", found ${dep.version ? `"${dep.version}"` : "none"}`,
+      );
+    }
   }
 
   const registeredJsonPaths = new Set(JSON_PACKAGE_PATHS);
@@ -433,9 +483,19 @@ function writeWorkspacePackageVersion(root, nextVersion) {
   if (!parsed) {
     throw new Error("Could not locate [workspace.package] version in Cargo.toml");
   }
+  const localDeps = parseWorkspaceLocalDeps(raw);
   const eol = raw.includes("\r\n") ? "\r\n" : "\n";
   const lines = raw.split(/\r?\n/);
   lines[parsed.lineIndex] = `${parsed.prefix}"${nextVersion}"${parsed.suffix}`;
+  for (const dep of localDeps) {
+    if (!dep.version) {
+      throw new Error(`Missing version field on [workspace.dependencies].${dep.name} in Cargo.toml`);
+    }
+    lines[dep.lineIndex] = lines[dep.lineIndex].replace(
+      /(\bversion\s*=\s*")([^"]+)(")/,
+      `$1=${nextVersion}$3`,
+    );
+  }
   fs.writeFileSync(cargoPath, lines.join(eol));
 }
 
