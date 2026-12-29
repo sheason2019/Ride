@@ -1,57 +1,403 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
-  "version": "0.1.2-dev.5",
+  "version": "0.1.2-rc.1",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_dispatch.wasm",
   "asyncapi": {
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-ext-dispatch",
-      "version": "0.1.2-dev.5",
+      "version": "0.1.2-rc.1",
       "description": "Isomorphic dispatch module providing machine tools across central and peer nodes."
     },
     "channels": {
-      "kernelHostFs": {"address":"kernel/host/fs","description":"Read, write, and search files on the connected machine"},
-      "kernelHostExec": {"address":"kernel/host/exec","description":"Run shell commands on the connected machine"},
-      "kernelHostEnv": {"address":"kernel/host/env","description":"Inspect working directory and environment variables for tools"},
-      "agentExtToolCatalog": {"address":"agent/ext/tool-catalog","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogResponse"}}}},
-      "agentExtToolExecuteSelf": {"address":"agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch","description":"Execute shell commands or modify files via Dispatch on connected machines","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-agent"],"messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"}}}},
-      "agentExtToolOutput": {"address":"agent/ext/tool-output","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ExtToolOutputEvent"}}}},
-      "agentExtCompactionFacts": {"address":"agent/ext/compaction-facts","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsResponse"}}}},
-      "agentExtInstruction": {"address":"agent/ext/instruction","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionResponse"}}}},
-      "peerExtPromptIngest": {"address":"peer/ext/prompt-ingest","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestResponse"}}}},
-      "peerExtChrome": {"address":"peer/ext/chrome"},
-      "peerExtPaste": {"address":"peer/ext/paste","description":"Read a pasted local image file path for the TUI composer","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-chat"]},
-      "peerExtDecorateRow": {"address":"peer/ext/decorate-row"},
-      "peerExtChanged": {"address":"peer/ext/changed"},
-      "dispatchMachinesOnline": {"address":"dispatch/machines/online","description":"Peer presence liveliness channel","x-default-permissions":"allow"},
-      "dispatchRemoteExecute": {"address":"dispatch/remote/execute","description":"Stream remote tool execution from central to peer","x-default-permissions":"reject","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-dispatch"]},
-      "dispatchMachinesIdentity": {"address":"dispatch/machines/identity","description":"Inspect connected Dispatch machine identities","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-dispatch"]}
+      "kernelHostFs": {
+        "address": "kernel/host/fs",
+        "description": "Read, write, and search files on the connected machine"
+      },
+      "kernelHostExec": {
+        "address": "kernel/host/exec",
+        "description": "Run shell commands on the connected machine"
+      },
+      "kernelHostEnv": {
+        "address": "kernel/host/env",
+        "description": "Inspect working directory and environment variables for tools"
+      },
+      "agentExtToolCatalog": {
+        "address": "agent/ext/tool-catalog",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogResponse"
+            }
+          }
+        }
+      },
+      "agentExtToolExecuteSelf": {
+        "address": "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-dispatch",
+        "description": "Execute shell commands or modify files via Dispatch on connected machines",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-agent"
+        ],
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"
+            }
+          }
+        }
+      },
+      "agentExtToolOutput": {
+        "address": "agent/ext/tool-output",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ExtToolOutputEvent"
+            }
+          }
+        }
+      },
+      "agentExtCompactionFacts": {
+        "address": "agent/ext/compaction-facts",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsResponse"
+            }
+          }
+        }
+      },
+      "agentExtInstruction": {
+        "address": "agent/ext/instruction",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionResponse"
+            }
+          }
+        }
+      },
+      "peerExtPromptIngest": {
+        "address": "peer/ext/prompt-ingest",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestResponse"
+            }
+          }
+        }
+      },
+      "peerExtChrome": {
+        "address": "peer/ext/chrome"
+      },
+      "peerExtPaste": {
+        "address": "peer/ext/paste",
+        "description": "Read a pasted local image file path for the TUI composer",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-chat"
+        ]
+      },
+      "peerExtDecorateRow": {
+        "address": "peer/ext/decorate-row"
+      },
+      "peerExtChanged": {
+        "address": "peer/ext/changed"
+      },
+      "dispatchMachinesOnline": {
+        "address": "dispatch/machines/online",
+        "description": "Peer presence liveliness channel",
+        "x-default-permissions": "allow"
+      },
+      "dispatchRemoteExecute": {
+        "address": "dispatch/remote/execute",
+        "description": "Stream remote tool execution from central to peer",
+        "x-default-permissions": "reject",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-ext-dispatch"
+        ]
+      },
+      "dispatchMachinesIdentity": {
+        "address": "dispatch/machines/identity",
+        "description": "Inspect connected Dispatch machine identities",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-ext-dispatch"
+        ]
+      }
     },
     "operations": {
-      "useHostFs": {"action":"send","channel":{"$ref":"#/channels/kernelHostFs"},"x-mode":"virtual","x-locality":"local","summary":"Read, write, and search files on the connected machine"},
-      "useHostExec": {"action":"send","channel":{"$ref":"#/channels/kernelHostExec"},"x-mode":"virtual","x-locality":"local","summary":"Run shell commands on the connected machine"},
-      "useHostEnv": {"action":"send","channel":{"$ref":"#/channels/kernelHostEnv"},"x-mode":"virtual","x-locality":"local","summary":"Inspect working directory and environment variables for tools"},
-      "onToolCatalog": {"action":"receive","channel":{"$ref":"#/channels/agentExtToolCatalog"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtToolCatalog/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtToolCatalog"},"messages":[{"$ref":"#/channels/agentExtToolCatalog/messages/reply"}]}},
-      "serveToolExecuteSelf": {"action":"receive","channel":{"$ref":"#/channels/agentExtToolExecuteSelf"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/agentExtToolExecuteSelf/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtToolExecuteSelf"},"messages":[{"$ref":"#/channels/agentExtToolExecuteSelf/messages/reply"}]}},
-      "emitToolOutput": {"action":"send","channel":{"$ref":"#/channels/agentExtToolOutput"},"x-mode":"request","x-locality":"local","x-optional":true,"messages":[{"$ref":"#/channels/agentExtToolOutput/messages/request"}]},
-      "onCompactionFacts": {"action":"receive","channel":{"$ref":"#/channels/agentExtCompactionFacts"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtCompactionFacts/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtCompactionFacts"},"messages":[{"$ref":"#/channels/agentExtCompactionFacts/messages/reply"}]}},
-      "onInstruction": {"action":"receive","channel":{"$ref":"#/channels/agentExtInstruction"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtInstruction/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtInstruction"},"messages":[{"$ref":"#/channels/agentExtInstruction/messages/reply"}]}},
-      "onPromptIngest": {"action":"receive","channel":{"$ref":"#/channels/peerExtPromptIngest"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/peerExtPromptIngest/messages/request"}],"reply":{"channel":{"$ref":"#/channels/peerExtPromptIngest"},"messages":[{"$ref":"#/channels/peerExtPromptIngest/messages/reply"}]}},
-      "onChrome": {"action":"receive","channel":{"$ref":"#/channels/peerExtChrome"},"x-mode":"gather","x-locality":"local"},
-      "servePaste": {"action":"receive","channel":{"$ref":"#/channels/peerExtPaste"},"x-mode":"request","x-locality":"local"},
-      "onDecorateRow": {"action":"receive","channel":{"$ref":"#/channels/peerExtDecorateRow"},"x-mode":"gather","x-locality":"local"},
-      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true},
-      "declareOnline": {"action":"send","channel":{"$ref":"#/channels/dispatchMachinesOnline"},"x-mode":"liveliness","x-locality":"any"},
-      "watchOnline": {"action":"receive","channel":{"$ref":"#/channels/dispatchMachinesOnline"},"x-mode":"liveliness","x-locality":"any"},
-      "serveRemoteExecute": {"action":"receive","channel":{"$ref":"#/channels/dispatchRemoteExecute"},"x-mode":"request_stream","x-locality":"any"},
-      "callRemoteExecute": {"action":"send","channel":{"$ref":"#/channels/dispatchRemoteExecute"},"x-mode":"request_stream","x-locality":"any","x-optional":true},
-      "serveIdentity": {"action":"receive","channel":{"$ref":"#/channels/dispatchMachinesIdentity"},"x-mode":"request","x-locality":"any"},
-      "callIdentity": {"action":"send","channel":{"$ref":"#/channels/dispatchMachinesIdentity"},"x-mode":"request","x-locality":"any","x-optional":true}
+      "useHostFs": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelHostFs"
+        },
+        "x-mode": "virtual",
+        "x-locality": "local",
+        "summary": "Read, write, and search files on the connected machine"
+      },
+      "useHostExec": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelHostExec"
+        },
+        "x-mode": "virtual",
+        "x-locality": "local",
+        "summary": "Run shell commands on the connected machine"
+      },
+      "useHostEnv": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelHostEnv"
+        },
+        "x-mode": "virtual",
+        "x-locality": "local",
+        "summary": "Inspect working directory and environment variables for tools"
+      },
+      "onToolCatalog": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtToolCatalog"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtToolCatalog/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtToolCatalog"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtToolCatalog/messages/reply"
+            }
+          ]
+        }
+      },
+      "serveToolExecuteSelf": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtToolExecuteSelf"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtToolExecuteSelf/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtToolExecuteSelf"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtToolExecuteSelf/messages/reply"
+            }
+          ]
+        }
+      },
+      "emitToolOutput": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/agentExtToolOutput"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-optional": true,
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtToolOutput/messages/request"
+          }
+        ]
+      },
+      "onCompactionFacts": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtCompactionFacts"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtCompactionFacts/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtCompactionFacts"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtCompactionFacts/messages/reply"
+            }
+          ]
+        }
+      },
+      "onInstruction": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtInstruction"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtInstruction/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtInstruction"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtInstruction/messages/reply"
+            }
+          ]
+        }
+      },
+      "onPromptIngest": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtPromptIngest"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/peerExtPromptIngest/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/peerExtPromptIngest"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/peerExtPromptIngest/messages/reply"
+            }
+          ]
+        }
+      },
+      "onChrome": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtChrome"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "servePaste": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtPaste"
+        },
+        "x-mode": "request",
+        "x-locality": "local"
+      },
+      "onDecorateRow": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtDecorateRow"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "notifyPeerChanged": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerExtChanged"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-optional": true
+      },
+      "declareOnline": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/dispatchMachinesOnline"
+        },
+        "x-mode": "liveliness",
+        "x-locality": "any"
+      },
+      "watchOnline": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/dispatchMachinesOnline"
+        },
+        "x-mode": "liveliness",
+        "x-locality": "any"
+      },
+      "serveRemoteExecute": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/dispatchRemoteExecute"
+        },
+        "x-mode": "request_stream",
+        "x-locality": "any"
+      },
+      "callRemoteExecute": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/dispatchRemoteExecute"
+        },
+        "x-mode": "request_stream",
+        "x-locality": "any",
+        "x-optional": true
+      },
+      "serveIdentity": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/dispatchMachinesIdentity"
+        },
+        "x-mode": "request",
+        "x-locality": "any"
+      },
+      "callIdentity": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/dispatchMachinesIdentity"
+        },
+        "x-mode": "request",
+        "x-locality": "any",
+        "x-optional": true
+      }
     },
     "components": {
       "schemas": {
-        "ToolOutputEvent": {"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ExtToolOutputEvent"}
+        "ToolOutputEvent": {
+          "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ExtToolOutputEvent"
+        }
       }
     }
   }
