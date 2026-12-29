@@ -3,6 +3,7 @@ name: Release ride-std / ride-std-ext modules
 on:
   push:
     tags:
+      - 'v*'
       - 'ride-std-v*'
       - 'ride-std-ext-v*'
       - 'ride-std-*-v*'
@@ -31,7 +32,7 @@ on:
         default: auto
 
 permissions:
-  contents: write
+  contents: read
   packages: write
   id-token: write
   attestations: write
@@ -97,6 +98,7 @@ jobs:
           let semver = rawTag;
 
           const tagMatch = rawTag.match(/^(?<prefix>ride-(?:std(?:-[a-z0-9-]+)?|candidates))-v(?<ver>.+)$/);
+          const appTagMatch = rawTag.match(/^v(?<ver>[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$/);
           if (tagMatch) {
             const { prefix, ver } = tagMatch.groups;
             if (prefix === "ride-candidates") {
@@ -108,6 +110,11 @@ jobs:
               process.exit(1);
             }
             semver = ver;
+          } else if (appTagMatch) {
+            if (process.env.REF_TYPE === "tag") {
+              target = "all";
+            }
+            semver = appTagMatch.groups.ver;
           }
 
           const modules = resolveModuleTargets(target);
@@ -177,7 +184,6 @@ jobs:
             `channel=${channel}`,
             `semver=${semver}`,
             `major_minor=${majorMinor}`,
-            `release_tag=${rawTag}`,
             `built_at=${builtAt}`,
           ];
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
@@ -210,7 +216,7 @@ jobs:
           node scripts/package-ride-std.mjs \
             --module "$TARGET" \
             --format oci \
-            --oci-tar \
+            --no-oci-tar \
             --verify-determinism \
             --tag "$SEMVER" \
             --git-sha "$RIDE_GIT_SHA" \
@@ -221,7 +227,10 @@ jobs:
         uses: oras-project/setup-oras@v1
 
       - name: Login to GHCR
-        run: echo "${{ github.token }}" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | oras login ghcr.io -u "$GHCR_USER" --password-stdin
 
       - name: Push OCI modules, candidate catalog, and channel tags to GHCR
         id: push
@@ -260,23 +269,6 @@ jobs:
           done
           echo "subjects=${SUBJECTS_JSON}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload offline OCI archives to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/ride-std-') || startsWith(github.ref, 'refs/tags/ride-candidates-')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
-          CHANNEL: ${{ steps.meta.outputs.channel }}
-        run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/*.oci.tar.gz --clobber
-          else
-            CREATE_ARGS=(--title "$RELEASE_TAG" --generate-notes)
-            if [ "$CHANNEL" = "nightly" ]; then
-              CREATE_ARGS+=(--prerelease)
-            fi
-            gh release create "$RELEASE_TAG" dist/*.oci.tar.gz "${CREATE_ARGS[@]}"
-          fi
-
   attest:
     needs: release
     if: github.event.repository.private == false && needs.release.outputs.subjects != '[]' && needs.release.outputs.subjects != ''
@@ -286,6 +278,12 @@ jobs:
       matrix:
         subject: ${{ fromJson(needs.release.outputs.subjects) }}
     steps:
+      - name: Login to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
