@@ -1,40 +1,287 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-subagents",
-  "version": "0.1.2-dev.5",
+  "version": "0.1.2-rc.1",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_subagents.wasm",
   "asyncapi": {
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-ext-subagents",
-      "version": "0.1.2-dev.5",
+      "version": "0.1.2-rc.1",
       "description": "Multi-agent orchestration tools: sub_agent, sub_agents, report, and audit."
     },
     "channels": {
-      "agentSessionApi": {"address":"agent/session/api","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ApiRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ApiResponse"}}}},
-      "agentEventsBus": {"address":"agent/events/bus","messages":{"event":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent"}}}},
-      "agentExtToolCatalog": {"address":"agent/ext/tool-catalog","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogResponse"}}}},
-      "agentExtToolExecuteSelf": {"address":"agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-subagents","description":"Execute subagents orchestration tools","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-agent"],"messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"}}}},
-      "agentExtCompactionFacts": {"address":"agent/ext/compaction-facts","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsResponse"}}}},
-      "peerSessionControl": {"address":"peer/session/control","messages":{"request":{"payload":{"type":"object","required":["op"],"properties":{"op":{"type":"string"}}}}}},
-      "peerExtDecorateRow": {"address":"peer/ext/decorate-row"},
-      "peerExtPanels": {"address":"peer/ext/panels"},
-      "peerExtPanelAction": {"address":"peer/ext/panel-action"},
-      "peerExtChrome": {"address":"peer/ext/chrome"},
-      "peerExtChanged": {"address":"peer/ext/changed"}
+      "agentSessionApi": {
+        "address": "agent/session/api",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ApiRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ApiResponse"
+            }
+          }
+        }
+      },
+      "agentEventsBus": {
+        "address": "agent/events/bus",
+        "messages": {
+          "event": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent"
+            }
+          }
+        }
+      },
+      "agentExtToolCatalog": {
+        "address": "agent/ext/tool-catalog",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolCatalogResponse"
+            }
+          }
+        }
+      },
+      "agentExtToolExecuteSelf": {
+        "address": "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-subagents",
+        "description": "Execute subagents orchestration tools",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-agent"
+        ],
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"
+            }
+          }
+        }
+      },
+      "agentExtCompactionFacts": {
+        "address": "agent/ext/compaction-facts",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsResponse"
+            }
+          }
+        }
+      },
+      "peerSessionControl": {
+        "address": "peer/session/control",
+        "messages": {
+          "request": {
+            "payload": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "peerExtDecorateRow": {
+        "address": "peer/ext/decorate-row"
+      },
+      "peerExtPanels": {
+        "address": "peer/ext/panels"
+      },
+      "peerExtPanelAction": {
+        "address": "peer/ext/panel-action"
+      },
+      "peerExtChrome": {
+        "address": "peer/ext/chrome"
+      },
+      "peerExtChanged": {
+        "address": "peer/ext/changed"
+      }
     },
     "operations": {
-      "callAgentApi": {"action":"send","channel":{"$ref":"#/channels/agentSessionApi"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/agentSessionApi/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentSessionApi"},"messages":[{"$ref":"#/channels/agentSessionApi/messages/reply"}]}},
-      "onAgentEventsBus": {"action":"receive","channel":{"$ref":"#/channels/agentEventsBus"},"x-mode":"publish","x-locality":"local","messages":[{"$ref":"#/channels/agentEventsBus/messages/event"}]},
-      "onToolCatalog": {"action":"receive","channel":{"$ref":"#/channels/agentExtToolCatalog"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtToolCatalog/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtToolCatalog"},"messages":[{"$ref":"#/channels/agentExtToolCatalog/messages/reply"}]}},
-      "serveToolExecuteSelf": {"action":"receive","channel":{"$ref":"#/channels/agentExtToolExecuteSelf"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/agentExtToolExecuteSelf/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtToolExecuteSelf"},"messages":[{"$ref":"#/channels/agentExtToolExecuteSelf/messages/reply"}]}},
-      "onCompactionFacts": {"action":"receive","channel":{"$ref":"#/channels/agentExtCompactionFacts"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtCompactionFacts/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtCompactionFacts"},"messages":[{"$ref":"#/channels/agentExtCompactionFacts/messages/reply"}]}},
-      "controlPeerSession": {"action":"send","channel":{"$ref":"#/channels/peerSessionControl"},"x-mode":"request","x-locality":"local","x-optional":true,"summary":"Select or interrupt subagents from the chat session panel","messages":[{"$ref":"#/channels/peerSessionControl/messages/request"}]},
-      "onDecorateRow": {"action":"receive","channel":{"$ref":"#/channels/peerExtDecorateRow"},"x-mode":"gather","x-locality":"local"},
-      "onPanels": {"action":"receive","channel":{"$ref":"#/channels/peerExtPanels"},"x-mode":"gather","x-locality":"local"},
-      "onPanelAction": {"action":"receive","channel":{"$ref":"#/channels/peerExtPanelAction"},"x-mode":"gather","x-locality":"local"},
-      "onChrome": {"action":"receive","channel":{"$ref":"#/channels/peerExtChrome"},"x-mode":"gather","x-locality":"local"},
-      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true}
+      "callAgentApi": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/agentSessionApi"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/agentSessionApi/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentSessionApi"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentSessionApi/messages/reply"
+            }
+          ]
+        }
+      },
+      "onAgentEventsBus": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentEventsBus"
+        },
+        "x-mode": "publish",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentEventsBus/messages/event"
+          }
+        ]
+      },
+      "onToolCatalog": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtToolCatalog"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtToolCatalog/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtToolCatalog"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtToolCatalog/messages/reply"
+            }
+          ]
+        }
+      },
+      "serveToolExecuteSelf": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtToolExecuteSelf"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtToolExecuteSelf/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtToolExecuteSelf"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtToolExecuteSelf/messages/reply"
+            }
+          ]
+        }
+      },
+      "onCompactionFacts": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtCompactionFacts"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtCompactionFacts/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtCompactionFacts"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtCompactionFacts/messages/reply"
+            }
+          ]
+        }
+      },
+      "controlPeerSession": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerSessionControl"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-optional": true,
+        "summary": "Select or interrupt subagents from the chat session panel",
+        "messages": [
+          {
+            "$ref": "#/channels/peerSessionControl/messages/request"
+          }
+        ]
+      },
+      "onDecorateRow": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtDecorateRow"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "onPanels": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtPanels"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "onPanelAction": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtPanelAction"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "onChrome": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtChrome"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "notifyPeerChanged": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerExtChanged"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-optional": true
+      }
     }
   }
 }

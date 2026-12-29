@@ -1,6 +1,6 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-provider",
-  "version": "0.1.2-dev.5",
+  "version": "0.1.2-rc.1",
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_provider.wasm",
@@ -8,63 +8,1191 @@
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-provider",
-      "version": "0.1.2-dev.5",
+      "version": "0.1.2-rc.1",
       "description": "LLM provider configuration, model catalog, and streaming completion service."
     },
     "channels": {
-      "kernelConfigProviders": { "address": "kernel/config/providers", "description": "Read and update shared config section `providers`" },
-      "kernelConfigReload": { "address": "kernel/config/reload", "description": "Reload shared central configuration from disk" },
-      "kernelConfigChanged": { "address": "kernel/config/changed", "description": "Shared configuration section change notification" },
-      "providerCatalogRead": { "address": "provider/catalog/read", "description": "Read sanitized model catalog", "x-default-permissions": "allow", "messages": { "reply": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
-      "providerCatalogReload": { "address": "provider/catalog/reload", "description": "Reload provider configuration and republish catalog", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-peer", "ghcr.io/sheason2019/ride-std-chat"], "messages": { "reply": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
-      "providerConfigRpc": { "address": "provider/config/rpc", "description": "Inspect, validate, and save provider configurations", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-chat"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProvidersRequest" } } } },
-      "providerModelsLive": { "address": "provider/models/live", "description": "Broadcast refreshed model catalog snapshots", "x-default-permissions": "allow", "messages": { "event": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
-      "providerLlmStream": { "address": "provider/llm/stream", "description": "Stream LLM completion deltas", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProviderStreamRequest" } }, "delta": { "payload": { "type": "array", "items": { "$ref": "#/components/schemas/PromptDelta" } } } } }
+      "kernelConfigProviders": {
+        "address": "kernel/config/providers",
+        "description": "Read and update shared config section `providers`"
+      },
+      "kernelConfigReload": {
+        "address": "kernel/config/reload",
+        "description": "Reload shared central configuration from disk"
+      },
+      "kernelConfigChanged": {
+        "address": "kernel/config/changed",
+        "description": "Shared configuration section change notification"
+      },
+      "providerCatalogRead": {
+        "address": "provider/catalog/read",
+        "description": "Read sanitized model catalog",
+        "x-default-permissions": "allow",
+        "messages": {
+          "reply": {
+            "payload": {
+              "$ref": "#/components/schemas/CatalogResponse"
+            }
+          }
+        }
+      },
+      "providerCatalogReload": {
+        "address": "provider/catalog/reload",
+        "description": "Reload provider configuration and republish catalog",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-peer",
+          "ghcr.io/sheason2019/ride-std-chat"
+        ],
+        "messages": {
+          "reply": {
+            "payload": {
+              "$ref": "#/components/schemas/CatalogResponse"
+            }
+          }
+        }
+      },
+      "providerConfigRpc": {
+        "address": "provider/config/rpc",
+        "description": "Inspect, validate, and save provider configurations",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-chat"
+        ],
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "#/components/schemas/ProvidersRequest"
+            }
+          }
+        }
+      },
+      "providerModelsLive": {
+        "address": "provider/models/live",
+        "description": "Broadcast refreshed model catalog snapshots",
+        "x-default-permissions": "allow",
+        "messages": {
+          "event": {
+            "payload": {
+              "$ref": "#/components/schemas/CatalogResponse"
+            }
+          }
+        }
+      },
+      "providerLlmStream": {
+        "address": "provider/llm/stream",
+        "description": "Stream LLM completion deltas",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-agent"
+        ],
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "#/components/schemas/ProviderStreamRequest"
+            }
+          },
+          "delta": {
+            "payload": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/PromptDelta"
+              }
+            }
+          }
+        }
+      }
     },
     "operations": {
-      "accessProvidersConfig": { "action": "send", "channel": { "$ref": "#/channels/kernelConfigProviders" }, "x-mode": "request", "x-locality": "central", "summary": "Read and update LLM provider configurations" },
-      "reloadKernelConfig": { "action": "send", "channel": { "$ref": "#/channels/kernelConfigReload" }, "x-mode": "request", "x-locality": "central", "summary": "Reload shared config from disk" },
-      "onConfigChanged": { "action": "receive", "channel": { "$ref": "#/channels/kernelConfigChanged" }, "x-mode": "publish", "x-locality": "local" },
-      "serveCatalogRead": { "action": "receive", "channel": { "$ref": "#/channels/providerCatalogRead" }, "x-mode": "request", "x-locality": "central", "reply": { "channel": { "$ref": "#/channels/providerCatalogRead" }, "messages": [{ "$ref": "#/channels/providerCatalogRead/messages/reply" }] } },
-      "serveCatalogReload": { "action": "receive", "channel": { "$ref": "#/channels/providerCatalogReload" }, "x-mode": "request", "x-locality": "central", "reply": { "channel": { "$ref": "#/channels/providerCatalogReload" }, "messages": [{ "$ref": "#/channels/providerCatalogReload/messages/reply" }] } },
-      "serveConfigRpc": { "action": "receive", "channel": { "$ref": "#/channels/providerConfigRpc" }, "x-mode": "request", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerConfigRpc/messages/request" }] },
-      "publishModelsLive": { "action": "send", "channel": { "$ref": "#/channels/providerModelsLive" }, "x-mode": "publish", "x-locality": "any", "messages": [{ "$ref": "#/channels/providerModelsLive/messages/event" }] },
-      "serveLlmStream": { "action": "receive", "channel": { "$ref": "#/channels/providerLlmStream" }, "x-mode": "request_stream", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerLlmStream/messages/request" }], "reply": { "channel": { "$ref": "#/channels/providerLlmStream" }, "messages": [{ "$ref": "#/channels/providerLlmStream/messages/delta" }] } }
+      "accessProvidersConfig": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelConfigProviders"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "summary": "Read and update LLM provider configurations"
+      },
+      "reloadKernelConfig": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelConfigReload"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "summary": "Reload shared config from disk"
+      },
+      "onConfigChanged": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/kernelConfigChanged"
+        },
+        "x-mode": "publish",
+        "x-locality": "local"
+      },
+      "serveCatalogRead": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/providerCatalogRead"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/providerCatalogRead"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/providerCatalogRead/messages/reply"
+            }
+          ]
+        }
+      },
+      "serveCatalogReload": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/providerCatalogReload"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/providerCatalogReload"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/providerCatalogReload/messages/reply"
+            }
+          ]
+        }
+      },
+      "serveConfigRpc": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/providerConfigRpc"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/providerConfigRpc/messages/request"
+          }
+        ]
+      },
+      "publishModelsLive": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/providerModelsLive"
+        },
+        "x-mode": "publish",
+        "x-locality": "any",
+        "messages": [
+          {
+            "$ref": "#/channels/providerModelsLive/messages/event"
+          }
+        ]
+      },
+      "serveLlmStream": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/providerLlmStream"
+        },
+        "x-mode": "request_stream",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/providerLlmStream/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/providerLlmStream"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/providerLlmStream/messages/delta"
+            }
+          ]
+        }
+      }
     },
     "components": {
       "schemas": {
-        "Base64Image": { "type": "object", "required": ["media_type", "data"], "properties": { "media_type": { "type": "string" }, "data": { "type": "string" } } },
-        "ImageSource": { "oneOf": [ { "type": "object", "required": ["Url"], "additionalProperties": false, "properties": { "Url": { "type": "string" } } }, { "type": "object", "required": ["Base64"], "additionalProperties": false, "properties": { "Base64": { "$ref": "#/components/schemas/Base64Image" } } } ] },
-        "Thinking": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" }, "signature": { "type": ["string", "null"] } } },
-        "ToolDisplayStyle": { "type": "string", "enum": ["Code", "Prose", "Path"] },
-        "ToolDisplayMeta": { "type": "object", "required": ["style", "tail_preview"], "properties": { "icon": { "type": ["string", "null"] }, "label": { "type": ["string", "null"] }, "label_i18n": { "anyOf": [ { "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" } ] }, "running_label": { "type": ["string", "null"] }, "running_label_i18n": { "anyOf": [ { "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" } ] }, "style": { "$ref": "#/components/schemas/ToolDisplayStyle" }, "tail_preview": { "type": "boolean" }, "summary_key": { "type": ["string", "null"] }, "location_key": { "type": ["string", "null"] } } },
-        "ToolResultBlock": { "oneOf": [ { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }, { "type": "object", "required": ["Image"], "additionalProperties": false, "properties": { "Image": { "$ref": "#/components/schemas/ImageSource" } } }, { "type": "object", "required": ["Info"], "additionalProperties": false, "properties": { "Info": { "type": "string" } } } ] },
-        "ToolCall": { "type": "object", "required": ["id", "name", "input_json"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "input_json": { "type": "string" }, "display": { "anyOf": [ { "$ref": "#/components/schemas/ToolDisplayMeta" }, { "type": "null" } ] } } },
-        "ToolResult": { "type": "object", "required": ["tool_use_id", "name", "content", "is_error"], "properties": { "tool_use_id": { "type": "string" }, "name": { "type": "string" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ToolResultBlock" } }, "is_error": { "type": "boolean" } } },
-        "ContentBlock": { "oneOf": [ { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }, { "type": "object", "required": ["Image"], "additionalProperties": false, "properties": { "Image": { "$ref": "#/components/schemas/ImageSource" } } }, { "type": "object", "required": ["Thinking"], "additionalProperties": false, "properties": { "Thinking": { "$ref": "#/components/schemas/Thinking" } } }, { "type": "object", "required": ["ToolCall"], "additionalProperties": false, "properties": { "ToolCall": { "$ref": "#/components/schemas/ToolCall" } } }, { "type": "object", "required": ["ToolResult"], "additionalProperties": false, "properties": { "ToolResult": { "$ref": "#/components/schemas/ToolResult" } } }, { "type": "object", "required": ["Info"], "additionalProperties": false, "properties": { "Info": { "type": "string" } } } ] },
-        "Usage": { "type": "object", "properties": { "input_tokens": { "type": ["integer", "null"], "format": "uint32" }, "output_tokens": { "type": ["integer", "null"], "format": "uint32" }, "cache_read_tokens": { "type": ["integer", "null"], "format": "uint32" }, "cache_write_tokens": { "type": ["integer", "null"], "format": "uint32" } } },
-        "FinishReason": { "oneOf": [ { "const": "Stop" }, { "const": "ToolCalls" }, { "const": "Length" }, { "type": "object", "required": ["Other"], "additionalProperties": false, "properties": { "Other": { "type": "string" } } } ] },
-        "Role": { "type": "string", "enum": ["System", "User", "Assistant", "ToolResult"] },
-        "Prompt": { "type": "object", "required": ["role", "content"], "properties": { "role": { "$ref": "#/components/schemas/Role" }, "content": { "type": "array", "items": { "$ref": "#/components/schemas/ContentBlock" } }, "extra_json": { "type": ["string", "null"] } } },
-        "ToolCallStart": { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
-        "PromptDelta": { "oneOf": [ { "type": "object", "required": ["Text"], "additionalProperties": false, "properties": { "Text": { "type": "string" } } }, { "type": "object", "required": ["Thinking"], "additionalProperties": false, "properties": { "Thinking": { "$ref": "#/components/schemas/Thinking" } } }, { "type": "object", "required": ["ToolCallStart"], "additionalProperties": false, "properties": { "ToolCallStart": { "$ref": "#/components/schemas/ToolCallStart" } } }, { "type": "object", "required": ["ToolCallStop"], "additionalProperties": false, "properties": { "ToolCallStop": { "$ref": "#/components/schemas/ToolCall" } } }, { "type": "object", "required": ["Usage"], "additionalProperties": false, "properties": { "Usage": { "$ref": "#/components/schemas/Usage" } } }, { "type": "object", "required": ["Finish"], "additionalProperties": false, "properties": { "Finish": { "$ref": "#/components/schemas/FinishReason" } } } ] },
-        "ToolSpec": { "type": "object", "required": ["name", "description", "input_schema_json"], "properties": { "name": { "type": "string" }, "description": { "type": "string" }, "input_schema_json": { "type": "string" }, "display": { "anyOf": [ { "$ref": "#/components/schemas/ToolDisplayMeta" }, { "type": "null" } ] } } },
-        "Effort": { "type": "string", "enum": ["Low", "Medium", "High", "Xhigh", "Max"] },
-        "ModelConfig": { "type": "object", "required": ["id", "max_output_tokens"], "properties": { "id": { "type": "string" }, "max_output_tokens": { "type": "integer", "format": "uint32" }, "effort": { "anyOf": [ { "$ref": "#/components/schemas/Effort" }, { "type": "null" } ] } } },
-        "ApiType": { "type": "string", "enum": ["OpenaiChatComplete", "OpenaiResponses", "AnthropicMessages"] },
-        "AuthStyle": { "type": "string", "enum": ["XApiKey", "Bearer"] },
-        "ProviderConfig": { "type": "object", "required": ["api_type", "base_url", "api_key", "auth_style"], "properties": { "api_type": { "$ref": "#/components/schemas/ApiType" }, "base_url": { "type": "string" }, "api_key": { "type": "string" }, "auth_style": { "$ref": "#/components/schemas/AuthStyle" } } },
-        "Failure": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string" }, "message": { "type": "string" }, "status": { "type": ["integer", "null"], "format": "uint16" }, "detail": { "type": ["string", "null"] } } },
-        "ProviderStreamRequest": { "type": "object", "required": ["session_id", "model", "prompts", "tools", "disable_tools"], "properties": { "session_id": { "type": "string" }, "model": { "type": "string" }, "effort": { "anyOf": [ { "$ref": "#/components/schemas/Effort" }, { "type": "null" } ] }, "prompts": { "type": "array", "items": { "$ref": "#/components/schemas/Prompt" } }, "tools": { "type": "array", "items": { "$ref": "#/components/schemas/ToolSpec" } }, "disable_tools": { "type": "boolean" } } },
-        "PublicModel": { "type": "object", "required": ["name", "provider", "id", "max_output_tokens", "efforts", "vision"], "properties": { "name": { "type": "string" }, "provider": { "type": "string" }, "id": { "type": "string" }, "context_length": { "type": ["integer", "null"], "format": "uint32" }, "max_output_tokens": { "type": "integer", "format": "uint32" }, "efforts": { "type": "array", "items": { "$ref": "#/components/schemas/Effort" } }, "compact_effort": { "anyOf": [ { "$ref": "#/components/schemas/Effort" }, { "type": "null" } ] }, "vision": { "type": "boolean" } } },
-        "CatalogResponse": { "type": "object", "required": ["models"], "properties": { "models": { "type": "array", "items": { "$ref": "#/components/schemas/PublicModel" } } } },
-        "IntegrationDescriptor": { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
-        "ProviderModelSpec": { "type": "object", "required": ["input", "effort"], "properties": { "id": { "type": ["string", "null"] }, "context_length": { "type": ["integer", "null"], "format": "uint32" }, "max_output_tokens": { "type": ["integer", "null"], "format": "uint32" }, "input": { "type": "array", "items": { "type": "string" } }, "effort": { "type": "array", "items": { "type": "string" } } } },
-        "ProviderView": { "type": "object", "required": ["name", "api_key_configured", "models"], "properties": { "name": { "type": "string" }, "integration": { "type": ["string", "null"] }, "api_type": { "type": ["string", "null"] }, "auth_header": { "type": ["string", "null"] }, "base_url": { "type": ["string", "null"] }, "api_key_configured": { "type": "boolean" }, "api_key_hint": { "type": ["string", "null"] }, "models": { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/ProviderModelSpec" } } } },
-        "ProviderInput": { "type": "object", "required": ["name", "clear_api_key", "models"], "properties": { "name": { "type": "string" }, "integration": { "type": ["string", "null"] }, "api_type": { "type": ["string", "null"] }, "auth_header": { "type": ["string", "null"] }, "base_url": { "type": ["string", "null"] }, "api_key": { "type": ["string", "null"] }, "clear_api_key": { "type": "boolean" }, "models": { "type": "object", "additionalProperties": { "$ref": "#/components/schemas/ProviderModelSpec" } } } },
-        "ProvidersRequest": { "oneOf": [ { "const": "Get" }, { "type": "object", "required": ["Validate"], "additionalProperties": false, "properties": { "Validate": { "type": "array", "items": { "$ref": "#/components/schemas/ProviderInput" } } } }, { "type": "object", "required": ["Save"], "additionalProperties": false, "properties": { "Save": { "type": "array", "items": { "$ref": "#/components/schemas/ProviderInput" } } } } ] },
-        "ProvidersResponse": { "type": "object", "required": ["integrations", "providers"], "properties": { "integrations": { "type": "array", "items": { "$ref": "#/components/schemas/IntegrationDescriptor" } }, "providers": { "type": "array", "items": { "$ref": "#/components/schemas/ProviderView" } } } },
-        "ProvidersApplyResponse": { "type": "object", "required": ["ok", "issues", "providers"], "properties": { "ok": { "type": "boolean" }, "issues": { "type": "array", "items": { "type": "string" } }, "providers": { "type": "array", "items": { "$ref": "#/components/schemas/ProviderView" } } } }
+        "Base64Image": {
+          "type": "object",
+          "required": [
+            "media_type",
+            "data"
+          ],
+          "properties": {
+            "media_type": {
+              "type": "string"
+            },
+            "data": {
+              "type": "string"
+            }
+          }
+        },
+        "ImageSource": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Url"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Url": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Base64"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Base64": {
+                  "$ref": "#/components/schemas/Base64Image"
+                }
+              }
+            }
+          ]
+        },
+        "Thinking": {
+          "type": "object",
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "signature": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "ToolDisplayStyle": {
+          "type": "string",
+          "enum": [
+            "Code",
+            "Prose",
+            "Path"
+          ]
+        },
+        "ToolDisplayMeta": {
+          "type": "object",
+          "required": [
+            "style",
+            "tail_preview"
+          ],
+          "properties": {
+            "icon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label_i18n": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "running_label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "running_label_i18n": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "style": {
+              "$ref": "#/components/schemas/ToolDisplayStyle"
+            },
+            "tail_preview": {
+              "type": "boolean"
+            },
+            "summary_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "location_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "ToolResultBlock": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Text"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Text": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Image"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Image": {
+                  "$ref": "#/components/schemas/ImageSource"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Info"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Info": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "ToolCall": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "input_json"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "input_json": {
+              "type": "string"
+            },
+            "display": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ToolDisplayMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "ToolResult": {
+          "type": "object",
+          "required": [
+            "tool_use_id",
+            "name",
+            "content",
+            "is_error"
+          ],
+          "properties": {
+            "tool_use_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ToolResultBlock"
+              }
+            },
+            "is_error": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ContentBlock": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Text"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Text": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Image"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Image": {
+                  "$ref": "#/components/schemas/ImageSource"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Thinking"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Thinking": {
+                  "$ref": "#/components/schemas/Thinking"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "ToolCall"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "ToolCall": {
+                  "$ref": "#/components/schemas/ToolCall"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "ToolResult"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "ToolResult": {
+                  "$ref": "#/components/schemas/ToolResult"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Info"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Info": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "Usage": {
+          "type": "object",
+          "properties": {
+            "input_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            },
+            "output_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            },
+            "cache_read_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            },
+            "cache_write_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            }
+          }
+        },
+        "FinishReason": {
+          "oneOf": [
+            {
+              "const": "Stop"
+            },
+            {
+              "const": "ToolCalls"
+            },
+            {
+              "const": "Length"
+            },
+            {
+              "type": "object",
+              "required": [
+                "Other"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Other": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        },
+        "Role": {
+          "type": "string",
+          "enum": [
+            "System",
+            "User",
+            "Assistant",
+            "ToolResult"
+          ]
+        },
+        "Prompt": {
+          "type": "object",
+          "required": [
+            "role",
+            "content"
+          ],
+          "properties": {
+            "role": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "content": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ContentBlock"
+              }
+            },
+            "extra_json": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "ToolCallStart": {
+          "type": "object",
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        "PromptDelta": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Text"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Text": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Thinking"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Thinking": {
+                  "$ref": "#/components/schemas/Thinking"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "ToolCallStart"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "ToolCallStart": {
+                  "$ref": "#/components/schemas/ToolCallStart"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "ToolCallStop"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "ToolCallStop": {
+                  "$ref": "#/components/schemas/ToolCall"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Usage"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Usage": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Finish"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Finish": {
+                  "$ref": "#/components/schemas/FinishReason"
+                }
+              }
+            }
+          ]
+        },
+        "ToolSpec": {
+          "type": "object",
+          "required": [
+            "name",
+            "description",
+            "input_schema_json"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "input_schema_json": {
+              "type": "string"
+            },
+            "display": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ToolDisplayMeta"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "Effort": {
+          "type": "string",
+          "enum": [
+            "Low",
+            "Medium",
+            "High",
+            "Xhigh",
+            "Max"
+          ]
+        },
+        "ModelConfig": {
+          "type": "object",
+          "required": [
+            "id",
+            "max_output_tokens"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "format": "uint32"
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Effort"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "ApiType": {
+          "type": "string",
+          "enum": [
+            "OpenaiChatComplete",
+            "OpenaiResponses",
+            "AnthropicMessages"
+          ]
+        },
+        "AuthStyle": {
+          "type": "string",
+          "enum": [
+            "XApiKey",
+            "Bearer"
+          ]
+        },
+        "ProviderConfig": {
+          "type": "object",
+          "required": [
+            "api_type",
+            "base_url",
+            "api_key",
+            "auth_style"
+          ],
+          "properties": {
+            "api_type": {
+              "$ref": "#/components/schemas/ApiType"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "api_key": {
+              "type": "string"
+            },
+            "auth_style": {
+              "$ref": "#/components/schemas/AuthStyle"
+            }
+          }
+        },
+        "Failure": {
+          "type": "object",
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint16"
+            },
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "ProviderStreamRequest": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "model",
+            "prompts",
+            "tools",
+            "disable_tools"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Effort"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "prompts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Prompt"
+              }
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ToolSpec"
+              }
+            },
+            "disable_tools": {
+              "type": "boolean"
+            }
+          }
+        },
+        "PublicModel": {
+          "type": "object",
+          "required": [
+            "name",
+            "provider",
+            "id",
+            "max_output_tokens",
+            "efforts",
+            "vision"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "context_length": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "format": "uint32"
+            },
+            "efforts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Effort"
+              }
+            },
+            "compact_effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Effort"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "vision": {
+              "type": "boolean"
+            }
+          }
+        },
+        "CatalogResponse": {
+          "type": "object",
+          "required": [
+            "models"
+          ],
+          "properties": {
+            "models": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/PublicModel"
+              }
+            }
+          }
+        },
+        "IntegrationDescriptor": {
+          "type": "object",
+          "required": [
+            "id",
+            "name"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        "ProviderModelSpec": {
+          "type": "object",
+          "required": [
+            "input",
+            "effort"
+          ],
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "context_length": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            },
+            "max_output_tokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32"
+            },
+            "input": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "effort": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "ProviderView": {
+          "type": "object",
+          "required": [
+            "name",
+            "api_key_configured",
+            "models"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "integration": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "api_type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "auth_header": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "base_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "api_key_configured": {
+              "type": "boolean"
+            },
+            "api_key_hint": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/ProviderModelSpec"
+              }
+            }
+          }
+        },
+        "ProviderInput": {
+          "type": "object",
+          "required": [
+            "name",
+            "clear_api_key",
+            "models"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "integration": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "api_type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "auth_header": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "base_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "api_key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "clear_api_key": {
+              "type": "boolean"
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/components/schemas/ProviderModelSpec"
+              }
+            }
+          }
+        },
+        "ProvidersRequest": {
+          "oneOf": [
+            {
+              "const": "Get"
+            },
+            {
+              "type": "object",
+              "required": [
+                "Validate"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Validate": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderInput"
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": [
+                "Save"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Save": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderInput"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ProvidersResponse": {
+          "type": "object",
+          "required": [
+            "integrations",
+            "providers"
+          ],
+          "properties": {
+            "integrations": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/IntegrationDescriptor"
+              }
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ProviderView"
+              }
+            }
+          }
+        },
+        "ProvidersApplyResponse": {
+          "type": "object",
+          "required": [
+            "ok",
+            "issues",
+            "providers"
+          ],
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "issues": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ProviderView"
+              }
+            }
+          }
+        }
       }
     }
   }

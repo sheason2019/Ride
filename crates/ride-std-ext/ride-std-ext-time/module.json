@@ -1,39 +1,226 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-time",
-  "version": "0.1.2-dev.5",
+  "version": "0.1.2-rc.1",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_time.wasm",
   "asyncapi": {
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-ext-time",
-      "version": "0.1.2-dev.5",
+      "version": "0.1.2-rc.1",
       "description": "Zero-permission time annotation extension."
     },
     "channels": {
-      "agentEventsBus": {"address":"agent/events/bus","messages":{"event":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent"}}}},
-      "agentExtInstruction": {"address":"agent/ext/instruction","messages":{"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionResponse"}}}},
-      "agentExtPromptIngest": {"address":"agent/ext/prompt-ingest","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestResponse"}}}},
-      "agentExtToolAnnotate": {"address":"agent/ext/tool-annotate","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolAnnotateRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolAnnotateResponse"}}}},
-      "agentExtAssistantAnnotate": {"address":"agent/ext/assistant-annotate","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AssistantAnnotateRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AssistantAnnotateResponse"}}}},
-      "peerExtDecorateRow": {"address":"peer/ext/decorate-row"},
-      "peerExtDecorateAgents": {"address":"peer/ext/decorate-agents"},
-      "peerExtChanged": {"address":"peer/ext/changed"}
+      "agentEventsBus": {
+        "address": "agent/events/bus",
+        "messages": {
+          "event": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent"
+            }
+          }
+        }
+      },
+      "agentExtInstruction": {
+        "address": "agent/ext/instruction",
+        "messages": {
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionResponse"
+            }
+          }
+        }
+      },
+      "agentExtPromptIngest": {
+        "address": "agent/ext/prompt-ingest",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/PromptIngestResponse"
+            }
+          }
+        }
+      },
+      "agentExtToolAnnotate": {
+        "address": "agent/ext/tool-annotate",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolAnnotateRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolAnnotateResponse"
+            }
+          }
+        }
+      },
+      "agentExtAssistantAnnotate": {
+        "address": "agent/ext/assistant-annotate",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AssistantAnnotateRequest"
+            }
+          },
+          "reply": {
+            "payload": {
+              "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AssistantAnnotateResponse"
+            }
+          }
+        }
+      },
+      "peerExtDecorateRow": {
+        "address": "peer/ext/decorate-row"
+      },
+      "peerExtDecorateAgents": {
+        "address": "peer/ext/decorate-agents"
+      },
+      "peerExtChanged": {
+        "address": "peer/ext/changed"
+      }
     },
     "operations": {
-      "onAgentEventsBus": {"action":"receive","channel":{"$ref":"#/channels/agentEventsBus"},"x-mode":"publish","x-locality":"local","messages":[{"$ref":"#/channels/agentEventsBus/messages/event"}]},
-      "onInstruction": {"action":"receive","channel":{"$ref":"#/channels/agentExtInstruction"},"x-mode":"gather","x-locality":"local","reply":{"channel":{"$ref":"#/channels/agentExtInstruction"},"messages":[{"$ref":"#/channels/agentExtInstruction/messages/reply"}]}},
-      "onPromptIngest": {"action":"receive","channel":{"$ref":"#/channels/agentExtPromptIngest"},"x-mode":"gather","x-locality":"central","messages":[{"$ref":"#/channels/agentExtPromptIngest/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtPromptIngest"},"messages":[{"$ref":"#/channels/agentExtPromptIngest/messages/reply"}]}},
-      "onToolAnnotate": {"action":"receive","channel":{"$ref":"#/channels/agentExtToolAnnotate"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtToolAnnotate/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtToolAnnotate"},"messages":[{"$ref":"#/channels/agentExtToolAnnotate/messages/reply"}]}},
-      "onAssistantAnnotate": {"action":"receive","channel":{"$ref":"#/channels/agentExtAssistantAnnotate"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtAssistantAnnotate/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtAssistantAnnotate"},"messages":[{"$ref":"#/channels/agentExtAssistantAnnotate/messages/reply"}]}},
-      "onDecorateRow": {"action":"receive","channel":{"$ref":"#/channels/peerExtDecorateRow"},"x-mode":"gather","x-locality":"local"},
-      "onDecorateAgents": {"action":"receive","channel":{"$ref":"#/channels/peerExtDecorateAgents"},"x-mode":"gather","x-locality":"local"},
-      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true}
+      "onAgentEventsBus": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentEventsBus"
+        },
+        "x-mode": "publish",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentEventsBus/messages/event"
+          }
+        ]
+      },
+      "onInstruction": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtInstruction"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtInstruction"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtInstruction/messages/reply"
+            }
+          ]
+        }
+      },
+      "onPromptIngest": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtPromptIngest"
+        },
+        "x-mode": "gather",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtPromptIngest/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtPromptIngest"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtPromptIngest/messages/reply"
+            }
+          ]
+        }
+      },
+      "onToolAnnotate": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtToolAnnotate"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtToolAnnotate/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtToolAnnotate"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtToolAnnotate/messages/reply"
+            }
+          ]
+        }
+      },
+      "onAssistantAnnotate": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/agentExtAssistantAnnotate"
+        },
+        "x-mode": "gather",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/agentExtAssistantAnnotate/messages/request"
+          }
+        ],
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/agentExtAssistantAnnotate"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/agentExtAssistantAnnotate/messages/reply"
+            }
+          ]
+        }
+      },
+      "onDecorateRow": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtDecorateRow"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "onDecorateAgents": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/peerExtDecorateAgents"
+        },
+        "x-mode": "gather",
+        "x-locality": "local"
+      },
+      "notifyPeerChanged": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerExtChanged"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-optional": true
+      }
     },
     "components": {
       "schemas": {
-        "AgentView": {"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AgentView"},
-        "RecordEntry": {"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/RecordEntry"}
+        "AgentView": {
+          "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/AgentView"
+        },
+        "RecordEntry": {
+          "$ref": "../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/RecordEntry"
+        }
       }
     }
   }

@@ -1,6 +1,6 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-chat",
-  "version": "0.1.2-dev.5",
+  "version": "0.1.2-rc.1",
   "protocol": "0.1.2",
   "essential": true,
   "wasm": "ride_std_chat.wasm",
@@ -9,58 +9,341 @@
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-chat",
-      "version": "0.1.2-dev.5",
+      "version": "0.1.2-rc.1",
       "description": "Isomorphic Chat UI (Web iframe & declarative TUI) and config coordinator."
     },
     "channels": {
-      "tauriExtEntries": {"address":"tauri/ext/entries"},
-      "kernelConfigReload": {"address":"kernel/config/reload"},
-      "kernelStateRead": {"address":"kernel/state/read"},
-      "kernelStateWriteActiveAgent": {"address":"kernel/state/write/ride-std.active-agent"},
-      "kernelStateChanged": {"address":"kernel/state/changed"},
-      "kernelClipboardRead": {"address":"kernel/clipboard/read","description":"Paste images from the system clipboard in the TUI composer"},
-      "peerSessionRead": {"address":"peer/session/read","messages":{"request":{"payload":{"type":"object","required":["op"],"properties":{"op":{"type":"string"}}}}}},
-      "peerSessionControl": {"address":"peer/session/control","messages":{"request":{"payload":{"type":"object","required":["op"],"properties":{"op":{"type":"string"}}}}}},
-      "peerSessionStream": {"address":"peer/session/stream"},
-      "peerMediaRead": {"address":"peer/media/read"},
-      "peerExtPaste": {"address":"peer/ext/paste"},
-      "providerConfigRpc": {"address":"provider/config/rpc","messages":{"request":{"payload":{"$ref":"../ride-std-provider/module.json#/asyncapi/components/schemas/ProvidersRequest"}}}},
-      "agentExtConfigSchema": {"address":"agent/ext/config-schema","description":"Gather agent-scoped configuration schemas","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-agent"]},
-      "agentExtConfigApply": {"address":"agent/ext/config-apply/**"},
-      "chatConfigRpc": {"address":"chat/config/rpc","description":"Central configuration coordination RPC","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-chat"]},
-      "chatConfigSchema": {"address":"chat/config/schema","description":"Gather declarative configuration schemas from modules","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-mcp"]},
-      "chatConfigApply": {"address":"chat/config/apply/**"},
-      "chatExtMiniapps": {"address":"chat/ext/miniapps","description":"Gather MiniApp entries for ride-std-chat","x-default-permissions":"allow","messages":{"reply":{"payload":{"type":"object","required":["miniapps"],"properties":{"miniapps":{"type":"array","items":{"type":"object"}}}}}}}
+      "tauriExtEntries": {
+        "address": "tauri/ext/entries"
+      },
+      "kernelConfigReload": {
+        "address": "kernel/config/reload"
+      },
+      "kernelStateRead": {
+        "address": "kernel/state/read"
+      },
+      "kernelStateWriteActiveAgent": {
+        "address": "kernel/state/write/ride-std.active-agent"
+      },
+      "kernelStateChanged": {
+        "address": "kernel/state/changed"
+      },
+      "kernelClipboardRead": {
+        "address": "kernel/clipboard/read",
+        "description": "Paste images from the system clipboard in the TUI composer"
+      },
+      "peerSessionRead": {
+        "address": "peer/session/read",
+        "messages": {
+          "request": {
+            "payload": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "peerSessionControl": {
+        "address": "peer/session/control",
+        "messages": {
+          "request": {
+            "payload": {
+              "type": "object",
+              "required": [
+                "op"
+              ],
+              "properties": {
+                "op": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "peerSessionStream": {
+        "address": "peer/session/stream"
+      },
+      "peerMediaRead": {
+        "address": "peer/media/read"
+      },
+      "peerExtPaste": {
+        "address": "peer/ext/paste"
+      },
+      "providerConfigRpc": {
+        "address": "provider/config/rpc",
+        "messages": {
+          "request": {
+            "payload": {
+              "$ref": "../ride-std-provider/module.json#/asyncapi/components/schemas/ProvidersRequest"
+            }
+          }
+        }
+      },
+      "agentExtConfigSchema": {
+        "address": "agent/ext/config-schema",
+        "description": "Gather agent-scoped configuration schemas",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-agent"
+        ]
+      },
+      "agentExtConfigApply": {
+        "address": "agent/ext/config-apply/**"
+      },
+      "chatConfigRpc": {
+        "address": "chat/config/rpc",
+        "description": "Central configuration coordination RPC",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-chat"
+        ]
+      },
+      "chatConfigSchema": {
+        "address": "chat/config/schema",
+        "description": "Gather declarative configuration schemas from modules",
+        "x-default-permissions": "approve",
+        "x-allow-list": [
+          "ghcr.io/sheason2019/ride-std-ext-mcp"
+        ]
+      },
+      "chatConfigApply": {
+        "address": "chat/config/apply/**"
+      },
+      "chatExtMiniapps": {
+        "address": "chat/ext/miniapps",
+        "description": "Gather MiniApp entries for ride-std-chat",
+        "x-default-permissions": "allow",
+        "messages": {
+          "reply": {
+            "payload": {
+              "type": "object",
+              "required": [
+                "miniapps"
+              ],
+              "properties": {
+                "miniapps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "operations": {
-      "onTauriEntries": {"action":"receive","channel":{"$ref":"#/channels/tauriExtEntries"},"x-mode":"gather","x-locality":"any"},
-      "reloadKernelConfig": {"action":"send","channel":{"$ref":"#/channels/kernelConfigReload"},"x-mode":"request","x-locality":"central"},
-      "readState": {"action":"send","channel":{"$ref":"#/channels/kernelStateRead"},"x-mode":"request","x-locality":"local"},
-      "writeActiveAgent": {"action":"send","channel":{"$ref":"#/channels/kernelStateWriteActiveAgent"},"x-mode":"request","x-locality":"local"},
-      "onStateChanged": {"action":"receive","channel":{"$ref":"#/channels/kernelStateChanged"},"x-mode":"publish","x-locality":"local"},
-      "readClipboard": {"action":"send","channel":{"$ref":"#/channels/kernelClipboardRead"},"x-mode":"virtual","x-locality":"local","x-optional":true},
-      "readPeerSession": {"action":"send","channel":{"$ref":"#/channels/peerSessionRead"},"x-mode":"request","x-locality":"local","messages":[{"$ref":"#/channels/peerSessionRead/messages/request"}]},
-      "controlPeerSession": {"action":"send","channel":{"$ref":"#/channels/peerSessionControl"},"x-mode":"request","x-locality":"local","messages":[{"$ref":"#/channels/peerSessionControl/messages/request"}]},
-      "streamPeerSession": {"action":"send","channel":{"$ref":"#/channels/peerSessionStream"},"x-mode":"request_stream","x-locality":"local"},
-      "readPeerMedia": {"action":"send","channel":{"$ref":"#/channels/peerMediaRead"},"x-mode":"request","x-locality":"local"},
-      "callPaste": {"action":"send","channel":{"$ref":"#/channels/peerExtPaste"},"x-mode":"request","x-locality":"local","x-optional":true},
-      "callProviderConfig": {"action":"send","channel":{"$ref":"#/channels/providerConfigRpc"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/providerConfigRpc/messages/request"}]},
-      "gatherAgentConfigSchema": {"action":"send","channel":{"$ref":"#/channels/agentExtConfigSchema"},"x-mode":"gather","x-locality":"central"},
-      "applyAgentConfig": {"action":"send","channel":{"$ref":"#/channels/agentExtConfigApply"},"x-mode":"request","x-locality":"central","x-optional":true},
-      "serveConfigRpc": {"action":"receive","channel":{"$ref":"#/channels/chatConfigRpc"},"x-mode":"request","x-locality":"central"},
-      "callConfigRpc": {"action":"send","channel":{"$ref":"#/channels/chatConfigRpc"},"x-mode":"request","x-locality":"central"},
-      "gatherConfigSchema": {"action":"send","channel":{"$ref":"#/channels/chatConfigSchema"},"x-mode":"gather","x-locality":"any"},
-      "applyModuleConfig": {"action":"send","channel":{"$ref":"#/channels/chatConfigApply"},"x-mode":"request","x-locality":"central","x-optional":true},
-      "gatherMiniapps": {"action":"send","channel":{"$ref":"#/channels/chatExtMiniapps"},"x-mode":"gather","x-locality":"any","reply":{"channel":{"$ref":"#/channels/chatExtMiniapps"},"messages":[{"$ref":"#/channels/chatExtMiniapps/messages/reply"}]}}
+      "onTauriEntries": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/tauriExtEntries"
+        },
+        "x-mode": "gather",
+        "x-locality": "any"
+      },
+      "reloadKernelConfig": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelConfigReload"
+        },
+        "x-mode": "request",
+        "x-locality": "central"
+      },
+      "readState": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelStateRead"
+        },
+        "x-mode": "request",
+        "x-locality": "local"
+      },
+      "writeActiveAgent": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelStateWriteActiveAgent"
+        },
+        "x-mode": "request",
+        "x-locality": "local"
+      },
+      "onStateChanged": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/kernelStateChanged"
+        },
+        "x-mode": "publish",
+        "x-locality": "local"
+      },
+      "readClipboard": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/kernelClipboardRead"
+        },
+        "x-mode": "virtual",
+        "x-locality": "local",
+        "x-optional": true
+      },
+      "readPeerSession": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerSessionRead"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/peerSessionRead/messages/request"
+          }
+        ]
+      },
+      "controlPeerSession": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerSessionControl"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "messages": [
+          {
+            "$ref": "#/channels/peerSessionControl/messages/request"
+          }
+        ]
+      },
+      "streamPeerSession": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerSessionStream"
+        },
+        "x-mode": "request_stream",
+        "x-locality": "local"
+      },
+      "readPeerMedia": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerMediaRead"
+        },
+        "x-mode": "request",
+        "x-locality": "local"
+      },
+      "callPaste": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/peerExtPaste"
+        },
+        "x-mode": "request",
+        "x-locality": "local",
+        "x-optional": true
+      },
+      "callProviderConfig": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/providerConfigRpc"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "messages": [
+          {
+            "$ref": "#/channels/providerConfigRpc/messages/request"
+          }
+        ]
+      },
+      "gatherAgentConfigSchema": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/agentExtConfigSchema"
+        },
+        "x-mode": "gather",
+        "x-locality": "central"
+      },
+      "applyAgentConfig": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/agentExtConfigApply"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "x-optional": true
+      },
+      "serveConfigRpc": {
+        "action": "receive",
+        "channel": {
+          "$ref": "#/channels/chatConfigRpc"
+        },
+        "x-mode": "request",
+        "x-locality": "central"
+      },
+      "callConfigRpc": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/chatConfigRpc"
+        },
+        "x-mode": "request",
+        "x-locality": "central"
+      },
+      "gatherConfigSchema": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/chatConfigSchema"
+        },
+        "x-mode": "gather",
+        "x-locality": "any"
+      },
+      "applyModuleConfig": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/chatConfigApply"
+        },
+        "x-mode": "request",
+        "x-locality": "central",
+        "x-optional": true
+      },
+      "gatherMiniapps": {
+        "action": "send",
+        "channel": {
+          "$ref": "#/channels/chatExtMiniapps"
+        },
+        "x-mode": "gather",
+        "x-locality": "any",
+        "reply": {
+          "channel": {
+            "$ref": "#/channels/chatExtMiniapps"
+          },
+          "messages": [
+            {
+              "$ref": "#/channels/chatExtMiniapps/messages/reply"
+            }
+          ]
+        }
+      }
     },
     "components": {
       "schemas": {
-        "ProvidersResponse": {"$ref":"../ride-std-provider/module.json#/asyncapi/components/schemas/ProvidersResponse"},
-        "ProvidersApplyResponse": {"$ref":"../ride-std-provider/module.json#/asyncapi/components/schemas/ProvidersApplyResponse"},
-        "PeerSnapshot": {"$ref":"../ride-std-peer/module.json#/asyncapi/components/schemas/PeerSnapshot"},
-        "PromptView": {"$ref":"../ride-std-peer/module.json#/asyncapi/components/schemas/PromptView"},
-        "ConversationMove": {"$ref":"../ride-std-peer/module.json#/asyncapi/components/schemas/ConversationMove"},
-        "SlashAnswer": {"$ref":"../ride-std-peer/module.json#/asyncapi/components/schemas/SlashAnswer"}
+        "ProvidersResponse": {
+          "$ref": "../ride-std-provider/module.json#/asyncapi/components/schemas/ProvidersResponse"
+        },
+        "ProvidersApplyResponse": {
+          "$ref": "../ride-std-provider/module.json#/asyncapi/components/schemas/ProvidersApplyResponse"
+        },
+        "PeerSnapshot": {
+          "$ref": "../ride-std-peer/module.json#/asyncapi/components/schemas/PeerSnapshot"
+        },
+        "PromptView": {
+          "$ref": "../ride-std-peer/module.json#/asyncapi/components/schemas/PromptView"
+        },
+        "ConversationMove": {
+          "$ref": "../ride-std-peer/module.json#/asyncapi/components/schemas/ConversationMove"
+        },
+        "SlashAnswer": {
+          "$ref": "../ride-std-peer/module.json#/asyncapi/components/schemas/SlashAnswer"
+        }
       }
     }
   }
