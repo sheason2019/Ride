@@ -2,7 +2,7 @@
 //! 1. Two-tier state machine & two-step Layer 1 boot flow:
 //!    Central List -> Enter -> Central Detail -> Enter/c -> Layer 2 Workspace / EmptyWorkspaceScreen,
 //!    plus Esc back to List, Ctrl+D round-trip, add/remove remote central, and footer isolation.
-//! 2. Pure Router flows (Keep-Alive, Modal Stack, Ctrl+K Command Palette, Topic sync, Split layout)
+//! 2. Pure Router flows (Keep-Alive, Modal Stack, Tab switching, Topic sync, Split layout)
 
 mod common;
 
@@ -14,7 +14,6 @@ use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_ratatui::HostInput;
 use ride_ratatui::runtime::create_tui_extension;
 use ride_ratatui::screens::CentralSubView;
-use ride_ratatui::types::CommandSpec;
 use tempfile::TempDir;
 
 use common::{
@@ -187,14 +186,18 @@ async fn two_tier_state_machine_and_ctrl_d_roundtrip_with_real_central() {
         host.sync_from_peer();
         let (frame, _) = render_wide_text(&mut host, 100, 26).await;
         layer1_view = frame;
-        if layer1_view.contains("local/test-alpha") && layer1_view.contains("1 视图") {
+        if layer1_view.contains("local/test-alpha") && layer1_view.contains("2 个 TUI 视图") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(layer1_view.contains("进入工作区"), "{layer1_view}");
     assert!(layer1_view.contains("local/test-alpha"), "{layer1_view}");
-    assert!(layer1_view.contains("1 视图"), "{layer1_view}");
+    assert!(layer1_view.contains("2 个 TUI 视图"), "{layer1_view}");
+    assert!(
+        layer1_view.contains("已启用") && !layer1_view.contains("›"),
+        "{layer1_view}"
+    );
 
     host.handle_input(HostInput::Key(ctrl('d')), area).await;
     assert!(!host.is_layer1_active());
@@ -229,20 +232,8 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
         "s1:\n{s1}"
     );
 
-    // 2. Ctrl+K Command Palette aggregates commands & navigates to /page-b.
-    host.handle_input(HostInput::Key(ctrl('k')), area).await;
-    assert!(host.palette.is_open());
-    let (pal_view, _) = render_wide_text(&mut host, 100, 24).await;
-    assert!(pal_view.contains("命令面板 (Ctrl+K)"));
-    assert!(pal_view.contains("Alpha: Open Page B"));
-
-    for ch in "Open Page B".chars() {
-        host.handle_input(HostInput::Key(char_key(ch)), area).await;
-    }
-    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
-        .await;
-    assert!(!host.palette.is_open());
-
+    // 2. Switch to /page-b via Alt+2 (L0 tab shortcut).
+    host.handle_input(HostInput::Key(alt('2')), area).await;
     let (page_b, _) = render_frame_text(&mut host, 100, 24).await;
     assert!(
         page_b.contains("ROUTE=/page-b"),
@@ -267,7 +258,7 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
 
     // 5. Modal Route open/clear/render/Esc pop.
     host.handle_input(HostInput::Key(char_key('m')), area).await;
-    assert_eq!(host.router.modal_stack.len(), 1);
+    assert_eq!(host.router.active_modals().len(), 1);
     let (modal_view, _) = render_frame_text(&mut host, 100, 24).await;
     assert!(
         modal_view.contains("Modal Box"),
@@ -280,7 +271,7 @@ async fn pure_router_keep_alive_modal_palette_topic_sync_and_split_layout() {
 
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
-    assert!(host.router.modal_stack.is_empty());
+    assert!(host.router.active_modals().is_empty());
 
     // 6. Split Route layout: clean left/right Rects, Tab focus toggle, viewport-relative mouse.
     let left_id = route_id("local/test-alpha", "/page-a");
@@ -346,22 +337,28 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
                 page_route("/norm", "NormalView", 2, false),
                 modal_route("/modal", "Modal Box", 3),
             ],
-            commands: Vec::<CommandSpec>::new(),
             uses: vec!["kernel/clipboard/read", "kernel/clipboard/write"],
         },
     );
     install_and_sync_routes(&peer, &mut host, vec![archive]).await;
     host.enter_workspace();
 
-    // 1. hide_chrome: true hides top & bottom bars so row 0 has guest content!
+    // 1. Even with hide_chrome: true, row 0 ALWAYS preserves the host tab strip; guest starts on row 1.
     let (full_view, _) = render_wide_text(&mut host, 80, 20).await;
+    let mut lines = full_view.lines();
+    let row0 = lines.next().unwrap_or("");
+    let row1 = lines.next().unwrap_or("");
     assert!(
-        full_view.starts_with("ROUTE=/full"),
-        "expected guest content on row 0 without top bar:\n{full_view}"
+        row0.contains("控制台") && row0.contains("FullView"),
+        "host tab strip must stay visible on row 0 even when hide_chrome is true:\n{full_view}"
     );
     assert!(
-        !full_view.contains("Ctrl+K 命令面板"),
-        "bottom bar must be hidden when hide_chrome is true:\n{full_view}"
+        row1.starts_with("ROUTE=/full"),
+        "expected guest content on row 1 below host tab strip:\n{full_view}"
+    );
+    assert!(
+        !full_view.contains("Ctrl+Tab 切换"),
+        "bottom status bar must be gone:\n{full_view}"
     );
 
     // 2. clipboard_read_image works from WASM guest.
@@ -373,7 +370,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     //    first Esc cancels editing (returns Ok(true) -> modal stays open!),
     //    second Esc returns Ok(false) -> host closes modal!
     host.handle_input(HostInput::Key(char_key('m')), area).await;
-    assert_eq!(host.router.modal_stack.len(), 1);
+    assert_eq!(host.router.active_modals().len(), 1);
     host.handle_input(HostInput::Key(char_key('i')), area).await;
     let _ = render_wide_text(&mut host, 80, 20).await;
     assert!(host.router.active_capturing_text_input());
@@ -382,7 +379,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
         .await;
     let _ = render_wide_text(&mut host, 80, 20).await;
     assert_eq!(
-        host.router.modal_stack.len(),
+        host.router.active_modals().len(),
         1,
         "modal consumed Esc to exit editing so host must keep modal open"
     );
@@ -391,7 +388,7 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
         .await;
     assert!(
-        host.router.modal_stack.is_empty(),
+        host.router.active_modals().is_empty(),
         "unhandled Esc (Ok(false)) must close modal"
     );
 
@@ -409,4 +406,72 @@ async fn hide_chrome_modal_esc_priority_clipboard_image_and_host_actions() {
     host.enter_workspace();
     let should_quit = host.handle_input(HostInput::Key(char_key('Q')), area).await;
     assert!(should_quit, "HostAction::Quit must signal host exit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_background_enables_workspace_entry_from_detail_view() {
+    let wasm_path = fixture_wasm_path();
+    let wasm_bytes = std::fs::read(&wasm_path).unwrap();
+    let (_server, peer, registry, _home) = boot_isolated_central().await;
+    wait_until(Duration::from_secs(10), || peer.connection_ready()).await;
+
+    let mut host = make_host(peer.clone(), registry);
+    let area = Rect::new(0, 0, 100, 26);
+
+    // Open Page 2 (Central Detail) before any TUI routes are installed.
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    assert_eq!(host.central_screen.sub_view(), CentralSubView::Detail);
+    assert!(!host.central_screen.has_available_routes());
+    let (before, _) = render_wide_text(&mut host, area.width, area.height).await;
+    assert!(
+        before.contains("进入工作区（无可用路由）"),
+        "expected disabled CTA before route sync:\n{before}"
+    );
+
+    // Install and sync routes in the background, waking the host exclusively via
+    // `wait_background()` + `prepare_frame()` (matching `run_connect`).
+    let archives = build_module_tars(&wasm_bytes);
+    let peer_bg = peer.clone();
+    let installer = tokio::spawn(async move {
+        for archive_bytes in archives {
+            let report = peer_bg.modules_install(archive_bytes, &[]).await.unwrap();
+            if !report.pending.is_empty() {
+                peer_bg
+                    .modules_set_enabled(&report.id, true, &report.pending)
+                    .await
+                    .unwrap();
+            }
+        }
+        peer_bg.sync_modules().await.unwrap();
+    });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        if host.central_screen.has_available_routes() {
+            break;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(100), host.wait_background()).await;
+        host.prepare_frame(area).await;
+    }
+    installer.await.unwrap();
+
+    assert!(
+        host.central_screen.has_available_routes(),
+        "wait_background must synchronize routes and enable workspace entry"
+    );
+    let (after, _) = render_wide_text(&mut host, area.width, area.height).await;
+    assert!(
+        after.contains("进入工作区 →") && !after.contains("无可用路由"),
+        "expected enabled CTA after wait_background sync:\n{after}"
+    );
+
+    host.handle_input(HostInput::Key(key(KeyCode::Enter)), area)
+        .await;
+    assert!(!host.is_layer1_active());
+    let (workspace, _) = render_frame_text(&mut host, area.width, area.height).await;
+    assert!(
+        workspace.contains("ROUTE=/page-a"),
+        "expected Enter to open default /page-a:\n{workspace}"
+    );
 }

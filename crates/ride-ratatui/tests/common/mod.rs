@@ -23,7 +23,7 @@ use ratatui::layout::{Position, Rect};
 use ride_kernel::{KernelConfig, KernelRuntime, RidePaths};
 use ride_ratatui::runtime::{TuiRouteRegistry, create_tui_extension};
 use ride_ratatui::shell::RouteId;
-use ride_ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
+use ride_ratatui::types::{Presentation, RoutePlacement, RouteSpec};
 use ride_ratatui::{MemoryClipboard, SandboxLimits, TuiAppHost};
 use tempfile::TempDir;
 
@@ -78,7 +78,6 @@ pub fn fixture_wasm_path() -> PathBuf {
 pub struct TestModuleSpec<'a> {
     pub name: &'a str,
     pub routes: Vec<RouteSpec>,
-    pub commands: Vec<CommandSpec>,
     pub uses: Vec<&'a str>,
 }
 
@@ -211,7 +210,6 @@ pub fn build_tui_package_tar(
     .to_string();
     let cfg = serde_json::json!({
         "routes": spec.routes,
-        "commands": spec.commands,
     })
     .to_string();
     oci_tar::oci_tar_bytes(
@@ -255,26 +253,11 @@ pub fn build_module_tars(wasm_bytes: &[u8]) -> Vec<Vec<u8>> {
                     page_route("/page-b", "Page B", 2, false),
                     modal_route("/modal", "Modal Box", 3),
                 ],
-                commands: vec![
-                    CommandSpec {
-                        id: "open-b".into(),
-                        label: "Alpha: Open Page B".into(),
-                        route_path: "/page-b".into(),
-                        presentation: Presentation::Page,
-                    },
-                    CommandSpec {
-                        id: "open-m".into(),
-                        label: "Alpha: Open Modal".into(),
-                        route_path: "/modal".into(),
-                        presentation: Presentation::Modal,
-                    },
-                ],
                 uses: vec!["kernel/state/write/shared.status"],
             },
             TestModuleSpec {
                 name: "beta",
                 routes: vec![page_route("/listener", "Beta Listener", 4, false)],
-                commands: vec![],
                 uses: vec![],
             },
         ],

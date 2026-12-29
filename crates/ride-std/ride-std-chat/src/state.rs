@@ -20,7 +20,7 @@ pub(crate) enum ModelStatus {
     NoModels,
 }
 
-pub(crate) fn resolve_draft_model<'a>(
+fn resolve_draft_model<'a>(
     models: &'a [ModelView],
     models_loaded: bool,
     pending_model: Option<&'a str>,
@@ -65,6 +65,7 @@ pub struct ChatView {
     pub(crate) composer: ComposerState,
     pub(crate) bottom_panel: BottomPanelSlot,
     pub(crate) esc_armed: bool,
+    pub(crate) in_flight: bool,
     pub(crate) show_help: bool,
     pub(crate) last_error: Option<String>,
 }
@@ -84,6 +85,7 @@ impl Default for ChatView {
             composer: ComposerState::default(),
             bottom_panel: BottomPanelSlot::default(),
             esc_armed: false,
+            in_flight: false,
             show_help: false,
             last_error: None,
         }
@@ -92,7 +94,7 @@ impl Default for ChatView {
 
 impl ChatView {
     pub(crate) fn is_busy(&self) -> bool {
-        self.live_state.busy
+        self.in_flight || self.live_state.busy
     }
 
     pub(crate) fn effective_model(&self) -> Option<&str> {
@@ -180,10 +182,10 @@ impl ChatView {
         }
         if self.is_busy() {
             let label = match self.live_state.state_label.as_deref() {
-                Some("compacting") => "正在压缩上下文…",
-                _ => "正在回复…",
+                Some("compacting") => "⠋ 正在压缩上下文…",
+                _ => "⠋ 正在回复…",
             };
-            return Some((label, Tone::Accent));
+            return Some((label, Tone::Secondary));
         }
         if !self.composer.focused && !self.bottom_panel.is_focused() {
             return Some(("历史浏览 · 按 i 或 Esc 返回输入", Tone::Muted));
@@ -257,6 +259,14 @@ mod tests {
         assert_eq!(
             view.composer_top_meta(),
             Some(("再次按 Esc 清空草稿", Tone::Warning))
+        );
+
+        view.esc_armed = false;
+        view.in_flight = true;
+        assert!(view.is_busy());
+        assert_eq!(
+            view.composer_top_meta(),
+            Some(("⠋ 正在回复…", Tone::Secondary))
         );
     }
 }

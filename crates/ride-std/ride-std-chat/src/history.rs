@@ -10,9 +10,9 @@ use crate::ride::ratatui::host;
 use crate::ride::ratatui::types::LogLevel;
 use crate::row_render::{build_prompt_row, part_key};
 use crate::ui;
-use crate::virtual_list::{VirtualDom, VirtualScroll};
+use crate::virtual_list::{MountResult, VirtualDom, VirtualScroll};
 
-const MAX_FILL_ROUNDS: usize = 6;
+const MAX_FILL_ROUNDS: usize = 12;
 
 struct SlotEntry {
     node: Node,
@@ -46,14 +46,16 @@ impl<'a> WitVirtualDom<'a> {
 }
 
 impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
-    fn mount_item(&mut self, idx: usize) -> Option<SlotEntry> {
+    fn mount_item(&mut self, idx: usize) -> MountResult<SlotEntry> {
         let Some(cached) = self.row_cache.get(&idx) else {
             self.missing.push(idx);
-            return None;
+            return MountResult::Missing;
         };
-        let view = cached.as_ref()?.clone();
+        let Some(view) = cached.as_ref().cloned() else {
+            return MountResult::Skipped;
+        };
         let (node, md_nodes) = build_prompt_row(self.surface, &view, self.open_activity);
-        Some(SlotEntry {
+        MountResult::Mounted(SlotEntry {
             node,
             view,
             md_nodes,
@@ -80,7 +82,6 @@ impl VirtualDom<SlotEntry> for WitVirtualDom<'_> {
     }
 }
 
-#[derive(Default)]
 pub struct HistoryState {
     pub row_count: usize,
     scroll: VirtualScroll<SlotEntry>,
@@ -88,9 +89,24 @@ pub struct HistoryState {
     pub open_activity: HashMap<String, bool>,
 }
 
+impl Default for HistoryState {
+    fn default() -> Self {
+        Self {
+            row_count: 0,
+            scroll: VirtualScroll {
+                bottom_pad: 1,
+                ..Default::default()
+            },
+            row_cache: HashMap::new(),
+            open_activity: HashMap::new(),
+        }
+    }
+}
+
 impl HistoryState {
-    pub fn following_tail(&self) -> bool {
-        self.scroll.stick_to_bottom
+    pub fn invalidate_dom(&mut self) {
+        self.scroll.mounted.clear();
+        self.scroll.last_vp = (0, 0);
     }
 
     fn replace_row(
@@ -200,12 +216,7 @@ impl HistoryState {
         let Some(box_node) = container else {
             return;
         };
-        let sz = box_node.client_size();
-        {
-            let mut dom =
-                WitVirtualDom::new(surface, box_node, &self.row_cache, &self.open_activity);
-            self.scroll.scroll_by(delta, sz.width, sz.height, &mut dom);
-        }
+        self.scroll.queue_scroll(delta);
         self.sync_and_fill(surface, box_node, agent_id).await;
     }
 

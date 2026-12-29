@@ -387,11 +387,35 @@ pub fn cursor_visual_pos(input: &str, cursor: usize, width: usize) -> (usize, us
     (row, col)
 }
 
-pub fn move_cursor_vertically(input: &str, cursor: usize, width: usize, delta: i32) -> usize {
-    if width == 0 || delta == 0 {
-        return cursor;
+pub fn cursor_at_visual_pos(
+    input: &str,
+    target_row: usize,
+    target_col: usize,
+    width: usize,
+) -> usize {
+    if width == 0 {
+        return 0;
     }
     let chars: Vec<char> = input.chars().collect();
+    let row_starts = visual_row_starts(&chars, width);
+    if row_starts.is_empty() {
+        return 0;
+    }
+    let target = target_row.min(row_starts.len().saturating_sub(1));
+    let mut c = row_starts[target];
+    let mut used = 0usize;
+    while c < chars.len() && chars[c] != '\n' {
+        let cw = UnicodeWidthChar::width(chars[c]).unwrap_or(0).max(1);
+        if used + cw > target_col || used + cw > width {
+            break;
+        }
+        used += cw;
+        c += 1;
+    }
+    c
+}
+
+fn visual_row_starts(chars: &[char], width: usize) -> Vec<usize> {
     let mut row_starts: Vec<usize> = Vec::new();
     let mut hard_start = 0usize;
     let mut i = 0usize;
@@ -413,6 +437,15 @@ pub fn move_cursor_vertically(input: &str, cursor: usize, width: usize, delta: i
         }
         i += 1;
     }
+    row_starts
+}
+
+pub fn move_cursor_vertically(input: &str, cursor: usize, width: usize, delta: i32) -> usize {
+    if width == 0 || delta == 0 {
+        return cursor;
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let row_starts = visual_row_starts(&chars, width);
     if row_starts.is_empty() {
         return 0;
     }
@@ -423,19 +456,7 @@ pub fn move_cursor_vertically(input: &str, cursor: usize, width: usize, delta: i
     } else {
         (row_idx + delta as usize).min(row_starts.len().saturating_sub(1))
     };
-
-    let start = row_starts[target];
-    let mut c = start;
-    let mut used = 0usize;
-    while c < chars.len() && chars[c] != '\n' {
-        let cw = UnicodeWidthChar::width(chars[c]).unwrap_or(0).max(1);
-        if used + cw > col || used + cw > width {
-            break;
-        }
-        used += cw;
-        c += 1;
-    }
-    c
+    cursor_at_visual_pos(input, target, col, width)
 }
 
 pub fn scroll_for_cursor(

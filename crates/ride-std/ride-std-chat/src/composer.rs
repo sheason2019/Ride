@@ -410,7 +410,7 @@ pub struct ComposerNodes {
     pub input: Node,
     bottom_rule: Node,
     last_intercept: Vec<String>,
-    last_meta: Option<(String, Tone)>,
+    last_meta: Option<(Option<String>, Tone, Tone)>,
 }
 
 impl ComposerNodes {
@@ -427,10 +427,10 @@ impl ComposerNodes {
 
         let mut row_s = ui::row();
         row_s.gap = 1;
-        row_s.padding = ui::pad(2, 0);
+        row_s.padding = ui::pad(1, 0);
         row_s.bg = SurfaceTone::Canvas;
         let input_row = surface.create_box(&row_s);
-        input_row.append_child(&ui::text(surface, "◆", Tone::User));
+        input_row.append_child(&ui::text(surface, "◆", Tone::Default));
 
         let intercept = state.intercept_keys();
         let mut in_s = ui::col();
@@ -440,7 +440,7 @@ impl ComposerNodes {
         let input = surface.create_input(
             &InputProps {
                 value: state.input.clone(),
-                placeholder: "给 Ride 发消息（Shift+Enter 换行，/help 查看指令）".into(),
+                placeholder: String::new(),
                 multiline: true,
                 max_lines: 6,
                 submit_on_enter: true,
@@ -451,10 +451,10 @@ impl ComposerNodes {
         );
         input_row.append_child(&input);
 
-        root.append_child(&slash_slot);
         root.append_child(&top_rule);
         root.append_child(&input_row);
         root.append_child(&bottom_rule);
+        root.append_child(&slash_slot);
 
         Self {
             root,
@@ -475,19 +475,22 @@ impl ComposerNodes {
         commands: &[SlashCommand],
         meta: Option<(&str, Tone)>,
     ) {
-        let rule_tone = meta.map(|(_, t)| t).unwrap_or(if state.focused {
+        let focus_tone = if state.focused {
             Tone::Secondary
         } else {
             Tone::Muted
-        });
+        };
+        let top_tone = meta.map(|(_, t)| t).unwrap_or(focus_tone);
         let meta_label = meta.map(|(s, _)| s.to_string());
-        let desired_meta = meta_label.clone().map(|s| (s, rule_tone));
-        if self.last_meta != desired_meta || meta.is_none() {
-            let mut ds = ui::col();
-            ds.fg = rule_tone;
-            self.top_rule.set_style(&ds);
+        let desired_meta = Some((meta_label.clone(), top_tone, focus_tone));
+        if self.last_meta != desired_meta {
+            let mut top_s = ui::col();
+            top_s.fg = top_tone;
+            self.top_rule.set_style(&top_s);
             self.top_rule.set_divider(meta_label.as_deref(), false);
-            self.bottom_rule.set_style(&ds);
+            let mut bot_s = ui::col();
+            bot_s.fg = focus_tone;
+            self.bottom_rule.set_style(&bot_s);
             self.last_meta = desired_meta;
         }
 
@@ -495,7 +498,7 @@ impl ComposerNodes {
         if intercept != self.last_intercept {
             self.input.set_input(&InputProps {
                 value: state.input.clone(),
-                placeholder: "给 Ride 发消息（Shift+Enter 换行，/help 查看指令）".into(),
+                placeholder: String::new(),
                 multiline: true,
                 max_lines: 6,
                 submit_on_enter: true,
@@ -507,11 +510,11 @@ impl ComposerNodes {
 
         if state.slash_menu_open() {
             let (items, sel) = state.slash_items(commands);
-            let h_rows = (items.len().clamp(1, 5) + 1).min(6) as u16;
+            let h_rows = items.len().clamp(1, 5) as u16;
             let mut ls = ui::col();
             ls.height = Dimension::Cells(h_rows);
-            ls.padding = ui::pad(2, 0);
-            ls.bg = SurfaceTone::Elevated;
+            ls.padding = ui::pad(1, 0);
+            ls.bg = SurfaceTone::Transparent;
             ls.id = Some("slash-menu".into());
             match self.slash_list.as_ref() {
                 Some(list) => {

@@ -12,7 +12,10 @@ pub mod vnode;
 pub mod widgets;
 
 pub use dom::{DomUiEvent, InputProps, ModalProps, NodeId, NodeKind, SurfaceDom};
-pub use focus::{FocusResult, handle_key_event, handle_mouse_event, handle_paste_event};
+pub use focus::{
+    FocusResult, HoverTarget, handle_key_event, handle_mouse_event, handle_paste_event,
+    resolve_hover_target,
+};
 pub use layout::{LayoutRect, SurfaceLayout, measure_client_size, measure_node};
 pub use render::{
     RenderOutput, apply_backdrop_scrim, blit_safe, guard_rect_edges, guard_wide_glyph_at,
@@ -23,7 +26,7 @@ pub use style::{
     TextAlign, TextSpan, TextWrap, Tone,
 };
 pub use theme::{SurfaceTheme, ThemeBrightness};
-pub use vnode::{HostVNode, render_vnode};
+pub use vnode::{HostHitMap, HostMouseHit, HostVNode, render_vnode, render_vnode_interactive};
 
 #[cfg(test)]
 mod tests {
@@ -34,7 +37,9 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::dom::{CollapsibleProps, InputProps, NodeKind, SurfaceDom};
-    use super::focus::{FocusResult, handle_key_event, handle_mouse_event};
+    use super::focus::{
+        FocusResult, HoverTarget, handle_key_event, handle_mouse_event, resolve_hover_target,
+    };
     use super::layout::{SurfaceLayout, measure_client_size, measure_node};
     use super::render::paint_surface;
     use super::style::{Overflow, Style, SurfaceTone, TextAlign, TextWrap, Tone};
@@ -290,6 +295,179 @@ mod tests {
             dump.contains("▾ Tool") && dump.contains("secret body"),
             "{dump}"
         );
+    }
+
+    #[test]
+    fn guest_auto_root_pins_footer_to_bottom_and_measures_empty_scroll_viewport() {
+        let mut dom = SurfaceDom::new();
+        dom.viewport = Rect::new(0, 0, 80, 24);
+        let root = dom.create_node(NodeKind::Box, Style::col().grow(1.0));
+        let main_slot = dom.create_node(
+            NodeKind::Box,
+            Style::col().grow(1.0).overflow(Overflow::Hidden),
+        );
+        let history_box = dom.create_node(
+            NodeKind::Box,
+            Style::col()
+                .grow(1.0)
+                .overflow(Overflow::Hidden)
+                .with_id("history"),
+        );
+        let divider = dom.create_node(
+            NodeKind::Divider {
+                label: Some("⠋ 正在回复…".into()),
+                vertical: false,
+            },
+            Style::col().fg(Tone::Secondary),
+        );
+        let composer = dom.create_node(NodeKind::Box, Style::col().h(3));
+        let status = dom.create_node(NodeKind::Box, Style::col().h(2));
+        dom.append_child(main_slot, history_box);
+        dom.append_child(composer, divider);
+        dom.append_child(root, main_slot);
+        dom.append_child(root, composer);
+        dom.append_child(root, status);
+        dom.set_root(root);
+
+        assert_eq!(measure_client_size(&mut dom, history_box), (80, 19));
+        dom.commit();
+
+        let theme = SurfaceTheme::dark(None);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut layout = SurfaceLayout::default();
+        layout.layout_if_needed(&mut dom, area, &theme);
+        assert_eq!(layout.rects[&history_box], Rect::new(0, 0, 80, 19));
+        assert_eq!(layout.rects[&composer], Rect::new(0, 19, 80, 3));
+        assert_eq!(layout.rects[&status], Rect::new(0, 22, 80, 2));
+
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let row_at = |t: &mut Terminal<TestBackend>, d: &mut SurfaceDom, tick_ms: u64| -> String {
+            let done = t
+                .draw(|f| {
+                    let _ = paint_surface(d, &layout, &theme, f.buffer_mut(), area, tick_ms);
+                })
+                .unwrap();
+            let mut out = String::new();
+            let mut x = 0;
+            while x < 30 {
+                let sym = done.buffer[(x, 19)].symbol();
+                out.push_str(sym);
+                x += sym.width().max(1) as u16;
+            }
+            out
+        };
+        let f0 = row_at(&mut term, &mut dom, 0);
+        let f1 = row_at(&mut term, &mut dom, 80);
+        assert!(f0.starts_with("── ⠋ 正在回复… ─"), "{f0:?}");
+        assert!(f1.starts_with("── ⠙ 正在回复… ─"), "{f1:?}");
+    }
+
+    #[test]
+    fn guest_text_with_semantic_id_hovers_without_lighting_box_containers() {
+        let mut dom = SurfaceDom::new();
+        let root = dom.create_node(NodeKind::Box, Style::col().w(40).h(6).with_id("history"));
+        let btn = dom.create_node(
+            NodeKind::Text {
+                content: " 返回对话 ".into(),
+                wrap: TextWrap::NoWrap,
+                align: TextAlign::Left,
+            },
+            Style::default().h(1).with_id("agents-back"),
+        );
+        dom.append_child(root, btn);
+        dom.set_root(root);
+        dom.commit();
+
+        let theme = SurfaceTheme::dark(None);
+        let mut layout = SurfaceLayout::default();
+        layout.layout_if_needed(&mut dom, Rect::new(0, 0, 40, 6), &theme);
+
+        dom.hover_pos = Some((2, 0));
+        assert_eq!(resolve_hover_target(&dom, &layout), HoverTarget::Node(btn));
+
+        dom.hover_pos = Some((2, 3));
+        assert_eq!(resolve_hover_target(&dom, &layout), HoverTarget::None);
+    }
+
+    #[test]
+    fn measure_node_matches_laid_out_row_heights_on_wide_viewport() {
+        let mut dom = SurfaceDom::new();
+        dom.viewport = Rect::new(0, 0, 200, 40);
+        let root = dom.create_node(NodeKind::Box, Style::col().w(200).h(40));
+        let history_box = dom.create_node(
+            NodeKind::Box,
+            Style::col()
+                .grow(1.0)
+                .overflow(Overflow::Hidden)
+                .with_id("history"),
+        );
+
+        let user_row = dom.create_node(NodeKind::Box, Style::col().pad_hv(0, 1));
+        let user_line = dom.create_node(NodeKind::Box, Style::row().gap(1).pad_hv(1, 0));
+        let user_glyph = dom.create_node(
+            NodeKind::Text {
+                content: "◆".into(),
+                wrap: TextWrap::NoWrap,
+                align: TextAlign::Left,
+            },
+            Style::default(),
+        );
+        let user_text = dom.create_node(
+            NodeKind::Text {
+                content: "你好世界".repeat(30),
+                wrap: TextWrap::Wrap,
+                align: TextAlign::Left,
+            },
+            Style::col().grow(1.0),
+        );
+        dom.append_child(user_line, user_glyph);
+        dom.append_child(user_line, user_text);
+        dom.append_child(user_row, user_line);
+
+        let assistant_row = dom.create_node(NodeKind::Box, Style::col().pad_hv(0, 1));
+        let assistant_line = dom.create_node(NodeKind::Box, Style::row().gap(1).pad_hv(1, 0));
+        let assistant_glyph = dom.create_node(
+            NodeKind::Text {
+                content: "●".into(),
+                wrap: TextWrap::NoWrap,
+                align: TextAlign::Left,
+            },
+            Style::default(),
+        );
+        let assistant_md = dom.create_node(
+            NodeKind::Markdown {
+                content: "word ".repeat(32).trim().to_string(),
+                streaming: false,
+                dimmed: false,
+            },
+            Style::col().grow(1.0),
+        );
+        dom.append_child(assistant_line, assistant_glyph);
+        dom.append_child(assistant_line, assistant_md);
+        dom.append_child(assistant_row, assistant_line);
+
+        let measured_user_h = measure_node(&mut dom, user_row, 200).1;
+        let measured_assistant_h = measure_node(&mut dom, assistant_row, 200).1;
+
+        dom.append_child(history_box, user_row);
+        dom.append_child(history_box, assistant_row);
+        dom.append_child(root, history_box);
+        dom.set_root(root);
+        dom.commit();
+
+        let theme = SurfaceTheme::dark(None);
+        let mut layout = SurfaceLayout::default();
+        layout.layout_if_needed(&mut dom, Rect::new(0, 0, 200, 40), &theme);
+
+        assert_eq!(layout.layout_rects[&user_row].height, measured_user_h);
+        assert_eq!(
+            layout.layout_rects[&assistant_row].height,
+            measured_assistant_h
+        );
+        // 240-col CJK text fits in 2 lines at 200 cols (+2 pad_hv), not 4 lines at 80 cols.
+        assert_eq!(measured_user_h, 4);
+        // 160-col Markdown text fits in 1 line at 200 cols (+2 pad_hv), not 3 lines at 80 cols.
+        assert_eq!(measured_assistant_h, 3);
     }
 
     #[test]

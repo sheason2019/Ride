@@ -7,8 +7,9 @@ mod extension_conv;
 pub mod proxy;
 
 pub use dom_host::{HostNode, HostSurface};
+pub(crate) use extension::fast_ack_budget;
 pub use extension::{
-    RegisteredCommandEntry, RegisteredRouteEntry, RouteHandle, SurfaceSession, TuiHostExtension,
-    TuiRouteRegistry, create_tui_extension,
+    DispatchOutcome, InFlightAck, RegisteredRouteEntry, RouteHandle, SurfaceSession,
+    TuiHostExtension, TuiRouteRegistry, create_tui_extension,
 };
 pub use proxy::{HostServices, RouterCommand, SandboxLimits};

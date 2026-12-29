@@ -103,14 +103,6 @@ pub struct RouteSpec {
     pub hide_chrome: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandSpec {
-    pub id: String,
-    pub label: String,
-    pub route_path: String,
-    pub presentation: Presentation,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RouteId {
     pub id: String,

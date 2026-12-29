@@ -7,6 +7,7 @@ use std::time::Duration;
 use ratatui::style::Color;
 use terminal_colorsaurus::{QueryOptions, background_color};
 
+use super::render_card::resolve_rgb;
 use super::style::{SurfaceTone, Tone};
 
 const OSC11_TIMEOUT: Duration = Duration::from_millis(180);
@@ -138,7 +139,8 @@ impl SurfaceTheme {
         } else {
             lerp_tuple(canvas_bg_rgb, (255, 255, 255), 0.78)
         };
-        let input = lerp_tuple(panel, (232, 238, 246), 0.55);
+        let input = lerp_tuple(panel, (222, 230, 242), 0.62);
+        let code = lerp_tuple(panel, (232, 238, 246), 0.55);
         let row_focus = lerp_tuple(panel, (245, 224, 198), 0.42);
         let chip = lerp_tuple(panel, (216, 224, 236), 0.42);
         let shadow_tint = derive_light_shadow(canvas_bg_rgb);
@@ -155,7 +157,7 @@ impl SurfaceTheme {
             chip_bg: rgb(chip),
             cta_bg: Color::Rgb(176, 86, 20),
             cta_fg: Color::Rgb(255, 255, 255),
-            code_bg: rgb(input),
+            code_bg: rgb(code),
             code_fg: Color::Rgb(36, 41, 47),
             inline_code_fg: Color::Rgb(22, 126, 56),
             link_fg: Color::Rgb(34, 102, 184),
@@ -181,9 +183,9 @@ impl SurfaceTheme {
             canvas_bg_rgb.2.saturating_add(16).max(34),
         );
         let input = (
-            canvas_bg_rgb.0.saturating_add(4).max(18),
-            canvas_bg_rgb.1.saturating_add(5).max(20),
-            canvas_bg_rgb.2.saturating_add(7).max(26),
+            canvas_bg_rgb.0.saturating_sub(2).max(12),
+            canvas_bg_rgb.1.saturating_sub(2).max(14),
+            canvas_bg_rgb.2.saturating_sub(3).max(18),
         );
         let chip = (
             panel.0.saturating_add(10),
@@ -267,6 +269,98 @@ impl SurfaceTheme {
             Tone::Warning => self.status_warn,
             Tone::Error => self.status_err,
             Tone::Inverse => self.cta_fg,
+        }
+    }
+
+    /// Foreground-first same-hue hover modulation (keeps resting background untouched).
+    /// Brightens mid-tones and softens ceiling/floor primary text along its own hue.
+    pub fn resolve_fg_hover(&self, tone: Tone, hovered: bool) -> Color {
+        if !hovered {
+            return self.resolve_fg(tone);
+        }
+        match (self.brightness, tone) {
+            (ThemeBrightness::Dark, Tone::Default | Tone::Assistant) => Color::Rgb(172, 182, 200),
+            (ThemeBrightness::Dark, Tone::Secondary) => Color::Rgb(246, 249, 255),
+            (ThemeBrightness::Dark, Tone::Muted) => Color::Rgb(210, 218, 232),
+            (ThemeBrightness::Dark, Tone::Accent | Tone::User) => Color::Rgb(255, 210, 142),
+            (ThemeBrightness::Dark, Tone::Error) => Color::Rgb(255, 162, 162),
+            (ThemeBrightness::Dark, Tone::Success) => Color::Rgb(160, 244, 192),
+            (ThemeBrightness::Dark, Tone::Warning) => Color::Rgb(255, 216, 138),
+            (ThemeBrightness::Light, Tone::Default | Tone::Assistant) => Color::Rgb(92, 102, 120),
+            (ThemeBrightness::Light, Tone::Secondary) => Color::Rgb(14, 16, 22),
+            (ThemeBrightness::Light, Tone::Muted) => Color::Rgb(36, 42, 54),
+            (ThemeBrightness::Light, Tone::Accent | Tone::User) => Color::Rgb(228, 120, 32),
+            (ThemeBrightness::Light, Tone::Error) => Color::Rgb(136, 16, 16),
+            (ThemeBrightness::Light, Tone::Success) => Color::Rgb(10, 94, 42),
+            (ThemeBrightness::Light, Tone::Warning) => Color::Rgb(136, 70, 6),
+            (_, Tone::Inverse) => self.cta_fg,
+        }
+    }
+
+    pub fn hover_bg_for(&self, base: Color) -> Color {
+        match self.brightness {
+            ThemeBrightness::Dark => {
+                if base == self.cta_bg {
+                    Color::Rgb(220, 162, 92)
+                } else if base == self.row_focus_bg {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (232, 186, 128),
+                        0.18,
+                    ))
+                } else if base == self.chip_bg {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (124, 140, 172),
+                        0.30,
+                    ))
+                } else if base == self.input_bg {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (108, 122, 152),
+                        0.28,
+                    ))
+                } else if base == Color::Reset || base == self.canvas_bg() {
+                    rgb(lerp_tuple(self.canvas_bg_rgb, (112, 126, 156), 0.26))
+                } else {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (124, 138, 168),
+                        0.24,
+                    ))
+                }
+            }
+            ThemeBrightness::Light => {
+                if base == self.cta_bg {
+                    Color::Rgb(202, 104, 28)
+                } else if base == self.row_focus_bg {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (224, 186, 138),
+                        0.45,
+                    ))
+                } else if base == self.chip_bg {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (184, 198, 222),
+                        0.50,
+                    ))
+                } else if base == self.input_bg {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (192, 206, 228),
+                        0.46,
+                    ))
+                } else if base == Color::Reset || base == self.canvas_bg() {
+                    rgb(lerp_tuple(self.canvas_bg_rgb, (186, 200, 222), 0.52))
+                } else {
+                    rgb(lerp_tuple(
+                        resolve_rgb(base, self.canvas_bg_rgb),
+                        (194, 208, 230),
+                        0.52,
+                    ))
+                }
+            }
         }
     }
 
@@ -488,6 +582,63 @@ mod tests {
             assert!(contrast_ratio(rgb_tuple(md.border), bg_rgb) >= 1.8);
             assert!(contrast_ratio(rgb_tuple(md.syntax.keyword), code_bg) >= 4.5);
             assert!(contrast_ratio(rgb_tuple(md.syntax.string), code_bg) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn hover_palette_distinguishes_every_surface_and_lifts_muted_fg() {
+        for surface in [SurfaceTheme::dark(None), SurfaceTheme::light(None)] {
+            for base in [
+                surface.card_bg,
+                surface.card_header_bg,
+                surface.modal_bg,
+                surface.row_focus_bg,
+                surface.chip_bg,
+                surface.input_bg,
+                surface.cta_bg,
+                surface.canvas_bg(),
+                Color::Reset,
+            ] {
+                assert_ne!(
+                    surface.hover_bg_for(base),
+                    base,
+                    "hover color matched base {base:?} for {:?}",
+                    surface.brightness
+                );
+            }
+            for tone in [
+                Tone::Default,
+                Tone::Assistant,
+                Tone::Secondary,
+                Tone::Muted,
+                Tone::Accent,
+                Tone::User,
+                Tone::Success,
+                Tone::Warning,
+                Tone::Error,
+            ] {
+                let base = rgb_tuple(surface.resolve_fg(tone));
+                let hov = rgb_tuple(surface.resolve_fg_hover(tone, true));
+                assert_ne!(hov, base, "hover fg matched base for {tone:?}");
+                let max_delta = base
+                    .0
+                    .abs_diff(hov.0)
+                    .max(base.1.abs_diff(hov.1))
+                    .max(base.2.abs_diff(hov.2));
+                assert!(
+                    max_delta >= 30,
+                    "hover fg delta {max_delta} too small for {tone:?} in {:?}",
+                    surface.brightness
+                );
+                assert_eq!(
+                    surface.resolve_fg_hover(tone, false),
+                    surface.resolve_fg(tone)
+                );
+            }
+            assert_eq!(
+                surface.resolve_fg_hover(Tone::Inverse, true),
+                surface.cta_fg
+            );
         }
     }
 }

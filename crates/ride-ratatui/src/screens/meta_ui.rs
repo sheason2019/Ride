@@ -4,9 +4,11 @@
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
+use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, wrap_chunks};
 use crate::engine::{
-    Align, Justify, Spacing, Style, SurfaceTone, TextAlign, TextSpan, Tone, vnode as h,
+    Align, BorderStyle, InputProps, Justify, Spacing, Style, SurfaceTone, TextSpan, Tone,
+    vnode as h,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,16 +107,29 @@ pub fn line_row(spans: Vec<TextSpan>, w: usize, bg: SurfaceTone) -> h::HostVNode
     h::rich_text_trunc(spans, Style::row().w(w as u16).h(1).bg(bg))
 }
 
-pub fn blank_row(w: usize, bg: SurfaceTone) -> h::HostVNode {
-    h::box_(Style::row().w(w as u16).h(1).bg(bg), vec![])
+pub fn line_row_id(
+    spans: Vec<TextSpan>,
+    w: usize,
+    bg: SurfaceTone,
+    id: impl Into<String>,
+) -> h::HostVNode {
+    h::rich_text_trunc(spans, Style::row().w(w as u16).h(1).bg(bg).with_id(id))
 }
 
-pub fn card_top_actions(bg: SurfaceTone) -> Vec<TextSpan> {
-    vec![
-        TextSpan::styled("s", Tone::Accent).with_bg(bg).bold(),
-        TextSpan::styled(" 设置  ", Tone::Muted).with_bg(bg),
-        TextSpan::styled("?", Tone::Accent).with_bg(bg).bold(),
-    ]
+pub fn lr_row_id(
+    left: Vec<TextSpan>,
+    right: Vec<TextSpan>,
+    w: usize,
+    bg: SurfaceTone,
+    id: impl Into<String>,
+) -> h::HostVNode {
+    let mut node = lr_row(left, right, w, bg);
+    node.style.id = Some(id.into());
+    node
+}
+
+pub fn blank_row(w: usize, bg: SurfaceTone) -> h::HostVNode {
+    h::box_(Style::row().w(w as u16).h(1).bg(bg), vec![])
 }
 
 pub fn append_feedback_rows(
@@ -142,29 +157,59 @@ pub fn append_feedback_rows(
 
 pub fn keybar_vnode(width: u16, items: &[(&str, &str)]) -> h::HostVNode {
     let w = width as usize;
-    let mut spans = Vec::new();
+    let mut children = Vec::new();
     let mut items_w = 0usize;
     for &(key, verb) in items {
-        let sep_w = usize::from(!spans.is_empty()) * 2;
+        let sep_w = usize::from(!children.is_empty()) * 2;
         let piece_w = key.width() + usize::from(!verb.is_empty()) + verb.width();
         if 1 + items_w + sep_w + piece_w > w {
             break;
         }
-        if sep_w > 0 {
-            spans.push(TextSpan::raw("  "));
-            items_w += 2;
-        }
-        spans.push(TextSpan::styled(key, Tone::Accent).bold());
+        let mut spans = vec![TextSpan::styled(key, Tone::Accent).bold()];
         if !verb.is_empty() {
             spans.push(TextSpan::styled(format!(" {verb}"), Tone::Muted));
         }
-        items_w += piece_w;
+        let mut st = Style::row().w(piece_w as u16).h(1);
+        let clickable =
+            !matches!(key, "↑↓" | "←→" | "↑" | "↓" | "PgUp/Dn") && !verb.contains("无可用路由");
+        if clickable {
+            st = st.with_id(format!("keybar:{key}"));
+        }
+        children.push(h::rich_text(spans, st));
+        items_w += sep_w + piece_w;
     }
-    h::rich_text_align(
-        spans,
-        TextAlign::Center,
-        Style::row().w(width).h(1).bg(SurfaceTone::Canvas),
+    h::row(
+        Style::row()
+            .w(width)
+            .h(1)
+            .bg(SurfaceTone::Canvas)
+            .justify(Justify::Center)
+            .gap(2),
+        children,
     )
+}
+
+pub fn fit_two_tone_bands(
+    area_h: u16,
+    body_h: u16,
+    outer_v_margin: u16,
+    has_feedback: bool,
+    zone1: &mut Vec<h::HostVNode>,
+) -> usize {
+    let top_pad = u16::from(area_h >= 8);
+    let seam_pad = u16::from(area_h >= 12);
+    let header_outer_h = (top_pad + zone1.len() as u16 + seam_pad).min(area_h / 2 + 2);
+    zone1.truncate(header_outer_h.saturating_sub(top_pad) as usize);
+
+    let body_top_pad = u16::from(area_h >= 14);
+    let bot_pad = u16::from(area_h >= 8);
+    let shadow_reserve = u16::from(body_h >= 6);
+    let avail_h = body_h
+        .saturating_sub(shadow_reserve + outer_v_margin)
+        .max(1);
+    (avail_h as usize)
+        .saturating_sub(header_outer_h as usize + body_top_pad as usize + bot_pad as usize)
+        .saturating_sub(usize::from(has_feedback))
 }
 
 pub fn two_tone_page_vnode(
@@ -234,80 +279,65 @@ pub fn two_tone_page_vnode(
     )
 }
 
-pub fn huh_input_vnodes(
-    label: &str,
-    value: &str,
-    cursor_byte: Option<usize>,
-    focused: bool,
-    placeholder: &str,
-    w: usize,
-) -> Vec<h::HostVNode> {
-    let lbl = if focused {
-        TextSpan::styled(label.to_string(), Tone::Default)
+pub struct ModalInputSpec<'a> {
+    pub label: &'a str,
+    pub editor: &'a Editor,
+    pub placeholder: &'a str,
+    pub input_id: &'a str,
+    pub focused: bool,
+    pub password: bool,
+    pub has_error: bool,
+}
+
+pub fn huh_input_vnodes(spec: ModalInputSpec<'_>, w: usize) -> Vec<h::HostVNode> {
+    let lbl = if spec.focused {
+        TextSpan::styled(spec.label.to_string(), Tone::Default)
             .with_bg(SurfaceTone::Modal)
             .bold()
     } else {
-        TextSpan::styled(label.to_string(), Tone::Muted).with_bg(SurfaceTone::Modal)
+        TextSpan::styled(spec.label.to_string(), Tone::Secondary).with_bg(SurfaceTone::Modal)
     };
-    let slot_bg = SurfaceTone::Input;
-    let val_spans = if value.is_empty() && !focused {
-        vec![
-            rail_span(false, slot_bg),
-            TextSpan::styled(fit_ellipsis(placeholder, w.saturating_sub(2)), Tone::Muted)
-                .with_bg(slot_bg),
-        ]
-    } else if value.is_empty() && focused {
-        vec![
-            rail_span(true, slot_bg),
-            TextSpan::styled("▏", Tone::Accent).with_bg(slot_bg),
-            TextSpan::styled(fit_ellipsis(placeholder, w.saturating_sub(3)), Tone::Muted)
-                .with_bg(slot_bg),
-        ]
+    let border_tone = if spec.has_error {
+        Tone::Error
+    } else if spec.focused {
+        Tone::Accent
     } else {
-        let mut rendered = value.to_string();
-        if focused {
-            let pos = cursor_byte.unwrap_or(rendered.len()).min(rendered.len());
-            rendered.insert(pos, '▏');
-        }
-        let body_w = w.saturating_sub(2);
-        let visible = tail_fit(&rendered, body_w);
-        let tone = if focused {
-            Tone::Default
-        } else {
-            Tone::Secondary
-        };
-        vec![
-            rail_span(focused, slot_bg),
-            TextSpan::styled(visible, tone).with_bg(slot_bg),
-        ]
+        Tone::Muted
     };
-    vec![
-        line_row(vec![lbl], w, SurfaceTone::Modal),
-        line_row(val_spans, w, slot_bg),
-    ]
-}
-
-fn tail_fit(text: &str, max_w: usize) -> String {
-    if text.width() <= max_w {
-        return text.to_string();
-    }
-    if max_w == 0 {
-        return String::new();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut kept = Vec::new();
-    let mut used = 1usize;
-    for &ch in chars.iter().rev() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + cw > max_w {
-            break;
-        }
-        used += cw;
-        kept.push(ch);
-    }
-    kept.reverse();
-    let tail: String = kept.into_iter().collect();
-    format!("…{tail}")
+    let inp = h::input(
+        InputProps {
+            value: spec.editor.input.clone(),
+            placeholder: spec.placeholder.to_string(),
+            multiline: false,
+            max_lines: 1,
+            submit_on_enter: true,
+            password: spec.password,
+            intercept_keys: Vec::new(),
+            cursor_char: Some(spec.editor.cursor),
+        },
+        Style::row()
+            .grow(1.0)
+            .h(1)
+            .bg(SurfaceTone::Input)
+            .fg(if spec.focused {
+                Tone::Default
+            } else {
+                Tone::Secondary
+            }),
+    );
+    let inp = if spec.focused { inp.focused() } else { inp };
+    let field = h::row(
+        Style::row()
+            .w(w as u16)
+            .h(3)
+            .bg(SurfaceTone::Input)
+            .border(BorderStyle::Rounded)
+            .border_tone(border_tone)
+            .pad_hv(1, 0)
+            .with_id(spec.input_id),
+        vec![inp],
+    );
+    vec![line_row(vec![lbl], w, SurfaceTone::Modal), field]
 }
 
 pub fn error_vnodes(error: Option<&str>, w: usize) -> Vec<h::HostVNode> {
@@ -346,14 +376,15 @@ pub fn warn_vnode(msg: &str, w: usize) -> h::HostVNode {
     )
 }
 
-pub fn choice_vnode(
+pub fn choice_vnodes(
     focused: bool,
     marker: &str,
     label: &str,
     detail: Option<&str>,
     marker_tone: Tone,
     w: usize,
-) -> h::HostVNode {
+    choice_id: &str,
+) -> Vec<h::HostVNode> {
     let bg = if focused {
         SurfaceTone::RowFocus
     } else {
@@ -367,30 +398,60 @@ pub fn choice_vnode(
                 .bold(),
         );
     }
-    let lbl = TextSpan::styled(label.to_string(), Tone::Default).with_bg(bg);
+    let label_tone = if marker.is_empty() && marker_tone == Tone::Error {
+        Tone::Error
+    } else {
+        Tone::Default
+    };
+    let lbl = TextSpan::styled(label.to_string(), label_tone).with_bg(bg);
     spans.push(if focused { lbl.bold() } else { lbl });
+    let top_row = line_row_id(spans, w, bg, choice_id);
     if let Some(extra) = detail {
-        spans.push(TextSpan::styled(format!("  {extra}"), Tone::Muted).with_bg(bg));
+        vec![
+            top_row.hover_surface(),
+            line_row_id(
+                vec![
+                    rail_span(focused, bg),
+                    TextSpan::styled(format!("    {extra}"), Tone::Muted).with_bg(bg),
+                ],
+                w,
+                bg,
+                choice_id,
+            )
+            .hover_surface(),
+        ]
+    } else {
+        vec![top_row]
     }
-    line_row(spans, w, bg)
 }
 
-pub fn modal_buttons_vnode(buttons: &[(&str, bool)], w: usize) -> h::HostVNode {
-    let mut spans = Vec::new();
-    for (idx, &(label, primary)) in buttons.iter().enumerate() {
-        if idx > 0 {
-            spans.push(TextSpan::raw("   ").with_bg(SurfaceTone::Modal));
-        }
-        if primary {
-            spans.push(
-                TextSpan::styled(format!("[ {label} ]"), Tone::Inverse)
-                    .with_bg(SurfaceTone::Cta)
-                    .bold(),
-            );
-        } else {
-            spans
-                .push(TextSpan::styled(label.to_string(), Tone::Muted).with_bg(SurfaceTone::Modal));
-        }
-    }
-    line_row(spans, w, SurfaceTone::Modal)
+pub fn modal_buttons_vnode(buttons: &[(&str, &str, bool)], w: usize) -> h::HostVNode {
+    let children = buttons
+        .iter()
+        .map(|&(id, label, primary)| {
+            let (text, fg, bg, bold) = if primary {
+                (
+                    format!("  {label}  "),
+                    Tone::Inverse,
+                    SurfaceTone::Cta,
+                    true,
+                )
+            } else {
+                (
+                    format!(" {label} "),
+                    Tone::Secondary,
+                    SurfaceTone::Chip,
+                    false,
+                )
+            };
+            let bw = text.width() as u16;
+            let span = TextSpan::styled(text, fg).with_bg(bg);
+            let span = if bold { span.bold() } else { span };
+            h::rich_text(vec![span], Style::row().w(bw).h(1).bg(bg).with_id(id))
+        })
+        .collect();
+    h::row(
+        Style::row().w(w as u16).h(1).bg(SurfaceTone::Modal).gap(2),
+        children,
+    )
 }

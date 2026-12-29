@@ -74,33 +74,9 @@ impl From<JsonRouteSpec> for RouteSpec {
 }
 
 #[derive(Deserialize)]
-struct JsonCommandSpec {
-    id: String,
-    label: String,
-    route_path: String,
-    presentation: JsonPresentation,
-}
-
-impl From<JsonCommandSpec> for kernel_bindings::ride::ratatui::types::CommandSpec {
-    fn from(c: JsonCommandSpec) -> Self {
-        Self {
-            id: c.id,
-            label: c.label,
-            route_path: c.route_path,
-            presentation: match c.presentation {
-                JsonPresentation::Page => Presentation::Page,
-                JsonPresentation::Modal => Presentation::Modal,
-            },
-        }
-    }
-}
-
-#[derive(Deserialize)]
 struct TestConfig {
     #[serde(default)]
     routes: Vec<JsonRouteSpec>,
-    #[serde(default)]
-    commands: Vec<JsonCommandSpec>,
 }
 
 impl Default for TestConfig {
@@ -135,7 +111,6 @@ impl Default for TestConfig {
                     hide_chrome: false,
                 },
             ],
-            commands: Vec::new(),
         }
     }
 }
@@ -189,9 +164,6 @@ impl Guest for Component {
                 .map_err(|err| format!("invalid tui-test.json: {err}"))?,
             None => TestConfig::default(),
         };
-        for cmd in cfg.commands {
-            host::register_command(&cmd.into())?;
-        }
         for route in cfg.routes {
             let mut rx = host::register_route(route.into()).await?;
             spawn_local(async move {

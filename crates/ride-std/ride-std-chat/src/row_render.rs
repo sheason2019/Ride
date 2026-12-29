@@ -11,11 +11,29 @@ use crate::model::{
     ThinkingPart, ToolPart, ToolStatus, format_badges, now_utc_ms,
 };
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::types::{CollapsibleProps, Tone};
+use crate::ride::ratatui::types::{CollapsibleProps, Dimension, Spacing, Tone};
 use crate::ui;
 
 pub const TOOL_PREVIEW_LINES: usize = 16;
 pub const TOOL_TAIL_LINES: usize = 3;
+
+fn turn_padding() -> Spacing {
+    Spacing {
+        top: 1,
+        right: 0,
+        bottom: 0,
+        left: 0,
+    }
+}
+
+fn body_indent(left: u16) -> Spacing {
+    Spacing {
+        top: 0,
+        right: 1,
+        bottom: 0,
+        left,
+    }
+}
 
 fn tone_of(tone: BadgeTone) -> Tone {
     match tone {
@@ -51,16 +69,27 @@ pub fn build_prompt_row(
 }
 
 fn build_user_row(surface: &Surface, row: &PromptView, now_ms: i64) -> Node {
-    let root = surface.create_box(&ui::col());
+    let mut root_s = ui::col();
+    root_s.width = Dimension::Percent(100.0);
+    root_s.padding = turn_padding();
+    let root = surface.create_box(&root_s);
     if let Some(badge_line) = format_badges(&row.badges, now_ms) {
-        root.append_child(&ui::text(surface, &format!("  {badge_line}"), Tone::User));
+        let mut bs = ui::col();
+        bs.fg = Tone::User;
+        bs.padding = body_indent(3);
+        root.append_child(&surface.create_text(
+            &badge_line,
+            crate::ride::ratatui::types::TextWrap::Wrap,
+            crate::ride::ratatui::types::TextAlign::Left,
+            &bs,
+        ));
     }
     let text = collect_content_text(row);
     let trimmed = text.trim();
     if !trimmed.is_empty() {
         let mut rs = ui::row();
         rs.gap = 1;
-        rs.padding = ui::pad(2, 0);
+        rs.padding = ui::pad(1, 0);
         let msg_row = surface.create_box(&rs);
         msg_row.append_child(&ui::text(surface, "◆", Tone::User));
         let mut ts = ui::col();
@@ -75,12 +104,20 @@ fn build_user_row(surface: &Surface, row: &PromptView, now_ms: i64) -> Node {
         root.append_child(&msg_row);
     }
     for idx in 0..row.images.len() {
-        let mark = if trimmed.is_empty() && idx == 0 {
-            "◆ "
+        let label = if trimmed.is_empty() && idx == 0 {
+            "◆ [图片]"
         } else {
-            "  "
+            "  [图片]"
         };
-        root.append_child(&ui::text(surface, &format!("  {mark}[图片]"), Tone::Muted));
+        let mut is = ui::col();
+        is.fg = Tone::Muted;
+        is.padding = ui::pad(1, 0);
+        root.append_child(&surface.create_text(
+            label,
+            crate::ride::ratatui::types::TextWrap::Wrap,
+            crate::ride::ratatui::types::TextAlign::Left,
+            &is,
+        ));
     }
     root
 }
@@ -94,12 +131,22 @@ fn build_assistant_row(
     let streaming = row.status == PromptStatus::Streaming;
     let mut marked_reply = false;
     let mut root_s = ui::col();
+    root_s.width = Dimension::Percent(100.0);
+    root_s.padding = turn_padding();
     root_s.gap = 1;
     let root = surface.create_box(&root_s);
     let mut md_nodes = HashMap::new();
 
     if let Some(badge_line) = format_badges(&row.badges, now_ms) {
-        root.append_child(&ui::text(surface, &format!("  {badge_line}"), Tone::Muted));
+        let mut bs = ui::col();
+        bs.fg = Tone::Muted;
+        bs.padding = body_indent(3);
+        root.append_child(&surface.create_text(
+            &badge_line,
+            crate::ride::ratatui::types::TextWrap::Wrap,
+            crate::ride::ratatui::types::TextAlign::Left,
+            &bs,
+        ));
     }
 
     for (idx, part) in row.parts.iter().enumerate() {
@@ -121,14 +168,14 @@ fn build_assistant_row(
                 if is_lead {
                     let mut rs = ui::row();
                     rs.gap = 1;
-                    rs.padding = ui::pad(2, 0);
+                    rs.padding = ui::pad(1, 0);
                     let wrapper = surface.create_box(&rs);
                     wrapper.append_child(&ui::text(surface, "●", Tone::Default));
                     wrapper.append_child(md_ref);
                     wrapper
                 } else {
                     let mut cs = ui::col();
-                    cs.padding = ui::pad(2, 0);
+                    cs.padding = body_indent(3);
                     let wrapper = surface.create_box(&cs);
                     wrapper.append_child(md_ref);
                     wrapper
@@ -141,28 +188,43 @@ fn build_assistant_row(
             ChatPart::Folded(fold) => {
                 build_folded_node(surface, fold, key.unwrap(), opened, now_ms)
             }
-            ChatPart::Video(v) => ui::text(
-                surface,
-                &format!("    [视频] {} ({})", v.alt, v.url),
-                Tone::Accent,
-            ),
-            ChatPart::File(f) => ui::text(
-                surface,
-                &format!("    [文件] {} ({})", f.name, f.url),
-                Tone::Accent,
-            ),
+            ChatPart::Video(v) => {
+                let mut ts = ui::col();
+                ts.fg = Tone::Accent;
+                ts.padding = body_indent(3);
+                surface.create_text(
+                    &format!("[视频] {} ({})", v.alt, v.url),
+                    crate::ride::ratatui::types::TextWrap::Wrap,
+                    crate::ride::ratatui::types::TextAlign::Left,
+                    &ts,
+                )
+            }
+            ChatPart::File(f) => {
+                let mut ts = ui::col();
+                ts.fg = Tone::Accent;
+                ts.padding = body_indent(3);
+                surface.create_text(
+                    &format!("[文件] {} ({})", f.name, f.url),
+                    crate::ride::ratatui::types::TextWrap::Wrap,
+                    crate::ride::ratatui::types::TextAlign::Left,
+                    &ts,
+                )
+            }
             ChatPart::Notice(n) => build_notice_part(surface, n),
         };
         root.append_child(&node);
     }
 
     if row.status == PromptStatus::Interrupted {
-        root.append_child(&ui::text(surface, "    [已中断]", Tone::Warning));
-    }
-    if streaming {
-        let mut sp_s = ui::col();
-        sp_s.padding = ui::pad(2, 0);
-        root.append_child(&surface.create_spinner(Some("回复中…"), Tone::Accent, &sp_s));
+        let mut ts = ui::col();
+        ts.fg = Tone::Warning;
+        ts.padding = body_indent(3);
+        root.append_child(&surface.create_text(
+            "[已中断]",
+            crate::ride::ratatui::types::TextWrap::Wrap,
+            crate::ride::ratatui::types::TextAlign::Left,
+            &ts,
+        ));
     }
     (root, md_nodes)
 }
@@ -176,15 +238,20 @@ fn build_thinking_node(
     now_ms: i64,
 ) -> Node {
     let badge = format_badges(&t.badges, now_ms);
+    let badge_tone = if streaming && !t.ended {
+        Tone::Accent
+    } else {
+        Tone::Muted
+    };
     let mut cs = ui::col();
-    cs.padding = ui::pad(2, 0);
+    cs.padding = ui::pad(1, 0);
     cs.id = Some(key);
     let card = surface.create_collapsible(
         &CollapsibleProps {
             header: "思考".to_string(),
             summary: None,
             badge,
-            badge_tone: Tone::Muted,
+            badge_tone,
             collapsed: !open,
         },
         &cs,
@@ -240,7 +307,7 @@ fn build_tool_node(
     let (badge, badge_tone) = tool_verdict(tool, now_ms);
 
     let mut cs = ui::col();
-    cs.padding = ui::pad(2, 0);
+    cs.padding = ui::pad(1, 0);
     cs.id = Some(key);
     let card = surface.create_collapsible(
         &CollapsibleProps {
@@ -354,7 +421,7 @@ pub fn tool_tail_lines(text: &str) -> Vec<String> {
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
     rows.reverse();
-    rows.into_iter().map(|r| format!("    {r}")).collect()
+    rows.into_iter().map(|r| format!("   {r}")).collect()
 }
 
 fn build_folded_node(
@@ -367,7 +434,7 @@ fn build_folded_node(
     let header = pick_i18n(&fold.header, &fold.header_i18n, "zh");
     let badge = format_badges(&fold.badges, now_ms);
     let mut cs = ui::col();
-    cs.padding = ui::pad(2, 0);
+    cs.padding = ui::pad(1, 0);
     cs.id = Some(key);
     let card = surface.create_collapsible(
         &CollapsibleProps {
@@ -387,15 +454,17 @@ fn build_folded_node(
 
 fn build_compaction_row(surface: &Surface, row: &PromptView) -> Node {
     let mut cs = ui::col();
+    cs.width = Dimension::Percent(100.0);
+    cs.padding = turn_padding();
     cs.gap = 1;
     let root = surface.create_box(&cs);
     let mut ds = ui::col();
-    ds.fg = Tone::Accent;
+    ds.fg = Tone::Secondary;
     root.append_child(&surface.create_divider(Some("上下文压缩开始"), false, &ds));
     let text = collect_content_text(row);
     if !text.trim().is_empty() {
         let mut ms = ui::col();
-        ms.padding = ui::pad(2, 0);
+        ms.padding = body_indent(3);
         root.append_child(&surface.create_markdown(&text, false, false, &ms));
     }
     if row.status == PromptStatus::Complete {
@@ -405,16 +474,19 @@ fn build_compaction_row(surface: &Surface, row: &PromptView) -> Node {
 }
 
 fn build_notice_row(surface: &Surface, row: &PromptView) -> Node {
-    let root = surface.create_box(&ui::col());
+    let mut root_s = ui::col();
+    root_s.width = Dimension::Percent(100.0);
+    root_s.padding = turn_padding();
+    let root = surface.create_box(&root_s);
     for part in &row.parts {
         match part {
             ChatPart::Notice(n) => root.append_child(&build_notice_part(surface, n)),
             ChatPart::Content(c) => {
                 let mut ts = ui::col();
                 ts.fg = Tone::Muted;
-                ts.padding = ui::pad(2, 0);
+                ts.padding = body_indent(3);
                 root.append_child(&surface.create_text(
-                    &format!("  · {}", c.text),
+                    &format!("· {}", c.text),
                     crate::ride::ratatui::types::TextWrap::Wrap,
                     crate::ride::ratatui::types::TextAlign::Left,
                     &ts,
@@ -432,7 +504,7 @@ fn build_notice_part(surface: &Surface, notice: &NoticePart) -> Node {
         NoticePart::Failed(err) => (format!("! 错误：{err}"), Tone::Error),
     };
     let mut s = ui::col();
-    s.padding = ui::pad(2, 0);
+    s.padding = body_indent(3);
     surface.create_rich_text(
         &[ui::span_bold(&text, tone)],
         crate::ride::ratatui::types::TextWrap::Truncate,
@@ -496,7 +568,7 @@ mod tests {
         assert_eq!(badge.as_deref(), Some("8.4s · ✓ · 1 张图片"));
         assert_eq!(
             tool_tail_lines(tool.preview.as_deref().unwrap()),
-            vec!["    line-2", "    line-3", "    line-4"]
+            vec!["   line-2", "   line-3", "   line-4"]
         );
     }
 

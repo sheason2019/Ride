@@ -89,7 +89,6 @@ impl ChatView {
                         delta,
                     )
                     .await;
-                dom.sync_status(self);
                 true
             }
             UiEvent::Toggle((id, collapsed)) => {
@@ -252,6 +251,7 @@ impl ChatView {
     ) {
         self.active_agent_id = next.clone();
         self.show_help = false;
+        self.in_flight = false;
         self.last_error = None;
         self.live_state = crate::model::empty_live_state();
         let req = match next {
@@ -303,6 +303,7 @@ impl ChatView {
                 step,
                 live,
             } => {
+                self.in_flight = false;
                 if live.row_count > 0 {
                     self.show_help = false;
                 }
@@ -344,6 +345,7 @@ impl ChatView {
                 true
             }
             PeerStreamEvent::Error { error } => {
+                self.in_flight = false;
                 if let Some(msg) = error.message {
                     self.last_error = Some(msg.clone());
                     surface.toast(LogLevel::Error, &msg);
@@ -406,7 +408,7 @@ impl ChatView {
         }
         match key.code.as_str() {
             "F2" => {
-                let _ = surface.open_modal(ROUTE_AGENTS, None);
+                let _ = surface.navigate(ROUTE_AGENTS, None);
                 return true;
             }
             "F3" => {
@@ -535,7 +537,7 @@ impl ChatView {
                 true
             }
             ComposerAction::OpenWorkspace => {
-                let _ = surface.open_modal(ROUTE_AGENTS, None);
+                let _ = surface.navigate(ROUTE_AGENTS, None);
                 true
             }
             ComposerAction::FocusBottomPanel => {

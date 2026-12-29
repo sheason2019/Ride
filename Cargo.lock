@@ -5096,6 +5096,7 @@ dependencies = [
  "ride-license-build",
  "serde",
  "serde_json",
+ "unicode-width",
  "wit-bindgen 0.64.0",
 ]
 

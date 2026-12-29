@@ -5,6 +5,10 @@ mod central_detail_view;
 pub mod central_forms;
 mod central_list_view;
 mod central_modals;
+mod central_module_view;
+mod central_mouse;
+#[cfg(test)]
+mod central_mouse_tests;
 #[cfg(test)]
 mod central_tests;
 pub mod empty;

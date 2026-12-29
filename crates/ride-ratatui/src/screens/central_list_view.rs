@@ -5,12 +5,12 @@ use ratatui::layout::Rect;
 use ride_kernel::ConnectionState;
 
 use crate::engine::widgets::text::scroll_top;
-use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
+use crate::engine::{Style, SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::central::{CentralProbeStatus, CentralScreen};
 use super::central_modals::build_modal_vnode;
 use super::meta_ui::{
-    BadgeTone, append_feedback_rows, blank_row, card_dims, card_top_actions, line_row, lr_row,
+    BadgeTone, append_feedback_rows, blank_row, card_dims, line_row, line_row_id, lr_row_id,
     rail_span, status_spans, two_tone_page_vnode,
 };
 
@@ -44,11 +44,17 @@ pub(super) fn render_list_page(
             ("r", "探测"),
             ("x", "遗忘"),
             ("s", "设置"),
-            ("?", ""),
         ],
         modal,
     );
-    h::render_vnode(frame, area, theme, tree);
+    h::render_vnode_interactive(
+        frame,
+        area,
+        theme,
+        tree,
+        &mut screen.hit_map.borrow_mut(),
+        screen.hover_pos.get(),
+    );
 }
 
 fn build_list_sections(
@@ -99,11 +105,12 @@ fn build_list_sections(
         TextSpan::styled("+ 添加 Central", Tone::Muted).with_bg(add_bg)
     };
     let pos_label = format!("{}/{}", screen.list_cursor + 1, total);
-    rows.push(lr_row(
+    rows.push(lr_row_id(
         vec![rail_span(screen.list_add_focused, add_bg), add_span],
         vec![TextSpan::styled(pos_label, Tone::Muted).with_bg(add_bg)],
         w,
         add_bg,
+        "list:add",
     ));
     append_feedback_rows(
         screen.busy.as_deref(),
@@ -120,11 +127,35 @@ fn build_list_sections(
         TextSpan::styled(" · Central", Tone::Muted).with_bg(SurfaceTone::Header),
     ];
     let hdr = if area.width >= 36 {
-        lr_row(
-            header_left,
-            card_top_actions(SurfaceTone::Header),
-            w,
-            SurfaceTone::Header,
+        let right = h::rich_text(
+            vec![
+                TextSpan::styled("s", Tone::Accent)
+                    .with_bg(SurfaceTone::Header)
+                    .bold(),
+                TextSpan::styled(" 设置", Tone::Muted).with_bg(SurfaceTone::Header),
+            ],
+            Style::row()
+                .w(6)
+                .h(1)
+                .bg(SurfaceTone::Header)
+                .with_id("top:settings"),
+        );
+        h::row(
+            Style::row()
+                .w(w as u16)
+                .h(1)
+                .bg(SurfaceTone::Header)
+                .justify(crate::engine::Justify::SpaceBetween),
+            vec![
+                h::rich_text_trunc(
+                    header_left,
+                    Style::row()
+                        .w((w.saturating_sub(7)) as u16)
+                        .h(1)
+                        .bg(SurfaceTone::Header),
+                ),
+                right,
+            ],
         )
     } else {
         line_row(header_left, w, SurfaceTone::Header)
@@ -197,20 +228,29 @@ fn append_central_row(
     } else {
         Tone::Muted
     };
-    out.push(lr_row(
-        vec![rail_span(focused, row_bg), title_span],
-        status_spans(tone, &badge, row_bg),
-        w,
-        row_bg,
-    ));
-    out.push(line_row(
-        vec![
-            rail_span(focused, row_bg),
-            TextSpan::styled(meta, meta_tone).with_bg(row_bg),
-        ],
-        w,
-        row_bg,
-    ));
+    let row_id = format!("list:central:{idx}");
+    out.push(
+        lr_row_id(
+            vec![rail_span(focused, row_bg), title_span],
+            status_spans(tone, &badge, row_bg),
+            w,
+            row_bg,
+            row_id.clone(),
+        )
+        .hover_surface(),
+    );
+    out.push(
+        line_row_id(
+            vec![
+                rail_span(focused, row_bg),
+                TextSpan::styled(meta, meta_tone).with_bg(row_bg),
+            ],
+            w,
+            row_bg,
+            row_id,
+        )
+        .hover_surface(),
+    );
 }
 
 pub(super) fn conn_badge(state: &ConnectionState) -> (BadgeTone, String) {
@@ -220,8 +260,7 @@ pub(super) fn conn_badge(state: &ConnectionState) -> (BadgeTone, String) {
         ConnectionState::Connecting => (BadgeTone::Warn, "连接中".to_string()),
         ConnectionState::Disconnected => (BadgeTone::Muted, "未连接".to_string()),
         ConnectionState::Error { message } => {
-            let lower = message.to_ascii_lowercase();
-            if lower.contains("auth") || lower.contains("forbidden") {
+            if CentralScreen::is_auth_error_message(message) {
                 (BadgeTone::Err, "需鉴权".to_string())
             } else {
                 (BadgeTone::Err, "异常".to_string())
@@ -230,7 +269,10 @@ pub(super) fn conn_badge(state: &ConnectionState) -> (BadgeTone, String) {
     }
 }
 
-fn probe_badge(status: Option<CentralProbeStatus>, has_token: bool) -> (BadgeTone, String) {
+pub(super) fn probe_badge(
+    status: Option<CentralProbeStatus>,
+    has_token: bool,
+) -> (BadgeTone, String) {
     match status.unwrap_or(CentralProbeStatus::Unknown) {
         CentralProbeStatus::Online => (BadgeTone::Ok, "在线".to_string()),
         CentralProbeStatus::AuthRequired => (BadgeTone::Warn, "需鉴权".to_string()),

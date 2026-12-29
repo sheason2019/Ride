@@ -1,11 +1,16 @@
 //! Layer 2 fallback screen when connected to a central with 0 TUI modules,
 //! rendered declaratively via `crate::engine`.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use std::cell::{Cell, RefCell};
+
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use unicode_width::UnicodeWidthStr;
 
-use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
+use crate::engine::{
+    HostHitMap, HostMouseHit, Style, SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h,
+};
 
 use super::meta_ui::{blank_row, card_dims, line_row, rail_span, two_tone_page_vnode};
 
@@ -17,15 +22,40 @@ pub enum EmptyAction {
 }
 
 #[derive(Debug, Default)]
-pub struct EmptyWorkspaceScreen;
+pub struct EmptyWorkspaceScreen {
+    hit_map: RefCell<HostHitMap>,
+    hover_pos: Cell<Option<(u16, u16)>>,
+}
 
 impl EmptyWorkspaceScreen {
+    pub fn hover_pos(&self) -> Option<(u16, u16)> {
+        self.hover_pos.get()
+    }
+
+    pub fn set_hover_pos(&self, pos: Option<(u16, u16)>) {
+        self.hover_pos.set(pos);
+    }
+
     pub fn handle_key(&self, key: KeyEvent) -> EmptyAction {
         match key.code {
             KeyCode::Enter | KeyCode::Esc | KeyCode::Char('b' | 'B' | 'd' | 'D') => {
                 EmptyAction::OpenCentralScreen
             }
             KeyCode::Char('q' | 'Q') => EmptyAction::Quit,
+            _ => EmptyAction::None,
+        }
+    }
+
+    pub fn handle_mouse(&self, mouse: MouseEvent) -> EmptyAction {
+        self.hover_pos.set(Some((mouse.column, mouse.row)));
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return EmptyAction::None;
+        }
+        match self.hit_map.borrow().hit_test(mouse.column, mouse.row) {
+            HostMouseHit::Target(id) if id == "empty:back" || id == "keybar:↵/Esc/Ctrl+D" => {
+                EmptyAction::OpenCentralScreen
+            }
+            HostMouseHit::Target(id) if id == "empty:quit" || id == "keybar:q" => EmptyAction::Quit,
             _ => EmptyAction::None,
         }
     }
@@ -75,18 +105,40 @@ impl EmptyWorkspaceScreen {
             if max_content_h >= 6 {
                 rows.push(blank_row(w, body_bg));
             }
-            let back_span = TextSpan::styled("[ ↵ 返回节点 ]", Tone::Inverse)
-                .with_bg(SurfaceTone::Cta)
-                .bold();
-            rows.push(line_row(
+            let back_label = "[ ↵ 返回节点 ]";
+            let quit_label = "q 退出";
+            rows.push(h::row(
+                Style::row().w(w as u16).h(1).bg(body_bg),
                 vec![
-                    rail_span(true, body_bg),
-                    back_span,
-                    TextSpan::raw("   ").with_bg(body_bg),
-                    TextSpan::styled("q 退出", Tone::Muted).with_bg(body_bg),
+                    h::rich_text(
+                        vec![rail_span(true, body_bg)],
+                        Style::row().w(2).h(1).bg(body_bg),
+                    ),
+                    h::rich_text(
+                        vec![
+                            TextSpan::styled(back_label, Tone::Inverse)
+                                .with_bg(SurfaceTone::Cta)
+                                .bold(),
+                        ],
+                        Style::row()
+                            .w(back_label.width() as u16)
+                            .h(1)
+                            .bg(SurfaceTone::Cta)
+                            .with_id("empty:back"),
+                    ),
+                    h::rich_text(
+                        vec![TextSpan::raw("   ").with_bg(body_bg)],
+                        Style::row().w(3).h(1).bg(body_bg),
+                    ),
+                    h::rich_text(
+                        vec![TextSpan::styled(quit_label, Tone::Muted).with_bg(body_bg)],
+                        Style::row()
+                            .w(quit_label.width() as u16)
+                            .h(1)
+                            .bg(body_bg)
+                            .with_id("empty:quit"),
+                    ),
                 ],
-                w,
-                body_bg,
             ));
             let hdr = line_row(
                 vec![
@@ -104,7 +156,14 @@ impl EmptyWorkspaceScreen {
         };
 
         let tree = two_tone_page_vnode(area, card_w, h_pad, header_rows, body_rows, keys, None);
-        h::render_vnode(frame, area, theme, tree);
+        h::render_vnode_interactive(
+            frame,
+            area,
+            theme,
+            tree,
+            &mut self.hit_map.borrow_mut(),
+            self.hover_pos.get(),
+        );
     }
 }
 
@@ -127,7 +186,7 @@ mod tests {
             .draw(|frame| central.render(frame, frame.area(), &theme))
             .unwrap();
 
-        let empty = EmptyWorkspaceScreen;
+        let empty = EmptyWorkspaceScreen::default();
         let completed = terminal
             .draw(|frame| empty.render(frame, frame.area(), "http://127.0.0.1:17433", 11, &theme))
             .unwrap();

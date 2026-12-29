@@ -1,33 +1,94 @@
 //! Layer 1: Centered sparse two-page Central & Module management screen.
 //!
 //! Page 1 (`List`): Central Manager list (Local Central + saved remote nodes).
-//! Page 2 (`Detail`): Node overview / Primary CTA (`Zone 1`) + Installed Modules (`Zone 2`).
+//! Page 2 (`Detail`): Node overview / block CTA (`Zone 1`), calm Module list (`Zone 2`),
+//! and remote-only Settings & destructive removal (`Zone 3`).
+//! Page 3 (`Module`): Dedicated Module Detail view with permissions, dependencies, and lifecycle actions.
 
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::engine::widgets::editor::Editor;
+use crate::engine::{HostHitMap, SurfaceTheme};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ride_kernel::module::{ModuleReport, ModuleView};
-use ride_kernel::{CentralEntry, ConnectionState, ModuleSyncState};
+use ride_kernel::module::{ModuleReport, ModuleSource, ModuleView};
+use ride_kernel::{
+    CentralEntry, ConnectionState, DefaultPermission, ModuleSyncState, PermissionDecision,
+    PermissionGrantView,
+};
 
 use super::central_detail_view::render_detail_page;
 use super::central_forms::{Panel, collect_pending_items, handle_panel_key, paste_into_panel};
 use super::central_list_view::render_list_page;
-use crate::engine::SurfaceTheme;
+use super::central_module_view::render_module_page;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CentralSubView {
     List,
     Detail,
+    Module,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailZone {
     Node,
+    Install,
+    Filter,
     Modules,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsAction {
+    Auth,
+    Forget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ModuleDetailAction {
+    Approve(String),
+    Toggle,
+    Upgrade,
+    Rollback,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModuleDetailFocus {
+    Actions,
+    Dep(usize),
+    Permission { idx: usize, choice: usize },
+    Channel(usize),
+}
+
+pub(super) fn effective_grant_decision(grant: &PermissionGrantView) -> PermissionDecision {
+    grant.decision.unwrap_or({
+        if grant.in_allow_list || grant.default_permission == DefaultPermission::Allow {
+            PermissionDecision::Allow
+        } else if grant.default_permission == DefaultPermission::Approve {
+            PermissionDecision::Ask
+        } else {
+            PermissionDecision::Deny
+        }
+    })
+}
+
+pub(super) fn decision_to_choice(decision: PermissionDecision) -> usize {
+    match decision {
+        PermissionDecision::Allow => 0,
+        PermissionDecision::Ask => 1,
+        PermissionDecision::Deny => 2,
+    }
+}
+
+pub(super) fn choice_to_decision(choice: usize) -> PermissionDecision {
+    match choice {
+        0 => PermissionDecision::Allow,
+        1 => PermissionDecision::Ask,
+        _ => PermissionDecision::Deny,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,11 +134,19 @@ pub enum CentralAction {
         approve: Vec<String>,
     },
     Disable(String),
-    UpgradeFromCatalog,
+    UpgradeModule {
+        module: String,
+        source_ref: Option<String>,
+    },
     Rollback(String),
     Remove {
         module: String,
         purge: bool,
+    },
+    SetPermissionGrant {
+        module: String,
+        permission: String,
+        decision: PermissionDecision,
     },
 }
 
@@ -95,22 +164,27 @@ pub struct CentralScreen {
     pub(super) detail_is_local: bool,
     pub(super) detail_url: String,
     pub(super) detail_zone: DetailZone,
-    pub(super) zone_action_idx: usize,
+    pub(super) settings_cursor: usize,
     pub(super) module_cursor: usize,
     pub(super) module_scroll: Cell<usize>,
-    pub(super) filter_active: bool,
+    pub(super) detail_module_id: String,
+    pub(super) module_action_idx: usize,
+    pub(super) module_focus: ModuleDetailFocus,
+    pub(super) module_follow_focus: Cell<bool>,
+    pub(super) module_detail_scroll: Cell<usize>,
     pub(super) filter_query: Editor,
     pub(super) conn_state: ConnectionState,
     pub(super) sync_state: ModuleSyncState,
     pub(super) tui_module_count: usize,
     pub(super) has_available_routes: bool,
-    pub(super) tui_counts_by_module: HashMap<String, usize>,
     pub(super) modules: Vec<ModuleView>,
     pub(super) panel: Option<Panel>,
     pub(super) busy: Option<String>,
     pub(super) notice: Option<(bool, String)>,
     pub(super) home_path: String,
     pub(super) log_path: String,
+    pub(super) hit_map: RefCell<HostHitMap>,
+    pub(super) hover_pos: Cell<Option<(u16, u16)>>,
 }
 
 impl Default for CentralScreen {
@@ -129,22 +203,27 @@ impl Default for CentralScreen {
             detail_is_local: true,
             detail_url: local_url,
             detail_zone: DetailZone::Node,
-            zone_action_idx: 0,
+            settings_cursor: 0,
             module_cursor: 0,
             module_scroll: Cell::new(0),
-            filter_active: false,
+            detail_module_id: String::new(),
+            module_action_idx: 0,
+            module_focus: ModuleDetailFocus::Actions,
+            module_follow_focus: Cell::new(false),
+            module_detail_scroll: Cell::new(0),
             filter_query: Editor::new(),
             conn_state: ConnectionState::Disconnected,
             sync_state: ModuleSyncState::Connecting,
             tui_module_count: 0,
             has_available_routes: false,
-            tui_counts_by_module: HashMap::new(),
             modules: Vec::new(),
             panel: None,
             busy: None,
             notice: None,
             home_path: String::new(),
             log_path: String::new(),
+            hit_map: RefCell::new(HostHitMap::default()),
+            hover_pos: Cell::new(None),
         }
     }
 }
@@ -158,6 +237,14 @@ impl CentralScreen {
         self.detail_zone
     }
 
+    pub fn hover_pos(&self) -> Option<(u16, u16)> {
+        self.hover_pos.get()
+    }
+
+    pub fn set_hover_pos(&self, pos: Option<(u16, u16)>) {
+        self.hover_pos.set(pos);
+    }
+
     pub fn open_from_workspace(&mut self) {
         let same = self.detail_matches_active();
         self.sub_view = CentralSubView::Detail;
@@ -168,11 +255,13 @@ impl CentralScreen {
         self.notice = None;
         if !same {
             self.detail_zone = DetailZone::Node;
-            self.zone_action_idx = 0;
+            self.settings_cursor = 0;
             self.module_cursor = 0;
             self.module_scroll.set(0);
-            self.filter_active = false;
             self.filter_query.clear();
+        } else if !self.has_detail_settings() && self.detail_zone == DetailZone::Settings {
+            self.detail_zone = DetailZone::Node;
+            self.settings_cursor = 0;
         }
     }
 
@@ -188,7 +277,6 @@ impl CentralScreen {
         conn_state: ConnectionState,
         sync_state: ModuleSyncState,
         tui_module_count: usize,
-        tui_counts_by_module: HashMap<String, usize>,
     ) {
         let url = url.into();
         if is_local {
@@ -202,7 +290,10 @@ impl CentralScreen {
         self.conn_state = conn_state;
         self.sync_state = sync_state;
         self.tui_module_count = tui_module_count;
-        self.tui_counts_by_module = tui_counts_by_module;
+        if !self.has_detail_settings() && self.detail_zone == DetailZone::Settings {
+            self.detail_zone = DetailZone::Node;
+            self.settings_cursor = 0;
+        }
     }
 
     pub fn set_has_available_routes(&mut self, has_available_routes: bool) {
@@ -250,6 +341,94 @@ impl CentralScreen {
     pub fn set_modules(&mut self, modules: Vec<ModuleView>) {
         self.modules = modules;
         self.clamp_module_cursor();
+        if self.sub_view == CentralSubView::Module {
+            if !self.modules.iter().any(|m| m.id == self.detail_module_id) {
+                self.sub_view = CentralSubView::Detail;
+                self.detail_module_id.clear();
+                self.module_focus = ModuleDetailFocus::Actions;
+            } else {
+                self.clamp_module_detail_focus();
+            }
+        }
+    }
+
+    pub(super) fn clamp_module_detail_focus(&mut self) {
+        let Some(view) = self.detail_module() else {
+            self.module_focus = ModuleDetailFocus::Actions;
+            return;
+        };
+        let dep_len = super::central_module_view::collect_flat_dependencies(self, view).len();
+        let perm_len = view.required_permissions.len();
+        let ch_len = view.defined_permissions.len();
+        self.module_focus = match self.module_focus {
+            ModuleDetailFocus::Dep(idx) if idx < dep_len => ModuleDetailFocus::Dep(idx),
+            ModuleDetailFocus::Permission { idx, .. } if idx < perm_len => {
+                let choice =
+                    decision_to_choice(effective_grant_decision(&view.required_permissions[idx]));
+                ModuleDetailFocus::Permission { idx, choice }
+            }
+            ModuleDetailFocus::Channel(idx) if idx < ch_len => ModuleDetailFocus::Channel(idx),
+            _ => ModuleDetailFocus::Actions,
+        };
+    }
+
+    pub fn detail_module_id(&self) -> &str {
+        &self.detail_module_id
+    }
+
+    pub(super) fn detail_module(&self) -> Option<&ModuleView> {
+        self.modules.iter().find(|m| m.id == self.detail_module_id)
+    }
+
+    pub(super) fn find_pending_dependencies<'a>(
+        &'a self,
+        root: &ModuleView,
+    ) -> Vec<&'a ModuleView> {
+        let mut queue = VecDeque::new();
+        queue.push_back(root);
+        let mut visited = HashSet::new();
+        visited.insert(root.id.as_str());
+        let mut pending = Vec::new();
+        while let Some(cur) = queue.pop_front() {
+            for dep in &cur.dependencies {
+                if let Some(m) = self.modules.iter().find(|m| m.id == dep.package)
+                    && visited.insert(m.id.as_str())
+                {
+                    if !m.pending_permissions.is_empty() {
+                        pending.push(m);
+                    }
+                    queue.push_back(m);
+                }
+            }
+        }
+        pending
+    }
+
+    pub(super) fn module_detail_actions(&self) -> Vec<ModuleDetailAction> {
+        let Some(view) = self.detail_module() else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        if !view.pending_permissions.is_empty() {
+            actions.push(ModuleDetailAction::Approve(view.id.clone()));
+        } else {
+            if let Some(dep) = self.find_pending_dependencies(view).first() {
+                actions.push(ModuleDetailAction::Approve(dep.id.clone()));
+            }
+            actions.push(ModuleDetailAction::Toggle);
+        }
+        actions.push(ModuleDetailAction::Upgrade);
+        if matches!(
+            view.source,
+            ModuleSource::Oci {
+                last_good_digest: Some(_),
+                ..
+            }
+        ) {
+            actions.push(ModuleDetailAction::Rollback);
+        }
+        actions.push(ModuleDetailAction::Remove);
+        actions
     }
 
     pub(super) fn clamp_module_cursor(&mut self) {
@@ -257,12 +436,29 @@ impl CentralScreen {
         if count == 0 {
             self.module_cursor = 0;
             self.module_scroll.set(0);
-            if self.detail_zone == DetailZone::Modules && !self.filter_active {
-                self.detail_zone = DetailZone::Node;
+            if self.detail_zone == DetailZone::Modules {
+                self.detail_zone = if self.has_filter_bar() {
+                    DetailZone::Filter
+                } else if self.has_install_action() {
+                    DetailZone::Install
+                } else {
+                    DetailZone::Node
+                };
             }
         } else if self.module_cursor >= count {
             self.module_cursor = count - 1;
         }
+    }
+
+    pub(super) fn has_install_action(&self) -> bool {
+        self.detail_matches_active()
+    }
+
+    pub(super) fn has_filter_bar(&self) -> bool {
+        self.detail_matches_active()
+            && (!self.modules.is_empty()
+                || self.detail_zone == DetailZone::Filter
+                || !self.filter_query.input.is_empty())
     }
 
     pub fn filtered_modules(&self) -> Vec<(usize, &ModuleView)> {
@@ -284,6 +480,44 @@ impl CentralScreen {
             || (!self.detail_is_local && self.detail_url == self.active_url)
     }
 
+    pub(super) fn is_auth_error_message(message: &str) -> bool {
+        let lower = message.to_ascii_lowercase();
+        lower.contains("auth")
+            || lower.contains("forbidden")
+            || lower.contains("401")
+            || lower.contains("403")
+    }
+
+    pub fn detail_auth_failed(&self) -> bool {
+        if self.detail_matches_active() {
+            matches!(
+                &self.conn_state,
+                ConnectionState::Error { message } if Self::is_auth_error_message(message)
+            )
+        } else {
+            matches!(
+                self.probe_cache.get(&self.detail_url),
+                Some(CentralProbeStatus::AuthRequired)
+            )
+        }
+    }
+
+    pub(super) fn detail_settings_actions(&self) -> Vec<SettingsAction> {
+        if self.detail_is_local {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        if self.detail_auth_failed() {
+            actions.push(SettingsAction::Auth);
+        }
+        actions.push(SettingsAction::Forget);
+        actions
+    }
+
+    pub(super) fn has_detail_settings(&self) -> bool {
+        !self.detail_settings_actions().is_empty()
+    }
+
     pub fn begin_busy(&mut self, label: impl Into<String>) {
         self.busy = Some(label.into());
         self.notice = None;
@@ -303,11 +537,13 @@ impl CentralScreen {
     pub fn prompt_secret(&mut self, url: String, error: Option<String>) {
         self.busy = None;
         self.sub_view = CentralSubView::Detail;
-        self.detail_is_local = false;
+        self.detail_is_local = url == self.local_url;
         self.detail_url = url.clone();
+        self.probe_cache
+            .insert(url.clone(), CentralProbeStatus::AuthRequired);
         self.panel = Some(Panel::AuthSecret {
             url,
-            secret: String::new(),
+            secret_editor: Editor::new(),
             error,
         });
     }
@@ -338,10 +574,11 @@ impl CentralScreen {
 
     pub fn apply_report(&mut self, report: ModuleReport) {
         self.busy = None;
-        if let Some(pos) = self
-            .filtered_modules()
-            .iter()
-            .position(|(_, b)| b.id == report.id)
+        if !(self.sub_view == CentralSubView::Module && self.detail_module_id == report.id)
+            && let Some(pos) = self
+                .filtered_modules()
+                .iter()
+                .position(|(_, b)| b.id == report.id)
         {
             self.module_cursor = pos;
             self.detail_zone = DetailZone::Modules;
@@ -388,7 +625,7 @@ impl CentralScreen {
             paste_into_panel(panel, text);
             return;
         }
-        if self.filter_active {
+        if self.detail_zone == DetailZone::Filter {
             let clean: String = text
                 .trim()
                 .chars()
@@ -408,8 +645,10 @@ impl CentralScreen {
 
         if self.busy.is_some() {
             if matches!(key.code, KeyCode::Esc | KeyCode::Backspace) {
-                if self.sub_view == CentralSubView::Detail {
-                    self.sub_view = CentralSubView::List;
+                match self.sub_view {
+                    CentralSubView::Detail => self.sub_view = CentralSubView::List,
+                    CentralSubView::Module => self.sub_view = CentralSubView::Detail,
+                    CentralSubView::List => {}
                 }
                 self.busy = None;
                 self.notice = None;
@@ -420,13 +659,14 @@ impl CentralScreen {
         match self.sub_view {
             CentralSubView::List => self.handle_list_key(key),
             CentralSubView::Detail => self.handle_detail_key(key, connection_ready),
+            CentralSubView::Module => self.handle_module_detail_key(key, connection_ready),
         }
     }
 
     pub(super) fn open_add_central_panel(&mut self) {
         self.panel = Some(Panel::AddCentral {
             url_editor: Editor::new(),
-            secret: String::new(),
+            secret_editor: Editor::new(),
             focus_secret: false,
             error: None,
         });
@@ -440,14 +680,11 @@ impl CentralScreen {
         });
     }
 
-    pub(super) fn open_help_panel(&mut self) {
-        self.panel = Some(Panel::Help);
-    }
-
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
         match self.sub_view {
             CentralSubView::List => render_list_page(self, frame, area, theme),
             CentralSubView::Detail => render_detail_page(self, frame, area, theme),
+            CentralSubView::Module => render_module_page(self, frame, area, theme),
         }
     }
 }

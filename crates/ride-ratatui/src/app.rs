@@ -20,10 +20,11 @@ use ride_kernel::{
 };
 use tokio::sync::{broadcast, watch};
 
+use crate::engine::HostHitMap;
 use crate::platform::ClipboardProvider;
 use crate::runtime::{HostServices, SandboxLimits, TuiRouteRegistry};
 use crate::screens::{CentralScreen, EmptyWorkspaceScreen, SurfaceTheme};
-use crate::shell::{CommandPalette, Router, ShellRects, ToastState};
+use crate::shell::{Router, ShellRects, ToastState};
 use crate::terminal::HostInput;
 
 use central::CentralJob;
@@ -36,7 +37,6 @@ pub struct TuiAppHost {
     pub router: Router,
     pub central_screen: CentralScreen,
     pub empty_screen: EmptyWorkspaceScreen,
-    pub palette: CommandPalette,
     pub toast: ToastState,
     pub theme: SurfaceTheme,
     pub central_page_open: bool,
@@ -53,6 +53,11 @@ pub struct TuiAppHost {
     pub(crate) pending_permissions: Vec<PendingApprovalRequest>,
     pub(crate) modules_updated_rx: broadcast::Receiver<ModulesUpdated>,
     pub(crate) jobs: FuturesUnordered<CentralJob>,
+    pub(crate) top_bar_hits: HostHitMap,
+    pub(crate) fault_hits: HostHitMap,
+    pub(crate) perm_hits: HostHitMap,
+    pub(crate) dragging_split_divider: bool,
+    pub(crate) mouse_pos: Option<(u16, u16)>,
 }
 
 impl TuiAppHost {
@@ -84,8 +89,7 @@ impl TuiAppHost {
             registry,
             router,
             central_screen: CentralScreen::default(),
-            empty_screen: EmptyWorkspaceScreen,
-            palette: CommandPalette::default(),
+            empty_screen: EmptyWorkspaceScreen::default(),
             toast: ToastState::default(),
             theme,
             central_page_open: true,
@@ -102,6 +106,11 @@ impl TuiAppHost {
             pending_permissions,
             modules_updated_rx,
             jobs: FuturesUnordered::new(),
+            top_bar_hits: HostHitMap::default(),
+            fault_hits: HostHitMap::default(),
+            perm_hits: HostHitMap::default(),
+            dragging_split_divider: false,
+            mouse_pos: None,
         };
         host.central_screen.set_paths(
             host.paths.root().display().to_string(),
@@ -126,18 +135,25 @@ impl TuiAppHost {
         if !self.router.has_modules() {
             return;
         }
+        self.router.ensure_default_tab();
         self.central_page_open = false;
-        self.palette.close();
     }
 
     pub fn sync_tui_routes(&mut self) {
         let synced = self.peer.current_modules();
         self.router.sync_routes(&self.registry, &synced);
-        if self.palette.is_open() {
-            self.palette
-                .refresh_entries(self.router.build_palette_entries());
-        }
-        self.refresh_central_status();
+        let conn = self.peer.current_connection_state();
+        let sync = self.peer.sync_state().borrow().clone();
+        let tui_total = self.registry.count_tui_modules(&synced);
+        self.central_screen.set_connection(
+            self.peer.url(),
+            self.active_is_local,
+            conn,
+            sync,
+            tui_total,
+        );
+        self.central_screen
+            .set_has_available_routes(self.router.has_modules());
     }
 
     pub async fn seed_topic(&self, topic: impl Into<String>, payload_json: impl Into<String>) {
@@ -150,21 +166,38 @@ impl TuiAppHost {
         }
     }
 
-    pub(crate) fn refresh_central_status(&mut self) {
-        let conn = self.peer.current_connection_state();
-        let sync = self.peer.sync_state().borrow().clone();
-        let synced = self.peer.current_modules();
-        let (tui_total, counts) = self.registry.count_tui_modules_by_module(&synced);
-        self.central_screen.set_connection(
-            self.peer.url(),
-            self.active_is_local,
-            conn,
-            sync,
-            tui_total,
-            counts,
-        );
-        self.central_screen
-            .set_has_available_routes(self.router.has_modules());
+    pub async fn wait_background(&mut self) {
+        tokio::select! {
+            Some(job) = self.jobs.next(), if !self.jobs.is_empty() => {
+                self.handle_job_result(job);
+            }
+            res = self.modules_updated_rx.recv() => {
+                match res {
+                    Ok(upd) => self.handle_modules_updated_toast(&upd),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+                }
+            }
+            Ok(()) = self.modules_rx.changed() => self.sync_tui_routes(),
+            Ok(()) = self.routes_rx.changed() => self.sync_tui_routes(),
+            Ok(()) = self.conn_rx.changed() => self.sync_tui_routes(),
+            Ok(()) = self.sync_rx.changed() => self.sync_tui_routes(),
+            Ok(()) = self.module_views_rx.changed() => {
+                let list = self.module_views_rx.borrow_and_update().clone();
+                if let Some(list) = list {
+                    self.central_screen.set_modules(list);
+                }
+            }
+            Ok(()) = self.pending_permissions_rx.changed() => {
+                self.pending_permissions = self.pending_permissions_rx.borrow_and_update().clone();
+            }
+            _ = async {
+                match self.router.next_in_flight_deadline() {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+        }
     }
 
     pub fn sync_from_peer(&mut self) {
@@ -185,10 +218,8 @@ impl TuiAppHost {
         if routes_changed {
             let _ = self.routes_rx.borrow_and_update();
         }
-        if modules_changed || routes_changed {
+        if status_changed || modules_changed || routes_changed {
             self.sync_tui_routes();
-        } else if status_changed {
-            self.refresh_central_status();
         }
         if self.module_views_rx.has_changed().unwrap_or(false)
             && let Some(list) = self.module_views_rx.borrow_and_update().clone()
@@ -207,7 +238,7 @@ impl TuiAppHost {
         }
     }
 
-    fn handle_modules_updated_toast(&mut self, update: &ModulesUpdated) {
+    pub(crate) fn handle_modules_updated_toast(&mut self, update: &ModulesUpdated) {
         if update.reason != SyncReason::HotReload {
             return;
         }
@@ -234,10 +265,10 @@ impl TuiAppHost {
     }
 
     pub fn shell_rects(&self, area: Rect) -> ShellRects {
-        ShellRects::compute_for(area, self.router.show_chrome())
+        ShellRects::compute(area)
     }
 
-    pub(crate) fn drain_host_actions(&mut self) -> bool {
+    pub(crate) fn drain_host_actions(&mut self) {
         let actions = std::mem::take(&mut self.router.pending_host_actions);
         for action in actions {
             match action {
@@ -245,18 +276,31 @@ impl TuiAppHost {
                 HostAction::Quit => self.quit_requested = true,
             }
         }
-        self.quit_requested
     }
 
     pub async fn prepare_frame(&mut self, area: Rect) {
         self.sync_from_peer();
         self.toast.prune(Instant::now());
         if !self.is_layer1_active() && self.router.has_modules() {
+            self.router.ensure_default_tab();
             let rects = self.shell_rects(area);
             self.router
-                .prepare_frame(&self.registry, &self.services, rects, &self.theme)
+                .prepare_frame(&self.registry, rects, &self.theme)
                 .await;
-            let _ = self.drain_host_actions();
+            self.drain_host_actions();
+        } else {
+            let cmds = self.router.poll_all_in_flight();
+            if !cmds.is_empty() {
+                let rects = self.shell_rects(area);
+                let content_size = Size {
+                    width: rects.content.width.max(1),
+                    height: rects.content.height.max(1),
+                };
+                self.router
+                    .apply_commands(&self.registry, cmds, content_size, 0)
+                    .await;
+                self.drain_host_actions();
+            }
         }
         for (level, msg) in self.router.pending_toasts.drain(..) {
             self.toast.push(level, msg, Instant::now());
@@ -267,7 +311,7 @@ impl TuiAppHost {
         while let Some(Some(job)) = futures::FutureExt::now_or_never(self.jobs.next()) {
             self.handle_job_result(job);
         }
-        let _ = self.drain_host_actions();
+        self.drain_host_actions();
     }
 
     pub async fn handle_input(&mut self, input: HostInput, area: Rect) -> bool {
@@ -285,12 +329,7 @@ impl TuiAppHost {
                         height: r.content.height.max(1),
                     };
                     self.router
-                        .dispatch_focused_event(
-                            &self.registry,
-                            &self.services,
-                            UiEvent::Resize(sz),
-                            sz,
-                        )
+                        .dispatch_focused_event(&self.registry, UiEvent::Resize(sz), sz)
                         .await;
                 }
                 false
@@ -298,36 +337,28 @@ impl TuiAppHost {
             HostInput::Paste(text) => {
                 if self.is_layer1_active() {
                     self.central_screen.paste(&text);
-                } else if self.palette.is_open() {
-                    self.palette.paste(&text);
                 } else if self.router.has_modules() {
                     self.router
-                        .dispatch_focused_paste(&self.registry, &self.services, text, content_size)
+                        .dispatch_focused_paste(&self.registry, text, content_size)
                         .await;
                 }
                 false
             }
-            HostInput::Mouse(mouse) => {
-                if !self.is_layer1_active() && !self.palette.is_open() && self.router.has_modules()
-                {
-                    self.handle_mouse(mouse, rects, content_size).await;
-                }
-                false
-            }
+            HostInput::Mouse(mouse) => self.handle_mouse(mouse, rects, content_size).await,
             HostInput::Key(key) => self.handle_key(key, rects, content_size).await,
         };
         self.router.flush_deferred_upgrades();
-        self.drain_host_actions() || quit
+        self.drain_host_actions();
+        self.quit_requested || quit
     }
 
     pub(crate) fn open_central_screen(&mut self) {
         self.central_page_open = true;
-        self.palette.close();
-        self.refresh_central_status();
-        self.central_screen.open_from_workspace();
         if self.peer.connection_ready() {
+            self.sync_tui_routes();
             self.enqueue_refresh_modules();
         }
+        self.central_screen.open_from_workspace();
         self.enqueue_probe_centrals();
     }
 }
@@ -351,9 +382,12 @@ mod tests {
         let mut host =
             TuiAppHost::new(peer.clone(), registry, clipboard, SandboxLimits::default()).unwrap();
 
-        // Open the command palette underneath so leaking L0Action::Escape would close it.
-        host.palette.open(Vec::new());
-        assert!(host.palette.is_open());
+        // Open Page 2 Detail underneath so leaking L0Action::Escape would pop Detail -> List.
+        host.central_screen.open_from_workspace();
+        assert_eq!(
+            host.central_screen.sub_view(),
+            crate::screens::CentralSubView::Detail
+        );
 
         host.pending_permissions.push(PendingApprovalRequest {
             request_id: "req-esc-1".into(),
@@ -382,14 +416,220 @@ mod tests {
             host.pending_permissions.is_empty(),
             "Esc must consume and dismiss the pending permission prompt"
         );
-        assert!(
-            host.palette.is_open(),
-            "Esc must NOT leak to underlying L0Action::Escape while permission modal is active"
+        assert_eq!(
+            host.central_screen.sub_view(),
+            crate::screens::CentralSubView::Detail,
+            "Esc must NOT leak to underlying CentralScreen while permission modal is active"
         );
         assert!(
             !host.jobs.is_empty(),
             "Esc must enqueue the DenyOnce resolve_permission job"
         );
+        peer.shutdown();
+    }
+
+    fn register_mock_route(
+        registry: &TuiRouteRegistry,
+        module_id: &str,
+        path: &str,
+        label: &str,
+        order: i32,
+        is_default: bool,
+        hide_chrome: bool,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<Arc<crate::runtime::SurfaceSession>> {
+        use crate::types::{Presentation, RoutePlacement, RouteSpec};
+        let inst = registry.alloc_instance(module_id.into());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        registry
+            .register_route(
+                inst,
+                RouteSpec {
+                    path: path.into(),
+                    label: label.into(),
+                    placement: RoutePlacement::TopBar,
+                    presentation: Presentation::Page,
+                    order,
+                    is_default,
+                    hide_chrome,
+                },
+                tx,
+            )
+            .unwrap();
+        rx
+    }
+
+    fn mock_synced(id: &str, key: &str, dir: &std::path::Path) -> SyncedModule {
+        SyncedModule {
+            id: id.into(),
+            storage_key: key.into(),
+            version: "0.1.0".into(),
+            wasm_sha256: key.into(),
+            assets_sha256: None,
+            peer_origin_url: None,
+            central_origin_url: None,
+            sandbox_dir: dir.to_path_buf(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tauri_tabs_close_and_hung_subapp_nonblocking_recovery() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(tmp.path().to_path_buf());
+        let peer = KernelRuntime::start(KernelConfig::peer("http://127.0.0.1:1").with_paths(paths))
+            .await
+            .expect("start peer");
+        let registry = Arc::new(TuiRouteRegistry::new());
+        let clipboard = Arc::new(MemoryClipboard::default());
+        let limits = SandboxLimits {
+            call_timeout: Duration::from_secs(5),
+        };
+        let mut host = TuiAppHost::new(peer.clone(), registry.clone(), clipboard, limits).unwrap();
+        let area = Rect::new(0, 0, 100, 24);
+
+        let mut good_rx =
+            register_mock_route(&registry, "local/good", "/good", "Healthy", 1, true, false);
+        let mut hung_rx =
+            register_mock_route(&registry, "local/hung", "/hung", "HungApp", 2, false, true);
+        let synced = vec![
+            mock_synced("local/good", "good", tmp.path()),
+            mock_synced("local/hung", "hung", tmp.path()),
+        ];
+        host.router.sync_routes(&registry, &synced);
+        host.enter_workspace();
+        let content_size = Size {
+            width: 100,
+            height: 23,
+        };
+
+        // Mount healthy tab and ack its Mount event immediately.
+        let good_id = host.router.default_page_id().unwrap();
+        let good_route = host.router.find_route(&good_id).unwrap().clone();
+        let (slot, _) = crate::shell::Router::mount_slot(
+            &registry,
+            good_route,
+            crate::types::RouteMode::Page,
+            content_size,
+            None,
+        )
+        .await;
+        let good_sess = good_rx.try_recv().unwrap();
+        good_sess.finish_ack(true);
+        host.router.keep_alive.insert(good_id, slot);
+        host.router.poll_all_in_flight();
+        assert!(!host.router.active_is_busy());
+
+        // Open malicious hung route (never calls finish_ack).
+        let hung_id = host
+            .router
+            .page_routes()
+            .into_iter()
+            .find(|r| r.id.path == "/hung")
+            .unwrap()
+            .id
+            .clone();
+        let start = Instant::now();
+        host.router
+            .open_or_focus_tab(&registry, hung_id, content_size)
+            .await;
+        assert!(start.elapsed() < Duration::from_millis(300));
+        let hung_sess = hung_rx.try_recv().expect("hung route received session");
+        assert!(host.router.active_is_busy());
+        assert_eq!(host.router.tabs.len(), 2);
+
+        // Render tab strip and verify ◐ HungApp busy marker + unobstructed row 0.
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let frame_buf = term.draw(|f| host.draw(f)).unwrap().buffer.clone();
+        let mut row0 = String::new();
+        let mut x = 0u16;
+        while x < 100 {
+            let sym = frame_buf[(x, 0)].symbol();
+            row0.push_str(sym);
+            x += unicode_width::UnicodeWidthStr::width(sym).max(1) as u16;
+        }
+        assert!(
+            row0.contains("控制台") && row0.contains("Healthy") && row0.contains("◐ HungApp"),
+            "unexpected row0: {row0}"
+        );
+
+        let click_target = |h: &TuiAppHost, target_id: &str| {
+            let r = h
+                .top_bar_hits
+                .targets
+                .iter()
+                .find(|(_, id)| id == target_id)
+                .map(|(r, _)| *r)
+                .unwrap_or_else(|| panic!("missing {target_id}"));
+            HostInput::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: r.x,
+                row: r.y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let click_central = click_target(&host, "chrome:central");
+        host.handle_input(click_central, area).await;
+        assert!(host.is_layer1_active());
+        assert_eq!(host.router.tabs.len(), 2);
+
+        let _ = term.draw(|f| host.draw(f)).unwrap();
+        assert!(
+            !host
+                .top_bar_hits
+                .targets
+                .iter()
+                .any(|(_, id)| id == "chrome:tab-close:1"),
+            "inactive unhovered hung tab must hide close button until hovered"
+        );
+        let tab1_rect = host
+            .top_bar_hits
+            .targets
+            .iter()
+            .find(|(_, id)| id == "chrome:tab:1")
+            .map(|(r, _)| *r)
+            .expect("missing chrome:tab:1");
+        host.handle_input(
+            HostInput::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: tab1_rect.x + 1,
+                row: tab1_rect.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            area,
+        )
+        .await;
+        let _ = term.draw(|f| host.draw(f)).unwrap();
+        let click_close = click_target(&host, "chrome:tab-close:1");
+        host.handle_input(click_close, area).await;
+        assert_eq!(host.router.tabs.len(), 1);
+        assert!(hung_sess.closed.load(Ordering::Acquire));
+
+        let _ = term.draw(|f| host.draw(f)).unwrap();
+        let tab0_rect = host
+            .top_bar_hits
+            .targets
+            .iter()
+            .find(|(_, id)| id == "chrome:tab:0")
+            .map(|(r, _)| *r)
+            .expect("missing chrome:tab:0");
+        host.handle_input(
+            HostInput::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Middle),
+                column: tab0_rect.x + 1,
+                row: tab0_rect.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            area,
+        )
+        .await;
+        assert!(host.router.tabs.is_empty());
+        assert!(host.is_layer1_active());
+        assert!(good_sess.closed.load(Ordering::Acquire));
         peer.shutdown();
     }
 }

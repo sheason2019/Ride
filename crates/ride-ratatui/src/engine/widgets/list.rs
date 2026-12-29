@@ -33,6 +33,26 @@ impl ListState {
         self.scroll
     }
 
+    pub fn step_wheel(
+        &mut self,
+        delta: isize,
+        items: &[ListItemData],
+        selected: Option<u32>,
+        viewport_rows: usize,
+    ) -> Option<u32> {
+        if items.is_empty() || delta == 0 {
+            return None;
+        }
+        let cur = selected.unwrap_or(0).min((items.len() - 1) as u32) as usize;
+        let next = if delta < 0 {
+            (0..cur).rev().find(|&i| !items[i].disabled)
+        } else {
+            ((cur + 1)..items.len()).find(|&i| !items[i].disabled)
+        }?;
+        self.clamp_scroll(next, items.len(), viewport_rows.max(1));
+        (Some(next as u32) != selected).then_some(next as u32)
+    }
+
     pub fn handle_key(
         &mut self,
         key: &KeyEvent,

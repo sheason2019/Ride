@@ -71,6 +71,11 @@ impl ChatView {
             return;
         }
 
+        self.show_help = false;
+        self.in_flight = true;
+        dom.sync_chrome(surface, self);
+        surface.commit();
+
         let scope = self
             .active_agent_id
             .as_deref()
@@ -79,6 +84,7 @@ impl ChatView {
         let media = match self.upload_staged(&scope, &staged).await {
             Ok(handles) => handles,
             Err(err) => {
+                self.in_flight = false;
                 self.last_error = Some(err.clone());
                 surface.toast(LogLevel::Error, &err);
                 return;
@@ -92,6 +98,7 @@ impl ChatView {
             )
             .await
             {
+                self.in_flight = false;
                 self.last_error = Some(err.clone());
                 surface.toast(LogLevel::Error, &err);
                 return;
@@ -121,9 +128,11 @@ impl ChatView {
                 }
                 self.switch_selected_agent(surface, dom, Some(id.clone()))
                     .await;
+                self.in_flight = true;
                 ui::state_set_active_agent(Some(&id)).await;
             }
             Err(err) => {
+                self.in_flight = false;
                 self.last_error = Some(err.clone());
                 surface.toast(LogLevel::Error, &err);
             }
@@ -168,7 +177,11 @@ impl ChatView {
         .ok()
         .flatten();
 
-        match route_slash_answer(ans.as_ref(), self.active_agent_id.is_some()) {
+        let decision = route_slash_answer(ans.as_ref(), self.active_agent_id.is_some());
+        if !matches!(decision, SlashRouteDecision::Help) {
+            self.show_help = false;
+        }
+        match decision {
             SlashRouteDecision::Unknown => {
                 self.last_error = Some("未知指令，输入 /help 查看所有可用指令".into());
             }
@@ -264,6 +277,7 @@ impl ChatView {
                 self.last_error = Some(format!("/{name} 需要先选择或创建会话"));
             }
             SlashRouteDecision::RunOnAgent(line) => {
+                self.in_flight = true;
                 if let Err(err) = ui::rpc_json::<_, Value>(&json!({
                     "op": "run_slash",
                     "agent_id": self.active_agent_id,
@@ -271,6 +285,7 @@ impl ChatView {
                 }))
                 .await
                 {
+                    self.in_flight = false;
                     self.last_error = Some(err);
                 }
             }

@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
-use crate::types::{CommandSpec, RouteSpec, UiEvent};
+use crate::types::{RouteSpec, UiEvent};
 use ride_kernel::SyncedModule;
 use ride_kernel::wasm::{HostExtension, HostState};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -15,7 +15,7 @@ use wasmtime::component::{Accessor, HasSelf, Linker, Resource, StreamReader};
 use crate::engine::SurfaceDom;
 
 use super::dom_host::HostSurface;
-use super::extension_conv::{SurfaceStreamProducer, from_wit_command_spec, from_wit_route_spec};
+use super::extension_conv::{SurfaceStreamProducer, from_wit_route_spec};
 use super::proxy::{HostServices, RouterCommand};
 
 pub mod bindings {
@@ -86,19 +86,11 @@ pub struct RegisteredRouteEntry {
     pub tx: mpsc::UnboundedSender<Arc<SurfaceSession>>,
 }
 
-#[derive(Clone)]
-pub struct RegisteredCommandEntry {
-    pub instance_id: u64,
-    pub id: String,
-    pub spec: CommandSpec,
-}
-
 #[derive(Default)]
 struct RegistryInner {
     instances: HashMap<u64, String>,
     routes: Vec<RegisteredRouteEntry>,
-    commands: Vec<RegisteredCommandEntry>,
-    view_instances: HashMap<u64, u64>,
+    view_sessions: HashMap<u64, (u64, Weak<SurfaceSession>)>,
     pending_cmds: HashMap<u64, Vec<RouterCommand>>,
 }
 
@@ -157,7 +149,7 @@ impl TuiRouteRegistry {
         self.gen_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
 
-    fn alloc_instance(&self, module_id: String) -> u64 {
+    pub(crate) fn alloc_instance(&self, module_id: String) -> u64 {
         let id = self.next_instance_id.fetch_add(1, Ordering::Relaxed);
         self.inner
             .lock()
@@ -168,29 +160,36 @@ impl TuiRouteRegistry {
     }
 
     fn remove_instance(&self, instance_id: u64) {
+        let mut to_close = Vec::new();
         let changed = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.instances.remove(&instance_id);
             let before_r = guard.routes.len();
-            let before_c = guard.commands.len();
             guard.routes.retain(|r| r.instance_id != instance_id);
-            guard.commands.retain(|c| c.instance_id != instance_id);
             let dropped_views: Vec<u64> = guard
-                .view_instances
+                .view_sessions
                 .iter()
-                .filter_map(|(vid, iid)| (*iid == instance_id).then_some(*vid))
+                .filter_map(|(vid, (iid, _))| (*iid == instance_id).then_some(*vid))
                 .collect();
             for vid in dropped_views {
-                guard.view_instances.remove(&vid);
+                if let Some((_, weak)) = guard.view_sessions.remove(&vid) {
+                    to_close.push(weak);
+                }
+                guard.pending_cmds.remove(&vid);
             }
-            guard.routes.len() != before_r || guard.commands.len() != before_c
+            guard.routes.len() != before_r
         };
+        for weak in to_close {
+            if let Some(sess) = weak.upgrade() {
+                sess.close();
+            }
+        }
         if changed {
             self.bump();
         }
     }
 
-    fn register_route(
+    pub(crate) fn register_route(
         &self,
         instance_id: u64,
         spec: RouteSpec,
@@ -220,27 +219,6 @@ impl TuiRouteRegistry {
         Ok(())
     }
 
-    fn register_command(&self, instance_id: u64, spec: CommandSpec) -> Result<(), String> {
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let id = guard
-                .instances
-                .get(&instance_id)
-                .cloned()
-                .ok_or_else(|| "module instance is no longer active".to_string())?;
-            guard
-                .commands
-                .retain(|c| !(c.instance_id == instance_id && c.spec.id == spec.id));
-            guard.commands.push(RegisteredCommandEntry {
-                instance_id,
-                id,
-                spec,
-            });
-        }
-        self.bump();
-        Ok(())
-    }
-
     pub fn snapshot_routes(&self) -> Vec<RegisteredRouteEntry> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut latest: HashMap<(&str, &str), &RegisteredRouteEntry> = HashMap::new();
@@ -264,46 +242,25 @@ impl TuiRouteRegistry {
         out
     }
 
-    pub fn snapshot_commands(&self) -> Vec<RegisteredCommandEntry> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut latest: HashMap<(&str, &str), &RegisteredCommandEntry> = HashMap::new();
-        for entry in &guard.commands {
-            let key = (entry.id.as_str(), entry.spec.id.as_str());
-            match latest.get(&key) {
-                Some(prev) if prev.instance_id >= entry.instance_id => {}
-                _ => {
-                    latest.insert(key, entry);
-                }
-            }
-        }
-        let mut out: Vec<RegisteredCommandEntry> = latest.into_values().cloned().collect();
-        out.sort_by(|a, b| a.spec.label.cmp(&b.spec.label));
-        out
-    }
-
-    pub fn count_tui_modules_by_module(
-        &self,
-        synced: &[SyncedModule],
-    ) -> (usize, HashMap<String, usize>) {
+    pub fn count_tui_modules(&self, synced: &[SyncedModule]) -> usize {
         let routes = self.snapshot_routes();
-        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut seen = std::collections::HashSet::new();
         for r in &routes {
-            if !synced.iter().any(|m| m.id == r.id) {
-                continue;
+            if synced.iter().any(|m| m.id == r.id) {
+                seen.insert(r.id.as_str());
             }
-            *counts.entry(r.id.clone()).or_insert(0) += 1;
         }
-        (counts.len(), counts)
+        seen.len()
     }
 
     pub fn mount_view(self: &Arc<Self>, entry: &RegisteredRouteEntry) -> RouteHandle {
         let view_id = self.next_view_id.fetch_add(1, Ordering::Relaxed);
+        let session = SurfaceSession::new(entry.instance_id, view_id, Arc::clone(self));
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .view_instances
-            .insert(view_id, entry.instance_id);
-        let session = SurfaceSession::new(entry.instance_id, view_id, Arc::clone(self));
+            .view_sessions
+            .insert(view_id, (entry.instance_id, Arc::downgrade(&session)));
         let send_ok = entry.tx.send(Arc::clone(&session)).is_ok();
         if !send_ok {
             session.close();
@@ -342,6 +299,29 @@ impl TuiRouteRegistry {
     }
 }
 
+pub struct InFlightAck {
+    pub rx: oneshot::Receiver<bool>,
+    pub deadline: tokio::time::Instant,
+}
+
+pub enum DispatchOutcome {
+    Ready {
+        handled: bool,
+        cmds: Vec<RouterCommand>,
+    },
+    Pending(InFlightAck),
+    Faulted(String),
+}
+
+pub(crate) fn fast_ack_budget(timeout: Duration) -> Duration {
+    const MAX_FAST_BUDGET: Duration = Duration::from_millis(40);
+    if timeout < Duration::from_secs(1) {
+        timeout
+    } else {
+        MAX_FAST_BUDGET
+    }
+}
+
 pub struct RouteHandle {
     pub session: Arc<SurfaceSession>,
 }
@@ -363,11 +343,19 @@ impl RouteHandle {
             .unwrap_or(false)
     }
 
-    pub async fn handle_event(&self, ev: UiEvent) -> Result<(bool, Vec<RouterCommand>), String> {
+    pub fn has_non_empty_focused_input(&self) -> bool {
+        self.session
+            .dom
+            .lock()
+            .map(|d| d.has_non_empty_focused_input())
+            .unwrap_or(false)
+    }
+
+    pub async fn dispatch_event(&self, ev: UiEvent, fast_budget: Duration) -> DispatchOutcome {
         if self.is_closed() {
-            return Err("TUI surface closed".into());
+            return DispatchOutcome::Faulted("TUI surface closed".into());
         }
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         self.session
             .ack_queue
             .lock()
@@ -386,16 +374,30 @@ impl RouteHandle {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .pop_back();
-            return Err("TUI surface event stream closed".into());
+            return DispatchOutcome::Faulted("TUI surface event stream closed".into());
         }
         let timeout = self.session.registry.call_timeout();
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(handled)) => Ok((
-                handled,
-                self.session.registry.take_commands(self.session.view_id),
-            )),
-            Ok(Err(_)) => Err("TUI view instance terminated while handling event".into()),
-            Err(_) => Err(format!("TUI handle_event timed out after {timeout:?}")),
+        let now = tokio::time::Instant::now();
+        let deadline = now + timeout;
+        let fast_deadline = (now + fast_budget).min(deadline);
+        tokio::select! {
+            biased;
+            res = &mut rx => match res {
+                Ok(handled) => DispatchOutcome::Ready {
+                    handled,
+                    cmds: self.session.registry.take_commands(self.session.view_id),
+                },
+                Err(_) => DispatchOutcome::Faulted(
+                    "TUI view instance terminated while handling event".into(),
+                ),
+            },
+            _ = tokio::time::sleep_until(deadline) => {
+                self.session.close();
+                DispatchOutcome::Faulted(format!("TUI handle_event timed out after {timeout:?}"))
+            }
+            _ = tokio::time::sleep_until(fast_deadline) => {
+                DispatchOutcome::Pending(InFlightAck { rx, deadline })
+            }
         }
     }
 }
@@ -410,7 +412,7 @@ impl Drop for RouteHandle {
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        guard.view_instances.remove(&vid);
+        guard.view_sessions.remove(&vid);
         guard.pending_cmds.remove(&vid);
     }
 }
@@ -498,9 +500,11 @@ fn services_of(registry: &TuiRouteRegistry) -> Result<Arc<HostServices>, String>
 }
 
 impl bindings::ride::ratatui::host::Host for HostState {
-    fn register_command(&mut self, spec: wit::CommandSpec) -> Result<(), String> {
-        let (registry, instance_id) = scope_of(self)?;
-        registry.register_command(instance_id, from_wit_command_spec(spec))
+    fn register_command(
+        &mut self,
+        wit::CommandSpec { .. }: wit::CommandSpec,
+    ) -> Result<(), String> {
+        scope_of(self).map(|_| ())
     }
 
     fn log(&mut self, level: wit::LogLevel, msg: String) {

@@ -1,7 +1,7 @@
 //! Adaptive Stained Glass welcome & shortcut help card rendered via WIT `ride:ratatui@0.1.2`.
 
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::types::{Dimension, SurfaceTone, Tone};
+use crate::ride::ratatui::types::{Dimension, Style, Tone};
 use crate::ui;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub const SHORTCUT_HINTS: [&str; 9] = [
     "5. Ctrl+V / Alt+V — 粘贴剪贴板图片；空退格移除附件。",
     "6. 空输入按 ← — 切换工作区会话；Esc — 关闭菜单 / 中断回复 / 二次清空草稿。",
     "7. 空输入按 ↓（当底部面板出现时）— 切换焦点到底部扩展面板。",
-    "8. F2 会话列表 · F3 模型 · Ctrl+K 命令面板 · Ctrl+D Central 页。",
+    "8. F2 会话列表 · F3 模型 · Ctrl+D / Alt+0 控制台 · Alt+W 关闭标签页。",
     "9. 点击折叠卡片标题行可单独展开或收起（或 Ctrl+T 切换最新项）。",
 ];
 
@@ -41,15 +41,24 @@ pub fn welcome_lines(data: &HelpCard) -> Vec<String> {
     lines
 }
 
+fn banner_style() -> Style {
+    let mut s = ui::col();
+    s.border = Some(ui::rounded_border(Tone::Accent));
+    s.padding = ui::pad(2, 1);
+    s.max_width = Some(74);
+    s
+}
+
+fn root_style() -> Style {
+    let mut s = ui::col();
+    s.gap = 1;
+    s.padding = ui::pad(1, 1);
+    s
+}
+
 pub fn build(surface: &Surface, data: &HelpCard) -> Node {
     let lines = welcome_lines(data);
-
-    let mut banner_s = ui::col();
-    banner_s.bg = SurfaceTone::Header;
-    banner_s.border = Some(ui::rounded_border(Tone::Accent));
-    banner_s.padding = ui::pad(2, 1);
-    banner_s.max_width = Some(74);
-    let banner = surface.create_box(&banner_s);
+    let banner = surface.create_box(&banner_style());
 
     let mut hdr_s = ui::col();
     hdr_s.fg = Tone::Default;
@@ -65,11 +74,7 @@ pub fn build(surface: &Surface, data: &HelpCard) -> Node {
         banner.append_child(&ui::text(surface, line, Tone::Secondary));
     }
 
-    let mut root_s = ui::col();
-    root_s.gap = 1;
-    root_s.padding = ui::pad(2, 1);
-    root_s.bg = SurfaceTone::Canvas;
-    let root = surface.create_box(&root_s);
+    let root = surface.create_box(&root_style());
     root.append_child(&banner);
 
     if !data.commands.is_empty() {
@@ -110,6 +115,13 @@ pub fn build(surface: &Surface, data: &HelpCard) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ride::ratatui::types::SurfaceTone;
+
+    #[test]
+    fn welcome_card_styles_inherit_parent_background() {
+        assert_eq!(banner_style().bg, SurfaceTone::Transparent);
+        assert_eq!(root_style().bg, SurfaceTone::Transparent);
+    }
 
     #[test]
     fn help_card_omits_meta_line_when_no_extension_contributes_one() {

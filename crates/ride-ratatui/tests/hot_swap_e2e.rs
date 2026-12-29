@@ -7,12 +7,10 @@ use std::time::Duration;
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ride_ratatui::HostInput;
-use ride_ratatui::types::{CommandSpec, Presentation};
 
 use common::{
-    TestModuleSpec, boot_isolated_central, build_tui_package_tar, char_key, ctrl,
-    fixture_wasm_path, key, make_host, modal_route, page_route, render_frame_text,
-    render_wide_text, route_id, wait_until,
+    TestModuleSpec, boot_isolated_central, build_tui_package_tar, char_key, fixture_wasm_path, key,
+    make_host, modal_route, page_route, render_frame_text, render_wide_text, route_id, wait_until,
 };
 
 fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
@@ -40,12 +38,7 @@ fn with_wasm_custom_section(wasm: &[u8], tag: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_alpha_tar(
-    version: &str,
-    wasm_bytes: &[u8],
-    page_a_label: &str,
-    cmd_label: &str,
-) -> Vec<u8> {
+fn build_alpha_tar(version: &str, wasm_bytes: &[u8], page_a_label: &str) -> Vec<u8> {
     build_tui_package_tar(
         "local/test-alpha",
         version,
@@ -56,20 +49,6 @@ fn build_alpha_tar(
                 page_route("/page-a", page_a_label, 1, true),
                 page_route("/page-b", "Page B", 2, false),
                 modal_route("/modal", "Modal Box", 3),
-            ],
-            commands: vec![
-                CommandSpec {
-                    id: "open-b".into(),
-                    label: cmd_label.into(),
-                    route_path: "/page-b".into(),
-                    presentation: Presentation::Page,
-                },
-                CommandSpec {
-                    id: "open-m".into(),
-                    label: "Alpha: Open Modal".into(),
-                    route_path: "/modal".into(),
-                    presentation: Presentation::Modal,
-                },
             ],
             uses: vec!["kernel/state/write/shared.status"],
         },
@@ -84,7 +63,6 @@ fn build_beta_tar(version: &str, wasm_bytes: &[u8]) -> Vec<u8> {
         &TestModuleSpec {
             name: "beta",
             routes: vec![page_route("/listener", "Beta Listener", 4, false)],
-            commands: vec![],
             uses: vec![],
         },
     )
@@ -120,7 +98,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     wait_until(Duration::from_secs(30), || peer.connection_ready()).await;
 
     let mut host = make_host(peer.clone(), registry);
-    let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A", "Alpha: Open Page B");
+    let archive_v1 = build_alpha_tar("0.1.0", &wasm_v1, "Page A");
     let beta_v1 = build_beta_tar("0.1.0", &wasm_v1);
     let report_alpha = peer.modules_install(archive_v1.clone(), &[]).await.unwrap();
     if !report_alpha.pending.is_empty() {
@@ -157,8 +135,8 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         "{after_t}"
     );
 
-    // 1. Metadata/assets update keeps shared topics alive and updates route label & command!
-    let archive_meta = build_alpha_tar("0.1.1", &wasm_v1, "Page A Meta", "Alpha: Renamed Page B");
+    // 1. Metadata/assets update keeps shared topics alive and updates route label!
+    let archive_meta = build_alpha_tar("0.1.1", &wasm_v1, "Page A Meta");
     install_and_wait_label(&peer, &mut host, archive_meta, "Page A Meta").await;
     let (meta_screen, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
@@ -166,23 +144,13 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         "metadata update should update label and preserve topic state:\n{meta_screen}"
     );
 
-    // Open CommandPalette and verify updated command appears, then close palette.
-    host.handle_input(HostInput::Key(ctrl('k')), area).await;
-    let (palette_screen, _) = render_frame_text(&mut host, 100, 26).await;
-    assert!(
-        palette_screen.contains("Alpha: Renamed Page B"),
-        "CommandPalette should reflect updated label:\n{palette_screen}"
-    );
-    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
-        .await;
-
     // 2. Open modal ('m') and upgrade WASM to v2 -> modal hot-remounts in place + shared topic survives!
     host.handle_input(HostInput::Key(char_key('m')), area).await;
-    assert_eq!(host.router.modal_stack.len(), 1);
-    let archive_v2 = build_alpha_tar("0.2.0", &wasm_v2, "Page A v2", "Alpha: Open Page B");
+    assert_eq!(host.router.active_modals().len(), 1);
+    let archive_v2 = build_alpha_tar("0.2.0", &wasm_v2, "Page A v2");
     install_and_wait_label(&peer, &mut host, archive_v2, "Page A v2").await;
     let (modal_v2, _) = render_wide_text(&mut host, 100, 26).await;
-    assert_eq!(host.router.modal_stack.len(), 1);
+    assert_eq!(host.router.active_modals().len(), 1);
     assert!(
         modal_v2.contains("MODAL") && modal_v2.contains("from"),
         "modal should hot-remount cleanly:\n{modal_v2}"
@@ -212,7 +180,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
 
     // Close modal ('q'), verify freshly mounted /page-a still reads shared.status = "v1"!
     host.handle_input(HostInput::Key(char_key('q')), area).await;
-    assert!(host.router.modal_stack.is_empty());
+    assert!(host.router.active_modals().is_empty());
     let (after_remount, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(
         after_remount.contains("topic=\"v1\""),
@@ -229,7 +197,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
         "{split_screen}"
     );
     peer.modules_remove("local/test-beta", true).await.unwrap();
-    let archive_no_beta = build_alpha_tar("0.3.0", &wasm_v2, "Page A NoBeta", "Alpha: Open B");
+    let archive_no_beta = build_alpha_tar("0.3.0", &wasm_v2, "Page A NoBeta");
     install_and_wait_label(&peer, &mut host, archive_no_beta, "Page A NoBeta").await;
     let (after_split_drop, _) = render_wide_text(&mut host, 100, 26).await;
     assert!(host.router.split.is_none());
@@ -257,7 +225,7 @@ async fn tui_hot_swap_metadata_modal_split_topics_and_input_protection() {
     })
     .await;
     let (empty_screen, _) = render_wide_text(&mut host, 100, 26).await;
-    assert!(host.router.active_page.is_none(), "{empty_screen}");
+    assert!(host.router.active_page_id().is_none(), "{empty_screen}");
 
     peer.modules_set_enabled("local/test-alpha", true, &[])
         .await

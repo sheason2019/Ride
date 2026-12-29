@@ -1,52 +1,45 @@
 //! Borderless elevated Layer 3 modal builders for [`super::CentralScreen`].
 
 use ratatui::layout::Rect;
-use ride_kernel::PermissionDecision;
-use ride_kernel::module::{ModuleSource, ModuleView};
 
 use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, truncate_to_display_width};
 use crate::engine::{ModalProps, Style, SurfaceTone, TextSpan, Tone, vnode as h};
 
-use super::central_forms::{Panel, PendingApprovalItem, collect_pending_items};
+use super::central_forms::{Panel, PendingApprovalItem};
 use super::meta_ui::{
-    blank_row, card_dims, choice_vnode, error_vnodes, huh_input_vnodes, line_row,
+    ModalInputSpec, blank_row, card_dims, choice_vnodes, error_vnodes, huh_input_vnodes, line_row,
     modal_buttons_vnode, warn_vnode,
 };
 
 pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
-    let max_w: u16 = match panel {
-        Panel::Help => 72,
-        Panel::ModuleInspect { .. } => 74,
-        _ => 66,
-    };
+    let max_w: u16 = 66;
     let (_, _, inner_w, _) = card_dims(area.width, area.height, max_w);
     let w = inner_w.max(10);
 
     let (title, body) = match panel {
         Panel::AddCentral {
             url_editor,
-            secret,
+            secret_editor,
             focus_secret,
             error,
         } => (
             "添加 Central".to_string(),
-            add_central_body(url_editor, secret, *focus_secret, error.as_deref(), w),
-        ),
-        Panel::ConnectUrl { editor, error } => (
-            "修改节点地址".to_string(),
-            single_input_body(
-                "节点地址 URL",
-                editor,
-                "http://127.0.0.1:17433",
+            add_central_body(
+                url_editor,
+                secret_editor,
+                *focus_secret,
                 error.as_deref(),
-                "↵ 连接",
                 w,
             ),
         ),
-        Panel::AuthSecret { url, secret, error } => (
+        Panel::AuthSecret {
+            url,
+            secret_editor,
+            error,
+        } => (
             "节点鉴权".to_string(),
-            auth_secret_body(url, secret, error.as_deref(), w),
+            auth_secret_body(url, secret_editor, error.as_deref(), w),
         ),
         Panel::Install { editor, error } => (
             "安装模块".to_string(),
@@ -84,7 +77,13 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             vec![
                 warn_vnode("核心平台组件，停用后将中止其服务", w),
                 blank_row(w, SurfaceTone::Modal),
-                modal_buttons_vnode(&[("停用", *confirm), ("取消", !*confirm)], w),
+                modal_buttons_vnode(
+                    &[
+                        ("modal:btn:confirm", "停用", *confirm),
+                        ("modal:btn:cancel", "取消", !*confirm),
+                    ],
+                    w,
+                ),
             ],
         ),
         Panel::ConfirmRemove {
@@ -95,10 +94,6 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             format!("卸载 · {module}"),
             remove_body(*essential, *choice, w),
         ),
-        Panel::ModuleInspect { view, tui_count } => (
-            format!("模块档案 · {}", view.id),
-            inspect_body(view, *tui_count, w),
-        ),
         Panel::Settings {
             home,
             log_path,
@@ -107,7 +102,6 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
             "系统设置".to_string(),
             settings_body(home, log_path, *default_port, w),
         ),
-        Panel::Help => ("快捷键".to_string(), help_body(w)),
     };
 
     h::modal(
@@ -125,36 +119,43 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
 
 fn add_central_body(
     url_editor: &Editor,
-    secret: &str,
+    secret_editor: &Editor,
     focus_secret: bool,
     error: Option<&str>,
     w: usize,
 ) -> Vec<h::HostVNode> {
     let mut rows = huh_input_vnodes(
-        "地址 URL",
-        &url_editor.input,
-        Some(url_editor.cursor_byte()),
-        !focus_secret,
-        "https://ride.example.com",
+        ModalInputSpec {
+            label: "地址 URL",
+            editor: url_editor,
+            placeholder: "https://ride.example.com",
+            input_id: "modal:input:url",
+            focused: !focus_secret,
+            password: false,
+            has_error: error.is_some() && !focus_secret,
+        },
         w,
     );
     rows.push(blank_row(w, SurfaceTone::Modal));
-    let masked = "•".repeat(secret.chars().count());
     rows.extend(huh_input_vnodes(
-        "密钥 / Token（可选）",
-        &masked,
-        Some(masked.len()),
-        focus_secret,
-        "留空将复用已有凭证",
+        ModalInputSpec {
+            label: "密钥 / Token（可选）",
+            editor: secret_editor,
+            placeholder: "留空将复用已有凭证",
+            input_id: "modal:input:secret",
+            focused: focus_secret,
+            password: true,
+            has_error: error.is_some() && focus_secret,
+        },
         w,
     ));
     rows.extend(error_vnodes(error, w));
     rows.push(blank_row(w, SurfaceTone::Modal));
     rows.push(modal_buttons_vnode(
         &[
-            ("↵ 保存连接", true),
-            ("Tab 切字段", false),
-            ("Esc 取消", false),
+            ("modal:btn:submit", "↵ 保存连接", true),
+            ("modal:btn:tab", "Tab 切字段", false),
+            ("modal:btn:cancel", "Esc 取消", false),
         ],
         w,
     ));
@@ -170,24 +171,35 @@ fn single_input_body(
     w: usize,
 ) -> Vec<h::HostVNode> {
     let mut rows = huh_input_vnodes(
-        label,
-        &editor.input,
-        Some(editor.cursor_byte()),
-        true,
-        placeholder,
+        ModalInputSpec {
+            label,
+            editor,
+            placeholder,
+            input_id: "modal:input:main",
+            focused: true,
+            password: false,
+            has_error: error.is_some(),
+        },
         w,
     );
     rows.extend(error_vnodes(error, w));
     rows.push(blank_row(w, SurfaceTone::Modal));
     rows.push(modal_buttons_vnode(
-        &[(submit_label, true), ("Esc 取消", false)],
+        &[
+            ("modal:btn:submit", submit_label, true),
+            ("modal:btn:cancel", "Esc 取消", false),
+        ],
         w,
     ));
     rows
 }
 
-fn auth_secret_body(url: &str, secret: &str, error: Option<&str>, w: usize) -> Vec<h::HostVNode> {
-    let masked = "•".repeat(secret.chars().count());
+fn auth_secret_body(
+    url: &str,
+    secret_editor: &Editor,
+    error: Option<&str>,
+    w: usize,
+) -> Vec<h::HostVNode> {
     let mut rows = vec![line_row(
         vec![TextSpan::styled(fit_ellipsis(url, w), Tone::Muted).with_bg(SurfaceTone::Modal)],
         w,
@@ -195,17 +207,24 @@ fn auth_secret_body(url: &str, secret: &str, error: Option<&str>, w: usize) -> V
     )];
     rows.push(blank_row(w, SurfaceTone::Modal));
     rows.extend(huh_input_vnodes(
-        "密钥 / Token",
-        &masked,
-        Some(masked.len()),
-        true,
-        "输入 Token 或 RIDE_SECRET",
+        ModalInputSpec {
+            label: "密钥 / Token",
+            editor: secret_editor,
+            placeholder: "输入 Token 或 RIDE_SECRET",
+            input_id: "modal:input:main",
+            focused: true,
+            password: true,
+            has_error: error.is_some(),
+        },
         w,
     ));
     rows.extend(error_vnodes(error, w));
     rows.push(blank_row(w, SurfaceTone::Modal));
     rows.push(modal_buttons_vnode(
-        &[("↵ 认证", true), ("Esc 取消", false)],
+        &[
+            ("modal:btn:submit", "↵ 认证", true),
+            ("modal:btn:cancel", "Esc 取消", false),
+        ],
         w,
     ));
     rows
@@ -222,11 +241,22 @@ fn remove_body(essential: bool, choice: usize, w: usize) -> Vec<h::HostVNode> {
         .enumerate()
     {
         let tone = if idx == 2 { Tone::Error } else { Tone::Accent };
-        rows.push(choice_vnode(idx == choice, "", label, None, tone, w));
+        rows.extend(choice_vnodes(
+            idx == choice,
+            "",
+            label,
+            None,
+            tone,
+            w,
+            &format!("modal:remove:{idx}"),
+        ));
     }
     rows.push(blank_row(w, SurfaceTone::Modal));
     rows.push(modal_buttons_vnode(
-        &[("↵ 确认", true), ("Esc 取消", false)],
+        &[
+            ("modal:btn:submit", "↵ 确认", true),
+            ("modal:btn:cancel", "Esc 取消", false),
+        ],
         w,
     ));
     rows
@@ -261,111 +291,24 @@ fn approve_body(
         } else {
             Tone::Warning
         };
-        rows.push(choice_vnode(
+        rows.extend(choice_vnodes(
             i == cursor,
             marker,
             &item.label,
             Some(&item.hint),
             tone,
             w,
+            &format!("modal:approve:{i}"),
         ));
     }
     rows.extend(error_vnodes(error, w));
     rows.push(blank_row(w, SurfaceTone::Modal));
     rows.push(modal_buttons_vnode(
         &[
-            ("↵ 批准所选", true),
-            ("Space 切换", false),
-            ("a 全选", false),
+            ("modal:btn:submit", "↵ 批准所选", true),
+            ("modal:btn:toggle", "Space 切换", false),
+            ("modal:btn:all", "a 全选", false),
         ],
-        w,
-    ));
-    rows
-}
-
-fn inspect_body(view: &ModuleView, tui_count: usize, w: usize) -> Vec<h::HostVNode> {
-    let pending_items = collect_pending_items(&view.pending_permissions);
-    let has_pending = !pending_items.is_empty();
-    let status = if has_pending {
-        "待审批"
-    } else if view.enabled {
-        if view.is_meta {
-            "元包已启用"
-        } else {
-            "已启用"
-        }
-    } else {
-        "已停用"
-    };
-    let source = match &view.source {
-        ModuleSource::Binary => "本地安装".to_string(),
-        ModuleSource::Oci {
-            reference, digest, ..
-        } => {
-            let hex = digest.strip_prefix("sha256:").unwrap_or(digest);
-            let hash = hex.get(..12).unwrap_or(hex);
-            let label = if reference.is_empty() {
-                "本地归档"
-            } else {
-                reference.as_str()
-            };
-            format!("OCI {label} · #{hash}")
-        }
-    };
-
-    let mut rows = Vec::new();
-    for (k, v, tone) in [
-        ("版本", view.version.as_str(), Tone::Default),
-        (
-            "状态",
-            status,
-            if has_pending || !view.enabled {
-                Tone::Warning
-            } else {
-                Tone::Success
-            },
-        ),
-        ("来源", source.as_str(), Tone::Default),
-        ("视图", &format!("{tui_count} 个 TUI 视图"), Tone::Default),
-        (
-            "安装",
-            if view.installed_at.is_empty() {
-                "-"
-            } else {
-                view.installed_at.as_str()
-            },
-            Tone::Muted,
-        ),
-    ] {
-        rows.push(kv_row(k, v, tone, w));
-    }
-    if !view.defined_permissions.is_empty() {
-        let defined: Vec<&str> = view
-            .defined_permissions
-            .iter()
-            .map(|d| d.id.as_str())
-            .collect();
-        rows.push(kv_row("定义", &defined.join(", "), Tone::Muted, w));
-    }
-    let granted: Vec<&str> = view
-        .required_permissions
-        .iter()
-        .filter(|g| g.decision == Some(PermissionDecision::Allow))
-        .map(|g| g.permission.as_str())
-        .collect();
-    if !granted.is_empty() {
-        rows.push(kv_row("已批", &granted.join(", "), Tone::Success, w));
-    }
-    if has_pending {
-        let labels: Vec<&str> = pending_items.iter().map(|i| i.label.as_str()).collect();
-        rows.push(kv_row("待审", &labels.join(", "), Tone::Warning, w));
-    }
-    if let Some(err) = &view.last_error {
-        rows.extend(error_vnodes(Some(err), w));
-    }
-    rows.push(blank_row(w, SurfaceTone::Modal));
-    rows.push(modal_buttons_vnode(
-        &[("Space/↵ 启停或审批", true), ("Esc 关闭", false)],
         w,
     ));
     rows
@@ -377,39 +320,8 @@ fn settings_body(home: &str, log_path: &str, port: u16, w: usize) -> Vec<h::Host
         kv_row("TUI 日志", log_path, Tone::Default, w),
         kv_row("默认端口", &port.to_string(), Tone::Muted, w),
         blank_row(w, SurfaceTone::Modal),
-        modal_buttons_vnode(&[("Esc / ↵ 关闭", false)], w),
+        modal_buttons_vnode(&[("modal:btn:close", "Esc / ↵ 关闭", false)], w),
     ]
-}
-
-fn help_body(w: usize) -> Vec<h::HostVNode> {
-    let entries = [
-        ("↑↓ / j k", "移动焦点"),
-        ("←→ / Tab", "切换动作 / 焦点区"),
-        ("↵", "打开详情 / 进入工作区"),
-        ("w", "一键进入工作区"),
-        ("a / e / t / x", "添加 / 地址 / 鉴权 / 遗忘"),
-        ("i / Space / p", "安装 / 启停 / 权限审批"),
-        ("u / v / /", "升级 / 档案 / 过滤"),
-        ("r / s / q", "探测或重连 / 设置 / 退出"),
-    ];
-    let mut rows: Vec<h::HostVNode> = entries
-        .iter()
-        .map(|(k, desc)| {
-            line_row(
-                vec![
-                    TextSpan::styled(truncate_to_display_width(k, 16), Tone::Accent)
-                        .with_bg(SurfaceTone::Modal)
-                        .bold(),
-                    TextSpan::styled(*desc, Tone::Default).with_bg(SurfaceTone::Modal),
-                ],
-                w,
-                SurfaceTone::Modal,
-            )
-        })
-        .collect();
-    rows.push(blank_row(w, SurfaceTone::Modal));
-    rows.push(modal_buttons_vnode(&[("Esc / ? 关闭", false)], w));
-    rows
 }
 
 fn kv_row(key: &str, value: &str, val_tone: Tone, w: usize) -> h::HostVNode {

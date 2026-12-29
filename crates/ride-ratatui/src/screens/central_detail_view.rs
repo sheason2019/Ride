@@ -4,15 +4,15 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ride_kernel::{ConnectionState, ModuleSyncState};
 
-use crate::engine::{SurfaceTheme, SurfaceTone, TextSpan, Tone, vnode as h};
+use crate::engine::{Style, SurfaceTheme, SurfaceTone, TextAlign, TextSpan, Tone, vnode as h};
 
-use super::central::{CentralScreen, DetailZone};
+use super::central::{CentralScreen, DetailZone, SettingsAction};
 use super::central_detail_modules::append_zone2_modules;
-use super::central_list_view::{conn_badge, format_endpoint_label};
+use super::central_list_view::{conn_badge, format_endpoint_label, probe_badge};
 use super::central_modals::build_modal_vnode;
 use super::meta_ui::{
-    BadgeTone, append_feedback_rows, blank_row, card_dims, card_top_actions, line_row, lr_row,
-    rail_span, status_spans, two_tone_page_vnode,
+    BadgeTone, append_feedback_rows, blank_row, card_dims, fit_two_tone_bands, line_row,
+    line_row_id, lr_row, status_spans, two_tone_page_vnode,
 };
 
 const DETAIL_MAX_WIDTH: u16 = 90;
@@ -34,7 +34,14 @@ pub(super) fn render_detail_page(
     let footer = detail_footer_items(screen);
     let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
     let tree = two_tone_page_vnode(area, card_w, h_pad, zone1, zone2, footer, modal);
-    h::render_vnode(frame, area, theme, tree);
+    h::render_vnode_interactive(
+        frame,
+        area,
+        theme,
+        tree,
+        &mut screen.hit_map.borrow_mut(),
+        screen.hover_pos.get(),
+    );
 }
 
 fn build_detail_sections(
@@ -48,22 +55,37 @@ fn build_detail_sections(
     let zone1_focused = screen.detail_zone == DetailZone::Node;
 
     let mut zone1 = build_zone1_rows(screen, matches_active, ready, zone1_focused, area, w);
-    let top_pad = u16::from(area.height >= 8);
-    let seam_pad = u16::from(area.height >= 12);
-    let header_outer_h = (top_pad + zone1.len() as u16 + seam_pad).min(area.height / 2 + 2);
-    zone1.truncate(header_outer_h.saturating_sub(top_pad) as usize);
+    let max_body_rows = fit_two_tone_bands(
+        area.height,
+        body_h,
+        0,
+        screen.busy.is_some() || screen.notice.is_some(),
+        &mut zone1,
+    );
 
-    let body_top_pad = u16::from(area.height >= 14);
-    let bot_pad = u16::from(area.height >= 8);
-    let shadow_reserve = u16::from(body_h >= 6);
-    let avail_h = body_h.saturating_sub(shadow_reserve).max(1);
-    let reserve_feedback = usize::from(screen.busy.is_some() || screen.notice.is_some());
-    let max_zone2_rows = (avail_h as usize)
-        .saturating_sub(header_outer_h as usize + body_top_pad as usize + bot_pad as usize);
-    let zone2_budget = max_zone2_rows.saturating_sub(reserve_feedback);
+    let full_settings = build_zone3_settings(screen, max_body_rows, w);
+    let settings_natural_h = full_settings.len();
+    let (modules_budget, has_sep, settings_rows) = if settings_natural_h == 0 {
+        (max_body_rows, false, Vec::new())
+    } else if max_body_rows >= settings_natural_h + 3 {
+        (max_body_rows - settings_natural_h - 1, true, full_settings)
+    } else if max_body_rows >= 4 {
+        let s_budget = (max_body_rows / 2).max(2);
+        let m_budget = max_body_rows - s_budget;
+        (m_budget, false, build_zone3_settings(screen, s_budget, w))
+    } else {
+        (max_body_rows, false, Vec::new())
+    };
 
     let mut zone2 = Vec::new();
-    append_zone2_modules(screen, matches_active, zone2_budget, w, &mut zone2);
+    append_zone2_modules(screen, matches_active, modules_budget, w, &mut zone2);
+    if !settings_rows.is_empty() {
+        if has_sep && zone2.len() < max_body_rows {
+            zone2.push(blank_row(w, SurfaceTone::Elevated));
+        }
+        let rem = max_body_rows.saturating_sub(zone2.len());
+        zone2.extend(settings_rows.into_iter().take(rem));
+    }
     append_feedback_rows(
         screen.busy.as_deref(),
         screen.notice.as_ref(),
@@ -89,9 +111,19 @@ fn build_zone1_rows(
         TextSpan::styled("Central", Tone::Secondary).with_bg(hdr_bg),
     ];
     let header_row = if area.width >= 36 {
-        lr_row(breadcrumb, card_top_actions(hdr_bg), w, hdr_bg)
+        h::row(
+            Style::row().w(w as u16).h(1).bg(hdr_bg),
+            vec![h::rich_text_trunc(
+                breadcrumb,
+                Style::row()
+                    .w(w.min(12) as u16)
+                    .h(1)
+                    .bg(hdr_bg)
+                    .with_id("detail:back"),
+            )],
+        )
     } else {
-        line_row(breadcrumb, w, hdr_bg)
+        line_row_id(breadcrumb, w, hdr_bg, "detail:back")
     };
 
     let mut rows = vec![header_row];
@@ -109,13 +141,17 @@ fn build_zone1_rows(
     } else if screen.busy.is_some() {
         (BadgeTone::Sync, "连接中".to_string())
     } else {
-        (BadgeTone::Muted, "未连接".to_string())
+        let has_token = screen
+            .saved_centrals
+            .iter()
+            .any(|s| s.url == screen.detail_url && s.has_token);
+        probe_badge(
+            screen.probe_cache.get(&screen.detail_url).copied(),
+            has_token,
+        )
     };
     rows.push(lr_row(
-        vec![
-            rail_span(focused, hdr_bg),
-            TextSpan::styled(name, Tone::Default).with_bg(hdr_bg).bold(),
-        ],
+        vec![TextSpan::styled(name, Tone::Default).with_bg(hdr_bg).bold()],
         status_spans(tone, &badge, hdr_bg),
         w,
         hdr_bg,
@@ -128,10 +164,7 @@ fn build_zone1_rows(
         Tone::Secondary
     };
     rows.push(line_row(
-        vec![
-            rail_span(focused, hdr_bg),
-            TextSpan::styled(sub, sub_tone).with_bg(hdr_bg),
-        ],
+        vec![TextSpan::styled(sub, sub_tone).with_bg(hdr_bg)],
         w,
         hdr_bg,
     ));
@@ -142,82 +175,92 @@ fn build_zone1_rows(
 
     let enter_disabled = ready && !screen.has_available_routes;
     let cta_label = if enter_disabled {
-        "↵ 进入工作区（无可用路由）"
+        "进入工作区（无可用路由）"
     } else if ready {
-        "↵ 进入工作区"
+        "进入工作区 →"
     } else {
-        "↵ 连接节点"
+        "连接节点"
     };
-    let cta_primary = !enter_disabled && (!focused || screen.zone_action_idx == 0);
-    let cta_span = if enter_disabled {
-        TextSpan::styled(format!(" {cta_label} "), Tone::Muted).with_bg(SurfaceTone::Chip)
-    } else if cta_primary {
-        TextSpan::styled(format!(" {cta_label} "), Tone::Inverse)
-            .with_bg(SurfaceTone::Cta)
-            .bold()
+    let (cta_fg, cta_bg, cta_bold) = if enter_disabled {
+        (Tone::Muted, SurfaceTone::Chip, false)
+    } else if focused {
+        (Tone::Inverse, SurfaceTone::Cta, true)
     } else {
-        TextSpan::styled(format!(" {cta_label} "), Tone::Accent)
-            .with_bg(SurfaceTone::Chip)
-            .bold()
+        (Tone::Accent, SurfaceTone::Chip, true)
     };
-
-    let mut cta_spans = vec![
-        rail_span(focused, hdr_bg),
-        cta_span,
-        TextSpan::raw("  ").with_bg(hdr_bg),
-    ];
-    for (idx, chip) in secondary_chips(screen, focused, ready)
-        .into_iter()
-        .enumerate()
-    {
-        if idx > 0 {
-            cta_spans.push(TextSpan::raw(" ").with_bg(hdr_bg));
-        }
-        cta_spans.push(chip);
+    let span = TextSpan::styled(cta_label, cta_fg).with_bg(cta_bg);
+    let span = if cta_bold { span.bold() } else { span };
+    let mut cta_style = Style::row().w(w as u16).h(1).bg(cta_bg);
+    if !enter_disabled {
+        cta_style = cta_style.with_id("detail:cta");
     }
-    rows.push(line_row(cta_spans, w, hdr_bg));
+    rows.push(h::rich_text_align(vec![span], TextAlign::Center, cta_style));
     rows
 }
 
-fn secondary_chips(screen: &CentralScreen, zone1_focused: bool, ready: bool) -> Vec<TextSpan> {
-    let chip = |k: &str, v: &str, act: bool| {
-        if act {
-            TextSpan::styled(format!(" {k} {v} "), Tone::Accent)
-                .with_bg(SurfaceTone::RowFocus)
-                .bold()
-        } else {
-            TextSpan::styled(format!(" {k} {v} "), Tone::Muted).with_bg(SurfaceTone::Chip)
-        }
-    };
-    let mut out = Vec::new();
-    let base = if ready {
-        1
-    } else {
-        out.push(chip(
-            "r",
-            "重连",
-            zone1_focused && screen.zone_action_idx == 1,
-        ));
-        2
-    };
-    out.push(chip(
-        "t",
-        "鉴权",
-        zone1_focused && screen.zone_action_idx == base,
-    ));
-    out.push(chip(
-        "e",
-        "地址",
-        zone1_focused && screen.zone_action_idx == base + 1,
-    ));
-    if !screen.detail_is_local {
-        out.push(chip(
-            "x",
-            "遗忘",
-            zone1_focused && screen.zone_action_idx == base + 2,
+fn build_zone3_settings(screen: &CentralScreen, budget: usize, w: usize) -> Vec<h::HostVNode> {
+    if budget == 0 || !screen.has_detail_settings() {
+        return Vec::new();
+    }
+    let body_bg = SurfaceTone::Elevated;
+    let focused = screen.detail_zone == DetailZone::Settings;
+    let title_tone = if focused { Tone::Accent } else { Tone::Default };
+    let mut rows = vec![line_row(
+        vec![TextSpan::styled("设置", title_tone).with_bg(body_bg).bold()],
+        w,
+        body_bg,
+    )];
+    if budget == 1 {
+        return rows;
+    }
+
+    let actions = screen.detail_settings_actions();
+    let active_cursor = screen.settings_cursor.min(actions.len() - 1);
+    for (idx, action) in actions
+        .into_iter()
+        .take(budget.saturating_sub(1))
+        .enumerate()
+    {
+        let is_selected = focused && idx == active_cursor;
+        let (id, label, fg, bg, bold) = match action {
+            SettingsAction::Auth if is_selected => (
+                "detail:settings:auth",
+                "t 鉴权",
+                Tone::Inverse,
+                SurfaceTone::Cta,
+                true,
+            ),
+            SettingsAction::Auth => (
+                "detail:settings:auth",
+                "t 鉴权",
+                Tone::Accent,
+                SurfaceTone::Chip,
+                true,
+            ),
+            SettingsAction::Forget if is_selected => (
+                "detail:settings:forget",
+                "x 移除 Central",
+                Tone::Error,
+                SurfaceTone::RowFocus,
+                true,
+            ),
+            SettingsAction::Forget => (
+                "detail:settings:forget",
+                "x 移除 Central",
+                Tone::Error,
+                SurfaceTone::Chip,
+                false,
+            ),
+        };
+        let span = TextSpan::styled(label, fg).with_bg(bg);
+        let span = if bold { span.bold() } else { span };
+        rows.push(h::rich_text_align(
+            vec![span],
+            TextAlign::Center,
+            Style::row().w(w as u16).h(1).bg(bg).with_id(id),
         ));
     }
-    out
+    rows
 }
 
 fn node_summary_line(screen: &CentralScreen, matches_active: bool) -> String {
@@ -259,40 +302,59 @@ fn node_summary_line(screen: &CentralScreen, matches_active: bool) -> String {
 }
 
 fn detail_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'static str)] {
-    if screen.filter_active {
-        return &[
-            ("/", "过滤中"),
-            ("↵", "锁定"),
-            ("Ctrl+U", "清空"),
-            ("Esc", "清除"),
-        ];
-    }
     match screen.detail_zone {
         DetailZone::Node => {
             let ready = screen.detail_matches_active() && screen.conn_state.is_ready();
-            if ready && screen.has_available_routes {
-                &[
+            let has_settings = screen.has_detail_settings();
+            match (ready, screen.has_available_routes, has_settings) {
+                (true, true, true) => &[
                     ("↵", "进入工作区"),
-                    ("←→", "动作"),
                     ("↓", "模块"),
+                    ("s", "设置"),
                     ("Esc", "返回"),
-                    ("?", ""),
-                ]
-            } else if ready {
-                &[
+                ],
+                (true, true, false) => &[("↵", "进入工作区"), ("↓", "模块"), ("Esc", "返回")],
+                (true, false, true) => &[
                     ("↵", "进入工作区（无可用路由）"),
-                    ("←→", "动作"),
+                    ("↓", "模块"),
+                    ("s", "设置"),
+                    ("Esc", "返回"),
+                ],
+                (true, false, false) => &[
+                    ("↵", "进入工作区（无可用路由）"),
                     ("↓", "模块"),
                     ("Esc", "返回"),
-                    ("?", ""),
+                ],
+                (false, _, true) => &[
+                    ("↵", "连接节点"),
+                    ("r", "重连"),
+                    ("↓", "模块"),
+                    ("s", "设置"),
+                    ("Esc", "返回"),
+                ],
+                (false, _, false) => &[
+                    ("↵", "连接节点"),
+                    ("r", "重连"),
+                    ("↓", "模块"),
+                    ("Esc", "返回"),
+                ],
+            }
+        }
+        DetailZone::Install => &[("↵", "安装模块"), ("↑↓", "选择"), ("Esc", "返回")],
+        DetailZone::Filter => {
+            if screen.filter_query.input.is_empty() {
+                &[
+                    ("↑↓", "选择"),
+                    ("↵", "模块"),
+                    ("Ctrl+U", "清空"),
+                    ("Esc", "返回"),
                 ]
             } else {
                 &[
-                    ("↵", "连接节点"),
-                    ("←→", "动作"),
-                    ("↓", "模块"),
-                    ("Esc", "返回"),
-                    ("?", ""),
+                    ("↑↓", "选择"),
+                    ("↵", "模块"),
+                    ("Ctrl+U", "清空"),
+                    ("Esc", "清除"),
                 ]
             }
         }
@@ -300,47 +362,43 @@ fn detail_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'sta
             let no_routes = screen.detail_matches_active()
                 && screen.conn_state.is_ready()
                 && !screen.has_available_routes;
-            let has_pending = screen
-                .filtered_modules()
-                .get(screen.module_cursor)
-                .is_some_and(|(_, b)| !b.pending_permissions.is_empty());
-            match (has_pending, no_routes) {
-                (true, true) => &[
+            if no_routes {
+                &[
                     ("↑↓", "选择"),
-                    ("p", "审批"),
-                    ("x", "卸载"),
+                    ("↵", "详情"),
                     ("i", "安装"),
-                    ("/", "过滤"),
                     ("w", "进入工作区（无可用路由）"),
-                    ("?", ""),
-                ],
-                (true, false) => &[
+                    ("Esc", "返回"),
+                ]
+            } else {
+                &[
                     ("↑↓", "选择"),
-                    ("p", "审批"),
-                    ("x", "卸载"),
+                    ("↵", "详情"),
                     ("i", "安装"),
-                    ("/", "过滤"),
                     ("w", "工作区"),
-                    ("?", ""),
-                ],
-                (false, true) => &[
+                    ("Esc", "返回"),
+                ]
+            }
+        }
+        DetailZone::Settings => {
+            let actions = screen.detail_settings_actions();
+            let active = actions
+                .get(screen.settings_cursor.min(actions.len().saturating_sub(1)))
+                .copied();
+            match active {
+                Some(SettingsAction::Auth) => &[
+                    ("↵", "鉴权"),
                     ("↑↓", "选择"),
-                    ("Space", "启停"),
-                    ("i", "安装"),
-                    ("x", "卸载"),
-                    ("/", "过滤"),
-                    ("w", "进入工作区（无可用路由）"),
-                    ("?", ""),
+                    ("↑", "模块"),
+                    ("Esc", "返回"),
                 ],
-                (false, false) => &[
+                Some(SettingsAction::Forget) => &[
+                    ("↵", "移除 Central"),
                     ("↑↓", "选择"),
-                    ("Space", "启停"),
-                    ("i", "安装"),
-                    ("x", "卸载"),
-                    ("/", "过滤"),
-                    ("w", "工作区"),
-                    ("?", ""),
+                    ("↑", "模块"),
+                    ("Esc", "返回"),
                 ],
+                None => &[("↑", "模块"), ("Tab", "顶部"), ("Esc", "返回")],
             }
         }
     }

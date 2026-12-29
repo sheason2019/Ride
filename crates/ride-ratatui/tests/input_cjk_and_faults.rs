@@ -6,14 +6,13 @@ mod common;
 
 use std::time::Duration;
 
-use crossterm::event::KeyCode;
 use ratatui::layout::{Position, Rect};
 use ride_ratatui::{HostInput, SandboxLimits};
 use unicode_width::UnicodeWidthStr;
 
 use common::{
-    TestModuleSpec, alt, boot_isolated_central, build_tui_package_tars, char_key, ctrl,
-    fixture_wasm_path, install_and_sync_routes, key, make_host, make_host_with_limits, modal_route,
+    TestModuleSpec, alt, boot_isolated_central, build_tui_package_tars, char_key,
+    fixture_wasm_path, install_and_sync_routes, make_host, make_host_with_limits, modal_route,
     page_route, render_buffer, render_frame_text, render_wide_text, route_id, wait_until,
 };
 
@@ -36,7 +35,6 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
                 page_route("/ime", "IME", 2, false),
                 modal_route("/modal", "Modal", 3),
             ],
-            commands: vec![],
             uses: vec![],
         }],
     );
@@ -65,7 +63,7 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     );
 
     // 2. capturing_text_input == true blocks '[' and ']' tab switching and passes them as text,
-    //    while L0 Ctrl+K still preempts and opens Command Palette with opaque Clear over CJK.
+    //    while L0 Alt+2 still preempts IME capture.
     let area = Rect::new(0, 0, 25, 10);
     host.handle_input(HostInput::Key(char_key('[')), area).await;
     host.handle_input(HostInput::Key(char_key(']')), area).await;
@@ -75,19 +73,6 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
         "expected '[' and ']' typed into guest:\n{after_brackets}"
     );
     assert_eq!(cursor2, Position::new(6, 1));
-
-    // L0 Ctrl+K opens Command Palette on top of CJK text and clears underneath cleanly.
-    host.handle_input(HostInput::Key(ctrl('k')), area).await;
-    assert!(host.palette.is_open());
-    let (pal_text, _) = render_wide_text(&mut host, 60, 14).await;
-    assert!(
-        pal_text.contains("命令面板 (Ctrl+K)"),
-        "palette missing:\n{pal_text}"
-    );
-    // Row 1 is behind top of palette? Let's test a taller palette or Modal directly over row 1..9:
-    host.handle_input(HostInput::Key(key(KeyCode::Esc)), area)
-        .await;
-    assert!(!host.palette.is_open());
 
     // Open Modal over CJK at 60x14 -> Modal covers centered box (rows 2..11, cols 9..51) cleanly.
     // First switch to /ime via Alt+2 (L0 preempts capturing_text_input!), verify Esc exits IME,
@@ -107,7 +92,6 @@ async fn input_ime_capture_cjk_clipping_cursor_offset_and_overlay_clear() {
     host.router
         .open_modal(
             &host.registry,
-            &host.services,
             route_id("local/cjk-cjk", "/modal"),
             Some(r#"{"ok":true}"#.to_string()),
             ride_ratatui::types::Size {
@@ -154,25 +138,21 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
             TestModuleSpec {
                 name: "healthy",
                 routes: vec![page_route("/page-a", "Healthy", 1, true)],
-                commands: vec![],
                 uses: vec![],
             },
             TestModuleSpec {
                 name: "looper",
                 routes: vec![page_route("/loop", "Loop", 2, false)],
-                commands: vec![],
                 uses: vec![],
             },
             TestModuleSpec {
                 name: "oomer",
                 routes: vec![page_route("/oom", "OOM", 3, false)],
-                commands: vec![],
                 uses: vec![],
             },
             TestModuleSpec {
                 name: "forbidder",
                 routes: vec![page_route("/forbid", "Forbid", 4, false)],
-                commands: vec![],
                 uses: vec![],
             },
         ],
@@ -190,8 +170,8 @@ async fn sandbox_fault_isolation_and_hot_reload_recovery() {
         panic_screen.contains("模块隔离故障") && panic_screen.contains("[R] 重新加载路由"),
         "expected isolated ErrorPane on panic:\n{panic_screen}"
     );
-    // Host top/bottom chrome remains intact!
-    assert!(panic_screen.contains("Healthy") && panic_screen.contains("Ctrl+K"));
+    // Host top tab strip remains intact!
+    assert!(panic_screen.contains("控制台") && panic_screen.contains("Healthy"));
 
     // Press 'r' to hot-reload faulted route back to healthy running state.
     host.handle_input(HostInput::Key(char_key('r')), area).await;

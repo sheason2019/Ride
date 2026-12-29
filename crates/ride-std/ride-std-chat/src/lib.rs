@@ -1,6 +1,6 @@
 //! Isomorphic `ride-std-chat` UI module (`/chat` for Tauri ESM/iframe & declarative TUI).
 
-mod agents_modal;
+mod agents_page;
 mod composer;
 mod config_modal;
 mod config_modal_tree;
@@ -38,7 +38,7 @@ use exports::ride::kernel::module_guest::Guest;
 use ride::kernel::bus::{self, ModuleContext};
 use ride::kernel::sys::NodeRole;
 use ride::ratatui::host as ratatui_host;
-use ride::ratatui::types::{CommandSpec, Presentation, RoutePlacement, RouteSpec};
+use ride::ratatui::types::{Presentation, RoutePlacement, RouteSpec};
 use wit_bindgen::rt::async_support::spawn_local;
 
 const TAURI_EXT_ENTRIES: &str = crate::contract::channels::TAURI_EXT_ENTRIES;
@@ -80,31 +80,6 @@ impl Guest for ChatComponent {
 }
 
 async fn mount_tui() -> Result<(), String> {
-    ratatui_host::register_command(&CommandSpec {
-        id: "chat.open".into(),
-        label: "对话：打开会话".into(),
-        route_path: "/chat".into(),
-        presentation: Presentation::Page,
-    })?;
-    ratatui_host::register_command(&CommandSpec {
-        id: "workspace.switch_agent".into(),
-        label: "切换 Agent".into(),
-        route_path: "/agents".into(),
-        presentation: Presentation::Modal,
-    })?;
-    ratatui_host::register_command(&CommandSpec {
-        id: "models.select".into(),
-        label: "选择模型".into(),
-        route_path: "/models".into(),
-        presentation: Presentation::Modal,
-    })?;
-    ratatui_host::register_command(&CommandSpec {
-        id: "config.open".into(),
-        label: "模块配置".into(),
-        route_path: "/config".into(),
-        presentation: Presentation::Modal,
-    })?;
-
     let mut rx_chat = ratatui_host::register_route(RouteSpec {
         path: "/chat".into(),
         label: "对话".into(),
@@ -125,15 +100,15 @@ async fn mount_tui() -> Result<(), String> {
         path: "/agents".into(),
         label: "会话".into(),
         placement: RoutePlacement::Hidden,
-        presentation: Presentation::Modal,
+        presentation: Presentation::Page,
         order: 20,
         is_default: false,
-        hide_chrome: false,
+        hide_chrome: true,
     })
     .await?;
     spawn_local(async move {
         while let Some(surface) = rx_agents.next().await {
-            spawn_local(agents_modal::run_surface(surface));
+            spawn_local(agents_page::run_surface(surface));
         }
     });
 

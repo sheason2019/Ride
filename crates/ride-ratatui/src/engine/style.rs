@@ -144,6 +144,7 @@ pub struct TextSpan {
     pub italic: bool,
     pub dim: bool,
     pub underline: bool,
+    pub hover_only: bool,
 }
 
 impl TextSpan {
@@ -186,6 +187,11 @@ impl TextSpan {
         self.underline = true;
         self
     }
+
+    pub fn hover_only(mut self) -> Self {
+        self.hover_only = true;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -216,6 +222,9 @@ pub struct Style {
     pub underline: bool,
     pub overflow: Overflow,
     pub focusable: bool,
+    /// Lift background surface on hover instead of foreground-first same-hue modulation.
+    /// Reserve for solid inverse CTAs (`SurfaceTone::Cta`) and collection / `ListTile` rows.
+    pub hover_surface: bool,
     pub id: Option<String>,
 }
 
@@ -248,6 +257,7 @@ impl Default for Style {
             underline: false,
             overflow: Overflow::Visible,
             focusable: false,
+            hover_surface: false,
             id: None,
         }
     }
@@ -412,6 +422,11 @@ impl Style {
 
     pub fn focusable(mut self, yes: bool) -> Self {
         self.focusable = yes;
+        self
+    }
+
+    pub fn hover_surface(mut self) -> Self {
+        self.hover_surface = true;
         self
     }
 

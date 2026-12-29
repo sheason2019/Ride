@@ -3,7 +3,6 @@
 use crate::engine::widgets::editor::Editor;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ride_kernel::foundation::KERNEL_CONFIG_RELOAD_CHANNEL;
-use ride_kernel::module::ModuleView;
 use ride_kernel::permissions::{
     VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC,
     VIRTUAL_HOST_FS, builtin_kernel_definitions, resolve_channel_definition,
@@ -48,17 +47,13 @@ pub(super) fn collect_pending_items(perms: &[String]) -> Vec<PendingApprovalItem
 pub enum Panel {
     AddCentral {
         url_editor: Editor,
-        secret: String,
+        secret_editor: Editor,
         focus_secret: bool,
-        error: Option<String>,
-    },
-    ConnectUrl {
-        editor: Editor,
         error: Option<String>,
     },
     AuthSecret {
         url: String,
-        secret: String,
+        secret_editor: Editor,
         error: Option<String>,
     },
     Settings {
@@ -89,11 +84,6 @@ pub enum Panel {
         essential: bool,
         choice: usize,
     },
-    ModuleInspect {
-        view: Box<ModuleView>,
-        tui_count: usize,
-    },
-    Help,
 }
 
 pub enum PanelOutcome {
@@ -113,8 +103,6 @@ pub enum PanelOutcome {
         approve: Vec<String>,
         remote_spec: Option<String>,
     },
-    ToggleModule(ModuleView),
-    OpenModuleApprove(ModuleView),
     Disable(String),
     Remove {
         module: String,
@@ -126,41 +114,28 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
     match panel {
         Panel::AddCentral {
             url_editor,
-            secret,
+            secret_editor,
             focus_secret,
             error,
-        } => handle_add_central_key(url_editor, secret, focus_secret, error, key),
-        Panel::ConnectUrl { editor, error } => {
-            *error = None;
-            if key.code == KeyCode::Esc {
-                return PanelOutcome::Close;
-            }
-            if key.code == KeyCode::Enter {
-                return match ride_kernel::normalize_locator(&editor.input) {
-                    Ok(url) => PanelOutcome::Connect { url, secret: None },
-                    Err(msg) => {
-                        *error = Some(msg);
-                        PanelOutcome::Stay
-                    }
-                };
-            }
-            edit_line(editor, key);
-            PanelOutcome::Stay
-        }
-        Panel::AuthSecret { url, secret, error } => {
+        } => handle_add_central_key(url_editor, secret_editor, focus_secret, error, key),
+        Panel::AuthSecret {
+            url,
+            secret_editor,
+            error,
+        } => {
             *error = None;
             match key.code {
                 KeyCode::Esc => PanelOutcome::Close,
-                KeyCode::Enter if !secret.is_empty() => PanelOutcome::Connect {
+                KeyCode::Enter if !secret_editor.input.is_empty() => PanelOutcome::Connect {
                     url: url.clone(),
-                    secret: Some(secret.clone()),
+                    secret: Some(secret_editor.input.clone()),
                 },
                 KeyCode::Enter => {
                     *error = Some("请输入密钥或 Token".to_string());
                     PanelOutcome::Stay
                 }
                 _ => {
-                    edit_secret(secret, key);
+                    edit_line(secret_editor, key);
                     PanelOutcome::Stay
                 }
             }
@@ -171,11 +146,6 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             }
             _ => PanelOutcome::Stay,
         },
-        Panel::Help => match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?' | 'q' | 'Q') => PanelOutcome::Close,
-            _ => PanelOutcome::Stay,
-        },
-        Panel::ModuleInspect { view, .. } => handle_inspect_key(view, key),
         Panel::Install { editor, error } => {
             *error = None;
             if key.code == KeyCode::Esc {
@@ -239,7 +209,7 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
 
 fn handle_add_central_key(
     url_editor: &mut Editor,
-    secret: &mut String,
+    secret_editor: &mut Editor,
     focus_secret: &mut bool,
     error: &mut Option<String>,
     key: KeyEvent,
@@ -253,7 +223,7 @@ fn handle_add_central_key(
         }
         KeyCode::Enter => match ride_kernel::normalize_locator(&url_editor.input) {
             Ok(url) => {
-                let tok = secret.trim().to_string();
+                let tok = secret_editor.input.trim().to_string();
                 PanelOutcome::AddCentral {
                     url,
                     secret: (!tok.is_empty()).then_some(tok),
@@ -266,24 +236,12 @@ fn handle_add_central_key(
         },
         _ => {
             if *focus_secret {
-                edit_secret(secret, key);
+                edit_line(secret_editor, key);
             } else {
                 edit_line(url_editor, key);
             }
             PanelOutcome::Stay
         }
-    }
-}
-
-fn handle_inspect_key(view: &ModuleView, key: KeyEvent) -> PanelOutcome {
-    let has_pending = !view.pending_permissions.is_empty();
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('v' | 'V' | 'q' | 'Q') => PanelOutcome::Close,
-        KeyCode::Enter | KeyCode::Char(' ' | 'p' | 'P') if has_pending => {
-            PanelOutcome::OpenModuleApprove(view.clone())
-        }
-        KeyCode::Enter | KeyCode::Char(' ') => PanelOutcome::ToggleModule(view.clone()),
-        _ => PanelOutcome::Stay,
     }
 }
 
@@ -354,43 +312,33 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
     match panel {
         Panel::AddCentral {
             url_editor,
-            secret,
+            secret_editor,
             focus_secret,
             error,
         } => {
             if *focus_secret {
-                secret.push_str(&single_line);
+                secret_editor.insert(&single_line);
             } else {
                 url_editor.insert(&single_line);
             }
             *error = None;
         }
-        Panel::ConnectUrl { editor, error } | Panel::Install { editor, error } => {
+        Panel::Install { editor, error } => {
             editor.insert(&single_line);
             *error = None;
         }
-        Panel::AuthSecret { secret, error, .. } => {
-            secret.push_str(&single_line);
+        Panel::AuthSecret {
+            secret_editor,
+            error,
+            ..
+        } => {
+            secret_editor.insert(&single_line);
             *error = None;
         }
         Panel::Settings { .. }
         | Panel::Approve { .. }
         | Panel::ConfirmDisable { .. }
-        | Panel::ConfirmRemove { .. }
-        | Panel::ModuleInspect { .. }
-        | Panel::Help => {}
-    }
-}
-
-fn edit_secret(secret: &mut String, key: KeyEvent) {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Backspace => {
-            secret.pop();
-        }
-        KeyCode::Char('u' | 'w') if ctrl => secret.clear(),
-        KeyCode::Char(c) if !ctrl => secret.push(c),
-        _ => {}
+        | Panel::ConfirmRemove { .. } => {}
     }
 }
 

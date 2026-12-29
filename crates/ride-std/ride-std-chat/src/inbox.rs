@@ -41,7 +41,7 @@ pub fn sync_slot(surface: &Surface, slot: &Node, items: &[MessageDraft]) {
         return;
     }
     let mut box_s = ui::col();
-    box_s.padding = ui::pad(2, 0);
+    box_s.padding = ui::pad(1, 0);
     box_s.bg = SurfaceTone::Canvas;
     let wrapper = surface.create_box(&box_s);
     for line in lines {

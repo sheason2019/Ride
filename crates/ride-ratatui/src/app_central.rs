@@ -22,7 +22,6 @@ pub(crate) enum CentralJobResult {
         preview: ride_kernel::module::RemoteModulePreview,
     },
     ModuleReport(Result<ModuleReport, String>),
-    BatchUpgradeReport(Result<ride_kernel::module::BatchInstallReport, String>),
     ModuleRemoved(Result<String, String>),
     CentralProbed {
         url: String,
@@ -168,11 +167,10 @@ impl TuiAppHost {
                     CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
-            CentralAction::UpgradeFromCatalog => {
-                self.jobs.push(Box::pin(async move {
-                    let res = peer.candidate_upgrade(true).await;
-                    CentralJobResult::BatchUpgradeReport(res.map_err(|e| e.to_string()))
-                }));
+            CentralAction::UpgradeModule { module, source_ref } => {
+                self.jobs.push(Box::pin(upgrade_single_module_job(
+                    peer, module, source_ref,
+                )));
             }
             CentralAction::Rollback(module) => {
                 self.jobs.push(Box::pin(async move {
@@ -188,6 +186,18 @@ impl TuiAppHost {
                         .map(|_| module)
                         .map_err(|e| e.to_string());
                     CentralJobResult::ModuleRemoved(res)
+                }));
+            }
+            CentralAction::SetPermissionGrant {
+                module,
+                permission,
+                decision,
+            } => {
+                self.jobs.push(Box::pin(async move {
+                    let res = peer
+                        .set_permission_grant(&module, &permission, decision)
+                        .await;
+                    CentralJobResult::ModuleReport(res.map_err(|e| e.to_string()))
                 }));
             }
             _ => {}
@@ -208,30 +218,13 @@ impl TuiAppHost {
                 self.central_screen.apply_report(report);
                 self.enqueue_refresh_modules();
             }
-            CentralJobResult::BatchUpgradeReport(Ok(report)) => {
-                if report.results.is_empty() {
-                    self.central_screen.finish_ok("所有订阅模块均为最新");
-                } else if report.failed > 0 {
-                    self.central_screen.finish_err(format!(
-                        "目录升级完成：{} 个成功，{} 个失败",
-                        report.succeeded, report.failed
-                    ));
-                } else {
-                    self.central_screen
-                        .finish_ok(format!("已从目录升级 {} 个模块", report.succeeded));
-                }
-                if report.succeeded > 0 {
-                    self.enqueue_refresh_modules();
-                }
-            }
             CentralJobResult::ModuleRemoved(Ok(name)) => {
                 self.central_screen.finish_ok(format!("已卸载 {name}"));
                 self.enqueue_refresh_modules();
             }
             CentralJobResult::ModulesListed(Err(e))
             | CentralJobResult::ModuleRemoved(Err(e))
-            | CentralJobResult::ModuleReport(Err(e))
-            | CentralJobResult::BatchUpgradeReport(Err(e)) => {
+            | CentralJobResult::ModuleReport(Err(e)) => {
                 self.central_screen.finish_err(e);
             }
             CentralJobResult::CentralProbed { url, status } => {
@@ -247,6 +240,8 @@ impl TuiAppHost {
                 self.replace_peer(new_peer, new_registry);
                 self.central_screen
                     .set_saved_centrals(ride_kernel::auth::list_centrals(self.paths.root()));
+                self.central_screen
+                    .set_probe_status(&url, CentralProbeStatus::Online);
                 self.central_screen.finish_ok(format!("已连接到 {url}"));
                 self.enqueue_refresh_modules();
             }
@@ -314,6 +309,7 @@ impl TuiAppHost {
         new_registry.set_call_timeout(self.limits.call_timeout);
         new_registry.attach_services(Arc::clone(&self.services));
         self.registry = new_registry;
+        self.router.clear_all_tabs();
         self.sync_tui_routes();
     }
 }
@@ -353,6 +349,60 @@ pub(crate) async fn install_module_job(peer: KernelRuntime, spec: String) -> Cen
         };
     }
     CentralJobResult::ModuleReport(Err(format!("找不到本地 OCI 文件或有效 OCI 引用：{spec}")))
+}
+
+fn resolve_upgrade_from_catalog(
+    module_id: &str,
+    refresh_err: Option<String>,
+    snapshot: Result<ride_kernel::module::CandidateCatalogSnapshot, String>,
+) -> Result<Option<String>, String> {
+    match snapshot {
+        Ok(snap) => {
+            if let Some(entry) = snap.modules.into_iter().find(|m| m.entry.id == module_id) {
+                return Ok(Some(entry.entry.reference));
+            }
+            match refresh_err {
+                Some(err) => Err(err),
+                None => Ok(None),
+            }
+        }
+        Err(list_err) => Err(refresh_err.unwrap_or(list_err)),
+    }
+}
+
+async fn upgrade_single_module_job(
+    peer: KernelRuntime,
+    module_id: String,
+    source_ref: Option<String>,
+) -> CentralJobResult {
+    if let Some(spec) = source_ref {
+        return install_module_job(peer, spec).await;
+    }
+    let catalog_res = match peer.module_channel() {
+        Ok(ch) => {
+            let (snapshot, refresh_err) = match ch.candidate_refresh(None).await {
+                Ok(snap) => (Ok(snap), None),
+                Err(err) => (
+                    ch.candidate_list().await.map_err(|e| e.to_string()),
+                    Some(err.to_string()),
+                ),
+            };
+            resolve_upgrade_from_catalog(&module_id, refresh_err, snapshot)
+        }
+        Err(err) => Err(err.to_string()),
+    };
+    match catalog_res {
+        Ok(Some(reference)) => install_module_job(peer, reference).await,
+        _ if ride_kernel::module::is_oci_spec(&module_id) => {
+            install_module_job(peer, module_id).await
+        }
+        Err(err) => {
+            CentralJobResult::ModuleReport(Err(format!("检查 {module_id} 远端更新失败：{err}")))
+        }
+        Ok(None) => CentralJobResult::ModuleReport(Err(format!(
+            "{module_id} 为本地归档安装且无远端 OCI 来源，请通过安装模块导入新包"
+        ))),
+    }
 }
 
 async fn probe_central_job(paths: ride_kernel::RidePaths, url: String) -> CentralJobResult {
@@ -517,12 +567,7 @@ pub async fn run_connect(
         let deadline = burst.next_deadline();
         let quit = tokio::select! {
             _ = shutdown.wait() => true,
-            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =
-                host.modules_updated_rx.recv() => false,
-            Ok(()) = host.modules_rx.changed() => false,
-            Ok(()) = host.routes_rx.changed() => false,
-            Ok(()) = host.conn_rx.changed() => false,
-            Ok(()) = host.module_views_rx.changed() => false,
+            _ = host.wait_background() => false,
             _ = tick.tick() => false,
             _ = async {
                 match deadline {
@@ -562,4 +607,73 @@ async fn process_batch(host: &mut TuiAppHost, batch: Vec<HostInput>, area: Rect)
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_upgrade_from_catalog;
+    use ride_kernel::module::{
+        CandidateCatalogSnapshot, CandidateInstallStatus, CandidateModuleEntry, CandidateModuleView,
+    };
+
+    fn empty_snap() -> CandidateCatalogSnapshot {
+        CandidateCatalogSnapshot::default()
+    }
+
+    fn snap_with(id: &str, reference: &str) -> CandidateCatalogSnapshot {
+        CandidateCatalogSnapshot {
+            sources: Vec::new(),
+            modules: vec![CandidateModuleView {
+                entry: CandidateModuleEntry {
+                    id: id.into(),
+                    reference: reference.into(),
+                    name: String::new(),
+                    summary: String::new(),
+                    version: "1.0.0".into(),
+                    protocol: "0.1.2".into(),
+                    category: None,
+                    tags: Vec::new(),
+                    permissions: Vec::new(),
+                    provides_channels: Vec::new(),
+                    is_meta: false,
+                },
+                source_reference: "ghcr.io/org/catalog".into(),
+                source_name: "catalog".into(),
+                status: CandidateInstallStatus::UpdateAvailable,
+                installed_version: Some("0.9.0".into()),
+            }],
+        }
+    }
+
+    #[test]
+    fn upgrade_lookup_preserves_refresh_and_list_errors_instead_of_claiming_local_archive() {
+        assert_eq!(
+            resolve_upgrade_from_catalog(
+                "local/mod",
+                Some("dns lookup failed".into()),
+                Ok(empty_snap()),
+            ),
+            Err("dns lookup failed".into())
+        );
+        assert_eq!(
+            resolve_upgrade_from_catalog(
+                "local/mod",
+                Some("401 unauthorized".into()),
+                Err("cache unavailable".into()),
+            ),
+            Err("401 unauthorized".into())
+        );
+        assert_eq!(
+            resolve_upgrade_from_catalog("local/mod", None, Ok(empty_snap())),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_upgrade_from_catalog(
+                "local/mod",
+                Some("offline".into()),
+                Ok(snap_with("local/mod", "ghcr.io/org/mod:1.0.0")),
+            ),
+            Ok(Some("ghcr.io/org/mod:1.0.0".into()))
+        );
+    }
 }

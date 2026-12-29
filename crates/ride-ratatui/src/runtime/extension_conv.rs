@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::types::{
-    CommandSpec, HostAction, LogLevel, Presentation, RouteMode, RoutePlacement, RouteSpec, UiEvent,
+    HostAction, LogLevel, Presentation, RouteMode, RoutePlacement, RouteSpec, UiEvent,
 };
 use ride_kernel::wasm::HostState;
 use tokio::sync::mpsc;
@@ -156,18 +156,6 @@ pub(super) fn from_wit_route_spec(spec: wit::RouteSpec) -> RouteSpec {
     }
 }
 
-pub(super) fn from_wit_command_spec(spec: wit::CommandSpec) -> CommandSpec {
-    CommandSpec {
-        id: spec.id,
-        label: spec.label,
-        route_path: spec.route_path,
-        presentation: match spec.presentation {
-            wit::Presentation::Page => Presentation::Page,
-            wit::Presentation::Modal => Presentation::Modal,
-        },
-    }
-}
-
 pub(super) fn from_wit_level(level: wit::LogLevel) -> LogLevel {
     match level {
         wit::LogLevel::Debug => LogLevel::Debug,
@@ -308,6 +296,7 @@ pub(super) fn from_wit_span(s: wit::TextSpan) -> TextSpan {
         italic: s.italic,
         dim: s.dim,
         underline: s.underline,
+        hover_only: false,
     }
 }
 
@@ -320,6 +309,7 @@ pub(super) fn from_wit_input(p: wit::InputProps) -> InputProps {
         submit_on_enter: p.submit_on_enter,
         password: p.password,
         intercept_keys: p.intercept_keys,
+        cursor_char: None,
     }
 }
 

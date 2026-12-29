@@ -22,6 +22,7 @@ pub struct InputProps {
     pub submit_on_enter: bool,
     pub password: bool,
     pub intercept_keys: Vec<String>,
+    pub cursor_char: Option<usize>,
 }
 
 impl Default for InputProps {
@@ -34,6 +35,7 @@ impl Default for InputProps {
             submit_on_enter: true,
             password: false,
             intercept_keys: Vec::new(),
+            cursor_char: None,
         }
     }
 }
@@ -181,6 +183,8 @@ pub struct SurfaceDom {
     pub viewport: Rect,
     pub theme: SurfaceTheme,
     pub commit_seq: u64,
+    pub hover_pos: Option<(u16, u16)>,
+    pub host_vnode: bool,
 }
 
 impl Default for SurfaceDom {
@@ -199,6 +203,8 @@ impl SurfaceDom {
             viewport: Rect::new(0, 0, 80, 24),
             theme: SurfaceTheme::dark(None),
             commit_seq: 0,
+            hover_pos: None,
+            host_vnode: false,
         }
     }
 
@@ -208,6 +214,9 @@ impl SurfaceDom {
         if let NodeKind::Input(props) = &kind {
             let mut ed = Editor::new();
             ed.set_text(props.value.clone());
+            if let Some(c) = props.cursor_char {
+                ed.cursor = c.min(ed.input.chars().count());
+            }
             self.widgets.editors.insert(id, ed);
         }
         self.staging.nodes.insert(
@@ -450,6 +459,24 @@ impl SurfaceDom {
                 ..
             })
         )
+    }
+
+    pub fn has_non_empty_focused_input(&self) -> bool {
+        let Some(fid) = self.committed.focused else {
+            return false;
+        };
+        let Some(NodeEntry {
+            kind: NodeKind::Input(props),
+            ..
+        }) = self.committed.nodes.get(&fid)
+        else {
+            return false;
+        };
+        self.widgets
+            .editors
+            .get(&fid)
+            .map(|e| !e.input.is_empty())
+            .unwrap_or(!props.value.is_empty())
     }
 
     pub fn node_semantic_id(&self, id: NodeId) -> String {

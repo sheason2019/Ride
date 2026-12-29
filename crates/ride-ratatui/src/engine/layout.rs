@@ -13,7 +13,7 @@ use super::dom::{NodeEntry, NodeId, NodeKind, SurfaceDom, WidgetRuntimeState};
 use super::style::{Align, Dimension, FlexDirection, Justify, Overflow, Spacing, Style, TextWrap};
 use super::theme::SurfaceTheme;
 use super::widgets::editor::all_wrapped_rows;
-use super::widgets::text::{CONTENT_PAD, visual_row_count};
+use super::widgets::text::visual_row_count;
 
 /// Signed layout rectangle before viewport/overflow clipping.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -101,6 +101,15 @@ impl SurfaceLayout {
             false,
             None,
         ) {
+            if !dom.host_vnode {
+                pin_guest_root_size(
+                    &mut tree,
+                    root_tid,
+                    &dom.committed.nodes,
+                    root_id,
+                    (viewport.width, viewport.height),
+                );
+            }
             let avail = Size {
                 width: AvailableSpace::Definite(viewport.width as f32),
                 height: AvailableSpace::Definite(viewport.height as f32),
@@ -109,6 +118,7 @@ impl SurfaceLayout {
                 &mut tree,
                 root_tid,
                 avail,
+                viewport.width as f32,
                 &dom.committed.nodes,
                 &mut dom.widgets,
                 theme,
@@ -202,6 +212,7 @@ impl SurfaceLayout {
                             width: AvailableSpace::Definite(inner_w as f32),
                             height: AvailableSpace::MaxContent,
                         },
+                        inner_w as f32,
                         &dom.committed.nodes,
                         &mut dom.widgets,
                         theme,
@@ -270,6 +281,7 @@ impl SurfaceLayout {
             &mut tree,
             root_tid,
             avail,
+            body_inner.width as f32,
             &dom.committed.nodes,
             &mut dom.widgets,
             theme,
@@ -306,14 +318,33 @@ pub fn measure_node(dom: &mut SurfaceDom, id: NodeId, max_width: u16) -> (u16, u
     ) else {
         return (0, 0);
     };
+    let w = max_width.max(1) as f32;
+    if let Some(entry) = dom.staging.nodes.get(&id) {
+        let is_shrink_leaf = matches!(
+            entry.kind,
+            NodeKind::Text { .. } | NodeKind::RichText { .. } | NodeKind::Spinner { .. }
+        );
+        if (!is_shrink_leaf || matches!(entry.style.width, Dimension::Percent(_)))
+            && let Ok(mut st) = tree.style(root_tid).cloned()
+        {
+            st.size.width = match entry.style.width {
+                Dimension::Auto => length(w),
+                Dimension::Percent(p) => length(w * (p / 100.0)),
+                Dimension::Cells(c) => length(c as f32),
+            };
+            st.flex_shrink = 0.0;
+            let _ = tree.set_style(root_tid, st);
+        }
+    }
     let avail = Size {
-        width: AvailableSpace::Definite(max_width.max(1) as f32),
+        width: AvailableSpace::Definite(w),
         height: AvailableSpace::MaxContent,
     };
     let _ = compute_taffy_with_measure(
         &mut tree,
         root_tid,
         avail,
+        w,
         &dom.staging.nodes,
         &mut dom.widgets,
         &dom.theme,
@@ -355,6 +386,15 @@ pub fn measure_client_size(dom: &mut SurfaceDom, id: NodeId) -> (u16, u16) {
     ) else {
         return (0, 0);
     };
+    if !dom.host_vnode {
+        pin_guest_root_size(
+            &mut tree,
+            root_tid,
+            &dom.staging.nodes,
+            root_id,
+            (dom.viewport.width, dom.viewport.height),
+        );
+    }
     let avail = Size {
         width: AvailableSpace::Definite(dom.viewport.width as f32),
         height: AvailableSpace::Definite(dom.viewport.height as f32),
@@ -363,6 +403,7 @@ pub fn measure_client_size(dom: &mut SurfaceDom, id: NodeId) -> (u16, u16) {
         &mut tree,
         root_tid,
         avail,
+        dom.viewport.width as f32,
         &dom.staging.nodes,
         &mut dom.widgets,
         &dom.theme,
@@ -380,6 +421,32 @@ pub fn measure_client_size(dom: &mut SurfaceDom, id: NodeId) -> (u16, u16) {
             )
         })
         .unwrap_or((0, 0))
+}
+
+fn pin_guest_root_size(
+    tree: &mut TaffyTree<NodeId>,
+    root_tid: taffy::NodeId,
+    nodes: &HashMap<NodeId, NodeEntry>,
+    root_id: NodeId,
+    (vp_w, vp_h): (u16, u16),
+) {
+    let Some(root_entry) = nodes.get(&root_id) else {
+        return;
+    };
+    let Ok(mut st) = tree.style(root_tid).cloned() else {
+        return;
+    };
+    st.size.width = match root_entry.style.width {
+        Dimension::Auto => length(vp_w as f32),
+        Dimension::Cells(c) => length(c as f32),
+        Dimension::Percent(p) => length(vp_w as f32 * (p / 100.0)),
+    };
+    st.size.height = match root_entry.style.height {
+        Dimension::Auto => length(vp_h as f32),
+        Dimension::Cells(c) => length(c as f32),
+        Dimension::Percent(p) => length(vp_h as f32 * (p / 100.0)),
+    };
+    let _ = tree.set_style(root_tid, st);
 }
 
 fn build_taffy_subtree(
@@ -435,6 +502,7 @@ fn compute_taffy_with_measure(
     tree: &mut TaffyTree<NodeId>,
     root_tid: taffy::NodeId,
     avail: Size<AvailableSpace>,
+    fallback_width: f32,
     nodes: &HashMap<NodeId, NodeEntry>,
     widgets: &mut WidgetRuntimeState,
     theme: &SurfaceTheme,
@@ -451,7 +519,15 @@ fn compute_taffy_with_measure(
             style,
             |_, _| 0.0,
             |known, avail_space| {
-                measure_leaf_node(dom_id, entry, known, avail_space, widgets, theme)
+                measure_leaf_node(
+                    dom_id,
+                    entry,
+                    known,
+                    avail_space,
+                    fallback_width,
+                    widgets,
+                    theme,
+                )
             },
         )
     })
@@ -462,6 +538,7 @@ fn measure_leaf_node(
     entry: &NodeEntry,
     known: Size<Option<f32>>,
     avail: Size<AvailableSpace>,
+    fallback_width: f32,
     widgets: &mut WidgetRuntimeState,
     theme: &SurfaceTheme,
 ) -> Size<f32> {
@@ -472,7 +549,7 @@ fn measure_leaf_node(
             AvailableSpace::Definite(w) => Some(w),
             _ => None,
         })
-        .unwrap_or(80.0)
+        .unwrap_or(fallback_width)
         .max(1.0) as usize;
     let inner_w = avail_w.saturating_sub(inset_x as usize).max(1);
 
@@ -500,13 +577,11 @@ fn measure_leaf_node(
         } => {
             let bg = theme.resolve_bg(entry.style.bg);
             let md_theme = theme.markdown_theme(bg, *dimmed);
-            let lines = widgets.markdown_caches.entry(dom_id).or_default().render(
-                content,
-                inner_w,
-                md_theme,
-                CONTENT_PAD,
-                false,
-            );
+            let lines = widgets
+                .markdown_caches
+                .entry(dom_id)
+                .or_default()
+                .render(content, inner_w, md_theme, 0, false);
             (inner_w, lines.len().max(1))
         }
         NodeKind::Input(props) => {

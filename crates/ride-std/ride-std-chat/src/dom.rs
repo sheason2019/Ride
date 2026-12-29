@@ -5,13 +5,12 @@ use crate::help_card::{self, HelpCard};
 use crate::inbox;
 use crate::model::{MessageDraft, chrome_slot_text};
 use crate::ride::ratatui::dom::{Node, Surface};
-use crate::ride::ratatui::types::{ModalProps, Overflow, SurfaceTone};
+use crate::ride::ratatui::types::{Dimension, Overflow, SurfaceTone};
 use crate::state::ChatView;
 use crate::status_bar::{StatusBarInput, StatusBarNodes};
 use crate::ui;
 
 pub struct ChatDom {
-    pub root: Node,
     pub main_slot: Node,
     pub history_box: Option<Node>,
     last_help: Option<HelpCard>,
@@ -20,18 +19,20 @@ pub struct ChatDom {
     pub composer: ComposerNodes,
     pub status: StatusBarNodes,
     pub sub_slot: Node,
-    help_modal: Option<Node>,
 }
 
 impl ChatDom {
     pub fn mount(surface: &Surface, view: &ChatView) -> Self {
         let mut root_s = ui::col();
         root_s.flex_grow = 1.0;
+        root_s.width = Dimension::Percent(100.0);
+        root_s.height = Dimension::Percent(100.0);
         root_s.bg = SurfaceTone::Canvas;
         let root = surface.create_box(&root_s);
 
         let mut main_s = ui::col();
         main_s.flex_grow = 1.0;
+        main_s.width = Dimension::Percent(100.0);
         main_s.bg = SurfaceTone::Canvas;
         main_s.overflow = Overflow::Hidden;
         let main_slot = surface.create_box(&main_s);
@@ -49,7 +50,6 @@ impl ChatDom {
         surface.set_root(&root);
 
         Self {
-            root,
             main_slot,
             history_box: None,
             last_help: None,
@@ -58,7 +58,6 @@ impl ChatDom {
             composer,
             status,
             sub_slot,
-            help_modal: None,
         }
     }
 
@@ -68,6 +67,7 @@ impl ChatDom {
             self.last_help = None;
             let mut s = ui::col();
             s.flex_grow = 1.0;
+            s.width = Dimension::Percent(100.0);
             s.bg = SurfaceTone::Canvas;
             s.overflow = Overflow::Hidden;
             s.id = Some("history".into());
@@ -78,11 +78,15 @@ impl ChatDom {
         self.history_box.as_ref().expect("history box just created")
     }
 
-    pub fn sync_chrome(&mut self, surface: &Surface, view: &ChatView) {
-        if view.history.row_count > 0 {
+    pub fn sync_chrome(&mut self, surface: &Surface, view: &mut ChatView) {
+        let show_help = view.show_help || (view.history.row_count == 0 && !view.in_flight);
+        if !show_help {
             self.ensure_history_box(surface);
         } else {
             let switched = self.history_box.take().is_some();
+            if switched {
+                view.history.invalidate_dom();
+            }
             let card = view.help_card_data();
             if switched || self.last_help.as_ref() != Some(&card) {
                 self.main_slot.clear_children();
@@ -105,7 +109,6 @@ impl ChatDom {
         );
         self.sync_status(view);
         view.bottom_panel.sync_slot(surface, &self.sub_slot);
-        self.sync_help_modal(surface, view);
     }
 
     pub fn sync_status(&self, view: &ChatView) {
@@ -118,36 +121,6 @@ impl ChatDom {
             pending_model: view.effective_model(),
             model_status: view.model_status(),
             last_error: view.last_error.as_deref(),
-            following_tail: view.history.following_tail(),
         });
-    }
-
-    fn sync_help_modal(&mut self, surface: &Surface, view: &ChatView) {
-        let want = view.show_help && view.history.row_count > 0;
-        match (want, self.help_modal.is_some()) {
-            (true, false) => {
-                let mut ms = ui::col();
-                ms.bg = SurfaceTone::Modal;
-                let modal = surface.create_modal(
-                    &ModalProps {
-                        title: "Ride 快捷键与指令帮助".into(),
-                        subtitle: Some("Esc 关闭".into()),
-                        width_pct: 80,
-                        height_pct: 80,
-                        dismissible: true,
-                    },
-                    &ms,
-                );
-                modal.append_child(&help_card::build(surface, &view.help_card_data()));
-                self.root.append_child(&modal);
-                self.help_modal = Some(modal);
-            }
-            (false, true) => {
-                if let Some(modal) = self.help_modal.take() {
-                    self.root.remove_child(&modal);
-                }
-            }
-            _ => {}
-        }
     }
 }

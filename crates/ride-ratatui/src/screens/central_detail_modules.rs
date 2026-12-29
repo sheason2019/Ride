@@ -1,13 +1,34 @@
-//! Zone 2 module list & expanded module card declarative nodes for Page 2.
+//! Zone 2 calm two-line module `ListTile` rows for Page 2 (`CentralSubView::Detail`).
+//! Status badge sits top-right; `>` sits bottom-right and appears only on hover.
+//! Clicking or pressing Enter drills into Page 3 (`CentralSubView::Module`).
 
-use ride_kernel::module::{ModuleSource, ModuleView};
+use ride_kernel::module::ModuleView;
+use unicode_width::UnicodeWidthStr;
 
-use crate::engine::widgets::text::{fit_ellipsis, scroll_top, wrap_chunks};
-use crate::engine::{SurfaceTone, TextSpan, Tone, vnode as h};
+use crate::engine::widgets::text::{fit_ellipsis, scroll_top};
+use crate::engine::{InputProps, Justify, Style, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::central::{CentralScreen, DetailZone};
-use super::central_forms::collect_pending_items;
-use super::meta_ui::{BadgeTone, blank_row, line_row, lr_row, rail_span, status_spans};
+use super::meta_ui::{BadgeTone, blank_row, line_row, lr_row_id, rail_span, status_spans};
+
+pub(super) fn module_status_badge(
+    screen: &CentralScreen,
+    b: &ModuleView,
+) -> (BadgeTone, &'static str) {
+    let has_pending = !b.pending_permissions.is_empty();
+    let has_pending_dep = !has_pending && !screen.find_pending_dependencies(b).is_empty();
+    if has_pending || has_pending_dep {
+        (BadgeTone::Warn, "待审批")
+    } else if b.last_error.is_some() {
+        (BadgeTone::Err, "运行异常")
+    } else if !b.warnings.is_empty() {
+        (BadgeTone::Warn, "契约警告")
+    } else if b.enabled {
+        (BadgeTone::Ok, "已启用")
+    } else {
+        (BadgeTone::Muted, "已停用")
+    }
+}
 
 pub(super) fn append_zone2_modules(
     screen: &CentralScreen,
@@ -20,265 +41,279 @@ pub(super) fn append_zone2_modules(
         return;
     }
     let filtered = screen.filtered_modules();
+    let section_focused = matches!(
+        screen.detail_zone,
+        DetailZone::Install | DetailZone::Filter | DetailZone::Modules
+    );
     let zone2_focused = screen.detail_zone == DetailZone::Modules;
     let body_bg = SurfaceTone::Elevated;
 
+    let header = build_zone2_header(
+        screen,
+        matches_active,
+        section_focused,
+        filtered.len(),
+        w,
+        body_bg,
+    );
+    out.push(header);
+
+    if !matches_active {
+        if budget >= 2 {
+            out.push(line_row(
+                vec![
+                    rail_span(false, body_bg),
+                    TextSpan::styled("未连接", Tone::Muted).with_bg(body_bg),
+                ],
+                w,
+                body_bg,
+            ));
+        }
+        return;
+    }
+
+    let show_filter_bar = budget >= 3 && screen.has_filter_bar();
+    let spacious_filter = show_filter_bar && budget >= 7;
+    if spacious_filter {
+        out.push(blank_row(w, body_bg));
+        out.push(build_filter_input_row(screen, w, true));
+        out.push(blank_row(w, body_bg));
+    } else if show_filter_bar {
+        out.push(build_filter_input_row(screen, w, false));
+    }
+
+    let filter_rows = if spacious_filter {
+        5
+    } else {
+        usize::from(show_filter_bar)
+    };
+    let used = 1 + filter_rows;
+    let list_rows = budget.saturating_sub(used);
+
+    if filtered.is_empty() {
+        if list_rows >= 1 {
+            let empty_msg = if screen.modules.is_empty() {
+                "暂无模块"
+            } else {
+                "无匹配项"
+            };
+            out.push(line_row(
+                vec![
+                    rail_span(false, body_bg),
+                    TextSpan::styled(empty_msg, Tone::Muted).with_bg(body_bg),
+                ],
+                w,
+                body_bg,
+            ));
+        }
+        return;
+    }
+
+    if list_rows == 0 {
+        return;
+    }
+    if list_rows == 1 {
+        let idx = screen.module_cursor.min(filtered.len() - 1);
+        let (_, b) = filtered[idx];
+        out.push(build_module_top_row(screen, idx, b, zone2_focused, w));
+        return;
+    }
+    let shown = (list_rows / 2).min(filtered.len());
+    let top = scroll_top(
+        screen.module_scroll.get(),
+        screen.module_cursor,
+        filtered.len(),
+        shown,
+        1,
+    );
+    screen.module_scroll.set(top);
+
+    for (pos, (_, b)) in filtered.iter().enumerate().skip(top).take(shown) {
+        let selected = zone2_focused && pos == screen.module_cursor;
+        append_module_tile(screen, pos, b, selected, w, out);
+    }
+}
+
+fn build_zone2_header(
+    screen: &CentralScreen,
+    matches_active: bool,
+    zone2_focused: bool,
+    filtered_len: usize,
+    w: usize,
+    body_bg: SurfaceTone,
+) -> h::HostVNode {
     let title = if screen.filter_query.input.trim().is_empty() {
         format!("模块 ({})", screen.modules.len())
     } else {
-        format!("模块 ({}/{})", filtered.len(), screen.modules.len())
-    };
-    let right_hdr = if screen.filter_active {
-        let mut q = screen.filter_query.input.clone();
-        q.insert(screen.filter_query.cursor_byte(), '▏');
-        vec![
-            TextSpan::styled("/ ", Tone::Accent).with_bg(body_bg).bold(),
-            TextSpan::styled(q, Tone::Default).with_bg(body_bg),
-        ]
-    } else {
-        let mut spans = Vec::new();
-        if zone2_focused && !filtered.is_empty() {
-            spans.push(
-                TextSpan::styled(
-                    format!("[{}/{}]  ", screen.module_cursor + 1, filtered.len()),
-                    Tone::Muted,
-                )
-                .with_bg(body_bg),
-            );
-        }
-        spans.push(TextSpan::styled("i ", Tone::Accent).with_bg(body_bg).bold());
-        spans.push(TextSpan::styled("安装  ", Tone::Muted).with_bg(body_bg));
-        spans.push(TextSpan::styled("/ ", Tone::Accent).with_bg(body_bg).bold());
-        spans.push(TextSpan::styled("过滤", Tone::Muted).with_bg(body_bg));
-        spans
+        format!("模块 ({}/{})", filtered_len, screen.modules.len())
     };
     let title_tone = if zone2_focused {
         Tone::Accent
     } else {
         Tone::Default
     };
-    out.push(lr_row(
-        vec![TextSpan::styled(title, title_tone).with_bg(body_bg).bold()],
-        right_hdr,
-        w,
-        body_bg,
-    ));
 
-    if !matches_active {
-        out.push(line_row(
-            vec![
-                rail_span(false, body_bg),
-                TextSpan::styled("未连接", Tone::Muted).with_bg(body_bg),
-            ],
-            w,
-            body_bg,
-        ));
-        return;
-    }
-    if filtered.is_empty() {
-        let empty_msg = if screen.modules.is_empty() {
-            "暂无模块"
+    if matches_active {
+        let install_lbl = " + 安装模块 ";
+        let btn_w = install_lbl.width() as u16;
+        let install_focused = screen.detail_zone == DetailZone::Install;
+        let (inst_fg, inst_bg) = if install_focused {
+            (Tone::Inverse, SurfaceTone::Cta)
         } else {
-            "无匹配项"
+            (Tone::Accent, SurfaceTone::Chip)
         };
-        out.push(line_row(
+        h::row(
+            Style::row()
+                .w(w as u16)
+                .h(1)
+                .bg(body_bg)
+                .justify(Justify::SpaceBetween),
             vec![
-                rail_span(false, body_bg),
-                TextSpan::styled(empty_msg, Tone::Muted).with_bg(body_bg),
+                h::rich_text_trunc(
+                    vec![TextSpan::styled(title, title_tone).with_bg(body_bg).bold()],
+                    Style::row()
+                        .w(w.saturating_sub(btn_w as usize + 1) as u16)
+                        .h(1)
+                        .bg(body_bg),
+                ),
+                h::rich_text(
+                    vec![
+                        TextSpan::styled(install_lbl, inst_fg)
+                            .with_bg(inst_bg)
+                            .bold(),
+                    ],
+                    Style::row()
+                        .w(btn_w)
+                        .h(1)
+                        .bg(inst_bg)
+                        .with_id("detail:install"),
+                ),
             ],
+        )
+    } else {
+        line_row(
+            vec![TextSpan::styled(title, title_tone).with_bg(body_bg).bold()],
             w,
             body_bg,
-        ));
-        return;
-    }
-
-    let list_rows = budget.saturating_sub(2).max(1);
-    let approx_shown = (list_rows / 2).max(1).min(filtered.len());
-    let top = scroll_top(
-        screen.module_scroll.get(),
-        screen.module_cursor,
-        filtered.len(),
-        approx_shown,
-        1,
-    );
-    screen.module_scroll.set(top);
-
-    let mut used_rows = 0usize;
-    for (pos, (_, b)) in filtered.iter().enumerate().skip(top) {
-        let selected = zone2_focused && pos == screen.module_cursor;
-        let card = build_module_card(screen, b, selected, w);
-        if used_rows > 0 && used_rows + card.len() > list_rows {
-            break;
-        }
-        used_rows += card.len();
-        out.extend(card);
-        if used_rows < list_rows && budget >= 8 {
-            out.push(blank_row(w, body_bg));
-            used_rows += 1;
-        }
-        if used_rows >= list_rows {
-            break;
-        }
+        )
     }
 }
 
-fn build_module_card(
+fn build_filter_input_row(screen: &CentralScreen, w: usize, spacious: bool) -> h::HostVNode {
+    let focused = screen.detail_zone == DetailZone::Filter;
+    let bg = if focused {
+        SurfaceTone::RowFocus
+    } else {
+        SurfaceTone::Input
+    };
+    let query_empty = screen.filter_query.input.is_empty();
+    let h_pad = if spacious { 2 } else { 1 };
+    let v_pad = u16::from(spacious);
+    let inp = h::input(
+        InputProps {
+            value: screen.filter_query.input.clone(),
+            placeholder: "搜索模块…".to_string(),
+            multiline: false,
+            max_lines: 1,
+            submit_on_enter: true,
+            password: false,
+            intercept_keys: Vec::new(),
+            cursor_char: Some(screen.filter_query.cursor),
+        },
+        Style::row()
+            .grow(1.0)
+            .h(1)
+            .bg(bg)
+            .fg(if focused || !query_empty {
+                Tone::Default
+            } else {
+                Tone::Muted
+            }),
+    );
+    let inp = if focused { inp.focused() } else { inp };
+    let mut children = vec![inp];
+    if !query_empty {
+        children.push(h::rich_text(
+            vec![TextSpan::styled(" × ", Tone::Muted).with_bg(bg)],
+            Style::row().w(3).h(1).bg(bg).with_id("detail:filter:clear"),
+        ));
+    }
+    h::row(
+        Style::row()
+            .w(w as u16)
+            .h(if spacious { 3 } else { 1 })
+            .bg(bg)
+            .pad_hv(h_pad, v_pad)
+            .justify(Justify::SpaceBetween)
+            .with_id("detail:filter"),
+        children,
+    )
+}
+
+fn build_module_top_row(
     screen: &CentralScreen,
+    pos: usize,
     b: &ModuleView,
     selected: bool,
     w: usize,
-) -> Vec<h::HostVNode> {
-    let tui_n = screen.tui_counts_by_module.get(&b.id).copied().unwrap_or(0);
-    let pending_items = collect_pending_items(&b.pending_permissions);
-    let has_pending = !pending_items.is_empty();
-    let (tone, badge) = if has_pending {
-        (BadgeTone::Warn, "待审批")
-    } else if b.last_error.is_some() {
-        (BadgeTone::Err, "运行异常")
-    } else if b.enabled {
-        (BadgeTone::Ok, "已启用")
+) -> h::HostVNode {
+    let (tone, badge) = module_status_badge(screen, b);
+    let row_bg = if selected {
+        SurfaceTone::RowFocus
     } else {
-        (BadgeTone::Muted, "已停用")
+        SurfaceTone::Elevated
     };
-    let src_short = module_source_short(&b.source);
-
-    if !selected {
-        let row_bg = SurfaceTone::Elevated;
-        let meta = if w >= 68 {
-            if b.is_meta {
-                format!("v{} · 元包 · {src_short}", b.version)
-            } else {
-                format!("v{} · {} 视图 · {src_short}", b.version, tui_n)
-            }
-        } else {
-            format!("v{}", b.version)
-        };
-        return vec![lr_row(
-            vec![
-                rail_span(false, row_bg),
-                TextSpan::styled(fit_ellipsis(&b.id, 30), Tone::Default).with_bg(row_bg),
-                TextSpan::styled(format!("  {meta}"), Tone::Muted).with_bg(row_bg),
-            ],
-            status_spans(tone, badge, row_bg),
-            w,
-            row_bg,
-        )];
-    }
-
-    let row_bg = SurfaceTone::RowFocus;
-    let mut out = Vec::new();
-    let head_meta = format!("  v{} · {src_short}", b.version);
-    out.push(lr_row(
-        vec![
-            rail_span(true, row_bg),
-            TextSpan::styled(b.id.clone(), Tone::Default)
-                .with_bg(row_bg)
-                .bold(),
-            TextSpan::styled(head_meta, Tone::Secondary).with_bg(row_bg),
-        ],
-        status_spans(tone, badge, row_bg),
+    let right = status_spans(tone, badge, row_bg);
+    let right_w: usize = right.iter().map(|s| s.text.width()).sum();
+    let id_budget = w.saturating_sub(right_w + 3).max(8);
+    let id_span = TextSpan::styled(fit_ellipsis(&b.id, id_budget), Tone::Default).with_bg(row_bg);
+    let id_span = if selected { id_span.bold() } else { id_span };
+    lr_row_id(
+        vec![rail_span(selected, row_bg), id_span],
+        right,
         w,
         row_bg,
-    ));
+        format!("detail:module:{pos}"),
+    )
+    .hover_surface()
+}
 
-    let mut detail_info = if b.is_meta {
-        format!("元包 · {} 依赖", b.dependencies.len())
+fn append_module_tile(
+    screen: &CentralScreen,
+    pos: usize,
+    b: &ModuleView,
+    selected: bool,
+    w: usize,
+    out: &mut Vec<h::HostVNode>,
+) {
+    let row_bg = if selected {
+        SurfaceTone::RowFocus
     } else {
-        format!("{tui_n} 视图")
+        SurfaceTone::Elevated
     };
-    if let ModuleSource::Oci { digest, .. } = &b.source {
-        let short = digest
-            .strip_prefix("sha256:")
-            .unwrap_or(digest)
-            .get(..8)
-            .unwrap_or(digest);
-        detail_info.push_str(&format!(" · #{short}"));
-    }
-    for chunk in wrap_chunks(&detail_info, w.saturating_sub(2).max(1))
-        .into_iter()
-        .take(2)
-    {
-        out.push(line_row(
+    let row_id = format!("detail:module:{pos}");
+    out.push(build_module_top_row(screen, pos, b, selected, w));
+    let ver_tone = if selected {
+        Tone::Secondary
+    } else {
+        Tone::Muted
+    };
+    out.push(
+        lr_row_id(
             vec![
-                rail_span(true, row_bg),
-                TextSpan::styled(chunk, Tone::Secondary).with_bg(row_bg),
+                rail_span(selected, row_bg),
+                TextSpan::styled(format!("v{}", b.version), ver_tone).with_bg(row_bg),
+            ],
+            vec![
+                TextSpan::styled(">", Tone::Secondary)
+                    .with_bg(row_bg)
+                    .bold()
+                    .hover_only(),
             ],
             w,
             row_bg,
-        ));
-    }
-
-    if has_pending {
-        let perms: Vec<&str> = pending_items.iter().map(|i| i.label.as_str()).collect();
-        out.push(line_row(
-            vec![
-                rail_span(true, row_bg),
-                TextSpan::styled(format!("待审：{}", perms.join(" · ")), Tone::Warning)
-                    .with_bg(row_bg),
-            ],
-            w,
-            row_bg,
-        ));
-    }
-    if let Some(err) = &b.last_error {
-        for chunk in wrap_chunks(&format!("! {err}"), w.saturating_sub(2).max(1))
-            .into_iter()
-            .take(2)
-        {
-            out.push(line_row(
-                vec![
-                    rail_span(true, row_bg),
-                    TextSpan::styled(chunk, Tone::Error).with_bg(row_bg),
-                ],
-                w,
-                row_bg,
-            ));
-        }
-    }
-
-    let acts = module_action_labels(b, has_pending);
-    out.push(line_row(
-        vec![
-            rail_span(true, row_bg),
-            TextSpan::styled(acts.join("   "), Tone::Accent)
-                .with_bg(row_bg)
-                .bold(),
-        ],
-        w,
-        row_bg,
-    ));
-    out
-}
-
-fn module_action_labels(b: &ModuleView, has_pending: bool) -> Vec<&'static str> {
-    let mut acts = Vec::new();
-    if has_pending {
-        acts.push("[p] 审批启用");
-    }
-    if b.enabled {
-        acts.push("[Space] 停用");
-    } else if !has_pending {
-        acts.push("[Space] 启用");
-    }
-    acts.push("[u] 目录升级");
-    if matches!(
-        b.source,
-        ModuleSource::Oci {
-            last_good_digest: Some(_),
-            ..
-        }
-    ) {
-        acts.push("[b] 回滚");
-    }
-    acts.push("[x] 卸载");
-    acts.push("[v] 档案");
-    acts
-}
-
-fn module_source_short(source: &ModuleSource) -> String {
-    match source {
-        ModuleSource::Binary => "本地".to_string(),
-        ModuleSource::Oci { reference, .. } if reference.is_empty() => "本地 OCI".to_string(),
-        ModuleSource::Oci { reference, .. } => reference.clone(),
-    }
+            row_id,
+        )
+        .hover_surface(),
+    );
 }

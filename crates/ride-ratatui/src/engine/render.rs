@@ -9,15 +9,16 @@ use ratatui::widgets::{Clear, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::dom::{NodeId, NodeKind, SurfaceDom};
+use super::focus::{HoverTarget, resolve_hover_target};
 use super::layout::{LayoutRect, SurfaceLayout};
 pub use super::render_card::{
     apply_backdrop_scrim, guard_rect_edges, guard_wide_glyph_at, paint_card_shadow,
     paint_two_tone_card, resolve_rgb,
 };
-use super::style::{BorderStyle, Style, SurfaceTone, TextAlign, TextWrap};
-use super::theme::SurfaceTheme;
+use super::style::{BorderStyle, Dimension, Style, SurfaceTone, TextAlign, TextWrap, Tone};
+use super::theme::{SurfaceTheme, ThemeBrightness};
 use super::widgets::editor::{all_wrapped_rows, cursor_visual_pos};
-use super::widgets::text::{CONTENT_PAD, clip_display_width, fit_ellipsis, wrap_chunks};
+use super::widgets::text::{clip_display_width, fit_ellipsis, wrap_chunks};
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -38,6 +39,7 @@ pub fn paint_surface(
         return out;
     };
     let focused = dom.committed.focused;
+    let hover = resolve_hover_target(dom, layout);
     let inherited_bg = theme.canvas_bg();
     let mut deferred_modals = Vec::new();
     {
@@ -46,11 +48,19 @@ pub fn paint_surface(
             theme,
             buf,
             focused,
+            hover: &hover,
             tick_ms,
             deferred_modals: &mut deferred_modals,
             out: &mut out,
         };
-        paint_node(dom, &mut ctx, viewport, root_id, inherited_bg);
+        paint_node(
+            dom,
+            &mut ctx,
+            viewport,
+            root_id,
+            inherited_bg,
+            HoverState::default(),
+        );
     }
     for modal_id in deferred_modals {
         let mut nested = Vec::new();
@@ -59,6 +69,7 @@ pub fn paint_surface(
             theme,
             buf,
             focused,
+            hover: &hover,
             tick_ms,
             deferred_modals: &mut nested,
             out: &mut out,
@@ -73,9 +84,55 @@ struct PaintCtx<'a> {
     theme: &'a SurfaceTheme,
     buf: &'a mut Buffer,
     focused: Option<NodeId>,
+    hover: &'a HoverTarget,
     tick_ms: u64,
     deferred_modals: &'a mut Vec<NodeId>,
     out: &'a mut RenderOutput,
+}
+
+#[derive(Clone, Copy, Default)]
+struct HoverState {
+    fg: bool,
+    surface: bool,
+}
+
+impl HoverState {
+    fn any(self) -> bool {
+        self.fg || self.surface
+    }
+}
+
+fn resolve_node_hover(
+    entry: &super::dom::NodeEntry,
+    id: NodeId,
+    host_vnode: bool,
+    hover: &HoverTarget,
+    inherited_bg: Color,
+    ancestor: HoverState,
+    theme: &SurfaceTheme,
+) -> (HoverState, Color) {
+    let self_hovered = match hover {
+        HoverTarget::SemanticId(hid) => entry.style.id.as_deref() == Some(hid.as_str()),
+        HoverTarget::Node(nid) => *nid == id,
+        _ => false,
+    };
+    let uses_surface = entry.style.hover_surface
+        || entry.style.bg == SurfaceTone::Cta
+        || (!host_vnode
+            && matches!(entry.kind, NodeKind::RichText { .. })
+            && entry.style.width == Dimension::Percent(100.0));
+    let self_surface = self_hovered && uses_surface;
+    let hstate = HoverState {
+        fg: ancestor.fg || (self_hovered && !uses_surface),
+        surface: ancestor.surface || self_surface,
+    };
+    let bg = match theme.resolve_bg(entry.style.bg) {
+        Some(explicit) if hstate.surface => theme.hover_bg_for(explicit),
+        Some(explicit) => explicit,
+        None if self_surface => theme.hover_bg_for(inherited_bg),
+        None => inherited_bg,
+    };
+    (hstate, bg)
 }
 
 fn paint_node(
@@ -84,6 +141,7 @@ fn paint_node(
     clip: Rect,
     id: NodeId,
     inherited_bg: Color,
+    ancestor: HoverState,
 ) {
     let Some(entry) = dom.committed.nodes.get(&id).cloned() else {
         return;
@@ -100,9 +158,17 @@ fn paint_node(
         return;
     };
 
-    let bg = ctx.theme.resolve_bg(entry.style.bg).unwrap_or(inherited_bg);
+    let (hstate, bg) = resolve_node_hover(
+        &entry,
+        id,
+        dom.host_vnode,
+        ctx.hover,
+        inherited_bg,
+        ancestor,
+        ctx.theme,
+    );
     let (inner_lrect, Some(inner)) =
-        paint_box_frame_clipped(ctx.buf, lrect, clipped, &entry.style, bg, ctx.theme)
+        paint_box_frame_clipped(ctx.buf, lrect, clipped, &entry.style, bg, hstate, ctx.theme)
     else {
         return;
     };
@@ -112,7 +178,7 @@ fn paint_node(
     match &entry.kind {
         NodeKind::Box => {
             for &cid in &entry.children {
-                paint_node(dom, ctx, inner, cid, bg);
+                paint_node(dom, ctx, inner, cid, bg, hstate);
             }
         }
         NodeKind::Text {
@@ -120,7 +186,7 @@ fn paint_node(
             wrap,
             align,
         } => {
-            let rstyle = to_ratatui_style(&entry.style, bg, ctx.theme);
+            let rstyle = to_ratatui_style(&entry.style, bg, hstate.fg, ctx.theme);
             paint_text(
                 ctx.buf,
                 inner,
@@ -137,7 +203,15 @@ fn paint_node(
         }
         NodeKind::RichText { spans, wrap, align } => {
             if skip_top == 0 {
-                paint_rich_text(ctx.buf, inner, spans, *wrap, *align, bg, ctx.theme);
+                paint_rich_text(
+                    ctx.buf,
+                    inner,
+                    spans,
+                    *wrap,
+                    *align,
+                    (bg, hstate),
+                    ctx.theme,
+                );
             }
         }
         NodeKind::Markdown {
@@ -145,19 +219,18 @@ fn paint_node(
         } => {
             let md_theme = ctx.theme.markdown_theme(Some(bg), *dimmed);
             let layout_w = inner_lrect.width.max(1) as usize;
-            let lines = dom.widgets.markdown_caches.entry(id).or_default().render(
-                content,
-                layout_w,
-                md_theme,
-                CONTENT_PAD,
-                false,
-            );
+            let lines = dom
+                .widgets
+                .markdown_caches
+                .entry(id)
+                .or_default()
+                .render(content, layout_w, md_theme, 0, false);
             let start = skip_top.min(lines.len());
             let end = (start + inner.height as usize).min(lines.len());
             paint_lines_safe(ctx.buf, inner, &lines[start..end], bg);
         }
         NodeKind::Input(props) => {
-            paint_input(dom, ctx, inner, id, props, &entry.style, bg);
+            paint_input(dom, ctx, inner, id, props, &entry.style, (bg, hstate.fg));
         }
         NodeKind::List {
             items,
@@ -167,7 +240,7 @@ fn paint_node(
             let st = dom.widgets.list_states.entry(id).or_default();
             paint_list(
                 ctx,
-                inner,
+                (id, inner),
                 items,
                 *selected,
                 empty_text.as_deref(),
@@ -179,6 +252,7 @@ fn paint_node(
             paint_collapsible(
                 dom,
                 ctx,
+                id,
                 (inner_lrect, inner, clip_bounds),
                 props,
                 &entry.children,
@@ -204,9 +278,7 @@ fn paint_node(
                     inner,
                     label.as_deref(),
                     *vertical,
-                    &entry.style,
-                    bg,
-                    ctx.theme,
+                    (&entry.style, bg, hstate.fg, ctx.theme, ctx.tick_ms),
                 );
             }
         }
@@ -258,12 +330,12 @@ fn paint_modal_node(
             ));
         }
         let right = if props.dismissible {
-            vec![Span::styled(
-                "Esc",
-                RStyle::new()
-                    .fg(ctx.theme.fg_muted)
-                    .bg(ctx.theme.card_header_bg),
-            )]
+            let close_hovered =
+                matches!(ctx.hover, HoverTarget::ModalClose(mid) if *mid == modal_id);
+            let cbg = ctx.theme.card_header_bg;
+            let cfg = ctx.theme.resolve_fg_hover(Tone::Muted, close_hovered);
+            let lbl = if hw >= 10 { " Esc " } else { "Esc" };
+            vec![Span::styled(lbl, RStyle::new().fg(cfg).bg(cbg))]
         } else {
             Vec::new()
         };
@@ -273,7 +345,7 @@ fn paint_modal_node(
 
     let modal_bg = ctx.theme.modal_bg;
     for &cid in &entry.children {
-        paint_node(dom, ctx, body_inner, cid, modal_bg);
+        paint_node(dom, ctx, body_inner, cid, modal_bg, HoverState::default());
     }
 }
 
@@ -283,6 +355,7 @@ fn paint_box_frame_clipped(
     clipped: Rect,
     style: &Style,
     bg: Color,
+    hstate: HoverState,
     theme: &SurfaceTheme,
 ) -> (LayoutRect, Option<Rect>) {
     guard_rect_edges(buf, clipped);
@@ -293,7 +366,7 @@ fn paint_box_frame_clipped(
     if style.shadow && unclipped {
         paint_card_shadow(buf, clipped, theme);
     }
-    if style.bg != SurfaceTone::Transparent {
+    if style.bg != SurfaceTone::Transparent || hstate.surface {
         Clear.render(clipped, buf);
         for y in clipped.top()..clipped.bottom() {
             for x in clipped.left()..clipped.right() {
@@ -310,7 +383,16 @@ fn paint_box_frame_clipped(
             BorderStyle::Double => border::DOUBLE,
             BorderStyle::Thick => border::THICK,
         };
-        let bstyle = RStyle::new().fg(theme.resolve_fg(style.border_tone)).bg(bg);
+        let border_fg = if style.border_tone == Tone::Muted {
+            if hstate.fg {
+                theme.fg_secondary
+            } else {
+                theme.border
+            }
+        } else {
+            theme.resolve_fg_hover(style.border_tone, hstate.fg)
+        };
+        let bstyle = RStyle::new().fg(border_fg).bg(bg);
         let lx = lrect.x;
         let rx = lrect.x + lrect.width as i32 - 1;
         let ty = lrect.y;
@@ -436,15 +518,19 @@ fn paint_rich_text(
     spans: &[super::style::TextSpan],
     wrap: TextWrap,
     align: TextAlign,
-    bg: Color,
+    (bg, hstate): (Color, HoverState),
     theme: &SurfaceTheme,
 ) {
     let w = area.width as usize;
     let rspans: Vec<Span<'static>> = spans
         .iter()
         .map(|sp| {
-            let fg = theme.resolve_fg(sp.fg);
-            let sbg = theme.resolve_bg(sp.bg).unwrap_or(bg);
+            let fg = theme.resolve_fg_hover(sp.fg, hstate.fg);
+            let sbg = match theme.resolve_bg(sp.bg) {
+                Some(explicit) if hstate.surface => theme.hover_bg_for(explicit),
+                Some(explicit) => explicit,
+                None => bg,
+            };
             let mut st = RStyle::new().fg(fg).bg(sbg);
             if sp.bold {
                 st = st.add_modifier(Modifier::BOLD);
@@ -458,7 +544,12 @@ fn paint_rich_text(
             if sp.underline {
                 st = st.add_modifier(Modifier::UNDERLINED);
             }
-            Span::styled(sp.text.clone(), st)
+            let text = if sp.hover_only && !hstate.any() {
+                " ".repeat(sp.text.width())
+            } else {
+                sp.text.clone()
+            };
+            Span::styled(text, st)
         })
         .collect();
     let rspans = if wrap == TextWrap::Truncate {
@@ -467,7 +558,6 @@ fn paint_rich_text(
         rspans
     };
     let line = Line::from(rspans);
-    let _ = wrap;
     let alignment = match align {
         TextAlign::Left => Alignment::Left,
         TextAlign::Center => Alignment::Center,
@@ -490,7 +580,7 @@ fn paint_input(
     id: NodeId,
     props: &super::dom::InputProps,
     style: &Style,
-    bg: Color,
+    (bg, hovered): (Color, bool),
 ) {
     let is_focused = ctx.focused == Some(id);
     let w = area.width.max(1) as usize;
@@ -502,8 +592,8 @@ fn paint_input(
     }
     ed.sync_scroll(h);
 
-    let rstyle = to_ratatui_style(style, bg, ctx.theme);
-    if ed.input.is_empty() && !props.placeholder.is_empty() && !is_focused {
+    let rstyle = to_ratatui_style(style, bg, hovered, ctx.theme);
+    if ed.input.is_empty() && !props.placeholder.is_empty() {
         paint_text(
             ctx.buf,
             area,
@@ -513,10 +603,15 @@ fn paint_input(
             TextPaint {
                 wrap: TextWrap::Truncate,
                 align: TextAlign::Left,
-                style: RStyle::new().fg(ctx.theme.fg_muted).bg(bg),
+                style: RStyle::new()
+                    .fg(ctx.theme.resolve_fg_hover(Tone::Muted, hovered))
+                    .bg(bg),
                 bg,
             },
         );
+        if is_focused {
+            ctx.out.cursor = Some((area.x, area.y));
+        }
         return;
     }
 
@@ -547,7 +642,7 @@ fn paint_input(
 
 fn paint_list(
     ctx: &mut PaintCtx<'_>,
-    area: Rect,
+    (id, area): (NodeId, Rect),
     items: &[super::widgets::list::ListItemData],
     selected: Option<u32>,
     empty_text: Option<&str>,
@@ -578,7 +673,14 @@ fn paint_list(
     let mut lines = Vec::with_capacity(h);
     for (idx, item) in items.iter().enumerate().skip(top).take(h) {
         let picked = selected.is_some() && idx == sel;
-        let row_bg = if picked { ctx.theme.row_focus_bg } else { bg };
+        let row_hovered = !item.disabled
+            && matches!(ctx.hover, HoverTarget::ListRow { node, item_idx } if *node == id && *item_idx == idx);
+        let base_row_bg = if picked { ctx.theme.row_focus_bg } else { bg };
+        let row_bg = if row_hovered {
+            ctx.theme.hover_bg_for(base_row_bg)
+        } else {
+            base_row_bg
+        };
         let rail = if picked && focused {
             Span::styled("┃ ", RStyle::new().fg(ctx.theme.accent).bg(row_bg).bold())
         } else if picked {
@@ -600,7 +702,9 @@ fn paint_list(
         if let Some(sub) = &item.subtitle {
             left.push(Span::styled(
                 format!("  {sub}"),
-                RStyle::new().fg(ctx.theme.fg_muted).bg(row_bg),
+                RStyle::new()
+                    .fg(ctx.theme.resolve_fg_hover(Tone::Muted, row_hovered))
+                    .bg(row_bg),
             ));
         }
         let right = match &item.badge {
@@ -620,6 +724,7 @@ fn paint_list(
 fn paint_collapsible(
     dom: &mut SurfaceDom,
     ctx: &mut PaintCtx<'_>,
+    id: NodeId,
     (inner_lrect, inner, clip_bounds): (LayoutRect, Rect, Rect),
     props: &super::dom::CollapsibleProps,
     children: &[NodeId],
@@ -627,25 +732,52 @@ fn paint_collapsible(
 ) {
     let w = inner.width as usize;
     if inner_lrect.y >= clip_bounds.top() as i32 && inner_lrect.y < clip_bounds.bottom() as i32 {
-        let arrow = if props.collapsed { "▸ " } else { "▾ " };
+        let hdr_hovered = matches!(ctx.hover, HoverTarget::CollapsibleHeader(nid) if *nid == id);
+        let (lead, lead_tone) = if props.collapsed && props.badge_tone == Tone::Accent {
+            let frame_idx = ((ctx.tick_ms / 80) as usize) % SPINNER_FRAMES.len();
+            (format!("{} ", SPINNER_FRAMES[frame_idx]), Tone::Accent)
+        } else {
+            let arrow = if props.collapsed { "▸ " } else { "▾ " };
+            let tone = if props.badge_tone == Tone::Muted {
+                Tone::Secondary
+            } else {
+                Tone::Accent
+            };
+            (arrow.to_string(), tone)
+        };
+        let lead_fg = ctx.theme.resolve_fg_hover(lead_tone, hdr_hovered);
+        let header_style = if props.collapsed && props.badge_tone == Tone::Muted {
+            RStyle::new()
+                .fg(ctx.theme.resolve_fg_hover(Tone::Secondary, hdr_hovered))
+                .bg(bg)
+        } else {
+            let hfg = if hdr_hovered {
+                match ctx.theme.brightness {
+                    ThemeBrightness::Dark => Color::Rgb(255, 255, 255),
+                    ThemeBrightness::Light => Color::Rgb(0, 0, 0),
+                }
+            } else {
+                ctx.theme.fg_primary
+            };
+            RStyle::new().fg(hfg).bg(bg).bold()
+        };
         let mut left = vec![
-            Span::styled(arrow, RStyle::new().fg(ctx.theme.accent).bg(bg).bold()),
-            Span::styled(
-                props.header.clone(),
-                RStyle::new().fg(ctx.theme.fg_primary).bg(bg).bold(),
-            ),
+            Span::styled(lead, RStyle::new().fg(lead_fg).bg(bg).bold()),
+            Span::styled(props.header.clone(), header_style),
         ];
         if let Some(sum) = &props.summary {
             left.push(Span::styled(
                 format!("  {sum}"),
-                RStyle::new().fg(ctx.theme.fg_muted).bg(bg),
+                RStyle::new()
+                    .fg(ctx.theme.resolve_fg_hover(Tone::Muted, hdr_hovered))
+                    .bg(bg),
             ));
         }
         let right = match &props.badge {
             Some(b) => vec![Span::styled(
                 b.clone(),
                 RStyle::new()
-                    .fg(ctx.theme.resolve_fg(props.badge_tone))
+                    .fg(ctx.theme.resolve_fg_hover(props.badge_tone, hdr_hovered))
                     .bg(bg),
             )],
             None => Vec::new(),
@@ -663,7 +795,7 @@ fn paint_collapsible(
         };
         if let Some(body) = body_lrect.intersect_rect(clip_bounds) {
             for &cid in children {
-                paint_node(dom, ctx, body, cid, bg);
+                paint_node(dom, ctx, body, cid, bg, HoverState::default());
             }
         }
     }
@@ -674,11 +806,9 @@ fn paint_divider(
     area: Rect,
     label: Option<&str>,
     vertical: bool,
-    style: &Style,
-    bg: Color,
-    theme: &SurfaceTheme,
+    (style, bg, fg_hovered, theme, tick_ms): (&Style, Color, bool, &SurfaceTheme, u64),
 ) {
-    let color = theme.resolve_fg(style.fg);
+    let color = theme.resolve_fg_hover(style.fg, fg_hovered);
     let st = RStyle::new().fg(color).bg(bg);
     if vertical {
         let lines: Vec<Line<'static>> = (0..area.height)
@@ -688,15 +818,47 @@ fn paint_divider(
         return;
     }
     let w = area.width as usize;
-    let text = match label {
-        Some(l) if w > l.width() + 4 => {
-            let rem = w - l.width() - 2;
-            let left = rem / 2;
-            format!("{} {} {}", "─".repeat(left), l, "─".repeat(rem - left))
-        }
-        _ => "─".repeat(w),
+    let Some(l) = label else {
+        paint_lines_safe(
+            buf,
+            area,
+            &[Line::from(Span::styled("─".repeat(w), st))],
+            bg,
+        );
+        return;
     };
-    paint_lines_safe(buf, area, &[Line::from(Span::styled(text, st))], bg);
+    let rule_fg = if matches!(style.fg, Tone::Accent | Tone::Warning) {
+        theme.fg_secondary
+    } else {
+        color
+    };
+    let rule_st = RStyle::new().fg(rule_fg).bg(bg);
+    let (label_spans, label_w) = if let Some(rest) = l.strip_prefix("⠋ ") {
+        let sym = SPINNER_FRAMES[((tick_ms / 80) as usize) % SPINNER_FRAMES.len()];
+        let lw = 1 + sym.width() + 1 + rest.width() + 1;
+        (
+            vec![
+                Span::styled(
+                    format!(" {sym} "),
+                    RStyle::new().fg(theme.accent).bg(bg).bold(),
+                ),
+                Span::styled(format!("{rest} "), st),
+            ],
+            lw,
+        )
+    } else {
+        (vec![Span::styled(format!(" {l} "), st)], l.width() + 2)
+    };
+    let line = if w > label_w + 3 {
+        let mut spans = Vec::with_capacity(label_spans.len() + 2);
+        spans.push(Span::styled("──", rule_st));
+        spans.extend(label_spans);
+        spans.push(Span::styled("─".repeat(w - 2 - label_w), rule_st));
+        Line::from(spans)
+    } else {
+        Line::from(Span::styled("─".repeat(w), rule_st))
+    };
+    paint_lines_safe(buf, area, &[line], bg);
 }
 
 pub fn paint_lines_safe(buf: &mut Buffer, area: Rect, lines: &[Line<'static>], bg: Color) {
@@ -802,8 +964,10 @@ fn clip_spans(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>> {
     out
 }
 
-fn to_ratatui_style(style: &Style, bg: Color, theme: &SurfaceTheme) -> RStyle {
-    let mut st = RStyle::new().fg(theme.resolve_fg(style.fg)).bg(bg);
+fn to_ratatui_style(style: &Style, bg: Color, hovered: bool, theme: &SurfaceTheme) -> RStyle {
+    let mut st = RStyle::new()
+        .fg(theme.resolve_fg_hover(style.fg, hovered))
+        .bg(bg);
     if style.bold {
         st = st.add_modifier(Modifier::BOLD);
     }
