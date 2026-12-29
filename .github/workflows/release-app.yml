@@ -33,7 +33,7 @@ jobs:
           echo "git_sha=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup pnpm and Node.js
         uses: pnpm/action-setup@v4
@@ -69,7 +69,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup pnpm and Node.js
         uses: pnpm/action-setup@v4
@@ -162,7 +162,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Java 17 and Android SDK/NDK
         uses: actions/setup-java@v4
