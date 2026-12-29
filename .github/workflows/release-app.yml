@@ -118,11 +118,31 @@ jobs:
 
       - name: Build Tauri desktop bundle (macOS arm64)
         if: runner.os == 'macOS'
+        shell: bash
         working-directory: crates/ride-tauri
         env:
           RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
-        run: node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!k:-}" ]; then
+              unset "$k"
+            fi
+          done
+          if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            export APPLE_SIGNING_IDENTITY="-"
+          fi
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin
+          app_bundle="../../target/aarch64-apple-darwin/release/bundle/macos/Ride.app"
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+          codesign -dv --entitlements - "$app_bundle"
 
       - name: Build Tauri desktop bundle (Windows x86_64)
         if: runner.os == 'Windows'
@@ -322,7 +342,7 @@ jobs:
             echo "- Official OCI module catalog: \`ghcr.io/sheason2019/ride-candidates\`"
             echo ""
             echo "### Installation Notes"
-            echo "- **macOS**: Unsigned \`.dmg\` builds trigger Gatekeeper on first launch. After dragging \`Ride.app\` to \`/Applications\`, clear the quarantine attribute via \`xattr -cr /Applications/Ride.app\`."
+            echo "- **macOS**: Ad-hoc signed \`.dmg\` builds are not notarized by Apple. After dragging \`Ride.app\` to \`/Applications\`, try opening it once and click **Open Anyway** in **System Settings → Privacy & Security** (or clear quarantine via \`xattr -cr /Applications/Ride.app\`)."
             if ls dist/*-debugsigned.apk >/dev/null 2>&1; then
               echo "- **Android**: Signed with a CI test/debug keystore (\`apksigner\` v1/v2/v3) for direct sideload installation on devices without a release keystore; future release-key-signed updates require uninstalling the debug-signed build first."
             fi
