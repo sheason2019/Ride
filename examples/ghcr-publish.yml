@@ -33,14 +33,14 @@ env:
   # operation: no central, no token, no network beyond the toolchain).
   # Production repositories should pin RIDE_REF to a tag or SHA instead of
   # tracking `main`, so an upstream change cannot silently alter publishing.
-  RIDE_REPOSITORY: sheason2019/ride
+  RIDE_REPOSITORY: sheason2019/Ride
   RIDE_REF: main
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Read module version and protocol
         id: meta
@@ -62,7 +62,7 @@ jobs:
       # Pure-UI modules skip this entirely.
 
       - name: Check out Ride CLI (for `ride module pack`)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ env.RIDE_REPOSITORY }}
           ref: ${{ env.RIDE_REF }}
