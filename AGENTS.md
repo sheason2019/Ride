@@ -11,11 +11,12 @@
 ### Step 1：无条件创建 Worktree（无论改动大小！）
 - **铁律**：**任何改动（哪怕只改 1 行代码、修 1 个 typo、或改 1 个文档）都严禁直接在主工作区（repo root）修改！** 主工作区的 index、working tree 和 stash 不属于你，严禁在主工作区执行 `git add`、`git stash`、`git reset` 或直接编辑文件。
 - **固定目录**：所有 worktree 必须建在仓库内的 `.worktrees/<task>` 目录下（已被 `.gitignore` 忽略），**严禁**建在仓库外的同级目录。
-- **严禁未经评审自行合入 `main`**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 分支上 commit。**在通过本地门禁与独立只读 Reviewer Subagent `VERDICT: APPROVE` 之前，严禁合入 `main`；除非用户在本轮指令或 `/goal` 中明确授权“审过直接合”（且无协议破坏与版本分歧），否则必须输出《Agent 评审裁决单》并停下来等待用户一句“合入”确认后再执行 `git merge`、`git update-ref refs/heads/main` 或删除 worktree！**
+- **严禁本地合入或直推 `main`（一律走 GitHub PR）**：无论改动大小，你都只能在自己的 `.worktrees/<task>` 特性分支上 commit。**严禁在本地执行 `git merge`、`git update-ref refs/heads/main` 改写本地 `main`，也严禁 `git push origin main` 绕过 PR！** 所有改动必须在通过本地门禁与独立只读 Reviewer Subagent `VERDICT: APPROVE` 后，推送远端分支并创建 GitHub PR（`gh pr create --base main --head <task>`），由用户在 GitHub PR 页面（或在明确指令下经 `gh pr merge --squash`）完成合入。
 - **标准启动命令**：
   ```bash
-  # 1. 创建并进入独立 worktree（将 <task> 替换为简短的任务英文名）
-  git worktree add -b <task> .worktrees/<task> main
+  # 1. 从最新远端 main 创建并进入独立 worktree（将 <task> 替换为简短的任务英文名）
+  git fetch origin main
+  git worktree add -b <task> .worktrees/<task> origin/main
   cd .worktrees/<task>
   ```
   > 注意：后续所有的文件读写（`Read` / `StrReplace` / `Write`）和 `cargo` 命令，路径都必须指向 `.worktrees/<task>/...`！
@@ -43,13 +44,13 @@
 - **单测是用于约束真实工作的代码的行为，在重构时，它不应该成为冗余代码的存在理由**：当某个函数、兼容分支、状态字段或中间类型在真实生产路径中已被简化或替代、只剩旧单测还在调用时，必须连同这些过时单测一起删掉或迁移到新契约，严禁为了“不改旧单测”而保留死代码或堆叠已被新架构覆盖的历史重复测试。
 
 ### Step 4：迭代期轻量验证（Fast Local Verification）
-- **迭代期快反馈（禁止每轮空转全量测试与审查）**：在 `.worktrees/<task>` 内与用户多轮交互迭代、真机联调或快速修补时，**只运行与当前改动直接相关的最小验证**（例如改 Rust 跑对应 crate 的 `cargo check` / `cargo build`，改 UI 跑对应包构建或真机安装验证），**不要每改一轮就自动跑全仓单测、全量 `.githooks/pre-commit` 或拉起 Reviewer Subagent**。全量测试、`.githooks/pre-commit` 与独立对抗评审统一延后到 Step 5「准备合入 `main` 前由用户手动确认触发」时一次性执行。
+- **迭代期快反馈（禁止每轮空转全量测试与审查）**：在 `.worktrees/<task>` 内与用户多轮交互迭代、真机联调或快速修补时，**只运行与当前改动直接相关的最小验证**（例如改 Rust 跑对应 crate 的 `cargo check` / `cargo build`，改 UI 跑对应包构建或真机安装验证），**不要每改一轮就自动跑全仓单测、全量 `.githooks/pre-commit` 或拉起 Reviewer Subagent**。全量测试、`.githooks/pre-commit` 与独立对抗评审统一延后到 Step 5「准备提审 / 发 PR 前由用户手动确认触发」时一次性执行。
 - **WASM 不做端到端（E2E）测试**：鉴于当前 WASIp3 运行时与工具链支持尚不完善，**严禁为 `ride-std` 等真实 WASM module 编写、保留或默认补写全链路端到端（E2E）测试**（例如在测试里启动 central/peer 并向临时测试 `home` seed 全量 `ride-std` WASM 与 UI 资源）。WASM 相关改动统一通过**基于业务逻辑的单元测试**（Rust 单元测试、前端 Vitest）以及使用极小夹具 WASM 的轻量宿主契约测试（如 `ride-kernel/tests/`、`hot_swap_sync`、`runtime_module_hotload`、`e2e_headless`）进行验证。
-- **零警告要求**：合入前 `cargo check --tests` / `cargo clippy --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
+- **零警告要求**：提审前 `cargo check --tests` / `cargo clippy --tests` 必须 **0 error、0 warning**。出现 unused 警告时，**直接删掉未使用的代码/参数/字段**，严禁加 `#[allow(dead_code)]` 或给参数加 `_` 前缀糊弄编译器！
 
-### Step 5：合入 `main` 前的全量门禁、独立对抗评审与合入裁决（Pre-Merge Gate, Adversarial Review & Merge）
-- **触发时机（关键铁律）**：**全量单测、`.githooks/pre-commit` 与独立 Reviewer Subagent 对抗评审仅在「代码准备合入 `main` 分支之前，由用户手动确认触发」后执行**（例如用户明确说“准备合入”、“提审”、“跑门禁并合入 main”，或在指令/`/goal` 中明确要求直接审完合入）。迭代过程中如需在 worktree 内暂存节点，可直接保持改动或用 `--no-verify` 做临时 WIP commit（合入前统一整理/过门禁），**严禁在迭代中途未经用户要求反复自动进入测试 + Review Loop**。
-- **Commit Message 规范**：合入前整理好的 commit 使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
+### Step 5：发 PR 前的全量门禁、独立对抗评审与 GitHub PR 交付（Pre-PR Gate, Adversarial Review & PR Delivery）
+- **触发时机（关键铁律）**：**全量单测、`.githooks/pre-commit` 与独立 Reviewer Subagent 对抗评审仅在「代码准备提审 / 发 PR 之前，由用户手动确认触发」后执行**（例如用户明确说“提审”、“发 PR”、“准备合入”，或在指令/`/goal` 中明确要求直接审完发 PR）。迭代过程中如需在 worktree 内暂存节点，可直接保持改动或用 `--no-verify` 做临时 WIP commit（发 PR 前统一整理/过门禁），**严禁在迭代中途未经用户要求反复自动进入测试 + Review Loop**。
+- **Commit Message 规范**：发 PR 前整理好的 commit 使用**全小写、英文祈使句**，一句话说明用户可见的变化或代码简化的事实（例如：`fold waiting state into conversation doc`、`lazily decode and render chat rows by viewport index`）。
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配进入 `main`」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
   0. `cargo fmt --check`（Rust 格式化校验）
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
@@ -61,36 +62,39 @@
   6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
 
   规则从哪来、为什么选这些、阈值多少、豁免了什么，全部写在 **`docs/lint-gate.md`**——改 lint 规则前先读它。
-  合入 `main` 前的代码改动严禁跳过门禁（纯文档/脚本改动允许 `--no-verify`）。在 `.worktrees/<task>` 内执行正式提交或跑门禁时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`（或直接运行 `sh .githooks/pre-commit`），确保跑的是当前分支自己的钩子。
+  发 PR 前的代码改动严禁跳过门禁（纯文档/脚本改动允许 `--no-verify`）。在 `.worktrees/<task>` 内执行正式提交或跑门禁时必须显式指定 `git -c core.hooksPath="$PWD/.githooks"`（或直接运行 `sh .githooks/pre-commit`），确保跑的是当前分支自己的钩子。
 - **内核不含引擎，module 全走磁盘**：`crates/ride-kernel/build.rs` 仅注入 `RIDE_GIT_SHA` / `RIDE_BUILD_TIME`，`ride-kernel` 零内嵌 wasm；它启动时只从
   `<home>/modules/<name>/code/` 扫描并挂载已安装且启用的 module（没有任何环境变量覆盖路径）。构建 `ride-std` / `ride-std-ext` wasm 后运行 `node scripts/package-ride-std.mjs --module all` 生成 OCI module（`dist/ride-std.oci`、`dist/ride-std-ext.oci` 与供 GUI「选择本地包…」直接导入的 `dist/<module>-<version>.oci.tar.gz`），再通过 `ride module install` 或 GUI 扩展管理页热安装到运行中的 Central 并同步到Peer 端；
   本仓库**不做**挂载全量 `ride-std` 的 WASM 端到端集成测试；宿主契约测试只使用极小测试夹具 WASM（如 `hello-module`、`lifecycle-module`），严禁在测试中默认补写或恢复 seed 完整 `ride-std` 的重型 E2E 测试。
   发布时先把 OCI module 安装到目标 home 的 `modules/ride-std/`，再分发原生程序。
-- **阶段 A — 合入前完整验证与提交（用户确认进入合入流程后执行）**：
+- **阶段 A — 提审前完整验证与提交（用户确认提审 / 发 PR 后执行）**：
   ```bash
   cargo fmt && cargo check --tests && cargo clippy --tests
   git add -A && git -c core.hooksPath="$PWD/.githooks" commit -m "<all-lowercase imperative sentence>"
-  # 若此前已做过 WIP commit 且无新改动，则直接显式跑 sh .githooks/pre-commit（或 squash/amend 触发钩子）
+  # 若此前已做过 WIP commit 且无新改动，则直接显式跑 sh .githooks/pre-commit（或 amend 触发钩子）
   node scripts/version.mjs status
   ```
   涉及 Rust crate 改动时同步运行变更 crate 的 `cargo test`，涉及 UI 改动时同步构建 `@ride/shell` 与 `ride-std/ui`。
-- **阶段 B — 独立只读 Subagent 对抗评审（仅在阶段 A 后、合入 `main` 前执行一次，详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
-  - **严禁写代码的 Agent 自己审自己放行！** 仅当用户确认准备合入 `main` 并完成阶段 A 后，拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
-  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交（可 amend 或在阶段 C 统一 squash）并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
-- **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与默认 Squash 合入 `main`**：
-  - 核对 `node scripts/version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
-  - **默认模式（免人工读代码，一键确认合入）**：向用户展示精简《Agent 评审裁决单》（分支/净代码量、门禁状态、7 维裁决证据、版本结论），停下来等待用户回复一句“合入”。
-  - **预授权自动合入模式**：仅当用户在本轮指令或 `/goal` 中**明确事先授权**（如“审过直接合”/“通过后自动合入 main”），且同时满足 ① 分支本地门禁与变更测试全部通过、② 独立 Reviewer Subagent `VERDICT: APPROVE`、③ 无宿主 `"protocol"` 变更且本地版本已领先远端 Tag 无需 bump 时，才允许直接执行合入命令并汇报裁决单：
-  - **默认强制 Squash 合入（1 个 worktree = `main` 上唯一 1 个 commit）**：除非用户明确要求保留多条 commit 历史，合入 `main` 时**一律采用 Squash 合入**（严禁把多个 WIP / review 返工 commit 直接 fast-forward 进 `main`），提交信息使用单句全小写英文祈使句：
+- **阶段 B — 独立只读 Subagent 对抗评审（仅在阶段 A 后、发 PR 前执行一次，详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
+  - **严禁写代码的 Agent 自己审自己放行！** 仅当用户确认提审 / 发 PR 并完成阶段 A 后，拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`origin/main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff origin/main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
+  - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交（可 amend 保持单提交整洁）并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
+- **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与 GitHub PR 交付（严禁本地合入 `main`）**：
+  - 核对 `node scripts/version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 分支内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
+  - **唯一合入路径 = GitHub Pull Request（严禁本地改写或直推 `main`）**：
+    - 严禁在本地执行 `git merge`、`git update-ref refs/heads/main` 或 `git push origin main`！
+    - 当本地门禁与独立 Reviewer Subagent 给出 `VERDICT: APPROVE` 后：将特性分支整理为清晰提交（多个 WIP/返工提交建议合并为单个干净提交），推送远端分支并通过 `gh pr create --base main --head <task>` 创建 GitHub PR（PR 正文附精简《Agent 评审裁决单》、验证结果与版本锚定结论），再向用户汇报 PR 链接与《Agent 评审裁决单》。
+    - 若用户明确要求“先看裁决单再发 PR”或存在版本/协议待拍板项，先展示《Agent 评审裁决单》等待确认后再推送并创建 PR。
+    - **严禁未经指令自行合并 PR**：由用户在 GitHub PR 页面（推荐 Squash and merge）或在明确指令下经 `gh pr merge --squash` 完成合入。
   ```bash
-  # 仅在获准合入（一键确认或满足上述预授权三条件）后，默认以单个 Squash Commit 合入 main：
-  old_main=$(git rev-parse main)
-  squashed=$(git commit-tree HEAD^{tree} -p "$old_main" -m "<all-lowercase imperative sentence>")
-  git update-ref refs/heads/main "$squashed" "$old_main"
-  cd "$(git rev-parse --git-common-dir)/.."   # 回到仓库根目录
-  git reset --hard main
-  git worktree remove .worktrees/<task>
-  git branch -D <task>
+  # 1. 评审 VERDICT: APPROVE 后推送特性分支并创建 GitHub PR（不触碰本地 main）：
+  git push -u origin <task>
+  gh pr create --base main --head <task> --title "<pr title>" --body "<summary + review verdict>"
+
+  # 2. 待 PR 在 GitHub 合入后再同步主仓并清理 worktree（PR 审阅迭代期间可保留 worktree）：
+  git -C <repo-root> fetch origin main
+  git -C <repo-root> reset --hard origin/main
+  git -C <repo-root> worktree remove .worktrees/<task>
+  git -C <repo-root> branch -D <task>
   ```
 
 ---
@@ -98,7 +102,7 @@
 ## 二、仓库铁律与架构边界 (Architecture & Single Source of Truth)
 
 ### 1. 唯一代码源 (One source of truth)
-- 主开发仓的 `main` 分支是唯一产生提交的地方：在它的 `.worktrees/` 中工作并从那里 push。其他机器只是构建节点（只 pull 和 build，绝不编辑或 commit）。
+- `origin/main` 是唯一主干：所有开发均在 `.worktrees/<task>` 特性分支上进行，通过 GitHub PR 经评审后合入 `main`（严禁本地直接改写或直推 `main`）。其他构建机只 pull 和 build，绝不编辑或 commit。
 - 要在任何平台上打出一个能跑的二进制或手机包，**先读仓库根目录的 `BUILD.md`**：三段构建顺序（wasm → host → 平台产物）、各平台命令、产物自检都在那里。它不是 `cargo build` 的替代品，是「为什么这么建、怎么证明建对了」的唯一权威说法。
 
 ### 2. 生成文件绝不手改 (Generated files are generated)
@@ -151,20 +155,20 @@
 | **判断 UI 行是否需要重绘** | 发明 `answer_version` / `clock_bucket` 每帧对所有块算 Hash 去比对缓存 | 按需重建：没变的行直接保存在 `PlaceSlot` 中；哪行变了由引擎在 move 里点名（`rows-move.changed`，或 `whole`），只重读被点名的行和最后一行；窗口缩放或点击折叠时显式将对应槽位的 `rendered = None` |
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
 | **UI 视图与视觉一致性** | 手搓 `border-dashed` 虚线空状态、裸 `<hr>`、`border-border`、卡片外孤立灰色 `+` 按钮、双层嵌套 `glass-pane-*` 或厚重阴影悬浮目录卡片 | 动笔前先读 `docs/ui-guidelines.md`，复用 `@ride/ui` 的 `GlassSection`（`variant="card"` / `"inset"`）、`GlassSectionHeader`（`variant="cobalt"` 主操作收入 Header 右侧）、`GlassSectionEmpty` 与无框 `GlassOutlineNav`；技术标识用 `font-mono`，中英文混排用 `formatCjkSpacing` |
-| **版本号维护与分支合入** | 凭上下文印象猜测已发版本、手改部分 `module.json` / `package.json`、误把 `"protocol"` 改成 `-dev.x`，或在未推送打 Tag 期间每次合入都递增版本号导致版本膨胀 | 合入 `main` 前必跑 `node scripts/version.mjs status` 对比远端 Tag 并向用户汇报询问；已超前远端未发版时默认不重复 bump；确需改版时统一用 `node scripts/version.mjs set <semver>` |
+| **版本号维护与 PR 合入** | 凭上下文印象猜测已发版本、手改部分 `module.json` / `package.json`、误把 `"protocol"` 改成 `-dev.x`，或在未推送打 Tag 期间每次 PR 都递增版本号导致版本膨胀 | 发 PR 前必跑 `node scripts/version.mjs status` 对比远端 Tag 并向用户汇报；已超前远端未发版时默认不重复 bump；确需改版时统一用 `node scripts/version.mjs set <semver>` |
 
 ---
 
-## 四、合入 `main` 前强制自检清单 (Pre-Merge Checklist)
+## 四、发 PR 前强制自检清单 (Pre-PR Checklist)
 
-在用户确认准备合入 `main`、执行正式提审并呈交《Agent 评审裁决单》之前，必须逐条确认以下 6 个问题（全部回答“是”才允许放行；迭代中途无需跑这套全量清单）：
+在用户确认提审 / 发 PR 并呈交《Agent 评审裁决单》之前，必须逐条确认以下 6 个问题（全部回答“是”才允许放行；迭代中途无需跑这套全量清单）：
 
-1. **[Worktree 与禁合 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保未经 `VERDICT: APPROVE` 与合入许可（或预授权三条件）**不触碰 `main` 分支**？
+1. **[Worktree 与禁改 `main` 检查]**：我当前的工作目录是在 `.worktrees/<task>` 下吗？我是否确保**绝不在本地合入或直推 `main`**，所有交付均走独立分支 + GitHub PR？
 2. **[真减法与零垫片检查]**：我的改动是否把旧函数、参数、枚举变体、字段及只剩旧单测调用的死代码彻底删干净（无 `#[allow(dead_code)]`）？是否确认没有把业务逻辑转嫁到新的直通 `Adapter`/`Bridge`/`Wrapper`、同边界 Mirror DTO 或单实现内部 `trait` 里？
 3. **[单一机制检查]**：我是否复用了现有的 `Conversation`（唯一状态源）和单端口 HTTP(S) 静态分发 + `/zenoh` WS 总线 / `request_stream` 通道，而没有发明新的旁路状态、业务 HTTP/SSE 旁路、通用复用通道或重复的包装函数？
 4. **[复杂度检查]**：我改动的代码如果运行在每帧绘制或每个流式 token 到达的路径上，它的复杂度是否为 $O(1)$ 或 $O(\text{viewport})$（绝无 `0..total` 全量遍历或全量深拷贝）？
-5. **[合入前全量门禁检查]**：在进入合入流程后，我是否已在 worktree 中跑通 `cargo fmt && cargo check --tests && cargo clippy --tests`、受影响单测与 `.githooks/pre-commit`，且输出为 **0 errors, 0 warnings**？
-6. **[独立对抗评审检查]**：在进入合入流程后，我是否已由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）对最终 `main..HEAD` 给出 `VERDICT: APPROVE` 后才呈交《Agent 评审裁决单》？
+5. **[提审前全量门禁检查]**：在进入提审流程后，我是否已在 worktree 中跑通 `cargo fmt && cargo check --tests && cargo clippy --tests`、受影响单测与 `.githooks/pre-commit`，且输出为 **0 errors, 0 warnings**？
+6. **[独立对抗评审检查]**：在进入提审流程后，我是否已由**独立只读 Reviewer Subagent**（未传入作者自辩摘要）对最终 `origin/main..HEAD` 给出 `VERDICT: APPROVE` 后才推送分支并发起 GitHub PR？
 
 ### 反劣化规则从哪来
 
