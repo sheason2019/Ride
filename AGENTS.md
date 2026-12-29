@@ -87,7 +87,7 @@
   old_main=$(git rev-parse main)
   squashed=$(git commit-tree HEAD^{tree} -p "$old_main" -m "<all-lowercase imperative sentence>")
   git update-ref refs/heads/main "$squashed" "$old_main"
-  cd /path/to/ride   # 或服务器上的 /path/to/ride
+  cd "$(git rev-parse --git-common-dir)/.."   # 回到仓库根目录
   git reset --hard main
   git worktree remove .worktrees/<task>
   git branch -D <task>
@@ -98,7 +98,7 @@
 ## 二、仓库铁律与架构边界 (Architecture & Single Source of Truth)
 
 ### 1. 唯一代码源 (One source of truth)
-- 服务器上的 `/path/to/ride`（`main` 分支）是唯一产生提交的地方：在它的 `.worktrees/` 中工作并从那里 push。其他机器只是构建节点（只 pull 和 build，绝不编辑或 commit）。
+- 主开发仓的 `main` 分支是唯一产生提交的地方：在它的 `.worktrees/` 中工作并从那里 push。其他机器只是构建节点（只 pull 和 build，绝不编辑或 commit）。
 - 要在任何平台上打出一个能跑的二进制或手机包，**先读仓库根目录的 `BUILD.md`**：三段构建顺序（wasm → host → 平台产物）、各平台命令、产物自检都在那里。它不是 `cargo build` 的替代品，是「为什么这么建、怎么证明建对了」的唯一权威说法。
 
 ### 2. 生成文件绝不手改 (Generated files are generated)

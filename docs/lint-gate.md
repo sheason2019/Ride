@@ -380,12 +380,12 @@ peer 各一），这不是重复而是刻意的：一个 wasm 模块只把自己
 
 ## 一处必须先知道的事实：`core.hooksPath` 是绝对路径
 
-本仓库的 `core.hooksPath` 设为 **`/path/to/ride/.githooks`**（绝对路径），
+若主工作区的 `core.hooksPath` 设为 **`<repo-root>/.githooks`**（绝对路径），
 不是相对路径 `.githooks`。这个设置存在**共享的** `.git/config` 里，所有 worktree
 读的是同一份。后果：
 
 **在 `.worktrees/<task>` 里改 `.githooks/pre-commit`，`git commit` 跑的还是
-`/path/to/ride/.githooks/pre-commit`（主工作区那份）。** 改 worktree 里
+`<repo-root>/.githooks/pre-commit`（主工作区那份）。** 改 worktree 里
 的钩子不生效，直到改动合入 main。
 
 所以验证本分支的门禁要用显式覆盖：

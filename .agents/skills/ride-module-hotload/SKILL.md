@@ -72,7 +72,7 @@ node scripts/dev-ride-std.mjs --yes
 node scripts/dev-ride-std.mjs --yes --watch-wasm
 
 # Custom central URL / workspace home / Cargo target cache
-$env:CARGO_TARGET_DIR = "d:\Workspace\ride\target"
+$env:CARGO_TARGET_DIR = "C:\path\to\ride\target"
 node scripts/dev-ride-std.mjs --url http://127.0.0.1:17433 --home "$env:USERPROFILE\.ride" --yes
 ```
 
