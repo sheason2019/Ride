@@ -1,0 +1,77 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "base64",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/marshallpierce/rust-base64"
+    },
+    {
+      "name": "chrono",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/chronotope/chrono"
+    },
+    {
+      "name": "futures",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/futures-rs"
+    },
+    {
+      "name": "image",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/image-rs/image"
+    },
+    {
+      "name": "infer",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bojand/infer"
+    },
+    {
+      "name": "rusqlite",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rusqlite/rusqlite"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "sha2",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/RustCrypto/hashes"
+    },
+    {
+      "name": "tokio",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/tokio"
+    },
+    {
+      "name": "uuid",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/uuid-rs/uuid"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

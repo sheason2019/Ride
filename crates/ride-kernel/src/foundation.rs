@@ -48,9 +48,6 @@ pub const VIRTUAL_HOST_ENV: &str = "kernel/host/env";
 pub const VIRTUAL_CLIPBOARD_READ: &str = "kernel/clipboard/read";
 pub const VIRTUAL_CLIPBOARD_WRITE: &str = "kernel/clipboard/write";
 
-/// Built-in gather channel allowing mounted modules to declare third-party open-source licenses.
-pub const KERNEL_EXT_LICENSES_CHANNEL: &str = "kernel/ext/licenses";
-
 /// Local notification published when the Zenoh link transitions to connected.
 pub const LINK_UP_CHANNEL: &str = "kernel/link/up";
 

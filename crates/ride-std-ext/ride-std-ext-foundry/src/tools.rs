@@ -9,11 +9,12 @@ use crate::contract::{
     InstructionSection, ToolDisplayMeta, ToolDisplayStyle, ToolExecuteRequest, ToolExecuteResponse,
     ToolSpec,
 };
+use crate::oci::pack_workspace_oci_tar;
 use crate::ride::kernel::bus::{self, RequestNode, RequestOptions};
 use crate::templates::{TemplateKind, TemplateSpec};
 use crate::workspace::{
     WriteOp, delete_workspace, import_workspace_files, init_workspace, list_files, list_workspaces,
-    pack_workspace_oci_tar, read_file_lines, validate_workspace, write_or_edit_file,
+    read_file_lines, validate_workspace, write_or_edit_file,
 };
 
 const WORKSPACES_ROOT: &str = "/module/workspaces";
@@ -113,7 +114,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "foundry_check".into(),
-            description: "Validate a workspace: checks `module.json`, QuickJS syntax, relative ES `import` targets, HTML CSP rules (inline `<script>` and `on*=` handlers), Peer-activation, headless, and `kernel/ext/licenses` warnings, and kernel `inspect_manifest`.".into(),
+            description: "Validate a workspace: checks `module.json`, optional `license.json`, QuickJS syntax, relative ES `import` targets, HTML CSP rules (inline `<script>` and `on*=` handlers), Peer-activation and headless warnings, and kernel `inspect_manifest`.".into(),
             input_schema_json: json!({
                 "type": "object",
                 "required": ["workspace"],
@@ -149,7 +150,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "path": { "type": "string", "description": "Request path (+ optional `?query`) starting with `/` for `http_probe` (default `/`, e.g. `/api/items`)." },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional request headers for `http_probe` (e.g. `{\"content-type\":\"application/json\"}`)." },
                     "body": { "type": "string", "description": "Optional UTF-8 request body string for `http_probe`." },
-                    "channel": { "type": "string", "description": "Target receive channel on the module for `bus_probe` (e.g. `kernel/ext/licenses`, `chat/ext/miniapps`, `tauri/ext/entries`, `agent/ext/tool-catalog`, or `<ns>/rpc`)." },
+                    "channel": { "type": "string", "description": "Target receive channel on the module for `bus_probe` (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `agent/ext/tool-catalog`, or `<ns>/rpc`)." },
                     "payload": { "type": "string", "description": "Optional UTF-8/JSON request payload string for `bus_probe` (defaults to `\"{}\"`)." },
                     "tail_lines": { "type": "integer", "description": "Maximum log lines to return for `logs` (default 100, max 500)." },
                     "clear": { "type": "boolean", "description": "When `action` is `logs`, clear `.ride-js.log` after reading." },

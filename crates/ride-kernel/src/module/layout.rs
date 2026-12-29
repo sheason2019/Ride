@@ -380,6 +380,14 @@ pub fn stage_from_cas(
         std::fs::write(staging.join(archive::MANIFEST), meta_bytes)
             .map_err(|err| format!("{}: {err}", staging.display()))?;
 
+        if let Some(layer) = validated.license_layer() {
+            let bytes = cas
+                .read_verified(&layer.digest_hex)?
+                .ok_or_else(|| format!("missing verified license layer `{}`", layer.title))?;
+            std::fs::write(staging.join(archive::LICENSE), bytes)
+                .map_err(|err| format!("{}: {err}", staging.display()))?;
+        }
+
         let mut asset_index = OciAssetIndex::default();
         if let (Some(wasm_rel), Some(layer)) = (manifest.wasm.as_deref(), validated.wasm_layer()) {
             let rel = archive::safe_relative(wasm_rel)?;

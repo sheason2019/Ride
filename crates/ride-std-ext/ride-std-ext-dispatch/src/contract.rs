@@ -12,7 +12,6 @@ pub mod channels {
     pub const DISPATCH_MACHINES_IDENTITY: &str = "dispatch/machines/identity";
     pub const DISPATCH_MACHINES_ONLINE: &str = "dispatch/machines/online";
     pub const DISPATCH_REMOTE_EXECUTE: &str = "dispatch/remote/execute";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const PEER_EXT_CHANGED: &str = "peer/ext/changed";
     pub const PEER_EXT_CHROME: &str = "peer/ext/chrome";
     pub const PEER_EXT_DECORATE_ROW: &str = "peer/ext/decorate-row";

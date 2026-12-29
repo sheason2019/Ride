@@ -4,18 +4,13 @@
 //! are owned exclusively by the host runtime; guest modules can never claim
 //! authority over them.
 
-use std::sync::OnceLock;
-
-use serde_json::{Map, json};
-
-use super::{ChannelLocality, DefaultPermission, OperationMode, PayloadValidator, SchemaCompiler};
+use super::{ChannelLocality, DefaultPermission, OperationMode};
 use crate::foundation::{
     KERNEL_CONFIG_CHANGED_CHANNEL, KERNEL_CONFIG_PREFIX, KERNEL_CONFIG_RELOAD_CHANNEL,
-    KERNEL_EXT_LICENSES_CHANNEL, KERNEL_FLUSH_CHANNEL, KERNEL_MODULES_CHANNEL,
-    KERNEL_MODULES_INSTALL_CHANNEL, KERNEL_ORIGIN, KERNEL_PERMISSIONS_CHANNEL,
-    KERNEL_PERMISSIONS_PENDING_CHANNEL, KERNEL_STATE_CHANGED_CHANNEL, KERNEL_STATE_READ_CHANNEL,
-    KERNEL_STATE_WRITE_PREFIX, LINK_UP_CHANNEL, VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE,
-    VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
+    KERNEL_FLUSH_CHANNEL, KERNEL_MODULES_CHANNEL, KERNEL_MODULES_INSTALL_CHANNEL, KERNEL_ORIGIN,
+    KERNEL_PERMISSIONS_CHANNEL, KERNEL_PERMISSIONS_PENDING_CHANNEL, KERNEL_STATE_CHANGED_CHANNEL,
+    KERNEL_STATE_READ_CHANNEL, KERNEL_STATE_WRITE_PREFIX, LINK_UP_CHANNEL, VIRTUAL_CLIPBOARD_READ,
+    VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV, VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS,
 };
 use crate::identity::channel_pattern_matches;
 use crate::shared_config::is_reserved_section;
@@ -31,7 +26,6 @@ pub struct BuiltinChannelRule {
     pub default_permission: DefaultPermission,
     pub allow_list: Vec<String>,
     pub description: String,
-    pub reply_validator: PayloadValidator,
 }
 
 impl BuiltinChannelRule {
@@ -50,57 +44,8 @@ impl BuiltinChannelRule {
             default_permission,
             allow_list,
             description: description.into(),
-            reply_validator: PayloadValidator::Any,
         }
     }
-
-    fn with_reply_validator(mut self, reply_validator: PayloadValidator) -> Self {
-        self.reply_validator = reply_validator;
-        self
-    }
-}
-
-fn kernel_licenses_reply_validator() -> PayloadValidator {
-    static VALIDATOR: OnceLock<PayloadValidator> = OnceLock::new();
-    VALIDATOR
-        .get_or_init(|| {
-            let schema = json!({
-                "type": "object",
-                "required": ["dependencies"],
-                "properties": {
-                    "dependencies": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["name", "license"],
-                            "properties": {
-                                "name": { "type": "string", "minLength": 1 },
-                                "version": { "type": ["string", "null"] },
-                                "license": { "type": "string", "minLength": 1 },
-                                "ecosystem": { "type": ["string", "null"] },
-                                "repository": { "type": ["string", "null"] },
-                                "authors": { "type": ["string", "null"] },
-                                "notice": { "type": ["string", "null"] }
-                            }
-                        }
-                    }
-                }
-            });
-            let empty_schemas = Map::new();
-            let mut compiler =
-                SchemaCompiler::new(&empty_schemas).expect("empty schema table compiles");
-            let root = compiler
-                .compile_payload(&schema, KERNEL_EXT_LICENSES_CHANNEL)
-                .expect("kernel/ext/licenses reply schema compiles");
-            let (nodes, names) = compiler.finish();
-            PayloadValidator::Json {
-                root,
-                nodes,
-                names,
-                max_bytes: None,
-            }
-        })
-        .clone()
 }
 
 pub fn is_reserved_namespace(channel_or_pattern: &str) -> bool {
@@ -278,15 +223,6 @@ pub fn builtin_kernel_rules() -> Vec<BuiltinChannelRule> {
             Vec::new(),
             "Host-only pending approval broadcast",
         ),
-        BuiltinChannelRule::new(
-            KERNEL_EXT_LICENSES_CHANNEL,
-            OperationMode::Gather,
-            ChannelLocality::Any,
-            DefaultPermission::Allow,
-            Vec::new(),
-            "Gather third-party open-source license declarations from modules",
-        )
-        .with_reply_validator(kernel_licenses_reply_validator()),
         BuiltinChannelRule::new(
             "tauri/ext/entries",
             OperationMode::Gather,

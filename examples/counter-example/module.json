@@ -1,0 +1,56 @@
+{
+  "id": "local/counter-example",
+  "version": "0.1.0",
+  "protocol": "0.1.2",
+  "wasm": "counter_example.wasm",
+  "assets": "ui",
+  "asyncapi": {
+    "asyncapi": "3.0.0",
+    "info": {
+      "title": "counter-example",
+      "version": "0.1.0",
+      "description": "Example shared counter MiniApp module for ride-std-chat."
+    },
+    "channels": {
+      "chatExtMiniapps": {
+        "address": "chat/ext/miniapps",
+        "description": "Discover MiniApp entries registered for ride-std-chat",
+        "messages": {
+          "reply": {
+            "payload": {
+              "type": "object",
+              "required": ["miniapps"],
+              "properties": {
+                "miniapps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "title", "path"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "title": { "type": "string" },
+                      "path": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "operations": {
+      "onMiniappsGather": {
+        "action": "receive",
+        "channel": { "$ref": "#/channels/chatExtMiniapps" },
+        "x-mode": "gather",
+        "x-locality": "any",
+        "summary": "Respond with the Counter MiniApp entry descriptor",
+        "reply": {
+          "channel": { "$ref": "#/channels/chatExtMiniapps" },
+          "messages": [{ "$ref": "#/channels/chatExtMiniapps/messages/reply" }]
+        }
+      }
+    }
+  }
+}

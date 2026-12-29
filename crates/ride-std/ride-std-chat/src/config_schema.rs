@@ -478,9 +478,6 @@ pub(crate) fn parse_reload_changed_sections(raw: &[u8]) -> Result<Value, String>
 
 pub async fn start_central(ctx: ModuleContext) -> Result<(), String> {
     let mut sub = ctx.subscribe(CHAT_CONFIG_CHANNEL.to_string()).await?;
-    let mut licenses_rx = ctx
-        .subscribe(crate::contract::channels::KERNEL_EXT_LICENSES.to_string())
-        .await?;
     spawn_local(async move {
         while let Some(d) = sub.next().await {
             spawn_local(async move {
@@ -489,11 +486,6 @@ pub async fn start_central(ctx: ModuleContext) -> Result<(), String> {
                     Err(err) => d.fail(&err),
                 }
             });
-        }
-    });
-    spawn_local(async move {
-        while let Some(d) = licenses_rx.next().await {
-            d.reply(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")));
         }
     });
     ctx.ready();

@@ -1,0 +1,47 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "async-stream",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/async-stream"
+    },
+    {
+      "name": "futures",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/futures-rs"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "thiserror",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/dtolnay/thiserror"
+    },
+    {
+      "name": "tokio",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/tokio"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

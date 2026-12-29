@@ -111,22 +111,13 @@ pub(super) fn collect_module_schema_warnings(
     let mut warnings = Vec::new();
     for (op, _) in spec.external_access_operations() {
         if is_reserved_namespace(&op.pattern) {
-            if let Some(rule) = lookup_builtin_rule(&op.pattern) {
-                if rule.mode != op.mode {
-                    warnings.push(format!(
-                        "incompatible mode on `{}`: expected {:?}, host offers {:?}",
-                        op.pattern, op.mode, rule.mode
-                    ));
-                } else if op.mode == OperationMode::Gather
-                    && op.action == OperationAction::Receive
-                    && let Err(err) =
-                        check_sender_to_receiver(&op.reply_validator, &rule.reply_validator)
-                {
-                    warnings.push(format!(
-                        "incompatible gather reply schema on `{}` with host: {err}",
-                        op.pattern
-                    ));
-                }
+            if let Some(rule) = lookup_builtin_rule(&op.pattern)
+                && rule.mode != op.mode
+            {
+                warnings.push(format!(
+                    "incompatible mode on `{}`: expected {:?}, host offers {:?}",
+                    op.pattern, op.mode, rule.mode
+                ));
             }
             continue;
         }
@@ -1859,7 +1850,6 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-subagents/module.json",
             "crates/ride-std-ext/ride-std-ext-mcp/module.json",
             "crates/ride-std-ext/ride-std-ext-time/module.json",
-            "crates/ride-std-ext/ride-std-ext-counter/module.json",
             "crates/ride-std-ext/ride-std-ext-novel/module.json",
             "crates/ride-std-ext/ride-std-ext-foundry/module.json",
         ];
@@ -2006,7 +1996,6 @@ mod tests {
             "crates/ride-std-ext/ride-std-ext-subagents/module.json",
             "crates/ride-std-ext/ride-std-ext-mcp/module.json",
             "crates/ride-std-ext/ride-std-ext-time/module.json",
-            "crates/ride-std-ext/ride-std-ext-counter/module.json",
             "crates/ride-std-ext/ride-std-ext-novel/module.json",
             "crates/ride-std-ext/ride-std-ext-foundry/module.json",
         ];

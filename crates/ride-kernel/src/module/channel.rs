@@ -32,6 +32,7 @@ pub(super) const NO_LOADER: &str =
 pub enum ModuleOp {
     List,
     Version,
+    Licenses,
     PeerManifest,
     ResourceStats,
     ReportResourceSample {
@@ -136,6 +137,7 @@ impl ModuleOp {
             self,
             Self::List
                 | Self::Version
+                | Self::Licenses
                 | Self::PeerManifest
                 | Self::ResourceStats
                 | Self::ReportResourceSample { .. }
@@ -344,6 +346,17 @@ pub trait ModuleRpcExt {
         Self: Sync,
     {
         self.call_module_op(ModuleOp::Version)
+    }
+
+    fn licenses(
+        &self,
+    ) -> impl std::future::Future<
+        Output = Result<Vec<crate::about::InstalledModuleLicense>, KernelError>,
+    > + Send
+    where
+        Self: Sync,
+    {
+        self.call_module_typed(ModuleOp::Licenses)
     }
 
     fn resource_stats(
@@ -634,31 +647,6 @@ pub(crate) async fn handle_module_install(
     serde_json::to_vec(&data).map_err(|err| err.to_string())
 }
 
-pub(crate) async fn collect_bus_resource_snapshot(
-    bus: &crate::wasm::Bus,
-    paths: crate::host::RidePaths,
-) -> Result<crate::wasm::NodeResourceSnapshot, String> {
-    let mut modules = bus.collect_module_resource_stats();
-    let role = bus.role();
-    let (modules, process) = tokio::task::spawn_blocking(move || {
-        for item in &mut modules {
-            let sandbox = paths.module_sandbox(&item.id);
-            item.sandbox_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&sandbox);
-            let dirs = super::ModuleDirs::new(&paths, &item.id);
-            item.code_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&dirs.code());
-        }
-        (modules, crate::wasm::sample_self_process_stats())
-    })
-    .await
-    .map_err(|err| format!("resource stats worker failed: {err}"))?;
-    Ok(crate::wasm::NodeResourceSnapshot {
-        role,
-        captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
-        process: Some(process),
-        modules,
-    })
-}
-
 async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
     let Some(loader) = super::bus_loader(bus) else {
         return Err(NO_LOADER.to_string());
@@ -673,9 +661,16 @@ async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
             "mounted": bus.mounted_modules(),
             "modules": loader.list_views()?,
         })),
+        ModuleOp::Licenses => Ok(json!(super::install_helpers::list_installed_licenses(
+            &loader
+        )?)),
         ModuleOp::PeerManifest => Ok(json!(loader.peer_manifest()?)),
         ModuleOp::ResourceStats => Ok(json!(
-            collect_bus_resource_snapshot(bus, loader.context.paths.clone()).await?
+            super::install_helpers::collect_bus_resource_snapshot(
+                bus,
+                loader.context.paths.clone()
+            )
+            .await?
         )),
         ModuleOp::ReportResourceSample { entry } => {
             let log = loader.resource_log();

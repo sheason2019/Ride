@@ -1,0 +1,113 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "@base-ui/react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/mui/base-ui"
+    },
+    {
+      "name": "class-variance-authority",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/joe-bell/cva"
+    },
+    {
+      "name": "clsx",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lukeed/clsx"
+    },
+    {
+      "name": "cmdk",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/pacocoursey/cmdk"
+    },
+    {
+      "name": "futures",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/futures-rs"
+    },
+    {
+      "name": "i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/i18next"
+    },
+    {
+      "name": "lucide-react",
+      "license": "ISC",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lucide-icons/lucide"
+    },
+    {
+      "name": "motion",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/motiondivision/motion"
+    },
+    {
+      "name": "react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "react-dom",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "react-i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/react-i18next"
+    },
+    {
+      "name": "schemars",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/GREsau/schemars"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "tailwind-merge",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/dcastil/tailwind-merge"
+    },
+    {
+      "name": "tokio",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/tokio"
+    },
+    {
+      "name": "uuid",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/uuid-rs/uuid"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

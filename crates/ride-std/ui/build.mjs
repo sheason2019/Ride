@@ -17,7 +17,7 @@ const { build } = await importFromUi('vite');
 const { default: react } = await importFromUi('@vitejs/plugin-react');
 const { default: tailwindcss } = await importFromUi('@tailwindcss/vite');
 
-const ALL_TARGETS = ['chat', 'counter', 'novel'];
+const ALL_TARGETS = ['chat', 'novel'];
 
 function parseOnlyTargets(argv) {
   const idx = argv.indexOf('--only');

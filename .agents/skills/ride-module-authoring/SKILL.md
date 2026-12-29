@@ -1,11 +1,11 @@
 ---
 name: ride-module-authoring
-description: Write, validate, probe, maintain, and publish Ride modules (protocol 0.1.2): module.json, AsyncAPI 3.0 contracts, kernel/ext/licenses attribution, WASM/UI/TUI/Foundry modules, CLI self-discovery, local pack/install, and GHCR/oras publish.
+description: Write, validate, probe, maintain, and publish Ride modules (protocol 0.1.2): module.json, AsyncAPI 3.0 contracts, optional license.json open-source attribution, WASM/UI/TUI/Foundry modules, CLI self-discovery, local pack/install, and GHCR/oras publish.
 ---
 
 # Ride Module Authoring (`protocol: "0.1.2"`)
 
-A Ride module is a single installable OCI package (`1 OCI Package = 1 Module`): a `module.json` manifest plus its `.wasm` component and optional `assets/` directory (or `packages` on a zero-WASM meta-package).
+A Ride module is a single installable OCI package (`1 OCI Package = 1 Module`): a `module.json` manifest plus its `.wasm` component, optional `license.json` open-source attribution manifest, and optional `assets/` directory (or `packages` on a zero-WASM meta-package).
 
 Everything an Agent needs to discover, build, validate, probe, debug, and maintain modules **without cloning the `ride` repository** is built directly into the `ride` CLI and Foundry runtime.
 
@@ -36,7 +36,7 @@ ride module login ghcr.io                                           # save crede
 ride module pull-deps ./my-module                                   # cache oci:// metadata (--refresh re-fetches floating tags)
 ride module bundle ./my-module                                      # print compiled self-contained module.json (-o out.json, --refresh)
 
-# 5. Validate manifest, WASM component, assets confinement, and license declaration
+# 5. Validate manifest, optional license.json, WASM component, and assets confinement
 ride module check ./my-module --manifest-only                       # before compiling .wasm
 ride module check ./my-module                                       # full local pack validation
 ride module check ./my-module --online --json                       # also check Central authority conflicts & schema drift warnings
@@ -49,7 +49,6 @@ ride module grant <id> <channel> allow|ask|deny                     # persist ch
 ride module approve <request-id> allow-once|allow-always|deny-once|deny-always
 
 # 7. Self-verify live subscriptions, HTTP endpoints, logs, and About license aggregation
-ride module probe <module-id> --channel kernel/ext/licenses         # request/gather receive channels on non-essential modules
 ride module probe <module-id> --channel <ns>/rpc --payload '{"op":"ping"}'
 ride module probe <module-id> --http / --method GET
 ride module logs <module-id> --tail 100
@@ -182,8 +181,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
           "event": { "payload": { "$ref": "oci://ghcr.io/sheason2019/ride-std-agent#/asyncapi/components/schemas/AgentEvent", "x-open": true } }
         }
       },
-      "kernelHostFs": { "address": "kernel/host/fs" },
-      "kernelExtLicenses": { "address": "kernel/ext/licenses" }
+      "kernelHostFs": { "address": "kernel/host/fs" }
     },
     "operations": {
       "handle_rpc": {
@@ -221,12 +219,6 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
         "x-mode": "virtual",
         "x-locality": "local",
         "channel": { "$ref": "#/channels/kernelHostFs" }
-      },
-      "on_licenses": {
-        "action": "receive",
-        "x-mode": "gather",
-        "x-locality": "any",
-        "channel": { "$ref": "#/channels/kernelExtLicenses" }
       }
     }
   }
@@ -242,7 +234,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
 - `asyncapi` — AsyncAPI 3.0.0 contract (`channels` + `operations`). Every inbound subscription (`"action": "receive"`) and outbound call (`"action": "send"`) must be declared with `x-mode` (`request`, `request_stream`, `gather`, `publish`, `liveliness`, `virtual`), `x-locality`, and optional `"x-optional": true` (marks an outbound `request`/`request_stream` call optional so a missing upstream provider does not block activation).
 - **`x-locality` guidance**:
   - `"central"` — Central-only RPC/stream endpoints (`<ns>/rpc`, `agent/ext/tool-execute/<id>`, `kernel/config/*`).
-  - `"any"` — cross-node `gather` / `publish` channels (`chat/ext/miniapps`, `tauri/ext/entries`, `kernel/ext/licenses`, live event broadcasts).
+  - `"any"` — cross-node `gather` / `publish` channels (`chat/ext/miniapps`, `tauri/ext/entries`, live event broadcasts).
   - `"local"` — same-node channels (`kernel/host/*` virtual grants, `kernel/state/*`, `kernel/flush`, `agent/ext/tool-catalog`, `agent/ext/instruction`).
 - **Channel authority & permissions**:
   - For `request` / `request_stream`, `"action": "receive"` is the single authority; for `gather` / `publish` / `liveliness`, `"action": "send"` is the single authority.
@@ -260,26 +252,30 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
   - Directional payload schema drift (`Sender → Receiver` across `request`, `request_stream`, `publish`, and `gather`) emits non-blocking warnings on `ModuleView.warnings` (visible in `ride module list`, `ride doctor`, `ride module check --online`, and the GUI Incompatible badge/dialog) while keeping the module running.
   - On subscriber `enum` / `oneOf` schemas that should tolerate future upstream variants without warnings or runtime rejections, set `"x-open": true` (supported both directly on the schema object and as a sibling next to `"$ref"`, e.g. `{ "$ref": "oci://...#/asyncapi/components/schemas/AgentEvent", "x-open": true }`) and handle unknown variants gracefully in your module code (e.g. `#[serde(other)] Unknown` or `#[serde(untagged)] Unknown(serde_json::Value)` in Rust).
 
-## 4. Built-In Extension & Host Channel Wire Contracts
+## 4. Open-Source License Attribution (`license.json`) & Extension Channels
 
-### `kernel/ext/licenses` (`gather`, `x-locality: "any"`, `x-default-permissions: "allow"`)
-Declare this receive operation whenever your module links or bundles third-party open-source crates, npm packages, fonts, or static libraries (return `{"dependencies":[]}` if you have zero third-party deps). Replies are validated at runtime against the kernel schema (`name` and `license` are required non-empty strings):
+### Respecting Open-Source Licenses (Declarative `license.json`)
+Ride is built on open-source software and respects upstream licenses. Any module may include an optional, **purely declarative** `license.json` file at the package root (next to `module.json`)—requiring **zero runtime code, zero AsyncAPI declarations, and zero build-time generator scripts**—to:
+1. Declare the module's own SPDX license (`"license"`, e.g. `"MIT OR Apache-2.0"`).
+2. Credit direct or bundled third-party open-source libraries, engines, fonts, or assets (`"dependencies"`), fulfilling copyright/attribution obligations required by their respective licenses.
 
 ```json
 {
+  "license": "MIT OR Apache-2.0",
   "dependencies": [
     {
       "name": "serde_json",
-      "version": "1.0.140",
       "license": "MIT OR Apache-2.0",
       "ecosystem": "cargo",
-      "repository": "https://github.com/serde-rs/json",
-      "authors": "Erick Tryzelaar, David Tolnay",
-      "notice": null
+      "repository": "https://github.com/serde-rs/json"
     }
   ]
 }
 ```
+
+- Maintain `license.json` declaratively on demand: both `"license"` and `"dependencies"` are optional (`version`, `ecosystem`, `repository`, `authors`, and `notice` are all optional per dependency—no need to exhaustively list transitive sub-dependencies or pin patch versions unless required by a specific notice).
+- `license.json` itself may be omitted for private, scratch, or Foundry modules that bundle no third-party open-source assets. When publishing or redistributing a module that uses open-source libraries, please keep `license.json` up to date so `ride about` and the shell About view honor the module's license and upstream authors.
+- `ride module check`, `ride module pack`, and Foundry validate `license.json` when present (each dependency requires non-empty `name` and SPDX `license`), pack it as-is into OCI layer `application/vnd.ride.license.v1+json`, and populate `org.opencontainers.image.licenses` when `"license"` is set.
 
 ### `tauri/ext/entries` (`gather`, `x-locality: "any"`, `x-default-permissions: "allow"`)
 Advertise a top-level shell entry under "进入服务器":
@@ -366,8 +362,8 @@ For reproducible installs, share `ghcr.io/<owner>/<repo>@sha256:<manifestDigest>
 
 - [ ] `id` is canonical (`local/<name>` or `<registry>/<owner>/<repo>`); `protocol` is `"0.1.2"`; `essential` is omitted/`false`.
 - [ ] Every subscribed and outbound channel is declared under `asyncapi.operations` with accurate `x-mode` and `x-locality`; least-privilege `kernel/host/*` grants only.
-- [ ] `kernel/ext/licenses` is declared (`action: "receive"`, `x-mode: "gather"`, `x-locality: "any"`) and accurately lists all third-party dependencies with SPDX expressions (or `{"dependencies":[]}` if none).
+- [ ] If distributing a module or bundling third-party open-source dependencies, include a valid package-root `license.json` declaring the module's license and crediting upstream open-source dependencies per their license terms.
 - [ ] Web UI uses relative `./api/...` URLs, zero inline `<script>`, and zero inline `on*=` attributes.
 - [ ] `ride module check ./my-module` (and `--online` against Central when available) passes with zero errors and no unexpected warnings.
-- [ ] After `ride module install`, verify `ride module probe <id> --channel kernel/ext/licenses` (plus `--http /` or `<ns>/rpc` as applicable), `ride module logs <id>`, and `ride about`.
+- [ ] After `ride module install`, verify `ride module probe <id>` (`--http /` or `--channel <ns>/rpc` as applicable), `ride module logs <id>`, and `ride about`.
 - [ ] GHCR releases push both `<version>` and `protocol-0.1.2` tags.

@@ -1,0 +1,29 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "chrono",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/chronotope/chrono"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

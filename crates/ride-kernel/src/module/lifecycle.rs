@@ -963,7 +963,7 @@ fn grant_permissions(state: &mut ModuleState, module: &ModuleManifest, perms: &[
     changed
 }
 
-fn read_json_string_field(path: &std::path::Path, key: &str) -> Option<String> {
+pub(super) fn read_json_string_field(path: &std::path::Path, key: &str) -> Option<String> {
     let raw = std::fs::read_to_string(path).ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     val.get(key).and_then(|v| v.as_str()).map(str::to_string)

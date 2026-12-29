@@ -22,8 +22,7 @@
       "agentExtToolExecuteSelf": {"address":"agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-mcp","description":"Invoke external MCP server tools","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-agent"],"messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"}}}},
       "agentExtInstruction": {"address":"agent/ext/instruction","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/InstructionResponse"}}}},
       "peerExtDecorateRow": {"address":"peer/ext/decorate-row"},
-      "peerExtChanged": {"address":"peer/ext/changed"},
-      "kernelExtLicenses": {"address":"kernel/ext/licenses"}
+      "peerExtChanged": {"address":"peer/ext/changed"}
     },
     "operations": {
       "execStdioServer": {"action":"send","channel":{"$ref":"#/channels/kernelHostExec"},"x-mode":"virtual","x-locality":"local","summary":"Spawn configured local stdio MCP servers"},
@@ -37,8 +36,7 @@
       "serveToolExecuteSelf": {"action":"receive","channel":{"$ref":"#/channels/agentExtToolExecuteSelf"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/agentExtToolExecuteSelf/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtToolExecuteSelf"},"messages":[{"$ref":"#/channels/agentExtToolExecuteSelf/messages/reply"}]}},
       "onInstruction": {"action":"receive","channel":{"$ref":"#/channels/agentExtInstruction"},"x-mode":"gather","x-locality":"local","messages":[{"$ref":"#/channels/agentExtInstruction/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentExtInstruction"},"messages":[{"$ref":"#/channels/agentExtInstruction/messages/reply"}]}},
       "onDecorateRow": {"action":"receive","channel":{"$ref":"#/channels/peerExtDecorateRow"},"x-mode":"gather","x-locality":"local"},
-      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true},
-      "onKernelLicenses": {"action":"receive","channel":{"$ref":"#/channels/kernelExtLicenses"},"x-mode":"gather","x-locality":"any"}
+      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true}
     }
   }
 }

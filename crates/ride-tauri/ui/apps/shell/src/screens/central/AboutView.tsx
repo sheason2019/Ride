@@ -64,6 +64,12 @@ function formatVersionLine(version?: string, gitSha?: string): string {
   return parts.join(' ') || '—';
 }
 
+function splitSpdxIds(expr: string): string[] {
+  return expr
+    .split(/[\s()]+/)
+    .filter((tok) => tok.length > 0 && tok !== 'OR' && tok !== 'AND' && tok !== 'WITH');
+}
+
 function collectTextsForIds(
   spdxIds: string[],
   licenseTexts?: Record<string, string>,
@@ -152,6 +158,7 @@ export function AboutView({ bridge, drillDirection, onBack }: AboutViewProps) {
     for (const mod of moduleGroups) {
       const sourceMatches =
         mod.source.id.toLowerCase().includes(trimmedQuery) ||
+        (mod.source.license?.toLowerCase().includes(trimmedQuery) ?? false) ||
         (mod.source.kind === 'host' && hostLabel.includes(trimmedQuery));
       if (sourceMatches) {
         out.push(mod);
@@ -172,11 +179,7 @@ export function AboutView({ bridge, drillDirection, onBack }: AboutViewProps) {
 
   const appLicenseTexts = useMemo(() => {
     if (!report) return [];
-    const ids = report.app_license
-      .split(/\s+OR\s+|\s+AND\s+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return collectTextsForIds(ids, report.license_texts);
+    return collectTextsForIds(splitSpdxIds(report.app_license), report.license_texts);
   }, [report]);
 
   const toggleModule = (id: string) => {
@@ -391,143 +394,205 @@ export function AboutView({ bridge, drillDirection, onBack }: AboutViewProps) {
                   : mod.deps.slice(0, INITIAL_MODULE_ROWS);
                 const hiddenCount = mod.deps.length - visibleDeps.length;
                 const isHost = mod.source.kind === 'host';
+                const hasDeps = mod.deps.length > 0;
+                const sourceLicense = mod.source.license;
+                const sourceLicenseTexts = sourceLicense
+                  ? collectTextsForIds(splitSpdxIds(sourceLicense), report.license_texts)
+                  : [];
                 const subtitle = isHost
                   ? `${srcId}${mod.source.version ? ` · v${mod.source.version}` : ''}`
                   : mod.source.version
                     ? `v${mod.source.version}`
                     : null;
 
-                return (
-                  <div key={srcId} className="min-w-0">
+                const licenseBadge = sourceLicense ? (
+                  sourceLicenseTexts.length > 0 ? (
                     <button
                       type="button"
-                      aria-expanded={isOpen}
-                      data-testid={`about-module-toggle-${encodedSrcId}`}
-                      onClick={() => toggleModule(srcId)}
-                      className="ride-pressable-row flex min-h-[52px] w-full cursor-pointer items-center gap-3 px-4 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                      title={t('aboutShowLicenseText')}
+                      data-testid={`about-source-license-${encodedSrcId}`}
+                      onClick={() =>
+                        setActiveLicense({ expr: sourceLicense, texts: sourceLicenseTexts })
+                      }
+                      className="pointer-events-auto shrink-0 cursor-pointer rounded-md bg-glass-control px-2 py-0.5 font-mono text-[10.5px] text-foreground transition-colors hover:bg-glass-control-hover active:bg-glass-control-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={cn(
-                            'truncate text-[13px] leading-snug font-medium text-foreground',
-                            !isHost && 'font-mono',
-                          )}
-                        >
-                          {isHost ? t('aboutHostSourceName') : srcId}
-                        </div>
-                        {subtitle && (
-                          <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-                            {subtitle}
-                          </div>
-                        )}
-                      </div>
-
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                        {mod.deps.length}
-                      </span>
-                      <ChevronRight
-                        size={15}
-                        aria-hidden="true"
-                        className={cn(
-                          'shrink-0 text-muted-foreground transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
-                          isOpen && 'rotate-90 text-foreground',
-                        )}
-                      />
+                      {sourceLicense}
                     </button>
+                  ) : (
+                    <span
+                      data-testid={`about-source-license-${encodedSrcId}`}
+                      className="pointer-events-auto shrink-0 font-mono text-[10.5px] text-muted-foreground select-text"
+                    >
+                      {sourceLicense}
+                    </span>
+                  )
+                ) : null;
 
-                    <Collapsible open={isOpen}>
-                      <CollapsibleContent>
-                        <div className="px-4 pt-1 pb-3.5">
-                          <GlassSection
-                            variant="inset"
-                            data-testid={`about-module-deps-${encodedSrcId}`}
+                return (
+                  <div key={srcId} className="min-w-0">
+                    {hasDeps ? (
+                      <div
+                        data-testid={`about-module-row-${encodedSrcId}`}
+                        className="ride-pressable-row relative flex min-h-[52px] min-w-0 items-center justify-between gap-3 px-4 py-2.5"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={isOpen}
+                          data-testid={`about-module-toggle-${encodedSrcId}`}
+                          onClick={() => toggleModule(srcId)}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left outline-none after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring/50"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className={cn(
+                                'truncate text-[13px] leading-snug font-medium text-foreground',
+                                !isHost && 'font-mono',
+                              )}
+                            >
+                              {isHost ? t('aboutHostSourceName') : srcId}
+                            </div>
+                            {subtitle && (
+                              <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                                {subtitle}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                        <div className="pointer-events-none relative z-10 flex shrink-0 items-center justify-end gap-2">
+                          {!isHost && licenseBadge}
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                            {mod.deps.length}
+                          </span>
+                          <ChevronRight
+                            size={15}
+                            aria-hidden="true"
+                            data-testid={`about-module-chevron-${encodedSrcId}`}
+                            className={cn(
+                              'shrink-0 text-muted-foreground transition-transform duration-200 ease-[var(--ease-out-quint)] motion-reduce:transition-none',
+                              isOpen && 'rotate-90 text-foreground',
+                            )}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid={`about-module-static-${encodedSrcId}`}
+                        className="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={cn(
+                              'truncate text-[13px] leading-snug font-medium text-foreground',
+                              !isHost && 'font-mono',
+                            )}
                           >
-                            {visibleDeps.length === 0 ? (
-                              <GlassSectionEmpty compact>{t('aboutNoMatches')}</GlassSectionEmpty>
-                            ) : (
-                              visibleDeps.map((dep) => {
-                                const texts = collectTextsForIds(
-                                  dep.spdxIds,
-                                  report.license_texts,
-                                );
-                                const depKey = `${dep.name}@${dep.version ?? ''}::${dep.license}`;
-                                return (
-                                  <div
-                                    key={depKey}
-                                    className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2"
-                                  >
-                                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                      <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
-                                        <span className="truncate font-mono text-xs font-medium text-foreground select-text">
-                                          {dep.name}
-                                        </span>
-                                        {dep.version && (
-                                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums select-text">
-                                            {dep.version}
+                            {isHost ? t('aboutHostSourceName') : srcId}
+                          </div>
+                          {subtitle && (
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                              {subtitle}
+                            </div>
+                          )}
+                        </div>
+                        {licenseBadge}
+                      </div>
+                    )}
+
+                    {hasDeps && (
+                      <Collapsible open={isOpen}>
+                        <CollapsibleContent>
+                          <div className="px-4 pt-1 pb-3.5">
+                            <GlassSection
+                              variant="inset"
+                              data-testid={`about-module-deps-${encodedSrcId}`}
+                            >
+                              {visibleDeps.length === 0 ? (
+                                <GlassSectionEmpty compact>{t('aboutNoMatches')}</GlassSectionEmpty>
+                              ) : (
+                                visibleDeps.map((dep) => {
+                                  const texts = collectTextsForIds(
+                                    dep.spdxIds,
+                                    report.license_texts,
+                                  );
+                                  const depKey = `${dep.name}@${dep.version ?? ''}::${dep.license}`;
+                                  return (
+                                    <div
+                                      key={depKey}
+                                      className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2"
+                                    >
+                                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                        <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+                                          <span className="truncate font-mono text-xs font-medium text-foreground select-text">
+                                            {dep.name}
                                           </span>
-                                        )}
-                                        {dep.repository && (
-                                          <a
-                                            href={dep.repository}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            aria-label={dep.repository}
-                                            title={dep.repository}
-                                            className="inline-flex shrink-0 items-center text-muted-foreground transition-colors hover:text-foreground"
-                                          >
-                                            <ExternalLink size={11} aria-hidden="true" />
-                                          </a>
+                                          {dep.version && (
+                                            <span className="font-mono text-[11px] text-muted-foreground tabular-nums select-text">
+                                              {dep.version}
+                                            </span>
+                                          )}
+                                          {dep.repository && (
+                                            <a
+                                              href={dep.repository}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              aria-label={dep.repository}
+                                              title={dep.repository}
+                                              className="inline-flex shrink-0 items-center text-muted-foreground transition-colors hover:text-foreground"
+                                            >
+                                              <ExternalLink size={11} aria-hidden="true" />
+                                            </a>
+                                          )}
+                                        </div>
+                                        {dep.notices && dep.notices.length > 0 && (
+                                          <div className="flex flex-col gap-0.5 text-[11px] text-muted-foreground select-text">
+                                            {dep.notices.map((notice, idx) => (
+                                              <span key={idx} className="whitespace-pre-wrap">
+                                                {notice}
+                                              </span>
+                                            ))}
+                                          </div>
                                         )}
                                       </div>
-                                      {dep.notices && dep.notices.length > 0 && (
-                                        <div className="flex flex-col gap-0.5 text-[11px] text-muted-foreground select-text">
-                                          {dep.notices.map((notice, idx) => (
-                                            <span key={idx} className="whitespace-pre-wrap">
-                                              {notice}
-                                            </span>
-                                          ))}
-                                        </div>
+
+                                      {texts.length > 0 ? (
+                                        <button
+                                          type="button"
+                                          title={t('aboutShowLicenseText')}
+                                          data-testid={`about-dep-license-${encodedSrcId}-${encodeURIComponent(dep.name)}`}
+                                          onClick={() =>
+                                            setActiveLicense({ expr: dep.license, texts })
+                                          }
+                                          className="shrink-0 cursor-pointer rounded-md bg-glass-control px-2 py-0.5 font-mono text-[10.5px] text-foreground transition-colors hover:bg-glass-control-hover active:bg-glass-control-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                        >
+                                          {dep.license}
+                                        </button>
+                                      ) : (
+                                        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground select-text">
+                                          {dep.license}
+                                        </span>
                                       )}
                                     </div>
+                                  );
+                                })
+                              )}
 
-                                    {texts.length > 0 ? (
-                                      <button
-                                        type="button"
-                                        title={t('aboutShowLicenseText')}
-                                        data-testid={`about-dep-license-${encodedSrcId}-${encodeURIComponent(dep.name)}`}
-                                        onClick={() =>
-                                          setActiveLicense({ expr: dep.license, texts })
-                                        }
-                                        className="shrink-0 cursor-pointer rounded-md bg-glass-control px-2 py-0.5 font-mono text-[10.5px] text-foreground transition-colors hover:bg-glass-control-hover active:bg-glass-control-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                                      >
-                                        {dep.license}
-                                      </button>
-                                    ) : (
-                                      <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground select-text">
-                                        {dep.license}
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })
-                            )}
-
-                            {hiddenCount > 0 && (
-                              <button
-                                type="button"
-                                data-testid={`about-expand-module-${encodedSrcId}`}
-                                onClick={() =>
-                                  setExpandedModules((prev) => ({ ...prev, [srcId]: true }))
-                                }
-                                className="ride-pressable-row flex min-h-11 w-full cursor-pointer items-center justify-center px-3.5 py-2 text-xs font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
-                              >
-                                {formatCjkSpacing(t('aboutShowMoreDeps', { count: hiddenCount }))}
-                              </button>
-                            )}
-                          </GlassSection>
-                        </div>
-                      </CollapsibleContent>
-                    </Collapsible>
+                              {hiddenCount > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`about-expand-module-${encodedSrcId}`}
+                                  onClick={() =>
+                                    setExpandedModules((prev) => ({ ...prev, [srcId]: true }))
+                                  }
+                                  className="ride-pressable-row flex min-h-11 w-full cursor-pointer items-center justify-center px-3.5 py-2 text-xs font-medium text-primary outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                                >
+                                  {formatCjkSpacing(t('aboutShowMoreDeps', { count: hiddenCount }))}
+                                </button>
+                              )}
+                            </GlassSection>
+                          </div>
+                        </CollapsibleContent>
+                      </Collapsible>
+                    )}
                   </div>
                 );
               })

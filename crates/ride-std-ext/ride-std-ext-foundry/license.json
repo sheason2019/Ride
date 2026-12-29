@@ -1,0 +1,59 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "base64",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/marshallpierce/rust-base64"
+    },
+    {
+      "name": "flate2",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/flate2-rs"
+    },
+    {
+      "name": "rquickjs",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/DelSkayn/rquickjs"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "sha2",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/RustCrypto/hashes"
+    },
+    {
+      "name": "tar",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/composefs/tar-rs"
+    },
+    {
+      "name": "walkdir",
+      "license": "MIT OR Unlicense",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/BurntSushi/walkdir"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

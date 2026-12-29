@@ -16,7 +16,6 @@ pub mod channels {
     pub const AGENT_MEDIA_READ: &str = "agent/media/read";
     pub const AGENT_MEDIA_WRITE: &str = "agent/media/write";
     pub const AGENT_SESSION_API: &str = "agent/session/api";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const KERNEL_LINK_UP: &str = "kernel/link/up";
     pub const PEER_EXT_CHANGED: &str = "peer/ext/changed";
     pub const PEER_EXT_CHROME: &str = "peer/ext/chrome";

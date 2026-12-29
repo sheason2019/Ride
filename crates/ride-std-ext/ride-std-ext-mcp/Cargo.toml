@@ -9,8 +9,6 @@ description = "Standard ride-std-ext extension module: Model Context Protocol (s
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }

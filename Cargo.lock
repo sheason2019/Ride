@@ -4948,7 +4948,6 @@ version = "0.1.2-dev.5"
 dependencies = [
  "clap",
  "ride-kernel",
- "ride-license-build",
  "ride-ratatui",
  "rpassword",
  "serde_json",
@@ -5009,17 +5008,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-license-build"
-version = "0.1.2-dev.5"
-dependencies = [
- "cfg-expr",
- "semver",
- "serde",
- "serde_json",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
 name = "ride-ratatui"
 version = "0.1.2-dev.5"
 dependencies = [
@@ -5052,7 +5040,6 @@ dependencies = [
  "chrono",
  "futures",
  "infer",
- "ride-license-build",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5069,20 +5056,9 @@ version = "0.1.2-dev.5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "ride-license-build",
  "serde",
  "serde_json",
  "unicode-width",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "ride-std-ext-counter"
-version = "0.1.2-dev.5"
-dependencies = [
- "ride-license-build",
- "serde",
- "serde_json",
  "wit-bindgen 0.64.0",
 ]
 
@@ -5095,7 +5071,6 @@ dependencies = [
  "glob",
  "infer",
  "regex",
- "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde-saphyr",
@@ -5111,7 +5086,6 @@ name = "ride-std-ext-foundry"
 version = "0.1.2-dev.5"
 dependencies = [
  "flate2",
- "ride-license-build",
  "rquickjs",
  "serde",
  "serde_json",
@@ -5127,7 +5101,6 @@ name = "ride-std-ext-mcp"
 version = "0.1.2-dev.5"
 dependencies = [
  "futures",
- "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5139,7 +5112,6 @@ name = "ride-std-ext-novel"
 version = "0.1.2-dev.5"
 dependencies = [
  "futures",
- "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5152,7 +5124,6 @@ dependencies = [
 name = "ride-std-ext-subagents"
 version = "0.1.2-dev.5"
 dependencies = [
- "ride-license-build",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -5165,7 +5136,6 @@ name = "ride-std-ext-time"
 version = "0.1.2-dev.5"
 dependencies = [
  "chrono",
- "ride-license-build",
  "serde",
  "serde_json",
  "wit-bindgen 0.64.0",
@@ -5180,7 +5150,6 @@ dependencies = [
  "futures",
  "image",
  "infer",
- "ride-license-build",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5196,7 +5165,6 @@ version = "0.1.2-dev.5"
 dependencies = [
  "async-stream",
  "futures",
- "ride-license-build",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -5216,7 +5184,6 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "ride-kernel",
- "ride-license-build",
  "serde",
  "serde_json",
  "sys-locale",

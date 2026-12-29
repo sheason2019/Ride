@@ -9,8 +9,6 @@ description = "Pluggable multi-agent orchestration tools: sub_agent, sub_agents,
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }

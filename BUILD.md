@@ -6,7 +6,7 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 
 标「**实测**」的在构建机上真跑过并附耗时/字节数；标「**未实测**」的只经代码审查。
 
-**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（5 个可选扩展模块：`dispatch` / `subagents` / `mcp` / `time` / `counter`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
+**引擎已拆分为两个独立同构包：`ride-std`（4 个纯安全核心模块，极简无危险权限对话核心）与 `ride-std-ext`（6 个可选扩展模块：`dispatch` / `subagents` / `mcp` / `time` / `novel` / `foundry`）。** `crates/ride-std/module.json` 与 `crates/ride-std-ext/module.json` 分别声明它们；下面所有命令都按这两个声明来。
 
 ---
 
@@ -16,9 +16,9 @@ agent；可能在 Linux、macOS 或 Windows 上。这里每条命令都是纯 `c
 ① cargo build --release -p ride-std-agent -p ride-std-provider \
        -p ride-std-peer -p ride-std-chat \
        -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-       -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
+       -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
        --target wasm32-wasip3
-        →  target/wasm32-wasip3/release/ride_std_*.wasm（4 个核心 + 5 个扩展 wasm + module.json + ui/）
+        →  target/wasm32-wasip3/release/ride_std_*.wasm（4 个核心 + 6 个扩展 + ride-js-runtime wasm + module.json + ui/）
            开发/测试热安装：运行 node scripts/package-ride-std.mjs --module all 产出 dist/ride-std.oci、dist/ride-std-ext.oci 与 .oci.tar.gz（另可加 --stage-only 写出暂存目录）
         ↓   通过 OCI 热安装把 module 写入目标 home 的 modules/ride-std/（及按需安装的 modules/ride-std-ext/）
 ② cargo build -p ride-cli          →  target/<profile>/ride      TUI / CLI
@@ -44,7 +44,7 @@ AsyncAPI 通道权限全部批准的 module。所以「引擎」和第三方 mod
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --format oci --tag dev
 ```
@@ -73,11 +73,11 @@ node scripts/package-ride-std.mjs --module all --format oci --tag dev
 ### 3.1 Linux（服务器，主构建机）
 
 ```bash
-# ① 4 个纯安全核心 + 5 个扩展模块 + module.json + ui/
+# ① 4 个纯安全核心 + 6 个扩展模块 + ride-js-runtime + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 
@@ -105,7 +105,7 @@ export ANDROID_NDK_HOME=$NDK_HOME
 cargo build --release -p ride-std-agent -p ride-std-provider \
     -p ride-std-peer -p ride-std-chat \
     -p ride-std-ext-dispatch -p ride-std-ext-subagents \
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter \
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime \
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 cargo build --release -p ride-cli
@@ -168,11 +168,11 @@ adb reverse --list               # 完整性检查：以上两行都在才继续
 标准行为。
 
 ```powershell
-# ① 4 个纯安全核心 + 5 个扩展模块 + module.json + ui/
+# ① 4 个纯安全核心 + 6 个扩展模块 + ride-js-runtime + module.json + ui/
 cargo build --release -p ride-std-agent -p ride-std-provider `
     -p ride-std-peer -p ride-std-chat `
     -p ride-std-ext-dispatch -p ride-std-ext-subagents `
-    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-counter `
+    -p ride-std-ext-mcp -p ride-std-ext-time -p ride-std-ext-novel -p ride-std-ext-foundry -p ride-js-runtime `
     --target wasm32-wasip3
 node scripts/package-ride-std.mjs --module all --stage-only
 

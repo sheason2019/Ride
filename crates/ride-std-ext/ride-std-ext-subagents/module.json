@@ -21,8 +21,7 @@
       "peerExtPanels": {"address":"peer/ext/panels"},
       "peerExtPanelAction": {"address":"peer/ext/panel-action"},
       "peerExtChrome": {"address":"peer/ext/chrome"},
-      "peerExtChanged": {"address":"peer/ext/changed"},
-      "kernelExtLicenses": {"address":"kernel/ext/licenses"}
+      "peerExtChanged": {"address":"peer/ext/changed"}
     },
     "operations": {
       "callAgentApi": {"action":"send","channel":{"$ref":"#/channels/agentSessionApi"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/agentSessionApi/messages/request"}],"reply":{"channel":{"$ref":"#/channels/agentSessionApi"},"messages":[{"$ref":"#/channels/agentSessionApi/messages/reply"}]}},
@@ -35,8 +34,7 @@
       "onPanels": {"action":"receive","channel":{"$ref":"#/channels/peerExtPanels"},"x-mode":"gather","x-locality":"local"},
       "onPanelAction": {"action":"receive","channel":{"$ref":"#/channels/peerExtPanelAction"},"x-mode":"gather","x-locality":"local"},
       "onChrome": {"action":"receive","channel":{"$ref":"#/channels/peerExtChrome"},"x-mode":"gather","x-locality":"local"},
-      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true},
-      "onKernelLicenses": {"action":"receive","channel":{"$ref":"#/channels/kernelExtLicenses"},"x-mode":"gather","x-locality":"any"}
+      "notifyPeerChanged": {"action":"send","channel":{"$ref":"#/channels/peerExtChanged"},"x-mode":"request","x-locality":"local","x-optional":true}
     }
   }
 }

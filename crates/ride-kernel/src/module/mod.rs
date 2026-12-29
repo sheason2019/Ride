@@ -28,7 +28,7 @@ mod deps;
 pub(crate) mod distribute;
 pub use crate::identity;
 mod install;
-mod install_helpers;
+pub(crate) mod install_helpers;
 mod layout;
 mod lifecycle;
 pub mod oci;
@@ -161,6 +161,14 @@ pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> 
     let copy_result = (|| -> Result<(), String> {
         std::fs::write(staging.join(archive::MANIFEST), bundled.json.as_bytes())
             .map_err(|err| err.to_string())?;
+        if source_dir.join(archive::LICENSE).exists() {
+            let src = confined_source_file(
+                &canon_source,
+                source_dir,
+                std::path::Path::new(archive::LICENSE),
+            )?;
+            link_or_copy(&src, &staging.join(archive::LICENSE)).map_err(|err| err.to_string())?;
+        }
         if let Some(wasm) = manifest.wasm.as_deref() {
             let rel = archive::safe_relative(wasm)?;
             let src = confined_source_file(&canon_source, source_dir, &rel)?;

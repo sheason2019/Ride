@@ -105,7 +105,6 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
             crate::contract::channels::AGENT_EXT_TOOL_EXECUTE_SELF,
             crate::contract::channels::AGENT_EXT_COMPACTION_FACTS,
             crate::contract::channels::AGENT_EVENTS_BUS,
-            crate::contract::channels::KERNEL_EXT_LICENSES,
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -129,10 +128,6 @@ impl exports::ride::kernel::module_guest::Guest for SubagentsComponent {
                                 let frame = d.payload();
                                 on_agent_event(&frame).await;
                                 Ok(Vec::new())
-                            }
-                            crate::contract::channels::KERNEL_EXT_LICENSES => {
-                                Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json"))
-                                    .to_vec())
                             }
                             other => Err(format!(
                                 "ride-std-ext-subagents does not listen on `{other}`"

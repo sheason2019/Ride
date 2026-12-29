@@ -90,16 +90,6 @@ export const MODULE_CONFIGS = {
     manifestPath: "crates/ride-std-ext/ride-std-ext-time/module.json",
     description: "Ride optional timestamp annotation aspect module",
   },
-  "ride-std-ext-counter": {
-    group: "ride-std-ext",
-    displayName: "Counter MiniApp",
-    category: "extensions",
-    tags: ["extension", "miniapp", "example"],
-    manifestPath: "crates/ride-std-ext/ride-std-ext-counter/module.json",
-    description: "Shared counter MiniApp example for ride-std-chat",
-    uiTarget: "counter",
-    uiSource: "crates/ride-std/ui/dist/counter",
-  },
   "ride-std-ext-novel": {
     group: "ride-std-ext",
     displayName: "Dynamic Novel",
@@ -143,6 +133,7 @@ const OCI_EMPTY_CONFIG_MEDIA_TYPE = "application/vnd.oci.empty.v1+json";
 const WASM_CONFIG_MEDIA_TYPE = "application/vnd.wasm.config.v0+json";
 const RIDE_WASM_MEDIA_TYPE = "application/wasm";
 const RIDE_MODULE_METADATA_MEDIA_TYPE = "application/vnd.ride.module.v1+json";
+const RIDE_LICENSE_MEDIA_TYPE = "application/vnd.ride.license.v1+json";
 const RIDE_ASSETS_LAYER_MEDIA_TYPE = "application/vnd.ride.assets.v1.tar+gzip";
 const RIDE_CANDIDATE_MEDIA_TYPE = "application/vnd.ride.candidate.v1+json";
 const CANDIDATE_CATALOG_NAME = "ride-candidates";
@@ -629,6 +620,41 @@ function resolveWasmSource(wasmDir, wasmRel) {
   return src;
 }
 
+function readOptionalLicenseFile(root, modCfg) {
+  const licensePath = path.join(path.dirname(path.join(root, modCfg.manifestPath)), "license.json");
+  if (!fs.existsSync(licensePath)) return null;
+  const bytes = fs.readFileSync(licensePath);
+  const parsed = JSON.parse(bytes.toString("utf8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${licensePath}: must be a JSON object`);
+  }
+  let declaredLicense = null;
+  if (parsed.license !== undefined) {
+    if (typeof parsed.license !== "string" || !parsed.license.replace(/[\/\s]/g, "")) {
+      throw new Error(`${licensePath}: \`license\` must be a non-empty SPDX expression`);
+    }
+    declaredLicense = parsed.license.trim();
+  }
+  if (parsed.dependencies !== undefined) {
+    if (!Array.isArray(parsed.dependencies)) {
+      throw new Error(`${licensePath}: \`dependencies\` must be an array`);
+    }
+    for (let i = 0; i < parsed.dependencies.length; i += 1) {
+      const dep = parsed.dependencies[i];
+      if (!dep || typeof dep !== "object" || Array.isArray(dep)) {
+        throw new Error(`${licensePath}: \`dependencies[${i}]\` must be an object`);
+      }
+      if (typeof dep.name !== "string" || !dep.name.trim()) {
+        throw new Error(`${licensePath}: \`dependencies[${i}].name\` must be non-empty`);
+      }
+      if (typeof dep.license !== "string" || !dep.license.replace(/[\/\s]/g, "")) {
+        throw new Error(`${licensePath}: \`dependencies[${i}].license\` must be non-empty`);
+      }
+    }
+  }
+  return { bytes, declaredLicense };
+}
+
 function stageModule(root, wasmDir, modName, modCfg, allowMissingAssets = false) {
   const { raw, manifest } = readManifest(root, modCfg);
   const targetDir = path.join(wasmDir, "staged", modName);
@@ -641,6 +667,10 @@ function stageModule(root, wasmDir, modName, modCfg, allowMissingAssets = false)
     fs.copyFileSync(src, dest);
   }
   fs.writeFileSync(path.join(targetDir, "module.json"), raw);
+  const licenseFile = readOptionalLicenseFile(root, modCfg);
+  if (licenseFile) {
+    fs.writeFileSync(path.join(targetDir, "license.json"), licenseFile.bytes);
+  }
   const assets = collectAssets(root, wasmDir, modName, manifest, modCfg, allowMissingAssets);
   if (assets) {
     for (const { src, arcname } of assets.files) {
@@ -723,6 +753,19 @@ function packageOciRelease(
     },
   });
 
+  const licenseFile = readOptionalLicenseFile(root, modCfg);
+  if (licenseFile) {
+    const licenseDesc = writeBlob(licenseFile.bytes);
+    layers.push({
+      mediaType: RIDE_LICENSE_MEDIA_TYPE,
+      digest: licenseDesc.digest,
+      size: licenseDesc.size,
+      annotations: {
+        "org.opencontainers.image.title": "license.json",
+      },
+    });
+  }
+
   const assets = collectAssets(root, wasmDir, modName, manifest, modCfg);
   if (assets) {
     const gzBytes = buildDeterministicTarGz(assets.files);
@@ -752,7 +795,7 @@ function packageOciRelease(
     "org.opencontainers.image.version": version,
     "org.opencontainers.image.created": builtAt,
     "org.opencontainers.image.revision": gitSha,
-    "org.opencontainers.image.licenses": "MIT OR Apache-2.0",
+    "org.opencontainers.image.licenses": licenseFile?.declaredLicense ?? "MIT OR Apache-2.0",
     "dev.ride.module.id": id,
     "dev.ride.module.essential": String(Boolean(manifest.essential)),
     "dev.ride.protocol": protocol,

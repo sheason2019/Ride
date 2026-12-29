@@ -43,7 +43,6 @@ async fn start_central(ctx: ModuleContext) -> Result<(), String> {
         control::CATALOG_CHANNEL,
         control::PROVIDERS_CHANNEL,
         streams::STREAM_CHANNEL,
-        crate::contract::channels::KERNEL_EXT_LICENSES,
     ];
     let mut subs = Vec::with_capacity(channels.len());
     for ch in channels {
@@ -81,9 +80,6 @@ async fn dispatch(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
         control::CONFIG_CHANGED_CHANNEL => {
             control::handle_config_changed(&d.payload()).await?;
             Ok(Vec::new())
-        }
-        crate::contract::channels::KERNEL_EXT_LICENSES => {
-            Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")).to_vec())
         }
         other => Err(format!("ride-std-provider does not listen on `{other}`")),
     }

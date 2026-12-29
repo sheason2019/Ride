@@ -9,8 +9,6 @@ description = "Interactive dynamic novel MiniApp with agent co-creation tools, h
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 futures = "0.3"

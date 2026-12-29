@@ -1,6 +1,5 @@
 [workspace]
 members = [
-    "crates/ride-license-build",
     "crates/ride-kernel",
     "crates/ride-std/ride-std-agent",
     "crates/ride-std/ride-std-provider",
@@ -10,7 +9,6 @@ members = [
     "crates/ride-std-ext/ride-std-ext-subagents",
     "crates/ride-std-ext/ride-std-ext-mcp",
     "crates/ride-std-ext/ride-std-ext-time",
-    "crates/ride-std-ext/ride-std-ext-counter",
     "crates/ride-std-ext/ride-std-ext-novel",
     "crates/ride-std-ext/ride-std-ext-foundry",
     "crates/ride-std-ext/ride-js-runtime",
@@ -22,7 +20,6 @@ resolver = "2"
 # The ride-std modules are wasm-only components built for wasm32-wasip3 and
 # exercised through ride-kernel integration tests.
 default-members = [
-    "crates/ride-license-build",
     "crates/ride-kernel",
     "crates/ride-ratatui",
     "crates/ride-cli",
@@ -143,9 +140,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.ride-std-ext-time]
-opt-level = "s"
-
-[profile.release.package.ride-std-ext-counter]
 opt-level = "s"
 
 [profile.release.package.ride-std-ext-foundry]

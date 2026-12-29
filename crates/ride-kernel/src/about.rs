@@ -1,8 +1,10 @@
 //! Canonical open-source license & dependency attribution model shared by
 //! `ride-tauri` (`about_info`) and `ride-cli` (`ride about`).
 //!
-//! Modules declare their runtime dependencies dynamically over the built-in
-//! `kernel/ext/licenses` gather channel using [`ModuleLicenseContribution`].
+//! Modules declare their own license and third-party open-source attributions
+//! statically via an optional package-root `license.json` file ([`LicenseManifest`]),
+//! packed into OCI layer `application/vnd.ride.license.v1+json` and read by
+//! Central over `kernel/modules` (`ModuleOp::Licenses`).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::build_info::BuildInfo;
 use crate::standard_licenses::standard_license_text;
-use crate::zenoh_proto::ContributionData;
 
 /// Ride's own workspace license expression (matching root `Cargo.toml`).
 pub const APP_LICENSE: &str = "MIT OR Apache-2.0";
@@ -33,13 +34,31 @@ pub struct DeclaredDependency {
     pub notice: Option<String>,
 }
 
-/// Wire payload returned on `kernel/ext/licenses` and stored in `licenses.json`.
+/// Static package-root `license.json` payload shared by host binaries and Ride modules.
+///
+/// Both fields are optional: a module may declare its own SPDX `license`, credit
+/// bundled third-party open-source `dependencies`, both, or omit `license.json`
+/// altogether when it bundles no third-party open-source software.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModuleLicenseContribution {
+pub struct LicenseManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<DeclaredDependency>,
 }
 
-/// Kind of attribution source contributing dependencies to an [`AboutReport`].
+/// Static `license.json` record returned by Central for one installed module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledModuleLicense {
+    pub id: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<LicenseManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Kind of attribution source contributing to an [`AboutReport`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AboutSourceKind {
@@ -47,13 +66,15 @@ pub enum AboutSourceKind {
     Module,
 }
 
-/// Summary row for one host or module source that contributed dependencies.
+/// Summary row for one host or module source that declared a license or dependencies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AboutSourceSummary {
     pub id: String,
     pub kind: AboutSourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     pub dependency_count: usize,
 }
 
@@ -199,10 +220,39 @@ pub fn extract_spdx_ids(normalized_expr: &str) -> Vec<String> {
     out
 }
 
-/// Parses and validates a host binary's embedded `licenses.json` payload.
-pub fn parse_license_contribution(raw: &[u8]) -> Result<ModuleLicenseContribution, String> {
-    serde_json::from_slice::<ModuleLicenseContribution>(raw)
-        .map_err(|err| format!("invalid license contribution JSON: {err}"))
+/// Parses a `license.json` payload without rejecting individual incomplete dependency rows
+/// (those are surfaced as warnings when building an [`AboutReport`]).
+pub fn parse_license_file(raw: &[u8]) -> Result<LicenseManifest, String> {
+    serde_json::from_slice::<LicenseManifest>(raw)
+        .map_err(|err| format!("invalid license.json: {err}"))
+}
+
+/// Strictly validates a `license.json` payload at check/pack time: valid JSON object,
+/// non-empty SPDX expression if `license` is present, and non-empty `name` + `license`
+/// on every dependency entry.
+pub fn validate_license_file(raw: &[u8]) -> Result<LicenseManifest, String> {
+    let mut manifest = parse_license_file(raw)?;
+    if let Some(raw_lic) = manifest.license.as_deref() {
+        let norm = normalize_spdx_license(raw_lic);
+        if norm.is_empty() {
+            return Err("license.json: `license` must be a non-empty SPDX expression".into());
+        }
+        manifest.license = Some(norm);
+    }
+    for (idx, dep) in manifest.dependencies.iter().enumerate() {
+        if dep.name.trim().is_empty() {
+            return Err(format!(
+                "license.json: `dependencies[{idx}].name` must be non-empty"
+            ));
+        }
+        if normalize_spdx_license(&dep.license).is_empty() {
+            return Err(format!(
+                "license.json: `dependencies[{idx}].license` for `{}` must be non-empty",
+                dep.name.trim()
+            ));
+        }
+    }
+    Ok(manifest)
 }
 
 #[derive(Default)]
@@ -217,129 +267,137 @@ struct DepAccumulator {
     used_by: BTreeSet<String>,
 }
 
-fn ingest_contribution(
-    source_id: &str,
-    kind: AboutSourceKind,
-    version: Option<String>,
-    contribution: ModuleLicenseContribution,
-    acc: &mut BTreeMap<(String, String, Option<String>), DepAccumulator>,
-    sources: &mut Vec<AboutSourceSummary>,
-    warnings: &mut Vec<AboutGatherWarning>,
-) {
-    let mut valid_count = 0usize;
-    for dep in contribution.dependencies {
-        let name = dep.name.trim().to_string();
-        let license = normalize_spdx_license(&dep.license);
-        if name.is_empty() || license.is_empty() {
-            warnings.push(AboutGatherWarning {
-                source: source_id.to_string(),
-                message: format!(
-                    "skipped dependency with empty name or license (`{}` / `{}`)",
-                    dep.name, dep.license
-                ),
-            });
-            continue;
-        }
-        let dep_version = non_empty_trimmed(dep.version.as_deref());
-        let key = (license.clone(), name.clone(), dep_version.clone());
-        let entry = acc.entry(key).or_insert_with(|| DepAccumulator {
-            name,
-            version: dep_version,
-            license,
-            ..Default::default()
-        });
-        if let Some(eco) = non_empty_trimmed(dep.ecosystem.as_deref()) {
-            entry.ecosystems.insert(eco);
-        }
-        if entry.repository.is_none() {
-            entry.repository = valid_http_url(dep.repository.as_deref());
-        }
-        if entry.authors.is_none() {
-            entry.authors = non_empty_trimmed(dep.authors.as_deref());
-        }
-        if let Some(notice) = non_empty_trimmed(dep.notice.as_deref()) {
-            entry.notices.insert(notice);
-        }
-        entry.used_by.insert(source_id.to_string());
-        valid_count += 1;
-    }
-    sources.push(AboutSourceSummary {
-        id: source_id.to_string(),
-        kind,
-        version,
-        dependency_count: valid_count,
-    });
+#[derive(Default)]
+struct ReportAcc {
+    deps: BTreeMap<(String, String, Option<String>), DepAccumulator>,
+    sources: Vec<AboutSourceSummary>,
+    license_texts: BTreeMap<String, String>,
+    warnings: Vec<AboutGatherWarning>,
 }
 
-/// Builds a canonical [`AboutReport`] from a host binary's embedded license
-/// JSON plus live `kernel/ext/licenses` gather replies from mounted modules.
+impl ReportAcc {
+    fn collect_standard_texts(&mut self, expr: &str) {
+        for id in extract_spdx_ids(expr) {
+            if !self.license_texts.contains_key(&id)
+                && let Some(text) = standard_license_text(&id)
+            {
+                self.license_texts.insert(id, text.to_string());
+            }
+        }
+    }
+
+    fn ingest(
+        &mut self,
+        source_id: &str,
+        kind: AboutSourceKind,
+        version: Option<String>,
+        manifest: LicenseManifest,
+    ) {
+        let source_license = manifest
+            .license
+            .as_deref()
+            .map(normalize_spdx_license)
+            .filter(|s| !s.is_empty());
+        if let Some(lic) = source_license.as_deref() {
+            self.collect_standard_texts(lic);
+        }
+
+        let mut valid_count = 0usize;
+        for dep in manifest.dependencies {
+            let name = dep.name.trim().to_string();
+            let license = normalize_spdx_license(&dep.license);
+            if name.is_empty() || license.is_empty() {
+                self.warnings.push(AboutGatherWarning {
+                    source: source_id.to_string(),
+                    message: format!(
+                        "skipped dependency with empty name or license (`{}` / `{}`)",
+                        dep.name, dep.license
+                    ),
+                });
+                continue;
+            }
+            let dep_version = non_empty_trimmed(dep.version.as_deref());
+            let key = (license.clone(), name.clone(), dep_version.clone());
+            let entry = self.deps.entry(key).or_insert_with(|| DepAccumulator {
+                name,
+                version: dep_version,
+                license,
+                ..Default::default()
+            });
+            if let Some(eco) = non_empty_trimmed(dep.ecosystem.as_deref()) {
+                entry.ecosystems.insert(eco);
+            }
+            if entry.repository.is_none() {
+                entry.repository = valid_http_url(dep.repository.as_deref());
+            }
+            if entry.authors.is_none() {
+                entry.authors = non_empty_trimmed(dep.authors.as_deref());
+            }
+            if let Some(notice) = non_empty_trimmed(dep.notice.as_deref()) {
+                entry.notices.insert(notice);
+            }
+            entry.used_by.insert(source_id.to_string());
+            valid_count += 1;
+        }
+        self.sources.push(AboutSourceSummary {
+            id: source_id.to_string(),
+            kind,
+            version,
+            license: source_license,
+            dependency_count: valid_count,
+        });
+    }
+}
+
+/// Builds a canonical [`AboutReport`] from a host binary's embedded `license.json`
+/// plus static `license.json` files read from installed Central modules.
 pub fn build_about_report(
     peer: BuildInfo,
     central: Option<CentralAboutInfo>,
     host_source: (&str, &str, &[u8]),
-    module_versions: &BTreeMap<String, String>,
-    gathered: &[ContributionData],
-    mut warnings: Vec<AboutGatherWarning>,
+    module_licenses: &[InstalledModuleLicense],
+    warnings: Vec<AboutGatherWarning>,
 ) -> AboutReport {
-    let mut acc: BTreeMap<(String, String, Option<String>), DepAccumulator> = BTreeMap::new();
-    let mut sources = Vec::new();
+    let mut acc = ReportAcc {
+        warnings,
+        ..Default::default()
+    };
+    acc.collect_standard_texts(APP_LICENSE);
 
     let (host_id, host_ver, host_raw) = host_source;
-    match parse_license_contribution(host_raw) {
-        Ok(contrib) => ingest_contribution(
+    match parse_license_file(host_raw) {
+        Ok(manifest) => acc.ingest(
             host_id,
             AboutSourceKind::Host,
             Some(host_ver.to_string()),
-            contrib,
-            &mut acc,
-            &mut sources,
-            &mut warnings,
+            manifest,
         ),
         Err(err) => {
             eprintln!("about: failed to parse host `{host_id}` licenses: {err}");
-            warnings.push(AboutGatherWarning {
+            acc.warnings.push(AboutGatherWarning {
                 source: host_id.to_string(),
                 message: err,
             });
         }
     }
 
-    for item in gathered {
-        let src_id = item.source.as_str();
-        let raw = match &item.outcome {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                eprintln!("about: license gather contributor `{src_id}` failed: {err}");
-                warnings.push(AboutGatherWarning {
-                    source: src_id.to_string(),
-                    message: err.clone(),
-                });
-                continue;
-            }
+    for item in module_licenses {
+        if let Some(err) = &item.error {
+            eprintln!("about: invalid license.json for `{}`: {err}", item.id);
+            acc.warnings.push(AboutGatherWarning {
+                source: item.id.clone(),
+                message: err.clone(),
+            });
+            continue;
+        }
+        let Some(manifest) = item.manifest.clone() else {
+            continue;
         };
-        let contrib = match parse_license_contribution(raw) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                eprintln!("about: invalid license contribution from `{src_id}`: {err}");
-                warnings.push(AboutGatherWarning {
-                    source: src_id.to_string(),
-                    message: err,
-                });
-                continue;
-            }
-        };
-        ingest_contribution(
-            src_id,
-            AboutSourceKind::Module,
-            module_versions.get(src_id).cloned(),
-            contrib,
-            &mut acc,
-            &mut sources,
-            &mut warnings,
-        );
+        let version = non_empty_trimmed(Some(item.version.as_str()));
+        acc.ingest(&item.id, AboutSourceKind::Module, version, manifest);
     }
 
-    sources.sort_by(|a, b| {
+    acc.sources.sort_by(|a, b| {
         let rank = |k: AboutSourceKind| match k {
             AboutSourceKind::Host => 0u8,
             AboutSourceKind::Module => 1u8,
@@ -347,10 +405,9 @@ pub fn build_about_report(
         (rank(a.kind), &a.id).cmp(&(rank(b.kind), &b.id))
     });
 
-    let total_dependencies = acc.len();
+    let total_dependencies = acc.deps.len();
     let mut grouped: BTreeMap<String, Vec<AggregatedDependency>> = BTreeMap::new();
-    let mut license_texts = BTreeMap::new();
-    for ((license, _, _), dep) in acc {
+    for ((license, _, _), dep) in acc.deps {
         grouped
             .entry(license)
             .or_default()
@@ -378,10 +435,10 @@ pub fn build_about_report(
             });
             let spdx_ids = extract_spdx_ids(&license);
             for id in &spdx_ids {
-                if !license_texts.contains_key(id)
+                if !acc.license_texts.contains_key(id)
                     && let Some(text) = standard_license_text(id)
                 {
-                    license_texts.insert(id.clone(), text.to_string());
+                    acc.license_texts.insert(id.clone(), text.to_string());
                 }
             }
             LicenseGroup {
@@ -400,18 +457,17 @@ pub fn build_about_report(
         app_license: APP_LICENSE.to_string(),
         peer,
         central,
-        sources,
+        sources: acc.sources,
         license_groups,
-        license_texts,
+        license_texts: acc.license_texts,
         total_dependencies,
-        warnings,
+        warnings: acc.warnings,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::foundation::ModuleKey;
     use serde_json::json;
 
     #[test]
@@ -443,8 +499,22 @@ mod tests {
     }
 
     #[test]
+    fn validates_optional_license_and_dependencies() {
+        let only_lic = validate_license_file(br#"{"license":"Apache-2.0 / MIT"}"#).unwrap();
+        assert_eq!(only_lic.license.as_deref(), Some("MIT OR Apache-2.0"));
+        assert!(only_lic.dependencies.is_empty());
+
+        assert!(validate_license_file(br#"{"license":"   "}"#).is_err());
+        assert!(
+            validate_license_file(br#"{"dependencies":[{"name":"","license":"MIT"}]}"#).is_err()
+        );
+        assert!(validate_license_file(br#"{"dependencies":[{"name":"x","license":""}]}"#).is_err());
+    }
+
+    #[test]
     fn deduplicates_dependencies_across_host_and_modules_and_surfaces_warnings() {
         let host_json = serde_json::to_vec(&json!({
+            "license": "MIT OR Apache-2.0",
             "dependencies": [
                 {
                     "name": "serde",
@@ -465,53 +535,66 @@ mod tests {
         }))
         .unwrap();
 
-        let mod_ok = ContributionData {
-            source: ModuleKey::new("local/alpha"),
-            outcome: Ok(serde_json::to_vec(&json!({
-                "dependencies": [
-                    {
-                        "name": "serde",
-                        "version": "1.0.219",
-                        "license": "Apache-2.0 OR MIT",
-                        "ecosystem": "cargo",
-                        "notice": "Custom notice"
-                    },
-                    {
-                        "name": "",
-                        "license": "MIT"
-                    }
-                ]
-            }))
-            .unwrap()),
+        let mod_ok = InstalledModuleLicense {
+            id: "local/alpha".into(),
+            version: "0.2.0".into(),
+            manifest: Some(
+                parse_license_file(
+                    &serde_json::to_vec(&json!({
+                        "license": "BSD-3-Clause",
+                        "dependencies": [
+                            {
+                                "name": "serde",
+                                "version": "1.0.219",
+                                "license": "Apache-2.0 OR MIT",
+                                "ecosystem": "cargo",
+                                "notice": "Custom notice"
+                            },
+                            {
+                                "name": "",
+                                "license": "MIT"
+                            }
+                        ]
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+            ),
+            error: None,
         };
-        let mod_bad = ContributionData {
-            source: ModuleKey::new("local/broken"),
-            outcome: Ok(b"{not-json".to_vec()),
+        let mod_undeclared = InstalledModuleLicense {
+            id: "local/scratch".into(),
+            version: "0.1.0".into(),
+            manifest: None,
+            error: None,
         };
-        let mod_err = ContributionData {
-            source: ModuleKey::new("local/failed"),
-            outcome: Err("boom".into()),
+        let mod_bad = InstalledModuleLicense {
+            id: "local/broken".into(),
+            version: "0.1.0".into(),
+            manifest: None,
+            error: Some("invalid license.json: expected value".into()),
         };
-
-        let mut versions = BTreeMap::new();
-        versions.insert("local/alpha".to_string(), "0.2.0".to_string());
 
         let report = build_about_report(
             crate::build_info::BUILD_INFO,
             None,
             ("host/tauri", "0.1.2-dev.5", &host_json),
-            &versions,
-            &[mod_ok, mod_bad, mod_err],
+            &[mod_ok, mod_undeclared, mod_bad],
             Vec::new(),
         );
 
         assert_eq!(report.total_dependencies, 2);
         assert_eq!(report.sources.len(), 2);
         assert_eq!(report.sources[0].id, "host/tauri");
+        assert_eq!(
+            report.sources[0].license.as_deref(),
+            Some("MIT OR Apache-2.0")
+        );
         assert_eq!(report.sources[1].id, "local/alpha");
         assert_eq!(report.sources[1].version.as_deref(), Some("0.2.0"));
+        assert_eq!(report.sources[1].license.as_deref(), Some("BSD-3-Clause"));
         assert_eq!(report.sources[1].dependency_count, 1);
-        assert_eq!(report.warnings.len(), 3);
+        assert_eq!(report.warnings.len(), 2);
 
         let dual_group = report
             .license_groups
@@ -529,6 +612,7 @@ mod tests {
         );
         assert!(report.license_texts.contains_key("MIT"));
         assert!(report.license_texts.contains_key("Apache-2.0"));
+        assert!(report.license_texts.contains_key("BSD-3-Clause"));
         assert!(report.license_texts.contains_key("ISC"));
 
         let isc_group = report

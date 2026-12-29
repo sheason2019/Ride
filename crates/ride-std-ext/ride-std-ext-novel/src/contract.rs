@@ -10,7 +10,6 @@ pub mod channels {
         "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-novel";
     pub const AGENT_SESSION_API: &str = "agent/session/api";
     pub const CHAT_EXT_MINIAPPS: &str = "chat/ext/miniapps";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const NOVEL_RPC: &str = "novel/rpc";
     pub const NOVEL_STREAM: &str = "novel/stream";
     pub const PROVIDER_CATALOG_READ: &str = "provider/catalog/read";

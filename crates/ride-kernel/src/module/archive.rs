@@ -12,6 +12,9 @@ pub const MAX_MODULE_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
 /// The manifest every OCI module package carries, at its root.
 pub const MANIFEST: &str = "module.json";
 
+/// Optional static license & third-party attribution manifest at the package root.
+pub const LICENSE: &str = "license.json";
+
 /// Whether `relative` is a path a module may contain: relative, inside the
 /// module, no drive letter, no parent steps.
 pub fn safe_relative(relative: &str) -> Result<PathBuf, String> {
