@@ -1,13 +1,13 @@
 {
   "id": "ghcr.io/sheason2019/ride-std-ext-dispatch",
-  "version": "0.1.2-rc.1",
+  "version": "0.1.2-rc.2",
   "protocol": "0.1.2",
   "wasm": "ride_std_ext_dispatch.wasm",
   "asyncapi": {
     "asyncapi": "3.0.0",
     "info": {
       "title": "ride-std-ext-dispatch",
-      "version": "0.1.2-rc.1",
+      "version": "0.1.2-rc.2",
       "description": "Isomorphic dispatch module providing machine tools across central and peer nodes."
     },
     "channels": {
