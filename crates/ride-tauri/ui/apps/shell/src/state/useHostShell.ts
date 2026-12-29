@@ -15,6 +15,7 @@ import {
   type RuntimeApprovalDecision,
   type SharedStateMap,
   type SyncedUiModule,
+  type UpdateChannel,
 } from './hostTypes';
 import type { RideShellPreferences } from '@ride/sdk';
 import type { ThemePreference } from '@ride/tokens';
@@ -52,6 +53,12 @@ function themeFromState(state: SharedStateMap): ThemePreference {
 
 function localeFromState(state: SharedStateMap): LocalePreference {
   return state.locale === 'en' || state.locale === 'zh' ? state.locale : 'system';
+}
+
+function updateChannelFromState(state: SharedStateMap): UpdateChannel | null {
+  return state.update_channel === 'stable' || state.update_channel === 'beta'
+    ? state.update_channel
+    : null;
 }
 
 function deriveConnectionReady(status: BootStatus): boolean {
@@ -95,8 +102,10 @@ export function useHostShell(customBridge?: HostBridge) {
 
   const modules = rawModules ?? EMPTY_MODULES;
   const modulesLoaded = rawModules !== null;
+  const sharedStateLoaded = rawSharedState !== null;
   const theme = rawSharedState ? themeFromState(rawSharedState) : readInitialThemePreference();
   const locale = rawSharedState ? localeFromState(rawSharedState) : 'system';
+  const updateChannel = rawSharedState ? updateChannelFromState(rawSharedState) : null;
 
   const connectionPhaseRef = useRef<'unknown' | ConnectionState['phase']>('unknown');
   const subscribedBridgeRef = useRef<HostBridge | null>(null);
@@ -419,6 +428,14 @@ export function useHostShell(customBridge?: HostBridge) {
     [patchSharedState],
   );
 
+  const setUpdateChannel = useCallback(
+    async (next: UpdateChannel): Promise<UpdateChannel> => {
+      const updated = await patchSharedState({ update_channel: next });
+      return updateChannelFromState(updated) ?? next;
+    },
+    [patchSharedState],
+  );
+
   const refreshModules = useCallback(async () => {
     if (!ready) {
       return;
@@ -516,6 +533,7 @@ export function useHostShell(customBridge?: HostBridge) {
     booting,
     ready,
     connectionReady,
+    sharedStateLoaded,
     url,
     remoteUrl,
     centrals,
@@ -529,6 +547,7 @@ export function useHostShell(customBridge?: HostBridge) {
     error,
     theme,
     locale,
+    updateChannel,
     workspaceLoc,
     openCentralPage,
     openEntry,
@@ -537,6 +556,7 @@ export function useHostShell(customBridge?: HostBridge) {
     retrySync,
     setTheme,
     setLocale,
+    setUpdateChannel,
     switchCentral,
     forgetCentral,
     refreshModules,

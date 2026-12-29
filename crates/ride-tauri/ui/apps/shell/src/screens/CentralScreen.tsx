@@ -40,6 +40,7 @@ import { CentralConnectDialog } from '../components/CentralConnectDialog';
 import type { LocalePreference } from '../i18n';
 import { useDesktopWindowChrome } from '../layout/DesktopWindowChrome';
 import { useModuleManager } from '../state/useModuleManager';
+import type { AppUpdaterController } from '../state/useAppUpdater';
 import type { HostBridge } from '../state/hostBridge';
 import { useBackHandler } from '../state/backStack';
 import { formatFailureSummary } from '../state/hostFailure';
@@ -62,6 +63,7 @@ import { ResourceMonitorView } from './central/ResourceMonitorView';
 
 export interface CentralScreenProps {
   bridge: HostBridge;
+  updater?: AppUpdaterController;
   booting: boolean;
   ready: boolean;
   connectionReady: boolean;
@@ -106,6 +108,7 @@ function formatEndpoint(rawUrl: string): string {
 
 export function CentralScreen({
   bridge,
+  updater,
   booting,
   ready,
   connectionReady,
@@ -780,6 +783,7 @@ export function CentralScreen({
             <AboutView
               key="about"
               bridge={bridge}
+              updater={updater}
               drillDirection={effectiveDrillDirection}
               onBack={backFromAbout}
             />
@@ -961,6 +965,7 @@ export function CentralScreen({
         <CentralAppSettingsButton
           theme={theme}
           locale={locale}
+          availableUpdateVersion={updater?.availableVersion}
           onChangeTheme={onChangeTheme}
           onChangeLocale={onChangeLocale}
           onOpenResources={bridge.subscribeResourceStats ? openResources : undefined}

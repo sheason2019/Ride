@@ -1,6 +1,7 @@
 pub mod boot;
 pub mod central;
 pub mod modules;
+pub mod updater;
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -101,6 +102,7 @@ pub struct HostStateInner {
     app_handle: OnceLock<tauri::AppHandle>,
     last_window_state: Mutex<Option<(bool, bool)>>,
     macos_entering_fullscreen_until_ms: AtomicU64,
+    updater_state: updater::UpdaterRuntimeState,
 }
 
 impl HostStateInner {
@@ -134,7 +136,12 @@ impl HostStateInner {
             app_handle: OnceLock::new(),
             last_window_state: Mutex::new(None),
             macos_entering_fullscreen_until_ms: AtomicU64::new(0),
+            updater_state: updater::UpdaterRuntimeState::default(),
         }
+    }
+
+    pub fn updater(&self) -> &updater::UpdaterRuntimeState {
+        &self.updater_state
     }
 
     pub fn paths(&self) -> &RidePaths {

@@ -2,10 +2,15 @@ package com.ride.app
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.core.content.FileProvider
+import java.io.File
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -34,6 +39,54 @@ class MainActivity : TauriActivity() {
       val next = pendingHashRoute ?: return ""
       pendingHashRoute = null
       return next
+    }
+
+    @JavascriptInterface
+    fun installApk(apkPath: String): String {
+      val trimmed = apkPath.trim()
+      if (trimmed.isEmpty()) return "error:empty apk path"
+      val apkFile = try {
+        val updatesDir = File(cacheDir, "updates").canonicalFile
+        val resolved = File(trimmed).canonicalFile
+        val allowedPrefix = updatesDir.path + File.separator
+        if (!resolved.path.startsWith(allowedPrefix) || !resolved.isFile || !resolved.name.endsWith(".apk")) {
+          return "error:invalid apk path"
+        }
+        resolved
+      } catch (e: Exception) {
+        return "error:${e.message ?: e.javaClass.simpleName}"
+      }
+      if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+          !packageManager.canRequestPackageInstalls()
+      ) {
+        return try {
+          val settingsIntent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:$packageName"),
+          ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          startActivity(settingsIntent)
+          "permission_required"
+        } catch (e: Exception) {
+          "error:${e.message ?: e.javaClass.simpleName}"
+        }
+      }
+      return try {
+        val contentUri = FileProvider.getUriForFile(
+          this@MainActivity,
+          "$packageName.fileprovider",
+          apkFile,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+          setDataAndType(contentUri, "application/vnd.android.package-archive")
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(installIntent)
+        "started"
+      } catch (e: Exception) {
+        "error:${e.message ?: e.javaClass.simpleName}"
+      }
     }
   }
 

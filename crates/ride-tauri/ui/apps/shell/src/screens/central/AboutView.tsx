@@ -32,9 +32,12 @@ import {
 import type { HostBridge } from '../../state/hostBridge';
 import { asHostFailure } from '../../state/hostBridge';
 import type { AboutReport, AboutSourceSummary, AggregatedDependency } from '../../state/hostTypes';
+import type { AppUpdaterController } from '../../state/useAppUpdater';
+import { AppUpdateSection } from './AppUpdateSection';
 
 export interface AboutViewProps {
   bridge: HostBridge;
+  updater?: AppUpdaterController;
   drillDirection: number;
   onBack: () => void;
 }
@@ -83,7 +86,7 @@ function collectTextsForIds(
   return out;
 }
 
-export function AboutView({ bridge, drillDirection, onBack }: AboutViewProps) {
+export function AboutView({ bridge, updater, drillDirection, onBack }: AboutViewProps) {
   const { t } = useTranslation();
   const [report, setReport] = useState<AboutReport | null>(null);
   const [loading, setLoading] = useState(true);
@@ -238,25 +241,28 @@ export function AboutView({ bridge, drillDirection, onBack }: AboutViewProps) {
           </GlassSectionEmpty>
         </GlassSection>
       ) : loadError && !report ? (
-        <GlassSection variant="card">
-          <GlassSectionHeader title={t('aboutTitle')} />
-          <div
-            role="alert"
-            className="glass-mosaic-rose flex items-start gap-2 px-4 py-3 text-xs text-destructive"
-          >
-            <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <span className="select-text">{loadError}</span>
-          </div>
-          <GlassSectionEmpty
-            action={
-              <Button variant="cobalt" size="sm" onClick={() => void fetchAbout()}>
-                {t('retry')}
-              </Button>
-            }
-          >
-            {t('aboutLoadFailed')}
-          </GlassSectionEmpty>
-        </GlassSection>
+        <>
+          <GlassSection variant="card">
+            <GlassSectionHeader title={t('aboutTitle')} />
+            <div
+              role="alert"
+              className="glass-mosaic-rose flex items-start gap-2 px-4 py-3 text-xs text-destructive"
+            >
+              <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span className="select-text">{loadError}</span>
+            </div>
+            <GlassSectionEmpty
+              action={
+                <Button variant="cobalt" size="sm" onClick={() => void fetchAbout()}>
+                  {t('retry')}
+                </Button>
+              }
+            >
+              {t('aboutLoadFailed')}
+            </GlassSectionEmpty>
+          </GlassSection>
+          {updater ? <AppUpdateSection updater={updater} /> : null}
+        </>
       ) : report ? (
         <>
           <GlassSection variant="card" data-testid="about-hero-section">
@@ -344,6 +350,8 @@ export function AboutView({ bridge, drillDirection, onBack }: AboutViewProps) {
               </span>
             </a>
           </GlassSection>
+
+          {updater ? <AppUpdateSection updater={updater} /> : null}
 
           <GlassSection variant="card" data-testid="about-dependencies-section">
             <GlassSectionHeader title={t('aboutDepsTitle')} count={visibleModules.length} />

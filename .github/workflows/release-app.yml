@@ -129,9 +129,11 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for k in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             if [ -z "${!k:-}" ]; then
               unset "$k"
             fi
@@ -139,13 +141,25 @@ jobs:
           if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
             export APPLE_SIGNING_IDENTITY="-"
           fi
-          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin
-          app_bundle="../../target/aarch64-apple-darwin/release/bundle/macos/Ride.app"
+          VER=$(node -p "require('./tauri.conf.json').version")
+          UPDATER_ARGS=()
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            UPDATER_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
+          node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target aarch64-apple-darwin ${UPDATER_ARGS[@]+"${UPDATER_ARGS[@]}"}
+          macos_dir="../../target/aarch64-apple-darwin/release/bundle/macos"
+          app_bundle="${macos_dir}/Ride.app"
           codesign --verify --deep --strict --verbose=2 "$app_bundle"
           codesign -dv --entitlements - "$app_bundle"
           plutil -lint "$app_bundle/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSExceptionDomains:localhost:NSIncludesSubdomains" "$app_bundle/Contents/Info.plist" | grep -qx "true"
           /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSExceptionDomains:localhost:NSExceptionAllowsInsecureHTTPLoads" "$app_bundle/Contents/Info.plist" | grep -qx "true"
+          if [ -f "${macos_dir}/Ride.app.tar.gz" ]; then
+            mv "${macos_dir}/Ride.app.tar.gz" "${macos_dir}/Ride_${VER}_aarch64.app.tar.gz"
+          fi
+          if [ -f "${macos_dir}/Ride.app.tar.gz.sig" ]; then
+            mv "${macos_dir}/Ride.app.tar.gz.sig" "${macos_dir}/Ride_${VER}_aarch64.app.tar.gz.sig"
+          fi
 
       - name: Build Tauri desktop bundle (Windows x86_64)
         if: runner.os == 'Windows'
@@ -154,13 +168,24 @@ jobs:
         env:
           RIDE_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
           RIDE_GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          for k in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!k:-}" ]; then
+              unset "$k"
+            fi
+          done
           VER=$(node -p "require('./tauri.conf.json').version")
+          UPDATER_ARGS=()
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            UPDATER_ARGS+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          fi
           if [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
-            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc
+            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc ${UPDATER_ARGS[@]+"${UPDATER_ARGS[@]}"}
           else
-            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc --bundles nsis
+            node ./ui/node_modules/@tauri-apps/cli/tauri.js build --ci --target x86_64-pc-windows-msvc --bundles nsis ${UPDATER_ARGS[@]+"${UPDATER_ARGS[@]}"}
           fi
 
       - name: Collect desktop installers
@@ -168,7 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist dist-desktop
-          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.msi' -o -name '*.exe' \) -exec cp {} dist-desktop/ \;
+          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.msi' -o -name '*.exe' -o -name '*.sig' \) -exec cp {} dist-desktop/ \;
           test -n "$(ls -A dist-desktop)"
           mv dist-desktop/* dist/
           rmdir dist-desktop
@@ -308,11 +333,66 @@ jobs:
     needs: [prepare, desktop, tauri-android]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      - name: Prepare release notes and updater manifests
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Ride ${RELEASE_TAG}"
+            echo ""
+            echo "- Commit: \`${GIT_SHA}\`"
+            echo "- Build time: \`${BUILD_TIME}\`"
+            echo "- Official OCI module catalog: \`ghcr.io/sheason2019/ride-candidates\`"
+            echo ""
+            echo "### Installation Notes"
+            echo "- **macOS**: Ad-hoc signed \`.dmg\` builds are not notarized by Apple. After dragging \`Ride.app\` to \`/Applications\`, try opening it once and click **Open Anyway** in **System Settings → Privacy & Security** (or clear quarantine via \`xattr -cr /Applications/Ride.app\`)."
+            if ls dist/*-debugsigned.apk >/dev/null 2>&1; then
+              echo "- **Android**: Signed with a CI test/debug keystore (\`apksigner\` v1/v2/v3) for direct sideload installation on devices without a release keystore; future release-key-signed updates require uninstalling the debug-signed build first."
+            fi
+          } > /tmp/release-notes.md
+
+          rm -rf /tmp/updater-channels
+          mkdir -p /tmp/updater-channels
+          if git ls-remote --exit-code --heads origin updater >/dev/null 2>&1; then
+            git fetch --depth=1 origin updater
+            for f in stable.json beta.json; do
+              if git cat-file -e "FETCH_HEAD:${f}" 2>/dev/null; then
+                git show "FETCH_HEAD:${f}" > "/tmp/updater-channels/${f}"
+              fi
+            done
+          fi
+
+          MANIFEST_ARGS=(
+            --dist dist
+            --tag "$RELEASE_TAG"
+            --repo "${{ github.repository }}"
+            --pub-date "$BUILD_TIME"
+            --notes-file /tmp/release-notes.md
+            --out dist/latest.json
+            --channels-dir /tmp/updater-channels
+          )
+          if [ "${HAS_SIGNING_KEY}" = "true" ]; then
+            MANIFEST_ARGS+=(--require-desktop-signatures)
+          fi
+          node scripts/generate-updater-manifest.mjs "${MANIFEST_ARGS[@]}"
+          cat dist/latest.json
 
       - name: Compute SHA-256 checksums
         run: |
@@ -333,24 +413,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
-          GIT_SHA: ${{ needs.prepare.outputs.git_sha }}
         run: |
           set -euo pipefail
-          {
-            echo "## Ride ${RELEASE_TAG}"
-            echo ""
-            echo "- Commit: \`${GIT_SHA}\`"
-            echo "- Build time: \`${BUILD_TIME}\`"
-            echo "- Official OCI module catalog: \`ghcr.io/sheason2019/ride-candidates\`"
-            echo ""
-            echo "### Installation Notes"
-            echo "- **macOS**: Ad-hoc signed \`.dmg\` builds are not notarized by Apple. After dragging \`Ride.app\` to \`/Applications\`, try opening it once and click **Open Anyway** in **System Settings → Privacy & Security** (or clear quarantine via \`xattr -cr /Applications/Ride.app\`)."
-            if ls dist/*-debugsigned.apk >/dev/null 2>&1; then
-              echo "- **Android**: Signed with a CI test/debug keystore (\`apksigner\` v1/v2/v3) for direct sideload installation on devices without a release keystore; future release-key-signed updates require uninstalling the debug-signed build first."
-            fi
-          } > /tmp/release-notes.md
-
           if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" dist/* --repo "${{ github.repository }}" --clobber
             gh release edit "$RELEASE_TAG" --repo "${{ github.repository }}" --notes-file /tmp/release-notes.md
@@ -366,3 +430,32 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" dist/* "${CREATE_ARGS[@]}"
           fi
+
+      - name: Publish stable/beta updater channel manifests
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$(ls -A /tmp/updater-channels)" ]; then
+            echo "No channel manifests to publish"
+            exit 0
+          fi
+          rm -rf /tmp/updater-repo
+          mkdir -p /tmp/updater-repo
+          cd /tmp/updater-repo
+          git init -b updater
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          if git ls-remote --exit-code --heads origin updater >/dev/null 2>&1; then
+            git fetch --depth=1 origin updater
+            git checkout -B updater FETCH_HEAD
+          fi
+          cp /tmp/updater-channels/*.json .
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Updater channel manifests unchanged"
+            exit 0
+          fi
+          git commit -m "update manifests for ${RELEASE_TAG}"
+          git push origin HEAD:refs/heads/updater

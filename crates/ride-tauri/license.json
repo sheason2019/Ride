@@ -272,6 +272,12 @@
       "repository": "https://github.com/tauri-apps/plugins-workspace"
     },
     {
+      "name": "tauri-plugin-updater",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tauri-apps/plugins-workspace"
+    },
+    {
       "name": "thiserror",
       "license": "MIT OR Apache-2.0",
       "ecosystem": "cargo",

@@ -57,5 +57,17 @@
     "android": {
       "debugApplicationIdSuffix": ".debug"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMyOTlDMjM1QkRBNDU4MjEKUldRaFdLUzlOY0taTW1adXVNVFpNMk5qcWY2bmtKR2RXT1RzemJGVXFYUmFvWitCeGZuRlZwRFIK",
+      "endpoints": [
+        "https://raw.githubusercontent.com/sheason2019/Ride/updater/stable.json",
+        "https://github.com/sheason2019/Ride/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
