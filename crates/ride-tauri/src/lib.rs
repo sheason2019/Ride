@@ -302,3 +302,26 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: RunEvent) {
         state.reconnect_if_ready();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn macos_info_plist_exempts_localhost_subdomains_only() {
+        let plist = include_str!("../Info.plist");
+        assert!(
+            plist.contains("<key>NSAppTransportSecurity</key>"),
+            "Info.plist must configure NSAppTransportSecurity for Peer *.localhost module iframes"
+        );
+        assert!(
+            plist.contains("<key>NSExceptionDomains</key>")
+                && plist.contains("<key>localhost</key>")
+                && plist.contains("<key>NSIncludesSubdomains</key>")
+                && plist.contains("<key>NSExceptionAllowsInsecureHTTPLoads</key>"),
+            "Info.plist must allow insecure HTTP loads for localhost and *.localhost subdomains"
+        );
+        assert!(
+            !plist.contains("NSAllowsArbitraryLoads"),
+            "Info.plist must not disable ATS globally"
+        );
+    }
+}

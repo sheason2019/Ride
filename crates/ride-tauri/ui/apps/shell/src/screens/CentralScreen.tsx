@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
   ArrowLeft,
@@ -70,6 +70,7 @@ export interface CentralScreenProps {
   centrals: CentralEntry[];
   centralStatuses?: CentralStatusMap;
   modules: ModuleView[];
+  modulesLoaded?: boolean;
   entries: SyncedUiModule[];
   moduleSync: ModuleSyncState;
   error: HostFailure | null;
@@ -113,6 +114,7 @@ export function CentralScreen({
   centrals,
   centralStatuses = {},
   modules,
+  modulesLoaded = true,
   entries,
   moduleSync,
   error,
@@ -288,6 +290,13 @@ export function CentralScreen({
     () => (activeModuleId ? (modules.find((b) => b.id === activeModuleId) ?? null) : null),
     [activeModuleId, modules],
   );
+
+  useEffect(() => {
+    if (subView === 'module' && modulesLoaded && !activeModule) {
+      setDrillDirection(-1);
+      navigate('/central/detail', { replace: true });
+    }
+  }, [subView, modulesLoaded, activeModule, navigate]);
 
   useBackHandler(
     () => {

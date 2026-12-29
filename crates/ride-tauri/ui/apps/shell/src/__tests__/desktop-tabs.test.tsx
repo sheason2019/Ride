@@ -799,4 +799,58 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     spacerRectSpy.mockRestore();
     tabRectSpy.mockRestore();
   });
+
+  it('returns to /central/detail and keeps the Console tab selected after removing a module from its detail view', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    let currentModules: ModuleView[] = [
+      {
+        id: 'ghcr.io/sheason2019/ride-std-chat',
+        storage_key: 'ride-std-chat',
+        version: '0.1.2-rc.2',
+        enabled: true,
+        explicit: true,
+        pending_permissions: [],
+        required_permissions: [],
+        essential: false,
+        order: 10,
+        source: {
+          kind: 'oci',
+          reference: 'ghcr.io/sheason2019/ride-std-chat:0.1.2-rc.2',
+          digest: 'sha256:' + 'a'.repeat(64),
+          config_digest: 'sha256:' + 'b'.repeat(64),
+        },
+        installed_at: '2026-12-29T00:00:00Z',
+        last_error: null,
+      },
+    ];
+    const moduleRemove = vi.fn().mockImplementation(async (id: string) => {
+      currentModules = currentModules.filter((m) => m.id !== id);
+      return { removed: id };
+    });
+    const { bridge } = makeBridge({
+      modulesList: vi.fn().mockImplementation(async () => currentModules),
+      uiModulesList: vi.fn().mockResolvedValue([]),
+      moduleRemove,
+    });
+
+    window.location.hash = '#/central/modules/ghcr.io%2Fsheason2019%2Fride-std-chat';
+    render(<App bridge={bridge} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
+    });
+
+    await user.click(screen.getByTestId('module-detail-remove-btn'));
+    await user.click(await screen.findByTestId('module-remove-confirm-btn'));
+
+    await waitFor(() => {
+      expect(moduleRemove).toHaveBeenCalledWith('ghcr.io/sheason2019/ride-std-chat', false);
+      expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+      expect(window.location.hash).toBe('#/central/detail');
+    });
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+    expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
+  });
 });

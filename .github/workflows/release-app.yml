@@ -143,6 +143,9 @@ jobs:
           app_bundle="../../target/aarch64-apple-darwin/release/bundle/macos/Ride.app"
           codesign --verify --deep --strict --verbose=2 "$app_bundle"
           codesign -dv --entitlements - "$app_bundle"
+          plutil -lint "$app_bundle/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSExceptionDomains:localhost:NSIncludesSubdomains" "$app_bundle/Contents/Info.plist" | grep -qx "true"
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSExceptionDomains:localhost:NSExceptionAllowsInsecureHTTPLoads" "$app_bundle/Contents/Info.plist" | grep -qx "true"
 
       - name: Build Tauri desktop bundle (Windows x86_64)
         if: runner.os == 'Windows'
