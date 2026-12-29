@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DRILL_SLIDE_VARIANTS } from '@ride/ui';
 import '../i18n';
 import i18n from '../i18n';
 import { App } from '../App';
@@ -798,5 +799,107 @@ describe('WinUI single-window titlebar tabs on desktop', () => {
     );
     spacerRectSpy.mockRestore();
     tabRectSpy.mockRestore();
+  });
+
+  it('returns to /central/detail and keeps the Console tab selected after removing a module from its detail view', async () => {
+    await i18n.changeLanguage('en');
+    const user = userEvent.setup();
+    let currentModules: ModuleView[] = [
+      {
+        id: 'ghcr.io/sheason2019/ride-std-chat',
+        storage_key: 'ride-std-chat',
+        version: '0.1.2-rc.2',
+        enabled: true,
+        explicit: true,
+        pending_permissions: [],
+        required_permissions: [],
+        essential: false,
+        order: 10,
+        source: {
+          kind: 'oci',
+          reference: 'ghcr.io/sheason2019/ride-std-chat:0.1.2-rc.2',
+          digest: 'sha256:' + 'a'.repeat(64),
+          config_digest: 'sha256:' + 'b'.repeat(64),
+        },
+        installed_at: '2026-12-29T00:00:00Z',
+        last_error: null,
+      },
+    ];
+    let resolveInitialModules!: (mods: ModuleView[]) => void;
+    const initialModulesPromise = new Promise<ModuleView[]>((resolve) => {
+      resolveInitialModules = resolve;
+    });
+    let initialLoad = true;
+    const modulesList = vi.fn().mockImplementation(async () => {
+      if (initialLoad) {
+        initialLoad = false;
+        return initialModulesPromise;
+      }
+      return currentModules;
+    });
+    const moduleRemove = vi.fn().mockImplementation(async (id: string) => {
+      currentModules = currentModules.filter((m) => m.id !== id);
+      return { removed: id };
+    });
+    const { bridge } = makeBridge({
+      bootStatus: vi.fn().mockResolvedValue({
+        ready: true,
+        connection_ready: true,
+        ui_module_count: 0,
+        url: 'http://127.0.0.1:17433',
+        module_sync: { phase: 'ready', module_count: 1, ui_module_count: 0 },
+        ui_modules: [],
+      }),
+      modulesList,
+      uiModulesList: vi.fn().mockResolvedValue([]),
+      moduleRemove,
+    });
+
+    window.location.hash = '#/central/modules/ghcr.io%2Fsheason2019%2Fride-std-chat';
+    render(<App bridge={bridge} />);
+
+    // Before modulesList resolves (modulesLoaded === false), keep the target URL and Console tab selected.
+    await waitFor(() => {
+      expect(modulesList).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
+    });
+    expect(window.location.hash).toBe('#/central/modules/ghcr.io%2Fsheason2019%2Fride-std-chat');
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveInitialModules(currentModules);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('module-detail-view')).toBeInTheDocument();
+      expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
+    });
+
+    await import('motion/react');
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const drillInitialSpy = vi.spyOn(DRILL_SLIDE_VARIANTS, 'initial');
+    const drillExitSpy = vi.spyOn(DRILL_SLIDE_VARIANTS, 'exit');
+    try {
+      await user.click(screen.getByTestId('module-detail-remove-btn'));
+      await user.click(await screen.findByTestId('module-remove-confirm-btn'));
+
+      await waitFor(() => {
+        expect(moduleRemove).toHaveBeenCalledWith('ghcr.io/sheason2019/ride-std-chat', false);
+        expect(screen.getByTestId('central-detail-view')).toBeInTheDocument();
+        expect(window.location.hash).toBe('#/central/detail');
+      });
+      expect(drillInitialSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(drillInitialSpy.mock.calls.every(([dir]) => dir === -1)).toBe(true);
+      expect(drillExitSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(drillExitSpy.mock.calls.every(([dir]) => dir === -1)).toBe(true);
+    } finally {
+      drillInitialSpy.mockRestore();
+      drillExitSpy.mockRestore();
+    }
+    expect(screen.queryByTestId('not-found-screen')).not.toBeInTheDocument();
+    expect(screen.getByTestId('desktop-tab-central')).toHaveAttribute('aria-selected', 'true');
   });
 });

@@ -46,7 +46,6 @@ import {
   normalizeRoutePath,
   parseWorkspaceLocation,
   resolveAppRouteTarget,
-  safeDecodeUriComponent,
 } from './state/moduleRoutes';
 import { installRideBackHandler, useBackHandler } from './state/backStack';
 import { useBreakpoint } from './state/useBreakpoint';
@@ -242,14 +241,13 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     if (p.startsWith('/central/modules/')) {
       const rawId = p.slice('/central/modules/'.length);
       if (!rawId || rawId.includes('/')) return 'not-found';
-      const modId = safeDecodeUriComponent(rawId);
-      return shell.modules.some((b) => b.id === modId) ? 'central' : 'not-found';
+      return 'central';
     }
     if (shell.workspaceLoc) {
       return routeBaseModule ? 'workspace' : 'not-found';
     }
     return 'not-found';
-  }, [location.pathname, shell.modules, shell.workspaceLoc, routeBaseModule]);
+  }, [location.pathname, shell.workspaceLoc, routeBaseModule]);
 
   const pendingModuleCount = useMemo(
     () => shell.modules.filter((b) => hasPendingApprovals(b)).length,
@@ -776,6 +774,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
               centrals={shell.centrals}
               centralStatuses={shell.centralStatuses}
               modules={shell.modules}
+              modulesLoaded={shell.modulesLoaded}
               entries={shell.uiModules}
               moduleSync={shell.moduleSync}
               error={shell.error}

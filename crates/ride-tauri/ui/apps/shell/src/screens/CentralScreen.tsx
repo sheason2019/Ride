@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
   ArrowLeft,
@@ -70,6 +70,7 @@ export interface CentralScreenProps {
   centrals: CentralEntry[];
   centralStatuses?: CentralStatusMap;
   modules: ModuleView[];
+  modulesLoaded?: boolean;
   entries: SyncedUiModule[];
   moduleSync: ModuleSyncState;
   error: HostFailure | null;
@@ -113,6 +114,7 @@ export function CentralScreen({
   centrals,
   centralStatuses = {},
   modules,
+  modulesLoaded = true,
   entries,
   moduleSync,
   error,
@@ -288,6 +290,15 @@ export function CentralScreen({
     () => (activeModuleId ? (modules.find((b) => b.id === activeModuleId) ?? null) : null),
     [activeModuleId, modules],
   );
+  const missingActiveModule = subView === 'module' && modulesLoaded && !activeModule;
+  const effectiveDrillDirection = missingActiveModule ? -1 : drillDirection;
+
+  useEffect(() => {
+    if (missingActiveModule) {
+      setDrillDirection(-1);
+      navigate('/central/detail', { replace: true });
+    }
+  }, [missingActiveModule, navigate]);
 
   useBackHandler(
     () => {
@@ -479,12 +490,12 @@ export function CentralScreen({
             height immediately while the exiting view slides out as an
             absolute overlay — no empty gap collapsing scrollHeight (and
             snapping scrollTop) mid-drill. */}
-        <AnimatePresence mode="popLayout" initial={false} custom={drillDirection}>
+        <AnimatePresence mode="popLayout" initial={false} custom={effectiveDrillDirection}>
           {subView === 'list' ? (
             <m.section
               key="list"
               data-testid="central-list-view"
-              custom={drillDirection}
+              custom={effectiveDrillDirection}
               variants={DRILL_SLIDE_VARIANTS}
               initial="initial"
               animate="animate"
@@ -769,14 +780,14 @@ export function CentralScreen({
             <AboutView
               key="about"
               bridge={bridge}
-              drillDirection={drillDirection}
+              drillDirection={effectiveDrillDirection}
               onBack={backFromAbout}
             />
           ) : subView === 'resources' ? (
             <ResourceMonitorView
               key="resources"
               bridge={bridge}
-              drillDirection={drillDirection}
+              drillDirection={effectiveDrillDirection}
               centrals={centrals}
               centralStatuses={centralStatuses}
               activeRemoteUrl={remoteUrl}
@@ -786,7 +797,7 @@ export function CentralScreen({
             <CandidatesView
               key="candidates"
               bridge={bridge}
-              drillDirection={drillDirection}
+              drillDirection={effectiveDrillDirection}
               installedModules={modules}
               onBack={backFromCandidates}
               onRefreshModules={onRefreshModules}
@@ -796,7 +807,7 @@ export function CentralScreen({
               key={`module-${activeModule.id}`}
               module={activeModule}
               allModules={modules}
-              drillDirection={drillDirection}
+              drillDirection={effectiveDrillDirection}
               incompatibleModules={incompatibleModuleNames}
               canRemove={Boolean(bridge.moduleRemove)}
               actionBusy={actionBusy}
@@ -807,7 +818,7 @@ export function CentralScreen({
             <m.section
               key="detail"
               data-testid="central-detail-view"
-              custom={drillDirection}
+              custom={effectiveDrillDirection}
               variants={DRILL_SLIDE_VARIANTS}
               initial="initial"
               animate="animate"
