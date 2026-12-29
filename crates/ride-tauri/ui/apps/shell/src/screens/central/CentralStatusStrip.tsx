@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, LinearProgress, ProgressRing } from '@ride/ui';
+import { Button, LinearProgress, ProgressRing, cn } from '@ride/ui';
 import type { ModuleSyncState, HostFailure } from '../../state/hostTypes';
 import { formatFailureSummary } from '../../state/hostFailure';
 import { StatusMosaicPane } from './StatusMosaicPane';
@@ -9,6 +9,74 @@ import { StatusMosaicPane } from './StatusMosaicPane';
 export interface SyncProgressSummary {
   label: string;
   value: number | null;
+}
+
+export type StatusDotTone = 'green' | 'amber' | 'amber-pulse' | 'slate';
+
+export function CentralStatusDot({ tone }: { tone: StatusDotTone }) {
+  return (
+    <span className="relative inline-flex size-1.5 shrink-0 items-center justify-center">
+      {tone === 'amber-pulse' && (
+        <span
+          aria-hidden="true"
+          className="ride-status-pulse absolute inset-0 rounded-full bg-amber-500"
+        />
+      )}
+      <span
+        aria-hidden="true"
+        className={cn(
+          'relative size-1.5 rounded-full',
+          tone === 'green' && 'bg-emerald-500',
+          (tone === 'amber' || tone === 'amber-pulse') && 'bg-amber-500',
+          tone === 'slate' && 'bg-slate-400 dark:bg-slate-500',
+        )}
+      />
+    </span>
+  );
+}
+
+export function computeSyncProgress(
+  moduleSync: ModuleSyncState,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): SyncProgressSummary | null {
+  switch (moduleSync.phase) {
+    case 'connecting':
+      return { label: t('moduleSyncConnecting'), value: null };
+    case 'fetching_manifest':
+      return { label: t('moduleSyncFetchingManifest'), value: null };
+    case 'downloading': {
+      const value =
+        moduleSync.bytes_total > 0
+          ? Math.round((moduleSync.bytes_done / moduleSync.bytes_total) * 100)
+          : moduleSync.total > 0
+            ? Math.round((moduleSync.completed / moduleSync.total) * 100)
+            : null;
+      return {
+        label: t('moduleSyncDownloading', {
+          current: moduleSync.current,
+          completed: moduleSync.completed,
+          total: moduleSync.total,
+        }),
+        value,
+      };
+    }
+    case 'mounting': {
+      const value =
+        moduleSync.total > 0
+          ? Math.round((moduleSync.completed / moduleSync.total) * 100)
+          : null;
+      return {
+        label: t('moduleSyncMounting', {
+          current: moduleSync.current,
+          completed: moduleSync.completed,
+          total: moduleSync.total,
+        }),
+        value,
+      };
+    }
+    default:
+      return null;
+  }
 }
 
 export function CentralStatusStrip({

@@ -57,7 +57,7 @@ export function resolveAppRouteTarget(
   if (raw === '/central/detail' || raw === '/settings' || raw === '/settings/modules') {
     return { kind: 'central', openDetail: true };
   }
-  if (raw === '/central/about') {
+  if (raw === '/central/about' || raw === '/central/resources') {
     return { kind: 'central' };
   }
   if (raw.startsWith('/central/modules/')) {

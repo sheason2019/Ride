@@ -52,8 +52,13 @@ import {
 } from './central/CentralExtensionsSection';
 import { AboutView } from './central/AboutView';
 import { CandidatesView } from './central/CandidatesView';
-import { CentralStatusStrip } from './central/CentralStatusStrip';
+import {
+  CentralStatusDot,
+  CentralStatusStrip,
+  computeSyncProgress,
+} from './central/CentralStatusStrip';
 import { ModuleDetailView } from './central/ModuleDetailView';
+import { ResourceMonitorView } from './central/ResourceMonitorView';
 
 export interface CentralScreenProps {
   bridge: HostBridge;
@@ -80,7 +85,7 @@ export interface CentralScreenProps {
   onOpenEntry: (moduleId: string) => void;
 }
 
-type CentralSubView = 'list' | 'detail' | 'module' | 'candidates' | 'about';
+type CentralSubView = 'list' | 'detail' | 'module' | 'candidates' | 'about' | 'resources';
 
 const ADD_FORM_TRANSITION = {
   enter: {
@@ -148,6 +153,9 @@ export function CentralScreen({
     if (pathname === '/central/about') {
       return { subView: 'about' as CentralSubView, activeModuleId: null };
     }
+    if (pathname === '/central/resources') {
+      return { subView: 'resources' as CentralSubView, activeModuleId: null };
+    }
     if (pathname === '/central/candidates') {
       return { subView: 'candidates' as CentralSubView, activeModuleId: null };
     }
@@ -171,6 +179,7 @@ export function CentralScreen({
   const addFormRef = useRef<HTMLFormElement | null>(null);
   const addUrlInputRef = useRef<HTMLInputElement | null>(null);
   const aboutReturnPathRef = useRef('/central');
+  const resourcesReturnPathRef = useRef('/central');
 
   const incompatibleModuleNames = useMemo(
     () => findIncompatibleModuleNames(modules, ready, moduleSync),
@@ -182,46 +191,10 @@ export function CentralScreen({
     INCOMPATIBLE_MESSAGE_PATTERN.test(moduleSync.message);
   const hasIncompatibleModule = incompatibleModuleNames.size > 0 || isSyncIncompatible;
 
-  const syncProgress = useMemo(() => {
-    switch (moduleSync.phase) {
-      case 'connecting':
-        return { label: t('moduleSyncConnecting'), value: null as number | null };
-      case 'fetching_manifest':
-        return { label: t('moduleSyncFetchingManifest'), value: null as number | null };
-      case 'downloading': {
-        const value =
-          moduleSync.bytes_total > 0
-            ? Math.round((moduleSync.bytes_done / moduleSync.bytes_total) * 100)
-            : moduleSync.total > 0
-              ? Math.round((moduleSync.completed / moduleSync.total) * 100)
-              : null;
-        return {
-          label: t('moduleSyncDownloading', {
-            current: moduleSync.current,
-            completed: moduleSync.completed,
-            total: moduleSync.total,
-          }),
-          value,
-        };
-      }
-      case 'mounting': {
-        const value =
-          moduleSync.total > 0
-            ? Math.round((moduleSync.completed / moduleSync.total) * 100)
-            : null;
-        return {
-          label: t('moduleSyncMounting', {
-            current: moduleSync.current,
-            completed: moduleSync.completed,
-            total: moduleSync.total,
-          }),
-          value,
-        };
-      }
-      default:
-        return null;
-    }
-  }, [moduleSync, t]);
+  const syncProgress = useMemo(
+    () => computeSyncProgress(moduleSync, t),
+    [moduleSync, t],
+  );
 
   const activeDotTone = !ready
     ? booting
@@ -363,12 +336,33 @@ export function CentralScreen({
     navigate(aboutReturnPathRef.current || '/central');
   };
 
+  const openResources = () => {
+    if (location.pathname !== '/central/resources') {
+      resourcesReturnPathRef.current = location.pathname;
+    }
+    setDrillDirection(1);
+    navigate('/central/resources');
+  };
+
+  const backFromResources = () => {
+    setDrillDirection(-1);
+    navigate(resourcesReturnPathRef.current || '/central');
+  };
+
   useBackHandler(
     () => {
       backFromAbout();
       return true;
     },
     subView === 'about',
+  );
+
+  useBackHandler(
+    () => {
+      backFromResources();
+      return true;
+    },
+    subView === 'resources',
   );
 
   useBackHandler(
@@ -440,26 +434,6 @@ export function CentralScreen({
       backToList();
     });
   };
-
-  const renderStatusDot = (tone: 'green' | 'amber' | 'amber-pulse' | 'slate') => (
-    <span className="relative inline-flex size-1.5 shrink-0 items-center justify-center">
-      {tone === 'amber-pulse' && (
-        <span
-          aria-hidden="true"
-          className="ride-status-pulse absolute inset-0 rounded-full bg-amber-500"
-        />
-      )}
-      <span
-        aria-hidden="true"
-        className={cn(
-          'relative size-1.5 rounded-full',
-          tone === 'green' && 'bg-emerald-500',
-          (tone === 'amber' || tone === 'amber-pulse') && 'bg-amber-500',
-          tone === 'slate' && 'bg-slate-400 dark:bg-slate-500',
-        )}
-      />
-    </span>
-  );
 
   return (
     <div
@@ -740,7 +714,7 @@ export function CentralScreen({
                           {isSwitching ? (
                             <ProgressRing size={13} className="text-primary" />
                           ) : (
-                            renderStatusDot(rowDotTone)
+                            <CentralStatusDot tone={rowDotTone} />
                           )}
                         </span>
 
@@ -797,6 +771,16 @@ export function CentralScreen({
               bridge={bridge}
               drillDirection={drillDirection}
               onBack={backFromAbout}
+            />
+          ) : subView === 'resources' ? (
+            <ResourceMonitorView
+              key="resources"
+              bridge={bridge}
+              drillDirection={drillDirection}
+              centrals={centrals}
+              centralStatuses={centralStatuses}
+              activeRemoteUrl={remoteUrl}
+              onBack={backFromResources}
             />
           ) : subView === 'candidates' ? (
             <CandidatesView
@@ -962,12 +946,13 @@ export function CentralScreen({
         </div>
       </main>
 
-      {subView !== 'candidates' && subView !== 'about' && (
+      {subView !== 'candidates' && subView !== 'about' && subView !== 'resources' && (
         <CentralAppSettingsButton
           theme={theme}
           locale={locale}
           onChangeTheme={onChangeTheme}
           onChangeLocale={onChangeLocale}
+          onOpenResources={bridge.subscribeResourceStats ? openResources : undefined}
           onOpenAbout={openAbout}
         />
       )}

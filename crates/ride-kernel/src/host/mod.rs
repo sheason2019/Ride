@@ -2,6 +2,7 @@
 //! exclusive central lock.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub(crate) mod lock;
 mod process;
@@ -11,44 +12,83 @@ pub use process::{HostProcessEvent, HostSpawnRequest, spawn_process};
 pub use stdio::StderrRedirect;
 
 pub fn host_machine_code() -> String {
-    #[cfg(target_os = "macos")]
-    let raw = std::process::Command::new("ioreg")
-        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-        .output()
-        .ok()
-        .and_then(|o| {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let line = text.lines().find(|l| l.contains("IOPlatformUUID"))?;
-            Some(line.split_once('=')?.1.replace(['"', ' '], ""))
-        });
-    #[cfg(target_os = "windows")]
-    let raw = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKLM\SOFTWARE\Microsoft\Cryptography",
-            "/v",
-            "MachineGuid",
-        ])
-        .output()
-        .ok()
-        .and_then(|o| {
-            let text = String::from_utf8_lossy(&o.stdout);
-            let line = text.lines().find(|l| l.contains("MachineGuid"))?;
-            line.split_whitespace().last().map(str::to_string)
-        });
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let raw = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok())
-        .or_else(|| std::fs::read_to_string(RidePaths::default().root().join("machine-id")).ok());
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            let raw = std::process::Command::new("ioreg")
+                .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    let text = String::from_utf8_lossy(&o.stdout);
+                    let line = text.lines().find(|l| l.contains("IOPlatformUUID"))?;
+                    Some(line.split_once('=')?.1.replace(['"', ' '], ""))
+                });
+            #[cfg(target_os = "windows")]
+            let raw = std::process::Command::new("reg")
+                .args([
+                    "query",
+                    r"HKLM\SOFTWARE\Microsoft\Cryptography",
+                    "/v",
+                    "MachineGuid",
+                ])
+                .output()
+                .ok()
+                .and_then(|o| {
+                    let text = String::from_utf8_lossy(&o.stdout);
+                    let line = text.lines().find(|l| l.contains("MachineGuid"))?;
+                    line.split_whitespace().last().map(str::to_string)
+                });
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let raw = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+                .iter()
+                .find_map(|p| std::fs::read_to_string(p).ok())
+                .or_else(|| {
+                    std::fs::read_to_string(RidePaths::default().root().join("machine-id")).ok()
+                });
 
-    let Some(trimmed) = raw
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '0' || c == '-'))
-    else {
-        return String::new();
-    };
-    fold_machine_id(&trimmed)
+            let Some(trimmed) = raw
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '0' || c == '-'))
+            else {
+                return String::new();
+            };
+            fold_machine_id(&trimmed)
+        })
+        .clone()
+}
+
+pub fn host_machine_name() -> Option<String> {
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(unix)]
+            {
+                let mut buf = [0u8; 256];
+                // SAFETY: `buf` is a writable stack buffer of length `buf.len()`.
+                let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+                if rc == 0 {
+                    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                    if let Ok(name) = std::str::from_utf8(&buf[..end]) {
+                        let clean = name.trim();
+                        if !clean.is_empty() {
+                            return Some(clean.to_string());
+                        }
+                    }
+                }
+            }
+            for var in ["COMPUTERNAME", "HOSTNAME"] {
+                if let Ok(val) = std::env::var(var) {
+                    let clean = val.trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 fn fold_machine_id(raw: &str) -> String {
@@ -211,6 +251,10 @@ impl RidePaths {
 
     pub fn tui_log(&self) -> PathBuf {
         self.root.join("logs").join("tui.log")
+    }
+
+    pub fn resource_log(&self) -> PathBuf {
+        self.root.join("logs").join("resource.log")
     }
 
     pub fn modules_dir(&self) -> PathBuf {

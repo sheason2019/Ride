@@ -236,6 +236,7 @@ impl WasmRuntime {
             finished_notify: Arc::new(tokio::sync::Notify::new()),
             start_result: Arc::new(std::sync::Mutex::new(None)),
             actor: std::sync::Mutex::new(None),
+            telemetry: Arc::new(ModuleTelemetry::new()),
         })
     }
 
@@ -447,7 +448,7 @@ impl WasmRuntime {
         bus: Bus,
         module_ctx: &ModuleContext,
         module_manifest: ModuleManifest,
-        channels: Option<Arc<ActorChannels>>,
+        channels: Arc<ActorChannels>,
     ) -> Result<(Store<HostState>, Instance), String> {
         self.epoch_ticker.ensure_started(&self.engine);
         let pre = self.instance_pre(cache_key, component)?;

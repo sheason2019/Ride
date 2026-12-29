@@ -11,15 +11,15 @@ use unicode_width::UnicodeWidthStr;
 use super::{CentralAction, CentralProbeStatus, CentralScreen, CentralSubView, DetailZone};
 use crate::engine::{SurfaceTheme, ThemeBrightness, apply_backdrop_scrim, paint_card_shadow};
 
-fn key(code: KeyCode) -> KeyEvent {
+pub(super) fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-fn ch(c: char) -> KeyEvent {
+pub(super) fn ch(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
 }
 
-fn buf_to_text(buf: &Buffer) -> String {
+pub(super) fn buf_to_text(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
         let mut x = 0u16;
@@ -34,7 +34,12 @@ fn buf_to_text(buf: &Buffer) -> String {
     out
 }
 
-fn render_with_theme(screen: &CentralScreen, w: u16, h: u16, theme: &SurfaceTheme) -> Buffer {
+pub(super) fn render_with_theme(
+    screen: &CentralScreen,
+    w: u16,
+    h: u16,
+    theme: &SurfaceTheme,
+) -> Buffer {
     let backend = TestBackend::new(w, h);
     let mut term = Terminal::new(backend).unwrap();
     term.draw(|f| screen.render(f, f.area(), theme))
@@ -43,7 +48,7 @@ fn render_with_theme(screen: &CentralScreen, w: u16, h: u16, theme: &SurfaceThem
         .clone()
 }
 
-fn assert_no_box_borders(text: &str, ctx: &str) {
+pub(super) fn assert_no_box_borders(text: &str, ctx: &str) {
     for ch in ['┌', '┐', '└', '┘'] {
         assert!(
             !text.contains(ch),
@@ -52,7 +57,7 @@ fn assert_no_box_borders(text: &str, ctx: &str) {
     }
 }
 
-fn assert_cjk_invariants(buf: &Buffer) {
+pub(super) fn assert_cjk_invariants(buf: &Buffer) {
     for y in 0..buf.area.height {
         let mut x = 0u16;
         while x < buf.area.width {
@@ -77,7 +82,7 @@ fn assert_cjk_invariants(buf: &Buffer) {
     }
 }
 
-fn sample_modules() -> Vec<ModuleView> {
+pub(super) fn sample_modules() -> Vec<ModuleView> {
     vec![
         ModuleView {
             id: "ghcr.io/acme/tool-runner".to_string(),

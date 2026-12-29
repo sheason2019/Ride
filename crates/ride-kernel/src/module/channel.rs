@@ -33,6 +33,10 @@ pub enum ModuleOp {
     List,
     Version,
     PeerManifest,
+    ResourceStats,
+    ReportResourceSample {
+        entry: crate::wasm::ResourceLogEntry,
+    },
     InstallPath {
         path: String,
         #[serde(default)]
@@ -133,6 +137,8 @@ impl ModuleOp {
             Self::List
                 | Self::Version
                 | Self::PeerManifest
+                | Self::ResourceStats
+                | Self::ReportResourceSample { .. }
                 | Self::InspectRemote { .. }
                 | Self::InspectManifest { .. }
                 | Self::ReadManifest { .. }
@@ -338,6 +344,30 @@ pub trait ModuleRpcExt {
         Self: Sync,
     {
         self.call_module_op(ModuleOp::Version)
+    }
+
+    fn resource_stats(
+        &self,
+    ) -> impl std::future::Future<Output = Result<crate::wasm::NodeResourceSnapshot, KernelError>> + Send
+    where
+        Self: Sync,
+    {
+        self.call_module_typed(ModuleOp::ResourceStats)
+    }
+
+    fn report_resource_sample(
+        &self,
+        entry: crate::wasm::ResourceLogEntry,
+    ) -> impl std::future::Future<Output = Result<(), KernelError>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let _ = self
+                .call_module_op(ModuleOp::ReportResourceSample { entry })
+                .await?;
+            Ok(())
+        }
     }
 
     fn install(
@@ -604,6 +634,31 @@ pub(crate) async fn handle_module_install(
     serde_json::to_vec(&data).map_err(|err| err.to_string())
 }
 
+pub(crate) async fn collect_bus_resource_snapshot(
+    bus: &crate::wasm::Bus,
+    paths: crate::host::RidePaths,
+) -> Result<crate::wasm::NodeResourceSnapshot, String> {
+    let mut modules = bus.collect_module_resource_stats();
+    let role = bus.role();
+    let (modules, process) = tokio::task::spawn_blocking(move || {
+        for item in &mut modules {
+            let sandbox = paths.module_sandbox(&item.id);
+            item.sandbox_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&sandbox);
+            let dirs = super::ModuleDirs::new(&paths, &item.id);
+            item.code_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&dirs.code());
+        }
+        (modules, crate::wasm::sample_self_process_stats())
+    })
+    .await
+    .map_err(|err| format!("resource stats worker failed: {err}"))?;
+    Ok(crate::wasm::NodeResourceSnapshot {
+        role,
+        captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
+        process: Some(process),
+        modules,
+    })
+}
+
 async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
     let Some(loader) = super::bus_loader(bus) else {
         return Err(NO_LOADER.to_string());
@@ -619,6 +674,17 @@ async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
             "modules": loader.list_views()?,
         })),
         ModuleOp::PeerManifest => Ok(json!(loader.peer_manifest()?)),
+        ModuleOp::ResourceStats => Ok(json!(
+            collect_bus_resource_snapshot(bus, loader.context.paths.clone()).await?
+        )),
+        ModuleOp::ReportResourceSample { entry } => {
+            let log = loader.resource_log();
+            tokio::task::spawn_blocking(move || log.append(entry))
+                .await
+                .map_err(|err| format!("resource log worker failed: {err}"))?
+                .map_err(|err| format!("failed to write resource log: {err}"))?;
+            Ok(json!({ "ok": true }))
+        }
         ModuleOp::InstallPath { path, approve } => {
             let perms = parse_permission_list(&approve)?;
             Ok(json!(
@@ -885,6 +951,9 @@ fn check_guest_module_policy(
     let op: ModuleOp =
         serde_json::from_slice(payload).map_err(|err| KernelError::Refused(err.to_string()))?;
     match &op {
+        ModuleOp::ReportResourceSample { .. } => Err(KernelError::Forbidden(
+            "only host nodes may report resource samples".into(),
+        )),
         ModuleOp::InstallPath { .. } => Err(KernelError::Forbidden(
             "guest callers cannot install by host filesystem path; use kernel/modules/install"
                 .into(),
@@ -1082,6 +1151,18 @@ mod tests {
                 package_id: "local/essential-mod".into(),
                 channel: "demo/rpc".into(),
                 payload: None,
+            },
+            ModuleOp::ReportResourceSample {
+                entry: crate::wasm::ResourceLogEntry {
+                    ts: "2026-12-29T00:00:00Z".into(),
+                    ts_ms: 1_700_000_000_000,
+                    machine: "test-host".into(),
+                    hostname: None,
+                    role: crate::wasm::NodeRole::Peer,
+                    shell: Some("tauri".into()),
+                    process: None,
+                    modules: Vec::new(),
+                },
             },
         ] {
             let bytes = serde_json::to_vec(&op).unwrap();
@@ -1551,5 +1632,25 @@ mod tests {
             }
             .mutates()
         );
+    }
+
+    #[test]
+    fn report_resource_sample_is_host_only_and_non_mutating() {
+        let entry = crate::wasm::ResourceLogEntry {
+            ts: "2026-12-29T00:00:00Z".into(),
+            ts_ms: 1_700_000_000_000,
+            machine: "test-host".into(),
+            hostname: None,
+            role: crate::wasm::NodeRole::Peer,
+            shell: Some("tauri".into()),
+            process: None,
+            modules: Vec::new(),
+        };
+        let op = ModuleOp::ReportResourceSample { entry };
+        assert!(!op.mutates());
+        let bytes = serde_json::to_vec(&op).unwrap();
+        let err = check_guest_module_policy(None, false, &bytes)
+            .expect_err("guest caller must not be allowed to report resource samples");
+        assert!(matches!(err, KernelError::Forbidden(_)), "{err:?}");
     }
 }

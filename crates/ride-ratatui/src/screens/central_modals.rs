@@ -1,19 +1,29 @@
 //! Borderless elevated Layer 3 modal builders for [`super::CentralScreen`].
 
 use ratatui::layout::Rect;
+use ride_kernel::ClusterResourceSnapshot;
 
 use crate::engine::widgets::editor::Editor;
 use crate::engine::widgets::text::{fit_ellipsis, truncate_to_display_width};
 use crate::engine::{ModalProps, Style, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::central_forms::{Panel, PendingApprovalItem};
+use super::central_resources::build_resource_monitor_body;
 use super::meta_ui::{
     ModalInputSpec, blank_row, card_dims, choice_vnodes, error_vnodes, huh_input_vnodes, line_row,
     modal_buttons_vnode, warn_vnode,
 };
 
-pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
-    let max_w: u16 = 66;
+pub(super) fn build_modal_vnode(
+    panel: &Panel,
+    resource_stats: Option<&ClusterResourceSnapshot>,
+    area: Rect,
+) -> h::HostVNode {
+    let max_w: u16 = if matches!(panel, Panel::ResourceMonitor { .. }) {
+        86
+    } else {
+        66
+    };
     let (_, _, inner_w, _) = card_dims(area.width, area.height, max_w);
     let w = inner_w.max(10);
 
@@ -93,6 +103,13 @@ pub(super) fn build_modal_vnode(panel: &Panel, area: Rect) -> h::HostVNode {
         } => (
             format!("卸载 · {module}"),
             remove_body(*essential, *choice, w),
+        ),
+        Panel::ResourceMonitor { scope, cursor } => (
+            match resource_stats {
+                Some(snap) if snap.is_remote => "资源监视 · 远端 / 本机".to_string(),
+                _ => "资源监视 · 本机".to_string(),
+            },
+            build_resource_monitor_body(resource_stats, *scope, *cursor, w),
         ),
         Panel::Settings {
             home,

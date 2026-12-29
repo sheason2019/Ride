@@ -59,7 +59,14 @@ async fn connect_peer_locked(
     let mut cfg = KernelConfig::peer(base)
         .with_paths(state.paths().clone())
         .with_shared_state(Arc::clone(state.shared_state()))
-        .with_connect_id(connect_id);
+        .with_connect_id(connect_id)
+        .with_shell_name("tauri");
+    if let Some(app_handle) = state.app_handle() {
+        cfg = cfg.with_shell_stats_hook(Arc::new(move || {
+            let app = app_handle.clone();
+            Box::pin(async move { crate::shell_stats::collect_webview_shell_stats(&app).await })
+        }));
+    }
     if let Some(ref token) = clean_token {
         cfg = cfg.with_token(token);
     }

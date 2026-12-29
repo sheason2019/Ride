@@ -30,7 +30,10 @@ pub(super) fn render_list_page(
     } else {
         (Vec::new(), Vec::new())
     };
-    let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
+    let modal = screen
+        .panel
+        .as_ref()
+        .map(|p| build_modal_vnode(p, screen.resource_stats.as_ref(), area));
     let tree = two_tone_page_vnode(
         area,
         card_w,

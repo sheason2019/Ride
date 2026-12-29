@@ -10,6 +10,7 @@ use super::central::{
     CentralAction, CentralScreen, CentralSubView, DetailZone, ModuleDetailFocus, decision_to_choice,
 };
 use super::central_forms::{Panel, PanelOutcome, handle_panel_key};
+use super::central_resources::{ResourceScopeFilter, monitor_entry_count};
 
 impl CentralScreen {
     pub fn handle_mouse(&mut self, mouse: MouseEvent, connection_ready: bool) -> CentralAction {
@@ -67,6 +68,14 @@ impl CentralScreen {
                         *choice = choice.saturating_sub(1);
                     } else {
                         *choice = (*choice + 1).min(2);
+                    }
+                }
+                Panel::ResourceMonitor { scope, cursor } => {
+                    let count = monitor_entry_count(self.resource_stats.as_ref(), *scope);
+                    if up {
+                        *cursor = cursor.saturating_sub(1);
+                    } else if *cursor + 1 < count {
+                        *cursor += 1;
                     }
                 }
                 _ => {}
@@ -186,7 +195,33 @@ impl CentralScreen {
                 let out = handle_panel_key(panel, ev);
                 self.handle_panel_outcome(out)
             }
+            "btn:refresh" => {
+                if matches!(panel, Panel::ResourceMonitor { .. }) {
+                    CentralAction::RefreshResourceStats
+                } else {
+                    CentralAction::None
+                }
+            }
             other => {
+                if let Some(idx_str) = other.strip_prefix("res:scope:")
+                    && let Ok(idx) = idx_str.parse::<usize>()
+                    && let Some(next_scope) = ResourceScopeFilter::from_index(idx)
+                    && let Panel::ResourceMonitor { scope, cursor } = panel
+                {
+                    *scope = next_scope;
+                    *cursor = 0;
+                    return CentralAction::None;
+                }
+                if let Some(idx_str) = other.strip_prefix("res:row:")
+                    && let Ok(idx) = idx_str.parse::<usize>()
+                    && let Panel::ResourceMonitor { scope, cursor } = panel
+                {
+                    let count = monitor_entry_count(self.resource_stats.as_ref(), *scope);
+                    if idx < count {
+                        *cursor = idx;
+                    }
+                    return CentralAction::None;
+                }
                 if let Some(idx_str) = other.strip_prefix("approve:")
                     && let Ok(idx) = idx_str.parse::<usize>()
                     && let Panel::Approve {
@@ -242,6 +277,10 @@ impl CentralScreen {
             "install" => {
                 self.detail_zone = DetailZone::Install;
                 self.open_install_panel()
+            }
+            "resources" if self.detail_matches_active() => {
+                self.open_resource_monitor_panel();
+                CentralAction::RefreshResourceStats
             }
             "filter" if self.detail_matches_active() => {
                 self.detail_zone = DetailZone::Filter;
@@ -342,6 +381,7 @@ impl CentralScreen {
             "x" => KeyCode::Char('x'),
             "s" => KeyCode::Char('s'),
             "i" => KeyCode::Char('i'),
+            "m" => KeyCode::Char('m'),
             "u" => KeyCode::Char('u'),
             "w" => KeyCode::Char('w'),
             "p" => KeyCode::Char('p'),

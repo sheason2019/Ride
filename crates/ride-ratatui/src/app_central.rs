@@ -17,6 +17,7 @@ use super::TuiAppHost;
 
 pub(crate) enum CentralJobResult {
     ModulesListed(Result<Vec<ModuleView>, String>),
+    ResourceStatsLoaded(ride_kernel::ClusterResourceSnapshot),
     RemoteInspected {
         spec: String,
         preview: ride_kernel::module::RemoteModulePreview,
@@ -47,6 +48,8 @@ pub(crate) enum CentralJobResult {
 
 pub(crate) type CentralJob = BoxFuture<'static, CentralJobResult>;
 
+const RESOURCE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
 impl TuiAppHost {
     pub(crate) fn enqueue_refresh_modules(&self) {
         let peer = self.peer.clone();
@@ -57,6 +60,38 @@ impl TuiAppHost {
             };
             CentralJobResult::ModulesListed(res.map_err(|e| e.to_string()))
         }));
+    }
+
+    pub(crate) fn enqueue_refresh_resource_stats(&mut self) {
+        if self.stats_refresh_in_flight {
+            return;
+        }
+        self.stats_refresh_in_flight = true;
+        self.last_stats_refresh = Some(Instant::now());
+        let peer = self.peer.clone();
+        self.jobs.push(Box::pin(async move {
+            CentralJobResult::ResourceStatsLoaded(peer.collect_resource_stats().await)
+        }));
+    }
+
+    pub(crate) fn maybe_poll_resource_stats(&mut self) {
+        if !self.is_layer1_active()
+            || !matches!(
+                self.central_screen.sub_view(),
+                crate::screens::CentralSubView::Detail | crate::screens::CentralSubView::Module
+            )
+            || !self.central_screen.detail_matches_active()
+            || !self.peer.connection_ready()
+            || self.stats_refresh_in_flight
+        {
+            return;
+        }
+        let due = self
+            .last_stats_refresh
+            .is_none_or(|prev| prev.elapsed() >= RESOURCE_POLL_INTERVAL);
+        if due {
+            self.enqueue_refresh_resource_stats();
+        }
     }
 
     pub(crate) fn enqueue_probe_centrals(&self) {
@@ -76,12 +111,17 @@ impl TuiAppHost {
                 false
             }
             CentralAction::Quit => true,
+            CentralAction::RefreshResourceStats => {
+                self.enqueue_refresh_resource_stats();
+                false
+            }
             CentralAction::SelectCentral { url, is_local } => {
                 let already_here = (is_local && self.active_is_local)
                     || (!is_local && !self.active_is_local && self.peer.url() == url);
                 if already_here {
                     if self.peer.connection_ready() {
                         self.enqueue_refresh_modules();
+                        self.enqueue_refresh_resource_stats();
                     }
                     return false;
                 }
@@ -211,6 +251,13 @@ impl TuiAppHost {
                 self.central_screen.set_modules(list);
                 self.central_screen.finish_ok("已刷新模块列表");
             }
+            CentralJobResult::ResourceStatsLoaded(snapshot) => {
+                self.stats_refresh_in_flight = false;
+                self.last_stats_refresh = Some(Instant::now());
+                if snapshot.central_url == self.peer.url() {
+                    self.central_screen.set_resource_stats(snapshot);
+                }
+            }
             CentralJobResult::RemoteInspected { spec, preview } => {
                 self.central_screen.apply_remote_preview(spec, preview);
             }
@@ -244,6 +291,7 @@ impl TuiAppHost {
                     .set_probe_status(&url, CentralProbeStatus::Online);
                 self.central_screen.finish_ok(format!("已连接到 {url}"));
                 self.enqueue_refresh_modules();
+                self.enqueue_refresh_resource_stats();
             }
             CentralJobResult::Connected {
                 url,
@@ -305,6 +353,9 @@ impl TuiAppHost {
         self.pending_permissions_rx = new_peer.permission_channel().expect("peer").watch_pending();
         self.pending_permissions = self.pending_permissions_rx.borrow().clone();
         self.modules_updated_rx = new_peer.modules_updated();
+        self.stats_refresh_in_flight = false;
+        self.last_stats_refresh = None;
+        self.central_screen.clear_resource_stats();
         self.services = Arc::new(HostServices::new(Arc::clone(&self.services.clipboard)));
         new_registry.set_call_timeout(self.limits.call_timeout);
         new_registry.attach_services(Arc::clone(&self.services));
@@ -428,7 +479,13 @@ async fn connect_runtime(
     is_local: bool,
 ) -> CentralJobResult {
     let (registry, ext) = create_tui_extension();
-    match KernelRuntime::start(base_config.with_extensions(vec![ext])).await {
+    match KernelRuntime::start(
+        base_config
+            .with_extensions(vec![ext])
+            .with_shell_name("ratatui"),
+    )
+    .await
+    {
         Ok(peer) => {
             let _ = peer.sync_modules().await;
             CentralJobResult::Connected {
@@ -535,7 +592,8 @@ pub async fn run_connect(
         }
         (u, None) => KernelConfig::peer_local(ride_kernel::RidePaths::default(), u),
     }
-    .with_extensions(vec![ext]);
+    .with_extensions(vec![ext])
+    .with_shell_name("ratatui");
     let peer = KernelRuntime::start(cfg).await?;
     let mut host = TuiAppHost::new(
         peer,

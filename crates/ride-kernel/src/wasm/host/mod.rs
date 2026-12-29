@@ -18,20 +18,32 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 mod actor;
 mod bus_host;
+pub(crate) mod process_stats;
+pub(crate) mod resource_log;
 mod runtime;
 mod sqlite;
 mod stream;
 mod sys_env;
+pub(crate) mod telemetry;
 
 pub use actor::WasmModule;
 pub(crate) use actor::drop_zenoh_safe;
 use bindings::ride::kernel::{process, sys};
+pub use process_stats::{ProcessResourceStats, sample_process_stats, sample_self_process_stats};
+pub use resource_log::{
+    RESOURCE_LOG_INTERVAL, RESOURCE_LOG_RETENTION_MS, ResourceLogEntry, ResourceLogStore,
+    ShellProcessOverlay,
+};
 pub use runtime::WasmRuntime;
 #[cfg(test)]
 pub(crate) use runtime::cwasm_file_prefix;
 pub(crate) use stream::TypedProducer;
 pub use stream::pipe_stream;
 use stream::{DeliveryResponder, DeliveryStreamProducer, PendingDelivery, SubCleanupGuard};
+pub use telemetry::{
+    ClusterResourceSnapshot, ModuleResourceStats, ModuleTelemetry, NodeResourceSnapshot,
+};
+use telemetry::{PollTimedFuture, TrackedResourceLimiter};
 
 pub(super) type SubMap = HashMap<String, Vec<(u64, mpsc::UnboundedSender<PendingDelivery>)>>;
 static NEXT_SUB_ID: AtomicU64 = AtomicU64::new(1);
@@ -143,6 +155,7 @@ pub struct ActorChannels {
     pub(super) active_deliveries: Arc<AtomicUsize>,
     pub(super) retired: Arc<tokio::sync::Notify>,
     pub(super) draining: Arc<AtomicBool>,
+    pub(super) telemetry: Arc<ModuleTelemetry>,
 }
 
 /// Backing host resource for `ride:kernel/bus.module-context`.
@@ -158,10 +171,11 @@ pub struct HostState {
     module_ctx: ModuleContext,
     module_manifest: ModuleManifest,
     extension_names: Vec<String>,
-    channels: Option<Arc<ActorChannels>>,
+    channels: Arc<ActorChannels>,
     ext_state: HashMap<TypeId, Box<dyn Any + Send>>,
     pub(super) active_traces: HashMap<u64, Vec<ModuleKey>>,
-    limits: wasmtime::StoreLimits,
+    pub(super) telemetry: Arc<ModuleTelemetry>,
+    limits: TrackedResourceLimiter,
     table: ResourceTable,
 }
 
@@ -254,7 +268,9 @@ impl wasmtime_wasi_http::WasiHttpView for HostState {
     }
 }
 
-struct RideHttpHooks;
+struct RideHttpHooks {
+    telemetry: Arc<ModuleTelemetry>,
+}
 
 impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
     fn send_request(
@@ -277,6 +293,7 @@ impl wasmtime_wasi_http::WasiHttpHooks for RideHttpHooks {
             > + Send,
     > {
         let _ = fut;
+        self.telemetry.record_http_out();
         Box::new(async move {
             use http_body_util::BodyExt;
             let sent = options.unwrap_or_default();
@@ -316,16 +333,20 @@ impl HostState {
         module_ctx: ModuleContext,
         module_manifest: ModuleManifest,
         extension_names: Vec<String>,
-        channels: Option<Arc<ActorChannels>>,
+        channels: Arc<ActorChannels>,
     ) -> Self {
-        let http_hooks = RideHttpHooks;
-        let limits = match module_ctx.role {
+        let telemetry = Arc::clone(&channels.telemetry);
+        let http_hooks = RideHttpHooks {
+            telemetry: Arc::clone(&telemetry),
+        };
+        let store_limits = match module_ctx.role {
             NodeRole::Peer => wasmtime::StoreLimitsBuilder::new()
                 .memory_size(48 * 1024 * 1024)
                 .table_elements(20_000)
                 .build(),
             NodeRole::Central => wasmtime::StoreLimits::default(),
         };
+        let limits = TrackedResourceLimiter::new(store_limits, Arc::clone(&telemetry));
         let mut builder = build_wasi_ctx(&module_ctx);
         Self {
             bus,
@@ -338,6 +359,7 @@ impl HostState {
             channels,
             ext_state: HashMap::new(),
             active_traces: HashMap::new(),
+            telemetry,
             limits,
             table: ResourceTable::new(),
         }
@@ -498,11 +520,12 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
     }
 
     fn reply_chunk(&mut self, self_: Resource<HostDelivery>, data: Vec<u8>) -> Result<(), String> {
+        let len = data.len();
         let entry = self
             .table
             .get_mut(&self_)
             .map_err(|_| "delivery is no longer valid".to_string())?;
-        match &entry.responder {
+        let res = match &entry.responder {
             Some(DeliveryResponder::Stream(tx)) => tx
                 .send(Ok(data))
                 .map_err(|_| "stream caller disconnected".to_string()),
@@ -510,11 +533,19 @@ impl bindings::ride::kernel::bus::HostDelivery for HostState {
                 Err("cannot call reply-chunk on a unary request".to_string())
             }
             None => Err("delivery already completed".to_string()),
+        };
+        if res.is_ok() {
+            self.telemetry.record_bus_tx(len);
         }
+        res
     }
 
     fn reply(&mut self, self_: Resource<HostDelivery>, data: Vec<u8>) {
+        let len = data.len();
         if let Ok(entry) = self.table.get_mut(&self_) {
+            if entry.responder.is_some() {
+                self.telemetry.record_bus_tx(len);
+            }
             entry.resolve(Ok(data));
         }
     }
@@ -648,10 +679,7 @@ async fn subscribe_channel(
                 .get(res)
                 .map(|ctx| Arc::clone(&ctx.channels))
                 .map_err(|_| "module-context is no longer valid".to_string()),
-            None => state
-                .channels
-                .clone()
-                .ok_or_else(|| "module-context is no longer valid".to_string()),
+            None => Ok(Arc::clone(&state.channels)),
         };
         (bus, caller, channels, resolved)
     });
@@ -738,17 +766,43 @@ impl bindings::ride::kernel::bus::HostModuleContextWithStore<HostState> for HasS
     }
 }
 
+struct ProcessActiveGuard(Option<Arc<ModuleTelemetry>>);
+
+impl ProcessActiveGuard {
+    fn enter(telemetry: Arc<ModuleTelemetry>) -> Self {
+        telemetry.inc_process();
+        Self(Some(telemetry))
+    }
+
+    fn finish(&mut self) {
+        if let Some(t) = self.0.take() {
+            t.dec_process();
+        }
+    }
+}
+
+impl Drop for ProcessActiveGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<HostState> {
     async fn spawn(
         accessor: &Accessor<T, Self>,
         req: process::SpawnRequest,
         stdin: Option<StreamReader<String>>,
     ) -> Result<StreamReader<process::ProcessEvent>, process::SpawnError> {
-        let (bus, caller, call_chain) = accessor.with(|mut access| {
+        let (bus, caller, call_chain, telemetry) = accessor.with(|mut access| {
             let state = access.get();
             let caller = state.caller_key();
             let call_chain = state.resolve_call_chain(None, &caller);
-            (state.bus.clone(), caller, call_chain)
+            (
+                state.bus.clone(),
+                caller,
+                call_chain,
+                Arc::clone(&state.telemetry),
+            )
         });
         let detail = format!("{} {}", req.command, req.args.join(" "));
         bus.authorize_virtual(
@@ -761,10 +815,17 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
         .map_err(|err| process::SpawnError::Forbidden(err.guest_error()))?;
         let stdin = match stdin {
             None => None,
-            Some(reader) => Some(
-                pipe_stream(accessor, reader)
-                    .map_err(|err| process::SpawnError::Failed(err.reason()))?,
-            ),
+            Some(reader) => {
+                let in_tel = Arc::clone(&telemetry);
+                let piped = pipe_stream(accessor, reader)
+                    .map_err(|err| process::SpawnError::Failed(err.reason()))?
+                    .map(move |line| {
+                        in_tel.record_process_stdio(line.len().saturating_add(1));
+                        line
+                    })
+                    .boxed();
+                Some(piped)
+            }
         };
         let host_req = crate::host::HostSpawnRequest {
             command: req.command,
@@ -772,13 +833,25 @@ impl<T: 'static> bindings::ride::kernel::process::HostWithStore<T> for HasSelf<H
             env: req.env,
             cwd: req.cwd,
         };
-        let stream = crate::host::spawn_process(host_req, stdin)
-            .map_err(|err| process::SpawnError::Failed(err.reason()))?
-            .map(|ev| {
+        let raw_stream = crate::host::spawn_process(host_req, stdin)
+            .map_err(|err| process::SpawnError::Failed(err.reason()))?;
+        let mut active_guard = ProcessActiveGuard::enter(Arc::clone(&telemetry));
+        let out_tel = telemetry;
+        let stream = raw_stream
+            .map(move |ev| {
                 ev.map(|item| match item {
-                    crate::host::HostProcessEvent::Stdout(s) => process::ProcessEvent::Stdout(s),
-                    crate::host::HostProcessEvent::Stderr(s) => process::ProcessEvent::Stderr(s),
-                    crate::host::HostProcessEvent::Exit(code) => process::ProcessEvent::Exit(code),
+                    crate::host::HostProcessEvent::Stdout(s) => {
+                        out_tel.record_process_stdio(s.len());
+                        process::ProcessEvent::Stdout(s)
+                    }
+                    crate::host::HostProcessEvent::Stderr(s) => {
+                        out_tel.record_process_stdio(s.len());
+                        process::ProcessEvent::Stderr(s)
+                    }
+                    crate::host::HostProcessEvent::Exit(code) => {
+                        active_guard.finish();
+                        process::ProcessEvent::Exit(code)
+                    }
                 })
             })
             .boxed();

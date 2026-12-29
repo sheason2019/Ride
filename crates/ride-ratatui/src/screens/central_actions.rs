@@ -20,6 +20,7 @@ impl CentralScreen {
                 self.panel = None;
                 CentralAction::None
             }
+            PanelOutcome::RefreshResources => CentralAction::RefreshResourceStats,
             PanelOutcome::AddCentral { url, secret } => {
                 self.panel = None;
                 self.sub_view = CentralSubView::Detail;
@@ -192,6 +193,10 @@ impl CentralScreen {
             }
             KeyCode::Char('r' | 'R') => self.trigger_reconnect_if_needed(ready),
             KeyCode::Char('i' | 'I') => self.open_install_panel(),
+            KeyCode::Char('m' | 'M') if self.detail_matches_active() => {
+                self.open_resource_monitor_panel();
+                CentralAction::RefreshResourceStats
+            }
             KeyCode::Char('c' | 'C') => self.trigger_enter_or_reconnect(ready),
             _ => match self.detail_zone {
                 DetailZone::Node => self.handle_node_zone_key(key, ready),

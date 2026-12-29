@@ -520,6 +520,21 @@ impl Bus {
             .map(|entry| Arc::clone(&entry.module))
     }
 
+    pub fn collect_module_resource_stats(&self) -> Vec<ModuleResourceStats> {
+        let mut stats: Vec<ModuleResourceStats> = self
+            .0
+            .table
+            .read()
+            .expect("orchestrator lock")
+            .modules
+            .iter()
+            .filter(|entry| !entry.key.is_host())
+            .filter_map(|entry| entry.module.resource_stats())
+            .collect();
+        stats.sort_by(|a, b| a.id.cmp(&b.id));
+        stats
+    }
+
     pub fn is_active(&self, id: &str) -> bool {
         let key = ModuleKey::new(id);
         self.0

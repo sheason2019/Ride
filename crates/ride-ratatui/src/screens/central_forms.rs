@@ -43,6 +43,8 @@ pub(super) fn collect_pending_items(perms: &[String]) -> Vec<PendingApprovalItem
     items
 }
 
+use super::central_resources::ResourceScopeFilter;
+
 #[derive(Debug, Clone)]
 pub enum Panel {
     AddCentral {
@@ -84,11 +86,16 @@ pub enum Panel {
         essential: bool,
         choice: usize,
     },
+    ResourceMonitor {
+        scope: ResourceScopeFilter,
+        cursor: usize,
+    },
 }
 
 pub enum PanelOutcome {
     Stay,
     Close,
+    RefreshResources,
     AddCentral {
         url: String,
         secret: Option<String>,
@@ -144,6 +151,28 @@ pub fn handle_panel_key(panel: &mut Panel, key: KeyEvent) -> PanelOutcome {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('s' | 'S' | 'q' | 'Q') => {
                 PanelOutcome::Close
             }
+            _ => PanelOutcome::Stay,
+        },
+        Panel::ResourceMonitor { scope, cursor } => match key.code {
+            KeyCode::Esc | KeyCode::Char('m' | 'M' | 'q' | 'Q') => PanelOutcome::Close,
+            KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char('h' | 'l') => {
+                *scope = scope.next();
+                *cursor = 0;
+                PanelOutcome::Stay
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                *cursor = cursor.saturating_sub(1);
+                PanelOutcome::Stay
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                *cursor = cursor.saturating_add(1);
+                PanelOutcome::Stay
+            }
+            KeyCode::Char('r' | 'R') => PanelOutcome::RefreshResources,
             _ => PanelOutcome::Stay,
         },
         Panel::Install { editor, error } => {
@@ -338,7 +367,8 @@ pub fn paste_into_panel(panel: &mut Panel, text: &str) {
         Panel::Settings { .. }
         | Panel::Approve { .. }
         | Panel::ConfirmDisable { .. }
-        | Panel::ConfirmRemove { .. } => {}
+        | Panel::ConfirmRemove { .. }
+        | Panel::ResourceMonitor { .. } => {}
     }
 }
 

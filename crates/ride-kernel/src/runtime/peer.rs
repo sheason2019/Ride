@@ -10,12 +10,12 @@ use tokio::sync::{broadcast, watch};
 use super::sync::{ModuleSyncState, ModulesUpdated, SyncedModule, spawn_sync_loop};
 use super::{
     AbortGuard, BootSession, ConnectionState, KernelBootError, KernelConfig, KernelRuntime,
-    KernelRuntimeInner, RuntimeMode, boot_orchestrator,
+    KernelRuntimeInner, RuntimeMode, ShellStatsHook, boot_orchestrator,
 };
 use crate::auth::PeerCredential;
 use crate::host::RidePaths;
 use crate::module::channel::ModuleChannelState;
-use crate::module::{ModuleLoader, PeerModuleEntry, storage_key};
+use crate::module::{ModuleLoader, ModuleRpcExt, PeerModuleEntry, storage_key};
 use crate::permission_broker::PermissionChannelState;
 use crate::permissions::{PermissionGrants, grants_allow, requires_wasi_reinstantiate};
 use crate::wasm::{Bus, KernelError, NodeRole};
@@ -56,6 +56,7 @@ pub(crate) struct PeerState {
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
+    pub(crate) resource_report_abort: OnceLock<AbortGuard>,
     pub(crate) http_base_url: String,
     pub(crate) http_gate: crate::zenoh_net::http_server::PeerHttpGate,
     pub(crate) http_server: Mutex<Option<crate::zenoh_net::http_server::KernelHttpServer>>,
@@ -105,6 +106,7 @@ impl PeerState {
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             zpeer: OnceLock::new(),
             sync_abort: OnceLock::new(),
+            resource_report_abort: OnceLock::new(),
             http_base_url,
             http_gate,
             http_server: Mutex::new(Some(http_server)),
@@ -393,6 +395,8 @@ pub(crate) async fn start_peer(
             })?;
     let http_base_url = crate::locator::local_locator(bound_addr.port());
     let central_proxy = crate::zenoh_net::http_server::CentralProxy::new(&locator, credential);
+    let shell_name = config.shell_name;
+    let shell_stats_hook = config.shell_stats_hook;
     let peer_bus = bus.clone();
     let inner = Arc::new(KernelRuntimeInner {
         role: NodeRole::Peer,
@@ -411,8 +415,82 @@ pub(crate) async fn start_peer(
     if let RuntimeMode::Peer(peer) = &inner.mode {
         let _ = peer.zpeer.set(zpeer);
         let _ = peer.sync_abort.set(spawn_sync_loop(Arc::downgrade(&inner)));
+        let _ = peer.resource_report_abort.set(spawn_peer_resource_reporter(
+            Arc::downgrade(&inner),
+            shell_name,
+            shell_stats_hook,
+        ));
     }
     Ok(KernelRuntime { inner })
+}
+
+fn spawn_peer_resource_reporter(
+    weak_inner: std::sync::Weak<KernelRuntimeInner>,
+    shell_name: Option<String>,
+    shell_stats_hook: Option<ShellStatsHook>,
+) -> AbortGuard {
+    let handle = tokio::spawn(async move {
+        let interval = crate::wasm::RESOURCE_LOG_INTERVAL;
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut warned_unexpected = false;
+        loop {
+            tick.tick().await;
+            let Some(inner) = weak_inner.upgrade() else {
+                break;
+            };
+            let runtime = KernelRuntime { inner };
+            if !runtime.connection_ready() {
+                continue;
+            }
+            let rt_bg = runtime.clone();
+            let mut local = tokio::task::spawn_blocking(move || rt_bg.local_resource_stats())
+                .await
+                .unwrap_or_else(|_| crate::wasm::NodeResourceSnapshot {
+                    role: NodeRole::Peer,
+                    captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
+                    process: Some(crate::wasm::sample_self_process_stats()),
+                    modules: Vec::new(),
+                });
+            if let Some(hook) = &shell_stats_hook
+                && let Ok(overlay) =
+                    tokio::time::timeout(std::time::Duration::from_secs(1), hook()).await
+            {
+                let proc_stats = local
+                    .process
+                    .get_or_insert_with(crate::wasm::sample_self_process_stats);
+                proc_stats.shell_memory_bytes = overlay.memory_bytes;
+                proc_stats.shell_cpu_time_us = overlay.cpu_time_us;
+                proc_stats.shell_process_count = overlay.process_count;
+            }
+            let entry = crate::wasm::ResourceLogEntry::from_snapshot(local, shell_name.clone());
+            let Ok(ch) = runtime.module_channel() else {
+                continue;
+            };
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                ch.report_resource_sample(entry),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
+                    warned_unexpected = false;
+                }
+                Ok(Err(
+                    KernelError::Unavailable(_)
+                    | KernelError::Transport(_)
+                    | KernelError::Timeout(_),
+                ))
+                | Err(_) => {}
+                Ok(Err(err)) if !warned_unexpected => {
+                    warned_unexpected = true;
+                    eprintln!("peer: resource sample report failed: {err}");
+                }
+                Ok(Err(_)) => {}
+            }
+        }
+    });
+    AbortGuard(handle.abort_handle())
 }
 
 #[cfg(test)]

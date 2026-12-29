@@ -8,6 +8,7 @@ import type {
   AboutReport,
   BatchInstallReport,
   BootStatus,
+  ClusterResourceSnapshot,
   ModuleReport,
   ModuleSyncState,
   ModuleView,
@@ -43,6 +44,11 @@ export interface HostBridge {
   moduleRemove?(id: string, purge?: boolean): Promise<unknown>;
   moduleVersion?(): Promise<{ peer: unknown; central: unknown }>;
   aboutInfo?(): Promise<AboutReport>;
+  subscribeResourceStats?(
+    targetUrl: string | null,
+    onSnapshot: (snapshot: ClusterResourceSnapshot) => void,
+  ): Promise<number>;
+  unsubscribeResourceStats?(streamId?: number): Promise<void>;
   permissionsPending?(): Promise<PendingApprovalRequest[]>;
   permissionResolve?(requestId: string, decision: RuntimeApprovalDecision): Promise<boolean>;
   permissionSetGrant?(

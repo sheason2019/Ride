@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Info, Languages, Monitor, Settings } from 'lucide-react';
+import { Activity, Info, Languages, Monitor, Settings } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { ThemePreference } from '@ride/tokens';
 import {
@@ -24,12 +24,14 @@ export function CentralAppSettingsButton({
   locale,
   onChangeTheme,
   onChangeLocale,
+  onOpenResources,
   onOpenAbout,
 }: {
   theme: ThemePreference;
   locale: LocalePreference;
   onChangeTheme: (theme: ThemePreference) => void;
   onChangeLocale: (locale: LocalePreference) => void;
+  onOpenResources?: () => void;
   onOpenAbout?: () => void;
 }) {
   const { t } = useTranslation();
@@ -86,21 +88,38 @@ export function CentralAppSettingsButton({
           testIdPrefix="settings-locale"
           onChange={onChangeLocale}
         />
-        {onOpenAbout && (
-          <div className="border-t border-glass-lead-line-subtle pt-3">
-            <Button
-              variant="tonal"
-              size="sm"
-              data-testid="settings-open-about-btn"
-              leadingIcon={<Info size={14} aria-hidden="true" />}
-              className="w-full justify-start"
-              onClick={() => {
-                setOpen(false);
-                onOpenAbout();
-              }}
-            >
-              {t('aboutRide')}
-            </Button>
+        {(onOpenResources || onOpenAbout) && (
+          <div className="flex flex-col gap-1 border-t border-glass-lead-line-subtle pt-3">
+            {onOpenResources && (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="settings-open-resources-btn"
+                leadingIcon={<Activity size={14} aria-hidden="true" />}
+                className="w-full justify-start"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenResources();
+                }}
+              >
+                {t('resourceMonitorTitle')}
+              </Button>
+            )}
+            {onOpenAbout && (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="settings-open-about-btn"
+                leadingIcon={<Info size={14} aria-hidden="true" />}
+                className="w-full justify-start"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenAbout();
+                }}
+              >
+                {t('aboutRide')}
+              </Button>
+            )}
           </div>
         )}
       </PopoverContent>

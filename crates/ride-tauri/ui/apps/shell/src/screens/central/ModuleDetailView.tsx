@@ -1,7 +1,10 @@
 import { ArrowLeft, GitBranch } from 'lucide-react';
 import * as m from 'motion/react-m';
 import { useTranslation } from 'react-i18next';
-import type { ModuleView, PackageDependency } from '../../state/hostTypes';
+import type {
+  ModuleView,
+  PackageDependency,
+} from '../../state/hostTypes';
 import {
   Badge,
   Button,

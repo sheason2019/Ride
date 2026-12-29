@@ -10,6 +10,7 @@ use super::central::{CentralScreen, DetailZone, SettingsAction};
 use super::central_detail_modules::append_zone2_modules;
 use super::central_list_view::{conn_badge, format_endpoint_label, probe_badge};
 use super::central_modals::build_modal_vnode;
+use super::central_resources::format_node_resource_line;
 use super::meta_ui::{
     BadgeTone, append_feedback_rows, blank_row, card_dims, fit_two_tone_bands, line_row,
     line_row_id, lr_row, status_spans, two_tone_page_vnode,
@@ -32,7 +33,10 @@ pub(super) fn render_detail_page(
         (Vec::new(), Vec::new())
     };
     let footer = detail_footer_items(screen);
-    let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
+    let modal = screen
+        .panel
+        .as_ref()
+        .map(|p| build_modal_vnode(p, screen.resource_stats.as_ref(), area));
     let tree = two_tone_page_vnode(area, card_w, h_pad, zone1, zone2, footer, modal);
     h::render_vnode_interactive(
         frame,
@@ -168,6 +172,15 @@ fn build_zone1_rows(
         w,
         hdr_bg,
     ));
+
+    if matches_active && let Some(snap) = &screen.resource_stats {
+        rows.push(line_row_id(
+            vec![TextSpan::styled(format_node_resource_line(snap), Tone::Muted).with_bg(hdr_bg)],
+            w,
+            hdr_bg,
+            "detail:resources",
+        ));
+    }
 
     if area.height >= 18 {
         rows.push(blank_row(w, hdr_bg));
@@ -310,19 +323,27 @@ fn detail_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'sta
                 (true, true, true) => &[
                     ("↵", "进入工作区"),
                     ("↓", "模块"),
+                    ("m", "资源"),
                     ("s", "设置"),
                     ("Esc", "返回"),
                 ],
-                (true, true, false) => &[("↵", "进入工作区"), ("↓", "模块"), ("Esc", "返回")],
+                (true, true, false) => &[
+                    ("↵", "进入工作区"),
+                    ("↓", "模块"),
+                    ("m", "资源"),
+                    ("Esc", "返回"),
+                ],
                 (true, false, true) => &[
                     ("↵", "进入工作区（无可用路由）"),
                     ("↓", "模块"),
+                    ("m", "资源"),
                     ("s", "设置"),
                     ("Esc", "返回"),
                 ],
                 (true, false, false) => &[
                     ("↵", "进入工作区（无可用路由）"),
                     ("↓", "模块"),
+                    ("m", "资源"),
                     ("Esc", "返回"),
                 ],
                 (false, _, true) => &[
@@ -367,6 +388,7 @@ fn detail_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'sta
                     ("↑↓", "选择"),
                     ("↵", "详情"),
                     ("i", "安装"),
+                    ("m", "资源"),
                     ("w", "进入工作区（无可用路由）"),
                     ("Esc", "返回"),
                 ]
@@ -375,6 +397,7 @@ fn detail_footer_items(screen: &CentralScreen) -> &'static [(&'static str, &'sta
                     ("↑↓", "选择"),
                     ("↵", "详情"),
                     ("i", "安装"),
+                    ("m", "资源"),
                     ("w", "工作区"),
                     ("Esc", "返回"),
                 ]

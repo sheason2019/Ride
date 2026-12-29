@@ -5,6 +5,7 @@ pub mod error;
 pub mod events;
 pub mod ext_host;
 mod shell_assets;
+pub mod shell_stats;
 #[cfg(desktop)]
 mod tray;
 pub mod vibrancy;
@@ -72,6 +73,9 @@ pub fn run() {
             tray::setup_tray(app, initial_locale.as_deref())?;
         }
         let boot_handle = app.handle().clone();
+        if let Some(state) = app.try_state::<HostState>() {
+            state.set_app_handle(app.handle().clone());
+        }
         tauri::async_runtime::spawn(async move {
             if let Some(state) = boot_handle.try_state::<HostState>() {
                 commands::boot::ensure_booted(&state).await;
@@ -110,6 +114,8 @@ pub fn run() {
         commands::modules::module_remove,
         commands::modules::module_version,
         commands::modules::about_info,
+        commands::modules::subscribe_resource_stats,
+        commands::modules::unsubscribe_resource_stats,
         commands::modules::ui_modules_list,
         commands::modules::module_web_target,
         commands::modules::permissions_pending,

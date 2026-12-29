@@ -96,6 +96,9 @@ pub struct HostStateInner {
     central_lifecycle_tx: broadcast::Sender<CentralLifecycleNotice>,
     presence: ride_kernel::CentralPresenceWatcher,
     presence_stream_stop: Mutex<Option<watch::Sender<bool>>>,
+    resource_stream_stop: Mutex<Option<(u64, watch::Sender<bool>)>>,
+    next_resource_stream_id: AtomicU64,
+    app_handle: OnceLock<tauri::AppHandle>,
     last_window_state: Mutex<Option<(bool, bool)>>,
     macos_entering_fullscreen_until_ms: AtomicU64,
 }
@@ -126,6 +129,9 @@ impl HostStateInner {
             central_lifecycle_tx,
             presence,
             presence_stream_stop: Mutex::new(None),
+            resource_stream_stop: Mutex::new(None),
+            next_resource_stream_id: AtomicU64::new(1),
+            app_handle: OnceLock::new(),
             last_window_state: Mutex::new(None),
             macos_entering_fullscreen_until_ms: AtomicU64::new(0),
         }
@@ -133,6 +139,14 @@ impl HostStateInner {
 
     pub fn paths(&self) -> &RidePaths {
         &self.paths
+    }
+
+    pub fn set_app_handle(&self, handle: tauri::AppHandle) {
+        let _ = self.app_handle.set(handle);
+    }
+
+    pub fn app_handle(&self) -> Option<tauri::AppHandle> {
+        self.app_handle.get().cloned()
     }
 
     pub fn active_central_key(&self) -> Result<String, Failure> {
@@ -164,6 +178,34 @@ impl HostStateInner {
             .unwrap_or_else(|e| e.into_inner())
             .replace(stop)
         {
+            let _ = prev.send(true);
+        }
+    }
+
+    pub fn set_resource_stream(&self, stop: watch::Sender<bool>) -> u64 {
+        let id = self.next_resource_stream_id.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, prev)) = self
+            .resource_stream_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace((id, stop))
+        {
+            let _ = prev.send(true);
+        }
+        id
+    }
+
+    pub fn stop_resource_stream(&self, stream_id: Option<u64>) {
+        let mut slot = self
+            .resource_stream_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let matches = match (stream_id, slot.as_ref()) {
+            (None, Some(_)) => true,
+            (Some(target), Some((current, _))) => *current == target,
+            (_, None) => false,
+        };
+        if matches && let Some((_, prev)) = slot.take() {
             let _ = prev.send(true);
         }
     }
@@ -547,5 +589,36 @@ mod tests {
         assert!(state.is_macos_entering_fullscreen());
         state.clear_macos_entering_fullscreen();
         assert!(!state.is_macos_entering_fullscreen());
+    }
+
+    #[test]
+    fn stop_resource_stream_with_stale_id_preserves_newer_stream() {
+        let state = HostState::default();
+        let (tx1, rx1) = watch::channel(false);
+        let id1 = state.set_resource_stream(tx1);
+        assert!(!*rx1.borrow());
+
+        let (tx2, rx2) = watch::channel(false);
+        let id2 = state.set_resource_stream(tx2);
+        assert!(id2 > id1);
+        assert!(*rx1.borrow(), "replacing stream cancels previous stream");
+        assert!(!*rx2.borrow());
+
+        // Stale unsubscribe for id1 must NOT cancel stream id2.
+        state.stop_resource_stream(Some(id1));
+        assert!(
+            !*rx2.borrow(),
+            "stale stream ID must not cancel newer stream"
+        );
+
+        // Matching stream ID stops stream id2.
+        state.stop_resource_stream(Some(id2));
+        assert!(*rx2.borrow(), "matching stream ID cancels active stream");
+
+        // Unkeyed None still stops any active stream.
+        let (tx3, rx3) = watch::channel(false);
+        let _id3 = state.set_resource_stream(tx3);
+        state.stop_resource_stream(None);
+        assert!(*rx3.borrow());
     }
 }

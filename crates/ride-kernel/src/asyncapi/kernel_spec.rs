@@ -232,7 +232,7 @@ pub fn builtin_kernel_rules() -> Vec<BuiltinChannelRule> {
         ),
         BuiltinChannelRule::new(
             KERNEL_FLUSH_CHANNEL,
-            OperationMode::Publish,
+            OperationMode::Gather,
             ChannelLocality::Local,
             DefaultPermission::Allow,
             Vec::new(),

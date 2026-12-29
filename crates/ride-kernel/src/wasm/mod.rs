@@ -32,7 +32,13 @@ pub use host::HostState;
 #[cfg(test)]
 pub(crate) use host::cwasm_file_prefix;
 pub use host::pipe_stream;
-pub use host::{WasmModule, WasmRuntime, bindings};
+pub(crate) use host::telemetry;
+pub use host::{
+    ClusterResourceSnapshot, ModuleResourceStats, NodeResourceSnapshot, ProcessResourceStats,
+    RESOURCE_LOG_INTERVAL, RESOURCE_LOG_RETENTION_MS, ResourceLogEntry, ResourceLogStore,
+    ShellProcessOverlay, WasmModule, WasmRuntime, bindings, sample_process_stats,
+    sample_self_process_stats,
+};
 
 /// Host extension injected into [`WasmRuntime`] outside `ride-kernel`
 /// (e.g. `ride:ratatui@0.1.2`).
@@ -186,6 +192,10 @@ pub trait BusModule: Send + Sync + 'static {
     }
 
     fn abort_actor(&self) {}
+
+    fn resource_stats(&self) -> Option<ModuleResourceStats> {
+        None
+    }
 }
 
 mod authz;

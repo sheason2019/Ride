@@ -167,6 +167,63 @@ export interface ModuleView {
   last_error: string | null;
 }
 
+export interface ModuleResourceStats {
+  id: string;
+  active: boolean;
+  uptime_ms: number;
+  wasm_memory_bytes: number;
+  wasm_memory_peak_bytes: number;
+  wasm_table_elements: number;
+  memory_grow_failures: number;
+  cpu_time_us: number;
+  poll_count: number;
+  max_poll_us: number;
+  bus_rx_msgs: number;
+  bus_rx_bytes: number;
+  bus_tx_msgs: number;
+  bus_tx_bytes: number;
+  active_deliveries: number;
+  active_subscriptions: number;
+  http_in_requests: number;
+  http_out_requests: number;
+  sqlite_open_conns: number;
+  sqlite_queries: number;
+  sqlite_time_us: number;
+  sqlite_cache_bytes: number;
+  process_spawns: number;
+  process_active: number;
+  process_stdio_bytes: number;
+  sandbox_disk_bytes: number;
+  code_disk_bytes: number;
+}
+
+export interface ProcessResourceStats {
+  pid: number;
+  memory_bytes: number;
+  memory_peak_bytes: number;
+  cpu_time_us: number;
+  thread_count: number;
+  shell_memory_bytes: number;
+  shell_cpu_time_us: number;
+  shell_process_count: number;
+}
+
+export interface NodeResourceSnapshot {
+  role: ModuleHostRole;
+  captured_at_ms: number;
+  process?: ProcessResourceStats | null;
+  modules: ModuleResourceStats[];
+}
+
+export interface ClusterResourceSnapshot {
+  is_remote: boolean;
+  central_url: string;
+  captured_at_ms: number;
+  central?: NodeResourceSnapshot | null;
+  central_error?: string | null;
+  local: NodeResourceSnapshot;
+}
+
 export interface ModuleReport {
   id: string;
   version: string;

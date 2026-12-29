@@ -234,7 +234,8 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
       p === '/central' ||
       p === '/central/detail' ||
       p === '/central/candidates' ||
-      p === '/central/about'
+      p === '/central/about' ||
+      p === '/central/resources'
     ) {
       return 'central';
     }

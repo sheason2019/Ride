@@ -80,17 +80,26 @@ pub struct ModuleLoader {
     generation: AtomicU64,
     pub(super) manifest_cache: Mutex<Option<Arc<super::distribute::PeerManifestCache>>>,
     pub(super) mounted_fingerprints: Mutex<HashMap<String, String>>,
+    resource_log: Arc<crate::wasm::ResourceLogStore>,
 }
 
 impl ModuleLoader {
     pub fn new(context: LoaderContext) -> Self {
+        let resource_log = Arc::new(crate::wasm::ResourceLogStore::new(
+            context.paths.resource_log(),
+        ));
         Self {
             context,
             lock: tokio::sync::Mutex::new(()),
             generation: AtomicU64::new(1),
             manifest_cache: Mutex::new(None),
             mounted_fingerprints: Mutex::new(HashMap::new()),
+            resource_log,
         }
+    }
+
+    pub(crate) fn resource_log(&self) -> Arc<crate::wasm::ResourceLogStore> {
+        Arc::clone(&self.resource_log)
     }
 
     /// Computes a deterministic fingerprint for the mounted WASM instance.

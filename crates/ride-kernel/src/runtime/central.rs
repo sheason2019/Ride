@@ -6,8 +6,8 @@ use std::fs::File;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::{
-    BootSession, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner, RuntimeMode,
-    boot_orchestrator,
+    AbortGuard, BootSession, KernelBootError, KernelConfig, KernelRuntime, KernelRuntimeInner,
+    RuntimeMode, boot_orchestrator,
 };
 use crate::auth::AuthGate;
 use crate::host::lock::{acquire_exclusive_lock, read_holder, record_holder};
@@ -22,10 +22,42 @@ static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 pub(crate) struct CentralState {
     pub(crate) port: Option<u16>,
     pub(crate) connectable_url: String,
+    /// Periodic 5-second resource sampler aborted on Central shutdown.
+    pub(crate) resource_log_abort: AbortGuard,
     /// Router handle is declared BEFORE `_claim` so dropping `CentralState`
     /// shuts down the Zenoh router before releasing the `central.lock` file lock.
     pub(crate) central: Arc<ZenohCentral>,
     pub(crate) _claim: Option<File>,
+}
+
+fn spawn_central_resource_logger(
+    bus: crate::wasm::Bus,
+    paths: RidePaths,
+    log: Arc<crate::wasm::ResourceLogStore>,
+) -> AbortGuard {
+    let handle = tokio::spawn(async move {
+        let interval = crate::wasm::RESOURCE_LOG_INTERVAL;
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let Ok(snap) =
+                crate::module::channel::collect_bus_resource_snapshot(&bus, paths.clone()).await
+            else {
+                continue;
+            };
+            let log_bg = Arc::clone(&log);
+            let _ = tokio::task::spawn_blocking(move || {
+                let entry =
+                    crate::wasm::ResourceLogEntry::from_snapshot(snap, Some("central".to_string()));
+                if let Err(err) = log_bg.append(entry) {
+                    eprintln!("central: failed to append resource log: {err}");
+                }
+            })
+            .await;
+        }
+    });
+    AbortGuard(handle.abort_handle())
 }
 
 pub(crate) fn global_wasm_runtime() -> Result<&'static WasmRuntime, String> {
@@ -171,6 +203,15 @@ pub(crate) async fn start_central(
         record_holder(&config.paths.central_holder(), Some(&connectable_url));
     }
     let bus = orchestrator.bus();
+    let resource_log = crate::module::bus_loader(&bus)
+        .map(|l| l.resource_log())
+        .unwrap_or_else(|| {
+            Arc::new(crate::wasm::ResourceLogStore::new(
+                config.paths.resource_log(),
+            ))
+        });
+    let resource_log_abort =
+        spawn_central_resource_logger(bus.clone(), config.paths.clone(), resource_log);
     Ok(KernelRuntime {
         inner: Arc::new(KernelRuntimeInner {
             role: NodeRole::Central,
@@ -182,6 +223,7 @@ pub(crate) async fn start_central(
             mode: RuntimeMode::Central(CentralState {
                 port: Some(port),
                 connectable_url,
+                resource_log_abort,
                 central,
                 _claim: claim,
             }),
@@ -639,6 +681,28 @@ mod tests {
             "version": "0.4.0",
             "protocol": "0.1.2",
             "wasm": "demo_ui.wasm",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "demo-ui", "version": "0.4.0" },
+                "channels": {
+                    "probe": {
+                        "address": "test/ext/probe",
+                        "x-default-permissions": "allow"
+                    }
+                },
+                "operations": {
+                    "gatherProbe": {
+                        "action": "send",
+                        "channel": { "$ref": "#/channels/probe" },
+                        "x-mode": "gather"
+                    },
+                    "serveProbe": {
+                        "action": "receive",
+                        "channel": { "$ref": "#/channels/probe" },
+                        "x-mode": "gather"
+                    }
+                }
+            }
         });
         let h =
             start_module_dist_harness("local/demo-ui", manifest, &[("demo_ui.wasm", &wasm_bytes)])

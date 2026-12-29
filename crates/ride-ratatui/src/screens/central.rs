@@ -15,14 +15,15 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ride_kernel::module::{ModuleReport, ModuleSource, ModuleView};
 use ride_kernel::{
-    CentralEntry, ConnectionState, DefaultPermission, ModuleSyncState, PermissionDecision,
-    PermissionGrantView,
+    CentralEntry, ClusterResourceSnapshot, ConnectionState, DefaultPermission, ModuleSyncState,
+    PermissionDecision, PermissionGrantView,
 };
 
 use super::central_detail_view::render_detail_page;
 use super::central_forms::{Panel, collect_pending_items, handle_panel_key, paste_into_panel};
 use super::central_list_view::render_list_page;
 use super::central_module_view::render_module_page;
+use super::central_resources::{ResourceScopeFilter, monitor_entry_count};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CentralSubView {
@@ -110,6 +111,7 @@ pub enum CentralAction {
     None,
     EnterWorkspace,
     Quit,
+    RefreshResourceStats,
     SelectCentral {
         url: String,
         is_local: bool,
@@ -178,6 +180,7 @@ pub struct CentralScreen {
     pub(super) tui_module_count: usize,
     pub(super) has_available_routes: bool,
     pub(super) modules: Vec<ModuleView>,
+    pub(super) resource_stats: Option<ClusterResourceSnapshot>,
     pub(super) panel: Option<Panel>,
     pub(super) busy: Option<String>,
     pub(super) notice: Option<(bool, String)>,
@@ -217,6 +220,7 @@ impl Default for CentralScreen {
             tui_module_count: 0,
             has_available_routes: false,
             modules: Vec::new(),
+            resource_stats: None,
             panel: None,
             busy: None,
             notice: None,
@@ -431,6 +435,22 @@ impl CentralScreen {
         actions
     }
 
+    pub fn set_resource_stats(&mut self, snapshot: ClusterResourceSnapshot) {
+        self.resource_stats = Some(snapshot);
+        if let Some(Panel::ResourceMonitor { scope, cursor }) = &mut self.panel {
+            let count = monitor_entry_count(self.resource_stats.as_ref(), *scope);
+            if count == 0 {
+                *cursor = 0;
+            } else if *cursor >= count {
+                *cursor = count - 1;
+            }
+        }
+    }
+
+    pub fn clear_resource_stats(&mut self) {
+        self.resource_stats = None;
+    }
+
     pub(super) fn clamp_module_cursor(&mut self) {
         let count = self.filtered_modules().len();
         if count == 0 {
@@ -640,6 +660,14 @@ impl CentralScreen {
     pub fn handle_key(&mut self, key: KeyEvent, connection_ready: bool) -> CentralAction {
         if let Some(panel) = &mut self.panel {
             let outcome = handle_panel_key(panel, key);
+            if let Panel::ResourceMonitor { scope, cursor } = panel {
+                let count = monitor_entry_count(self.resource_stats.as_ref(), *scope);
+                if count == 0 {
+                    *cursor = 0;
+                } else if *cursor >= count {
+                    *cursor = count - 1;
+                }
+            }
             return self.handle_panel_outcome(outcome);
         }
 
@@ -680,6 +708,12 @@ impl CentralScreen {
         });
     }
 
+    pub(super) fn open_resource_monitor_panel(&mut self) {
+        self.panel = Some(Panel::ResourceMonitor {
+            scope: ResourceScopeFilter::All,
+            cursor: 0,
+        });
+    }
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &SurfaceTheme) {
         match self.sub_view {
             CentralSubView::List => render_list_page(self, frame, area, theme),

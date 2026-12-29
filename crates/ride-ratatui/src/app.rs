@@ -52,6 +52,8 @@ pub struct TuiAppHost {
     pub(crate) pending_permissions_rx: watch::Receiver<Vec<PendingApprovalRequest>>,
     pub(crate) pending_permissions: Vec<PendingApprovalRequest>,
     pub(crate) modules_updated_rx: broadcast::Receiver<ModulesUpdated>,
+    pub(crate) stats_refresh_in_flight: bool,
+    pub(crate) last_stats_refresh: Option<Instant>,
     pub(crate) jobs: FuturesUnordered<CentralJob>,
     pub(crate) top_bar_hits: HostHitMap,
     pub(crate) fault_hits: HostHitMap,
@@ -105,6 +107,8 @@ impl TuiAppHost {
             pending_permissions_rx,
             pending_permissions,
             modules_updated_rx,
+            stats_refresh_in_flight: false,
+            last_stats_refresh: None,
             jobs: FuturesUnordered::new(),
             top_bar_hits: HostHitMap::default(),
             fault_hits: HostHitMap::default(),
@@ -280,6 +284,7 @@ impl TuiAppHost {
 
     pub async fn prepare_frame(&mut self, area: Rect) {
         self.sync_from_peer();
+        self.maybe_poll_resource_stats();
         self.toast.prune(Instant::now());
         if !self.is_layer1_active() && self.router.has_modules() {
             self.router.ensure_default_tab();
@@ -357,6 +362,7 @@ impl TuiAppHost {
         if self.peer.connection_ready() {
             self.sync_tui_routes();
             self.enqueue_refresh_modules();
+            self.enqueue_refresh_resource_stats();
         }
         self.central_screen.open_from_workspace();
         self.enqueue_probe_centrals();

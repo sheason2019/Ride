@@ -6,8 +6,10 @@ mod central;
 mod peer;
 mod sync;
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -32,6 +34,15 @@ use crate::wasm::{Bus, HostExtension, KernelError, NodeRole, Orchestrator};
 /// Generic flush channel broadcast to mounted peer and embedded-central modules.
 pub use crate::foundation::KERNEL_FLUSH_CHANNEL;
 
+/// Async callback provided by a host shell (such as `ride-tauri`) to report
+/// attached Shell helper process resource totals (e.g. WebView helpers) during
+/// periodic resource sampling.
+pub type ShellStatsHook = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = crate::wasm::ShellProcessOverlay> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Configuration for booting a [`KernelRuntime`].
 ///
 /// `remote_url` is the sole determinant of node role:
@@ -50,6 +61,8 @@ pub struct KernelConfig {
     pub connect_id: Option<String>,
     pub extensions: Vec<Arc<dyn HostExtension>>,
     pub shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
+    pub shell_name: Option<String>,
+    pub shell_stats_hook: Option<ShellStatsHook>,
 }
 
 impl Default for KernelConfig {
@@ -73,6 +86,8 @@ impl KernelConfig {
             connect_id: None,
             extensions: Vec::new(),
             shared_state: None,
+            shell_name: None,
+            shell_stats_hook: None,
         }
     }
 
@@ -110,6 +125,8 @@ impl KernelConfig {
             connect_id: None,
             extensions: Vec::new(),
             shared_state: None,
+            shell_name: None,
+            shell_stats_hook: None,
         }
     }
 
@@ -192,6 +209,17 @@ impl KernelConfig {
     pub fn with_connect_id(mut self, connect_id: impl Into<String>) -> Self {
         let cid = connect_id.into().trim().to_string();
         self.connect_id = (!cid.is_empty()).then_some(cid);
+        self
+    }
+
+    pub fn with_shell_name(mut self, name: impl Into<String>) -> Self {
+        let clean = name.into().trim().to_string();
+        self.shell_name = (!clean.is_empty()).then_some(clean);
+        self
+    }
+
+    pub fn with_shell_stats_hook(mut self, hook: ShellStatsHook) -> Self {
+        self.shell_stats_hook = Some(hook);
         self
     }
 }
@@ -426,17 +454,25 @@ impl KernelRuntime {
     }
 
     pub fn shutdown(&self) {
-        if let RuntimeMode::Peer(peer) = &self.inner.mode {
-            if let Some(guard) = peer.sync_abort.get() {
-                guard.0.abort();
+        match &self.inner.mode {
+            RuntimeMode::Peer(peer) => {
+                if let Some(guard) = peer.sync_abort.get() {
+                    guard.0.abort();
+                }
+                if let Some(guard) = peer.resource_report_abort.get() {
+                    guard.0.abort();
+                }
+                if let Some(mut server) = peer
+                    .http_server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    server.shutdown();
+                }
             }
-            if let Some(mut server) = peer
-                .http_server
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                server.shutdown();
+            RuntimeMode::Central(central) => {
+                central.resource_log_abort.0.abort();
             }
         }
         let zpeer = self.peer_zpeer();
@@ -700,6 +736,93 @@ impl KernelRuntime {
         let _ = self.sync_modules().await;
         Ok(value)
     }
+
+    /// Collects Tier-1 resource snapshots for all WASM modules mounted locally
+    /// in this runtime (Peer or Central), including on-demand sandbox/code disk sizes.
+    pub fn local_resource_stats(&self) -> crate::wasm::NodeResourceSnapshot {
+        let mut modules = self.inner.bus.collect_module_resource_stats();
+        let peer_sizes: std::collections::HashMap<String, u64> = match &self.inner.mode {
+            RuntimeMode::Peer(peer) => peer
+                .mounted_entries()
+                .into_iter()
+                .map(|m| {
+                    (
+                        m.peer_entry.id,
+                        m.peer_entry
+                            .wasm_size
+                            .saturating_add(m.peer_entry.assets_size),
+                    )
+                })
+                .collect(),
+            RuntimeMode::Central(_) => std::collections::HashMap::new(),
+        };
+        for item in &mut modules {
+            let sandbox = self.module_sandbox_for(&item.id);
+            item.sandbox_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&sandbox);
+            item.code_disk_bytes = match self.inner.role {
+                NodeRole::Peer => peer_sizes.get(&item.id).copied().unwrap_or(0),
+                NodeRole::Central => {
+                    let dirs = crate::module::ModuleDirs::new(&self.inner.paths, &item.id);
+                    crate::wasm::telemetry::dir_size_bytes(&dirs.code())
+                }
+            };
+        }
+        crate::wasm::NodeResourceSnapshot {
+            role: self.inner.role,
+            captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
+            process: Some(crate::wasm::sample_self_process_stats()),
+            modules,
+        }
+    }
+
+    /// Collects a unified Central + local Peer resource trace snapshot.
+    ///
+    /// When connected to a remote Central (`!locator_is_loopback(url)`), the
+    /// Central snapshot is fetched over the Zenoh network (`ride-network`) via
+    /// `kernel/modules#resource_stats`, cleanly separated from local Peer usage.
+    pub async fn collect_resource_stats(&self) -> crate::wasm::ClusterResourceSnapshot {
+        let runtime = self.clone();
+        let local = tokio::task::spawn_blocking(move || runtime.local_resource_stats())
+            .await
+            .unwrap_or_else(|_| crate::wasm::NodeResourceSnapshot {
+                role: self.inner.role,
+                captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
+                process: Some(crate::wasm::sample_self_process_stats()),
+                modules: Vec::new(),
+            });
+        let central_url = self.url().to_string();
+        let is_remote = self.role() == NodeRole::Peer && !crate::locator_is_loopback(&central_url);
+        let (central, central_error) = if self.role() == NodeRole::Central {
+            (Some(local.clone()), None)
+        } else {
+            match self.module_channel() {
+                Ok(ch) => {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        ch.resource_stats(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(snap)) => (Some(snap), None),
+                        Ok(Err(err)) => (None, Some(err.reason())),
+                        Err(_) => (
+                            None,
+                            Some("timed out waiting for central resource stats".to_string()),
+                        ),
+                    }
+                }
+                Err(err) => (None, Some(err.reason())),
+            }
+        };
+        crate::wasm::ClusterResourceSnapshot {
+            is_remote,
+            central_url,
+            captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
+            central,
+            central_error,
+            local,
+        }
+    }
 }
 
 async fn flush_bus(bus: &crate::wasm::Bus) {
@@ -751,12 +874,12 @@ mod tests {
             "info": { "title": "notes-central", "version": "0.1.0" },
             "channels": {
                 "rpc": {
-                    "address": "notes/central/rpc",
+                    "address": "greeter/api/rpc",
                     "description": "Call notes-central RPC",
                     "x-default-permissions": "approve"
                 },
                 "updates": {
-                    "address": "notes/central/updates",
+                    "address": "greeter/api/updates",
                     "description": "Subscribe to notes-central updates",
                     "x-default-permissions": "approve"
                 }
@@ -767,10 +890,10 @@ mod tests {
                     "channel": { "$ref": "#/channels/rpc" },
                     "x-mode": "request"
                 },
-                "publishUpdates": {
-                    "action": "send",
+                "serveUpdates": {
+                    "action": "receive",
                     "channel": { "$ref": "#/channels/updates" },
-                    "x-mode": "publish"
+                    "x-mode": "request_stream"
                 }
             }
         }))
@@ -990,33 +1113,35 @@ mod tests {
         assert_eq!(peer_resp.text().await.unwrap(), "asset-payload");
     }
 
+    fn notes_peer_manifest() -> serde_json::Value {
+        serde_json::json!({
+            "id": "local/notes-peer",
+            "version": "0.4.0",
+            "protocol": "0.1.2",
+            "wasm": "notes_peer.wasm",
+            "assets": "ui",
+            "asyncapi": {
+                "asyncapi": "3.0.0",
+                "info": { "title": "notes-peer", "version": "0.4.0" },
+                "channels": {
+                    "centralRpc": { "address": "greeter/api/rpc" },
+                    "centralUpdates": { "address": "greeter/api/updates" },
+                    "flush": { "address": KERNEL_FLUSH_CHANNEL }
+                },
+                "operations": {
+                    "callCentral": { "action": "send", "channel": { "$ref": "#/channels/centralRpc" }, "x-mode": "request", "x-optional": true },
+                    "callUpdates": { "action": "send", "channel": { "$ref": "#/channels/centralUpdates" }, "x-mode": "request_stream", "x-optional": true },
+                    "onFlush": { "action": "receive", "channel": { "$ref": "#/channels/flush" }, "x-mode": "gather", "x-locality": "local" }
+                }
+            }
+        })
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn custom_module_syncs_peer_wasm_assets_isolates_sandbox_and_dispatches_scoped_calls() {
         let wasm = hello_fixture_wasm();
         let env = seed_and_serve_module(
-            serde_json::json!({
-                "id": "local/notes-peer",
-                "version": "0.4.0",
-                "protocol": "0.1.2",
-                "wasm": "notes_peer.wasm",
-                "assets": "ui",
-                "asyncapi": {
-                    "asyncapi": "3.0.0",
-                    "info": { "title": "notes-peer", "version": "0.4.0" },
-                    "channels": {
-                        "centralRpc": { "address": "notes/central/rpc" },
-                        "centralUpdates": { "address": "notes/central/updates" },
-                        "peerRpc": { "address": "notes/peer/rpc" },
-                        "flush": { "address": KERNEL_FLUSH_CHANNEL }
-                    },
-                    "operations": {
-                        "callCentral": { "action": "send", "channel": { "$ref": "#/channels/centralRpc" }, "x-mode": "request" },
-                        "callUpdates": { "action": "send", "channel": { "$ref": "#/channels/centralUpdates" }, "x-mode": "request_stream" },
-                        "servePeer": { "action": "receive", "channel": { "$ref": "#/channels/peerRpc" }, "x-mode": "request" },
-                        "onFlush": { "action": "receive", "channel": { "$ref": "#/channels/flush" }, "x-mode": "publish" }
-                    }
-                }
-            }),
+            notes_peer_manifest(),
             &[
                 ("notes_peer.wasm", &wasm),
                 ("ui/index.html", b"<html>notes</html>"),
@@ -1043,6 +1168,16 @@ mod tests {
         )
         .await
         .expect("peer starts");
+        peer.modules_set_enabled(
+            "local/notes-peer",
+            true,
+            &[
+                "greeter/api/rpc".to_string(),
+                "greeter/api/updates".to_string(),
+            ],
+        )
+        .await
+        .expect("approve notes-peer channel permissions");
         let sync_state = peer.sync_modules().await.expect("custom module syncs");
         assert_eq!(sync_state, ModuleSyncState::Ready { module_count: 1 });
         assert!(peer.connection_ready());
@@ -1097,7 +1232,7 @@ mod tests {
             .request_typed(
                 caller.clone(),
                 Some("local".to_string()),
-                "notes/central/rpc",
+                "greeter/api/rpc",
                 serde_json::to_vec(&serde_json::json!({ "ping": 42 })).unwrap(),
                 opts(central_target.clone()),
                 false,
@@ -1115,7 +1250,7 @@ mod tests {
             .request_typed(
                 crate::wasm::ModuleKey::new("local/unprivileged"),
                 Some("local".to_string()),
-                "notes/central/rpc",
+                "greeter/api/rpc",
                 serde_json::to_vec(&serde_json::json!({ "secret": true })).unwrap(),
                 opts(central_target.clone()),
                 false,
@@ -1129,7 +1264,7 @@ mod tests {
             .request_stream_typed(
                 caller,
                 Some("local".to_string()),
-                "notes/central/updates",
+                "greeter/api/updates",
                 Vec::new(),
                 opts(central_target),
                 false,
@@ -1562,5 +1697,38 @@ mod tests {
                 && w.contains("skipped because required dependency `local/sync-broken`")),
             "expected cascade skip warning, got: {warnings:?}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_aborts_resource_background_tasks_with_surviving_clones() {
+        let (_central_home, _peer_home, server, peer) = start_empty_central_and_peer().await;
+        let _surviving_server = server.clone();
+        let _surviving_peer = peer.clone();
+
+        peer.shutdown();
+        server.shutdown();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let peer_done = match &peer.inner.mode {
+                RuntimeMode::Peer(p) => p
+                    .resource_report_abort
+                    .get()
+                    .is_some_and(|g| g.0.is_finished()),
+                RuntimeMode::Central(_) => false,
+            };
+            let central_done = match &server.inner.mode {
+                RuntimeMode::Central(c) => c.resource_log_abort.0.is_finished(),
+                RuntimeMode::Peer(_) => false,
+            };
+            if peer_done && central_done {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected resource tasks aborted after shutdown (peer_done={peer_done}, central_done={central_done})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 }

@@ -4,7 +4,7 @@
 
 use super::{
     ActiveDeliveryGuard, ActorChannels, DeliveryResponder, HostModuleContext, HostState,
-    PendingDelivery, SubMap, WasmRuntime,
+    ModuleResourceStats, ModuleTelemetry, PendingDelivery, PollTimedFuture, SubMap, WasmRuntime,
 };
 use crate::wasm::{
     Bus, BusModule, Delivery, HttpDispatchError, HttpRequest, HttpResponse, KernelError,
@@ -66,6 +66,7 @@ pub struct WasmModule {
     pub(super) finished_notify: Arc<tokio::sync::Notify>,
     pub(super) start_result: Arc<std::sync::Mutex<Option<Result<(), String>>>>,
     pub(super) actor: std::sync::Mutex<Option<ActorHandle>>,
+    pub(super) telemetry: Arc<ModuleTelemetry>,
 }
 
 pub(crate) use crate::zenoh_proto::{drop_zenoh_safe, wasm_executor};
@@ -124,6 +125,7 @@ impl WasmModule {
             active_deliveries: Arc::clone(&self.active_deliveries),
             retired: Arc::clone(&self.retired),
             draining: Arc::clone(&self.draining),
+            telemetry: Arc::clone(&self.telemetry),
         });
         let runtime = self.runtime.clone();
         let cache_key = self.cache_key.clone();
@@ -138,11 +140,13 @@ impl WasmModule {
         let finished_notify = Arc::clone(&self.finished_notify);
         let start_result = Arc::clone(&self.start_result);
         let active_subs = Arc::clone(&self.active_subs);
+        let telemetry = Arc::clone(&self.telemetry);
         let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
         let loop_tx = tx.clone();
         let abort = wasm_executor()
             .spawn(async move {
                 let _abort = abort_rx.await.ok().map(AbortOnDrop);
+                telemetry.mark_started();
                 let (mut store, instance) = match runtime
                     .instantiate(
                         &cache_key,
@@ -150,7 +154,7 @@ impl WasmModule {
                         init_bus,
                         &module_ctx,
                         module_manifest,
-                        Some(Arc::clone(&channels)),
+                        Arc::clone(&channels),
                     )
                     .await
                 {
@@ -176,20 +180,27 @@ impl WasmModule {
                     }
                 };
                 let instance = Arc::new(instance);
-                let _ = store
-                    .run_concurrent(async move |accessor| {
-                        spawn_guest_entry(
-                            accessor,
-                            instance,
-                            start_ctx,
-                            module_id.clone(),
-                            channels,
-                            start_result,
-                            loop_tx,
-                        );
-                        run_actor_command_loop(accessor, rx, http_service_inst, &module_id).await;
-                    })
-                    .await;
+                let _ = PollTimedFuture::new(
+                    async move {
+                        let _ = store
+                            .run_concurrent(async move |accessor| {
+                                spawn_guest_entry(
+                                    accessor,
+                                    instance,
+                                    start_ctx,
+                                    module_id.clone(),
+                                    channels,
+                                    start_result,
+                                    loop_tx,
+                                );
+                                run_actor_command_loop(accessor, rx, http_service_inst, &module_id)
+                                    .await;
+                            })
+                            .await;
+                    },
+                    telemetry,
+                )
+                .await;
                 drop(_abort);
                 finish_actor(&active_subs, &finished, &finished_notify);
             })
@@ -515,6 +526,7 @@ impl BusModule for WasmModule {
                     HttpDispatchError::Unavailable(format!("module `{module_name}` is not running"))
                 })?;
             let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+            self.telemetry.record_http_in();
             tx.send(WasmCommand::HttpRequest {
                 req: Box::new(req),
                 resp_tx,
@@ -560,8 +572,10 @@ impl BusModule for WasmModule {
     fn deliver(&self, _bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
         let module_name = self.manifest.id.clone();
         let target_tx = self.active_sub_sender(&delivery.subscription);
+        let telemetry = Arc::clone(&self.telemetry);
         Box::pin(async move {
             let tx = target_tx?;
+            let payload_len = delivery.payload.len();
             let (reply, rx) = tokio::sync::oneshot::channel();
             let msg = PendingDelivery {
                 meta: delivery.meta,
@@ -574,6 +588,7 @@ impl BusModule for WasmModule {
                     delivery.subscription
                 )
             })?;
+            telemetry.record_bus_rx(payload_len);
             rx.await
                 .map_err(|_| format!("module `{module_name}` dropped delivery before completing"))?
         })
@@ -586,8 +601,10 @@ impl BusModule for WasmModule {
     ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Vec<u8>, String>>, String>> {
         let module_name = self.manifest.id.clone();
         let target_tx = self.active_sub_sender(&delivery.subscription);
+        let telemetry = Arc::clone(&self.telemetry);
         Box::pin(async move {
             let tx = target_tx?;
+            let payload_len = delivery.payload.len();
             let (chunk_tx, chunk_rx) = mpsc::unbounded_channel();
             let msg = PendingDelivery {
                 meta: delivery.meta,
@@ -600,6 +617,7 @@ impl BusModule for WasmModule {
                     delivery.subscription
                 )
             })?;
+            telemetry.record_bus_rx(payload_len);
             Ok(futures::stream::unfold(chunk_rx, |mut rx| async move {
                 rx.recv().await.map(|item| (item, rx))
             })
@@ -621,17 +639,24 @@ impl BusModule for WasmModule {
                     .collect()
             })
             .unwrap_or_default();
+        let telemetry = Arc::clone(&self.telemetry);
         Box::pin(async move {
             if draining && self.teardown_flag.load(Ordering::Acquire) {
                 return Err("wasm module is tearing down".to_string());
             }
+            let payload_len = delivery.payload.len();
             for tx in senders {
                 let (reply, _) = tokio::sync::oneshot::channel();
-                let _ = tx.send(PendingDelivery {
-                    meta: delivery.meta.clone(),
-                    payload: delivery.payload.clone(),
-                    responder: DeliveryResponder::Unary(reply),
-                });
+                if tx
+                    .send(PendingDelivery {
+                        meta: delivery.meta.clone(),
+                        payload: delivery.payload.clone(),
+                        responder: DeliveryResponder::Unary(reply),
+                    })
+                    .is_ok()
+                {
+                    telemetry.record_bus_rx(payload_len);
+                }
             }
             Ok(())
         })
@@ -687,5 +712,14 @@ impl BusModule for WasmModule {
         if let Some(handle) = self.actor.lock().expect("wasm actor lock").take() {
             handle.abort.abort();
         }
+    }
+
+    fn resource_stats(&self) -> Option<ModuleResourceStats> {
+        Some(self.telemetry.snapshot(
+            &self.manifest.id,
+            self.is_active(),
+            self.active_deliveries.load(Ordering::Relaxed),
+            self.subscriptions().len(),
+        ))
     }
 }

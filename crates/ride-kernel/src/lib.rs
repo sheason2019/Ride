@@ -64,7 +64,7 @@ pub use zenoh_net::{
 
 pub use runtime::{
     ConnectionState, KERNEL_FLUSH_CHANNEL, KernelBootError, KernelConfig, KernelRuntime,
-    ModuleSyncState, ModulesUpdated, MountedModule, SyncReason, SyncedModule,
+    ModuleSyncState, ModulesUpdated, MountedModule, ShellStatsHook, SyncReason, SyncedModule,
 };
 
 pub use shared_config::{
@@ -78,18 +78,21 @@ pub use shared_state::{
     is_valid_state_key, mount_shared_state,
 };
 pub use wasm::{
-    Bus, BusModule, Delivery, DeliveryMeta, HostExtension, KernelError, ModuleContext, ModuleKey,
-    ModuleManifest, NodeRole, Orchestrator, PROTOCOL_VERSION, RequestOptions, WasmModule,
-    WasmRuntime, bindings, wit_interface_matches,
+    Bus, BusModule, ClusterResourceSnapshot, Delivery, DeliveryMeta, HostExtension, KernelError,
+    ModuleContext, ModuleKey, ModuleManifest, ModuleResourceStats, NodeResourceSnapshot, NodeRole,
+    Orchestrator, PROTOCOL_VERSION, ProcessResourceStats, RESOURCE_LOG_INTERVAL,
+    RESOURCE_LOG_RETENTION_MS, RequestOptions, ResourceLogEntry, ResourceLogStore,
+    ShellProcessOverlay, WasmModule, WasmRuntime, bindings, sample_process_stats,
+    sample_self_process_stats, wit_interface_matches,
 };
 
-/// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
-/// transports and OCI clients read it via `CryptoProvider::get_default()`;
-/// idempotent across calls.
 pub use about::{
     APP_LICENSE, AboutGatherWarning, AboutReport, AboutSourceKind, AboutSourceSummary,
     AggregatedDependency, CentralAboutInfo, DeclaredDependency, LicenseGroup,
     ModuleLicenseContribution,
 };
+/// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
+/// transports and OCI clients read it via `CryptoProvider::get_default()`;
+/// idempotent across calls.
 pub use foundation::{KERNEL_EXT_LICENSES_CHANNEL, ensure_rustls_provider};
 pub use standard_licenses::standard_license_text;

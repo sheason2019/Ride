@@ -4,19 +4,39 @@
 
 use super::*;
 
+struct PreparedBusCall {
+    bus: Bus,
+    caller: ModuleKey,
+    call_chain: Vec<ModuleKey>,
+    channel: String,
+    telemetry: Arc<ModuleTelemetry>,
+}
+
 fn prepare_bus_call(
     accessor: &Accessor<HostState, HasSelf<HostState>>,
     channel: &str,
     trace_id: Option<u64>,
-) -> Result<(Bus, ModuleKey, Vec<ModuleKey>, String), String> {
-    let (bus, caller, call_chain, resolved) = accessor.with(|mut access| {
+) -> Result<PreparedBusCall, String> {
+    let (bus, caller, call_chain, resolved, telemetry) = accessor.with(|mut access| {
         let state = access.get();
         let caller = state.caller_key();
         let call_chain = state.resolve_call_chain(trace_id, &caller);
         let resolved = crate::identity::canonicalize_channel(channel);
-        (state.bus.clone(), caller, call_chain, resolved)
+        (
+            state.bus.clone(),
+            caller,
+            call_chain,
+            resolved,
+            Arc::clone(&state.telemetry),
+        )
     });
-    Ok((bus, caller, call_chain, resolved?))
+    Ok(PreparedBusCall {
+        bus,
+        caller,
+        call_chain,
+        channel: resolved?,
+        telemetry,
+    })
 }
 
 fn convert_req_opts(opts: bindings::ride::kernel::bus::RequestOptions) -> RequestOptions {
@@ -91,10 +111,19 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         opts: bindings::ride::kernel::bus::RequestOptions,
     ) -> Result<Vec<u8>, String> {
         let converted = convert_req_opts(opts);
-        let (bus, caller, call_chain, channel) =
-            prepare_bus_call(accessor, &channel, converted.trace_id)?;
-        bus.request_from_chain(caller, call_chain, None, &channel, payload, converted)
-            .await
+        let PreparedBusCall {
+            bus,
+            caller,
+            call_chain,
+            channel,
+            telemetry,
+        } = prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        telemetry.record_bus_tx(payload.len());
+        let reply = bus
+            .request_from_chain(caller, call_chain, None, &channel, payload, converted)
+            .await?;
+        telemetry.record_bus_rx(reply.len());
+        Ok(reply)
     }
 
     async fn request_stream(
@@ -105,12 +134,25 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
     ) -> Result<StreamReader<Result<Vec<u8>, String>>, String> {
         use futures::StreamExt;
         let converted = convert_req_opts(opts);
-        let (bus, caller, call_chain, channel) =
-            prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        let PreparedBusCall {
+            bus,
+            caller,
+            call_chain,
+            channel,
+            telemetry,
+        } = prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        telemetry.record_bus_tx(payload.len());
         let inner = bus
             .request_stream_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await?;
-        let wrapped = inner.map(Ok).boxed();
+        let wrapped = inner
+            .map(move |item| {
+                if let Ok(ref bytes) = item {
+                    telemetry.record_bus_rx(bytes.len());
+                }
+                Ok(item)
+            })
+            .boxed();
         accessor
             .with(|mut access| {
                 StreamReader::new(
@@ -131,11 +173,22 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         opts: bindings::ride::kernel::bus::GatherOptions,
     ) -> Result<Vec<bindings::ride::kernel::bus::Contribution>, String> {
         let converted = convert_gather_opts(opts);
-        let (bus, caller, call_chain, channel) =
-            prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        let PreparedBusCall {
+            bus,
+            caller,
+            call_chain,
+            channel,
+            telemetry,
+        } = prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        telemetry.record_bus_tx(payload.len());
         let items = bus
             .gather_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await?;
+        for item in &items {
+            if let Ok(bytes) = &item.outcome {
+                telemetry.record_bus_rx(bytes.len());
+            }
+        }
         Ok(to_wit_contributions(items))
     }
 
@@ -146,8 +199,14 @@ impl bindings::ride::kernel::bus::HostWithStore<HostState> for HasSelf<HostState
         opts: bindings::ride::kernel::bus::PublishOptions,
     ) -> Result<(), String> {
         let converted = convert_pub_opts(opts);
-        let (bus, caller, call_chain, channel) =
-            prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        let PreparedBusCall {
+            bus,
+            caller,
+            call_chain,
+            channel,
+            telemetry,
+        } = prepare_bus_call(accessor, &channel, converted.trace_id)?;
+        telemetry.record_bus_tx(payload.len());
         bus.publish_from_chain(caller, call_chain, None, &channel, payload, converted)
             .await
     }

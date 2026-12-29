@@ -9,6 +9,7 @@ use crate::engine::widgets::text::{fit_ellipsis, scroll_top};
 use crate::engine::{InputProps, Justify, Style, SurfaceTone, TextSpan, Tone, vnode as h};
 
 use super::central::{CentralScreen, DetailZone};
+use super::central_resources::format_module_inline_resource;
 use super::meta_ui::{BadgeTone, blank_row, line_row, lr_row_id, rail_span, status_spans};
 
 pub(super) fn module_status_badge(
@@ -298,11 +299,19 @@ fn append_module_tile(
     } else {
         Tone::Muted
     };
+    let sub_text = match screen
+        .resource_stats
+        .as_ref()
+        .and_then(|snap| format_module_inline_resource(snap, &b.id))
+    {
+        Some(res) => format!("v{} · {res}", b.version),
+        None => format!("v{}", b.version),
+    };
     out.push(
         lr_row_id(
             vec![
                 rail_span(selected, row_bg),
-                TextSpan::styled(format!("v{}", b.version), ver_tone).with_bg(row_bg),
+                TextSpan::styled(sub_text, ver_tone).with_bg(row_bg),
             ],
             vec![
                 TextSpan::styled(">", Tone::Secondary)

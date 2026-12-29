@@ -7,6 +7,7 @@ import type {
   AboutReport,
   BatchInstallReport,
   BootStatus,
+  ClusterResourceSnapshot,
   ModuleReport,
   ModuleSyncState,
   ModuleView,
@@ -192,6 +193,19 @@ export const hostApi = {
     invoke<unknown>('module_remove', { id, purge }),
   moduleVersion: () => invoke<{ peer: unknown; central: unknown }>('module_version'),
   aboutInfo: () => invoke<AboutReport>('about_info'),
+  subscribeResourceStats: async (
+    targetUrl: string | null,
+    onSnapshot: (snapshot: ClusterResourceSnapshot) => void,
+  ): Promise<number> => {
+    const channel = new Channel<ClusterResourceSnapshot>();
+    channel.onmessage = onSnapshot;
+    return invoke<number>('subscribe_resource_stats', {
+      targetUrl: targetUrl && targetUrl.trim() ? targetUrl.trim() : null,
+      onEvent: channel,
+    });
+  },
+  unsubscribeResourceStats: (streamId?: number) =>
+    invoke<void>('unsubscribe_resource_stats', { streamId: streamId ?? null }),
   permissionsPending: () => invoke<PendingApprovalRequest[]>('permissions_pending'),
   permissionResolve: (requestId: string, decision: RuntimeApprovalDecision) =>
     invoke<boolean>('permission_resolve', { requestId, decision }),

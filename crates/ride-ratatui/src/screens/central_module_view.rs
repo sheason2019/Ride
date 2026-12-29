@@ -19,6 +19,7 @@ use super::central::{
 use super::central_detail_modules::module_status_badge;
 use super::central_forms::describe_permission_zh;
 use super::central_modals::build_modal_vnode;
+use super::central_resources::module_detail_resource_rows;
 use super::meta_ui::{
     BadgeTone, append_feedback_rows, blank_row, card_dims, fit_two_tone_bands, line_row,
     line_row_id, lr_row, lr_row_id, rail_span, status_spans, two_tone_page_vnode,
@@ -45,7 +46,10 @@ pub(super) fn render_module_page(
         (Vec::new(), Vec::new())
     };
     let footer = module_footer_items(screen);
-    let modal = screen.panel.as_ref().map(|p| build_modal_vnode(p, area));
+    let modal = screen
+        .panel
+        .as_ref()
+        .map(|p| build_modal_vnode(p, screen.resource_stats.as_ref(), area));
     let tree = two_tone_page_vnode(area, card_w, h_pad, zone1, zone2, footer, modal);
     h::render_vnode_interactive(
         frame,
@@ -280,6 +284,22 @@ fn build_body_rows(
     rows.push(blank_row(w, bg));
     append_permission_rows(screen, view, w, bg, &mut rows, &mut focused_range);
     append_defined_channel_rows(screen, view, w, bg, &mut rows, &mut focused_range);
+    if let Some(snap) = &screen.resource_stats {
+        let res_rows = module_detail_resource_rows(snap, &view.id, w, bg);
+        if !res_rows.is_empty() {
+            rows.push(blank_row(w, bg));
+            rows.push(line_row(
+                vec![
+                    TextSpan::styled("资源开销", Tone::Default)
+                        .with_bg(bg)
+                        .bold(),
+                ],
+                w,
+                bg,
+            ));
+            rows.extend(res_rows);
+        }
+    }
     (rows, focused_range)
 }
 

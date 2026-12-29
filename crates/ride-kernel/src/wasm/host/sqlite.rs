@@ -1,16 +1,77 @@
 //! Sandboxed host-backed SQLite connections scoped strictly to the calling
 //! module's `/module` data directory (`ride:kernel/sqlite`).
 
-use super::HostState;
 use super::bindings::ride::kernel::sqlite::{self, SqlResult, SqlRow, SqlStmt, SqlValue};
+use super::{HostState, ModuleTelemetry};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::{Value as SqliteValue, ValueRef};
 use rusqlite::{Connection, params_from_iter};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 
-pub struct HostSqliteConn(pub(crate) Connection);
+pub struct HostSqliteConn {
+    conn: Connection,
+    telemetry: Arc<ModuleTelemetry>,
+    last_cache_bytes: i64,
+}
+
+impl HostSqliteConn {
+    fn new(conn: Connection, telemetry: Arc<ModuleTelemetry>) -> Self {
+        telemetry.inc_sqlite_conn();
+        let mut this = Self {
+            conn,
+            telemetry,
+            last_cache_bytes: 0,
+        };
+        this.refresh_cache_bytes();
+        this
+    }
+
+    fn refresh_cache_bytes(&mut self) {
+        // Estimate SQLite page cache occupancy via `PRAGMA cache_size` / `page_count`?
+        // Even better: query SQLite's exact per-connection cache bytes via `sqlite3_db_status`.
+        let current = sqlite_conn_cache_bytes(&self.conn);
+        let delta = current.saturating_sub(self.last_cache_bytes);
+        if delta != 0 {
+            self.telemetry.adjust_sqlite_cache_bytes(delta);
+            self.last_cache_bytes = current;
+        }
+    }
+}
+
+impl Drop for HostSqliteConn {
+    fn drop(&mut self) {
+        if self.last_cache_bytes != 0 {
+            self.telemetry
+                .adjust_sqlite_cache_bytes(-self.last_cache_bytes);
+            self.last_cache_bytes = 0;
+        }
+        self.telemetry.dec_sqlite_conn();
+    }
+}
+
+fn sqlite_conn_cache_bytes(conn: &Connection) -> i64 {
+    let mut cur: std::ffi::c_int = 0;
+    let mut hi: std::ffi::c_int = 0;
+    // SAFETY: `conn.handle()` returns a valid `sqlite3*` owned by `conn` for the
+    // duration of this call, and `cur`/`hi` are valid stack-allocated out-pointers.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+            &mut cur,
+            &mut hi,
+            0,
+        )
+    };
+    if rc == rusqlite::ffi::SQLITE_OK && cur > 0 {
+        i64::from(cur)
+    } else {
+        0
+    }
+}
 
 fn resolve_sandbox_path(sandbox_dir: &Path, virtual_path: &str) -> Result<PathBuf, String> {
     let trimmed = virtual_path.trim().replace('\\', "/");
@@ -169,9 +230,8 @@ impl sqlite::Host for HostState {}
 impl sqlite::HostConnection for HostState {
     fn open(&mut self, path: String) -> Result<Resource<HostSqliteConn>, String> {
         let conn = open_conn(&self.module_ctx.sandbox_dir, &path)?;
-        self.table
-            .push(HostSqliteConn(conn))
-            .map_err(|err| err.to_string())
+        let tracked = HostSqliteConn::new(conn, Arc::clone(&self.telemetry));
+        self.table.push(tracked).map_err(|err| err.to_string())
     }
 
     fn execute(
@@ -180,8 +240,13 @@ impl sqlite::HostConnection for HostState {
         sql: String,
         params: Vec<SqlValue>,
     ) -> Result<SqlResult, String> {
-        let conn = self.table.get(&self_).map_err(|err| err.to_string())?;
-        run_stmt(&conn.0, &sql, &params)
+        let start = Instant::now();
+        let entry = self.table.get_mut(&self_).map_err(|err| err.to_string())?;
+        let res = run_stmt(&entry.conn, &sql, &params);
+        let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        entry.telemetry.record_sqlite_queries(1, elapsed_ns);
+        entry.refresh_cache_bytes();
+        res
     }
 
     fn execute_batch(
@@ -189,8 +254,16 @@ impl sqlite::HostConnection for HostState {
         self_: Resource<HostSqliteConn>,
         sql: String,
     ) -> Result<(), String> {
-        let conn = self.table.get(&self_).map_err(|err| err.to_string())?;
-        conn.0.execute_batch(&sql).map_err(|err| err.to_string())
+        let start = Instant::now();
+        let entry = self.table.get_mut(&self_).map_err(|err| err.to_string())?;
+        let res = entry
+            .conn
+            .execute_batch(&sql)
+            .map_err(|err| err.to_string());
+        let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        entry.telemetry.record_sqlite_queries(1, elapsed_ns);
+        entry.refresh_cache_bytes();
+        res
     }
 
     fn transaction(
@@ -198,14 +271,24 @@ impl sqlite::HostConnection for HostState {
         self_: Resource<HostSqliteConn>,
         stmts: Vec<SqlStmt>,
     ) -> Result<Vec<SqlResult>, String> {
-        let conn = self.table.get_mut(&self_).map_err(|err| err.to_string())?;
-        let tx = conn.0.transaction().map_err(|err| err.to_string())?;
-        let mut results = Vec::with_capacity(stmts.len());
-        for SqlStmt { sql, params } in stmts {
-            results.push(run_stmt(&tx, &sql, &params)?);
-        }
-        tx.commit().map_err(|err| err.to_string())?;
-        Ok(results)
+        let start = Instant::now();
+        let stmt_count = u64::try_from(stmts.len().max(1)).unwrap_or(1);
+        let entry = self.table.get_mut(&self_).map_err(|err| err.to_string())?;
+        let res = (|| {
+            let tx = entry.conn.transaction().map_err(|err| err.to_string())?;
+            let mut results = Vec::with_capacity(stmts.len());
+            for SqlStmt { sql, params } in stmts {
+                results.push(run_stmt(&tx, &sql, &params)?);
+            }
+            tx.commit().map_err(|err| err.to_string())?;
+            Ok(results)
+        })();
+        let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        entry
+            .telemetry
+            .record_sqlite_queries(stmt_count, elapsed_ns);
+        entry.refresh_cache_bytes();
+        res
     }
 
     fn backup_to(
@@ -213,19 +296,23 @@ impl sqlite::HostConnection for HostState {
         self_: Resource<HostSqliteConn>,
         dest_path: String,
     ) -> Result<(), String> {
+        let start = Instant::now();
         let host_dest = resolve_sandbox_path(&self.module_ctx.sandbox_dir, &dest_path)?;
         remove_db_files(&host_dest);
-        let src = self.table.get(&self_).map_err(|err| err.to_string())?;
+        let entry = self.table.get_mut(&self_).map_err(|err| err.to_string())?;
         let mut dst = Connection::open(&host_dest).map_err(|err| err.to_string())?;
         {
-            let backup =
-                rusqlite::backup::Backup::new(&src.0, &mut dst).map_err(|err| err.to_string())?;
+            let backup = rusqlite::backup::Backup::new(&entry.conn, &mut dst)
+                .map_err(|err| err.to_string())?;
             backup
                 .run_to_completion(128, Duration::ZERO, None)
                 .map_err(|err| err.to_string())?;
         }
         dst.execute_batch("PRAGMA journal_mode = DELETE;")
             .map_err(|err| err.to_string())?;
+        let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        entry.telemetry.record_sqlite_queries(1, elapsed_ns);
+        entry.refresh_cache_bytes();
         Ok(())
     }
 
