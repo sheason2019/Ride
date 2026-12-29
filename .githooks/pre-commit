@@ -71,11 +71,9 @@ fi
 
 # ---- 3. Rust & TypeScript: copy-paste gate ----------------------------------
 if ! out=$(jscpd --min-tokens 100 --format rust,typescript,tsx \
-        --ignore "**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**" \
+        --ignore "**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**,**/contract.rs,**/*.gen.rs" \
         --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
         --reporters console --no-tips \
-        crates/ride-asyncapi-bundle/src \
-        crates/ride-contract/src \
         crates/ride-license-build/src \
         crates/ride-kernel/src \
         crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
@@ -124,6 +122,7 @@ for file in $(git ls-files '*.rs' '*.ts' '*.tsx' \
         | grep -v '/__tests__/' \
         | grep -v '/tests/' \
         | grep -v -E '\.(test|spec)\.(ts|tsx)$' \
+        | grep -v -E '(^|/)contract\.rs$|\.gen\.rs$' \
         | grep -v '/dist/' \
         | grep -v '/node_modules/'); do
     [ -f "$file" ] || continue

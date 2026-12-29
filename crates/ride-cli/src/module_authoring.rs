@@ -20,16 +20,20 @@ const AUTHORING_SKILL_MD: &str =
     include_str!("../../../.agents/skills/ride-module-authoring/SKILL.md");
 const KERNEL_WIT: &str = include_str!("../../ride-kernel/wit/kernel.wit");
 const RATATUI_WIT: &str = include_str!("../../ride-ratatui/wit/ratatui.wit");
+const WASI_HTTP_WIT: &str = include_str!("../../ride-std/ride-std-provider/wit/deps/http.wit");
+const WASI_CLOCKS_WIT: &str = include_str!("../../ride-std/ride-std-provider/wit/deps/clocks.wit");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum WitTarget {
     Kernel,
     Ratatui,
+    WasiHttp,
+    WasiClocks,
 }
 
 #[derive(Debug, Args)]
 pub struct SpecArgs {
-    /// Print the verbatim host WIT interface (`kernel` or `ratatui`)
+    /// Print the verbatim host/WASI WIT interface (`kernel`, `ratatui`, `wasi-http`, or `wasi-clocks`)
     #[arg(long, value_enum, conflicts_with_all = ["channels", "json"])]
     pub wit: Option<WitTarget>,
 
@@ -136,9 +140,42 @@ pub struct PullDepsArgs {
     #[arg(default_value = ".")]
     pub dir: PathBuf,
 
+    /// Re-fetch already-cached `oci://` metadata (e.g. for floating `:protocol-*` tags)
+    #[arg(long)]
+    pub refresh: bool,
+
     /// Print the pulled/cached reference report as JSON
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct BundleArgs {
+    /// Module directory containing `module.json`, or direct path to a `module.json` file
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+
+    /// Re-fetch already-cached `oci://` metadata before bundling
+    #[arg(long)]
+    pub refresh: bool,
+
+    /// Write the bundled self-contained `module.json` to a file instead of stdout
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ManifestArgs {
+    /// Installed module ID on Central (e.g. `ghcr.io/sheason2019/ride-std-agent`) or remote `oci://<registry>/<repo>[:tag]` ref (runs without Central)
+    pub id: String,
+
+    /// Re-fetch remote `oci://` metadata even when cached locally
+    #[arg(long)]
+    pub refresh: bool,
+
+    /// Write the complete `module.json` to a file instead of stdout
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
 }
 
 fn parse_header(raw: &str) -> Result<(String, String), String> {
@@ -309,7 +346,9 @@ fn spec_json_value() -> Value {
         "reserved_namespaces": RESERVED_HOST_NAMESPACES,
         "wit_packages": [
             format!("ride:kernel@{}", BUILD_INFO.protocol),
-            format!("ride:ratatui@{}", BUILD_INFO.protocol)
+            format!("ride:ratatui@{}", BUILD_INFO.protocol),
+            "wasi:http@0.3.0",
+            "wasi:clocks@0.3.0"
         ],
         "builtin_channels": builtin_channels,
         "extension_contracts": extension_contracts_json(),
@@ -364,6 +403,8 @@ pub fn render_spec(args: &SpecArgs) -> Result<String, Box<dyn std::error::Error>
         return Ok(match target {
             WitTarget::Kernel => KERNEL_WIT.to_string(),
             WitTarget::Ratatui => RATATUI_WIT.to_string(),
+            WitTarget::WasiHttp => WASI_HTTP_WIT.to_string(),
+            WitTarget::WasiClocks => WASI_CLOCKS_WIT.to_string(),
         });
     }
     if args.json {
@@ -398,12 +439,13 @@ pub fn missing_license_hint(manifest: &ModuleManifest) -> Option<String> {
 pub async fn ensure_dir_oci_deps(
     paths: &RidePaths,
     dir: &Path,
+    refresh: bool,
 ) -> Result<Vec<(String, PathBuf)>, String> {
     let manifest_path = dir.join("module.json");
     if !manifest_path.is_file() {
         return Ok(Vec::new());
     }
-    oci::ensure_manifest_oci_refs_cached(paths, &manifest_path).await
+    oci::ensure_manifest_oci_refs_cached(paths, &manifest_path, refresh).await
 }
 
 pub async fn run_pull_deps(
@@ -414,9 +456,13 @@ pub async fn run_pull_deps(
     if !manifest_path.is_file() {
         return Err(format!("missing `{}`", manifest_path.display()).into());
     }
-    let pulled = ensure_dir_oci_deps(paths, &args.dir).await?;
-    let all_specs = ride_asyncapi_bundle::collect_external_oci_specs(&manifest_path)?;
-    let bundled = ride_asyncapi_bundle::bundle_manifest_file(
+    let pulled = ensure_dir_oci_deps(paths, &args.dir, args.refresh).await?;
+    let all_specs = ride_kernel::asyncapi::bundle::collect_oci_specs(
+        &manifest_path,
+        Some(&paths.asyncapi_oci_cache()),
+        false,
+    )?;
+    let bundled = ride_kernel::asyncapi::bundle::bundle_manifest_file(
         &manifest_path,
         Some(&paths.asyncapi_oci_cache()),
     )?;
@@ -453,10 +499,12 @@ pub async fn run_pack(
     dir: &Path,
     output: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ensure_dir_oci_deps(paths, dir).await?;
+    ensure_dir_oci_deps(paths, dir, false).await?;
     let cache_dir = paths.asyncapi_oci_cache();
-    let bundled =
-        ride_asyncapi_bundle::bundle_manifest_file(&dir.join("module.json"), Some(&cache_dir))?;
+    let bundled = ride_kernel::asyncapi::bundle::bundle_manifest_file(
+        &dir.join("module.json"),
+        Some(&cache_dir),
+    )?;
     let manifest = ModuleManifest::parse(&bundled.json)?;
     let (archive, manifest_digest) =
         pack_module_dir_to_oci_tar_with_digest_and_cache(dir, Some(&cache_dir))?;
@@ -480,7 +528,8 @@ pub fn check_local_dir(
 ) -> Result<(Value, String), String> {
     let manifest_path = dir.join("module.json");
     let cache_dir = paths.asyncapi_oci_cache();
-    let bundled = ride_asyncapi_bundle::bundle_manifest_file(&manifest_path, Some(&cache_dir))?;
+    let bundled =
+        ride_kernel::asyncapi::bundle::bundle_manifest_file(&manifest_path, Some(&cache_dir))?;
     let manifest = ModuleManifest::parse(&bundled.json)?;
     let manifest_digest = if manifest_only {
         None
@@ -512,7 +561,7 @@ pub async fn run_check(
     args: &CheckArgs,
     peer: Option<&ZenohRpc>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ensure_dir_oci_deps(paths, &args.dir).await?;
+    ensure_dir_oci_deps(paths, &args.dir, false).await?;
     let (mut report, bundled_manifest) = check_local_dir(paths, &args.dir, args.manifest_only)?;
     let mut has_conflicts = false;
     if args.online {
@@ -673,6 +722,70 @@ pub async fn run_logs(args: &LogsArgs, peer: &ZenohRpc) -> Result<(), Box<dyn st
     }
     write_stdout(&out)?;
     Ok(())
+}
+
+fn resolve_manifest_input(path: &Path) -> Result<PathBuf, String> {
+    let candidate = if path.is_dir() {
+        path.join("module.json")
+    } else {
+        path.to_path_buf()
+    };
+    if !candidate.is_file() {
+        return Err(format!("missing `{}`", candidate.display()));
+    }
+    Ok(candidate)
+}
+
+fn write_text_output(text: &str, output: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(dest) = output {
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(dest, text)?;
+    } else {
+        write_stdout(text)?;
+    }
+    Ok(())
+}
+
+pub async fn run_bundle(
+    paths: &RidePaths,
+    args: &BundleArgs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let manifest_path = resolve_manifest_input(&args.path)?;
+    oci::ensure_manifest_oci_refs_cached(paths, &manifest_path, args.refresh).await?;
+    let cache_dir = paths.asyncapi_oci_cache();
+    let bundled =
+        ride_kernel::asyncapi::bundle::bundle_manifest_file(&manifest_path, Some(&cache_dir))?;
+    ModuleManifest::parse(&bundled.json)?;
+    write_text_output(&bundled.json, args.output.as_deref())
+}
+
+pub async fn run_manifest(
+    paths: &RidePaths,
+    args: &ManifestArgs,
+    peer: Option<&ZenohRpc>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let trimmed = args.id.trim();
+    if trimmed.starts_with("oci://") {
+        let (_, manifest_json) =
+            oci::read_oci_manifest_metadata(paths, trimmed, args.refresh).await?;
+        return write_text_output(&manifest_json, args.output.as_deref());
+    }
+    let rpc = peer.ok_or("reading an installed module manifest requires a Central connection")?;
+    let reply = rpc
+        .call_module_op(ModuleOp::ReadManifest {
+            package_id: trimmed.to_string(),
+            refresh: args.refresh,
+        })
+        .await
+        .map_err(|err| err.reason())?;
+    let manifest_json = reply["manifest_json"]
+        .as_str()
+        .ok_or("manifest reply missing `manifest_json`")?;
+    write_text_output(manifest_json, args.output.as_deref())
 }
 
 pub async fn run_export(
@@ -924,5 +1037,186 @@ mod tests {
         let export = ExportCli::try_parse_from(["export", "local/app", "./out", "--overwrite"])
             .expect("parses export");
         assert!(export.args.overwrite);
+
+        #[derive(Parser)]
+        struct BundleCli {
+            #[command(flatten)]
+            args: BundleArgs,
+        }
+        let bundle =
+            BundleCli::try_parse_from(["bundle", "./mod", "--refresh", "-o", "./out.json"])
+                .expect("parses bundle");
+        assert_eq!(bundle.args.path, PathBuf::from("./mod"));
+        assert!(bundle.args.refresh);
+        assert_eq!(bundle.args.output, Some(PathBuf::from("./out.json")));
+
+        #[derive(Parser)]
+        struct ManifestCli {
+            #[command(flatten)]
+            args: ManifestArgs,
+        }
+        let manifest = ManifestCli::try_parse_from([
+            "manifest",
+            "oci://ghcr.io/sheason2019/ride-std-agent",
+            "--refresh",
+        ])
+        .expect("parses manifest");
+        assert_eq!(manifest.args.id, "oci://ghcr.io/sheason2019/ride-std-agent");
+        assert!(manifest.args.refresh);
+        assert!(manifest.args.output.is_none());
+
+        assert!(SpecCli::try_parse_from(["spec", "--wit", "wasi-http"]).is_ok());
+        assert!(SpecCli::try_parse_from(["spec", "--wit", "wasi-clocks"]).is_ok());
+        assert!(
+            render_spec(&SpecArgs {
+                wit: Some(WitTarget::WasiHttp),
+                channels: false,
+                json: false,
+            })
+            .unwrap()
+            .contains("package wasi:http")
+        );
+        assert!(
+            render_spec(&SpecArgs {
+                wit: Some(WitTarget::WasiClocks),
+                channels: false,
+                json: false,
+            })
+            .unwrap()
+            .contains("package wasi:clocks")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_bundle_resolves_relative_refs_from_dir_or_file() {
+        let base = std::env::temp_dir().join(format!(
+            "ride-cli-bundle-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let upstream = base.join("upstream");
+        let consumer = base.join("consumer");
+        let out_file = base.join("out/bundled.json");
+        std::fs::create_dir_all(&upstream).unwrap();
+        std::fs::create_dir_all(&consumer).unwrap();
+
+        std::fs::write(
+            upstream.join("module.json"),
+            serde_json::to_string_pretty(&json!({
+                "id": "local/upstream",
+                "version": "0.1.0",
+                "protocol": ride_kernel::PROTOCOL_VERSION,
+                "wasm": "u.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "upstream", "version": "0.1.0" },
+                    "components": {
+                        "schemas": {
+                            "Ping": { "type": "object", "required": ["ok"], "properties": { "ok": { "type": "boolean" } } }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            consumer.join("module.json"),
+            serde_json::to_string_pretty(&json!({
+                "id": "local/consumer",
+                "version": "0.1.0",
+                "protocol": ride_kernel::PROTOCOL_VERSION,
+                "wasm": "c.wasm",
+                "asyncapi": {
+                    "asyncapi": "3.0.0",
+                    "info": { "title": "consumer", "version": "0.1.0" },
+                    "channels": {
+                        "rpc": {
+                            "address": "consumer/rpc",
+                            "messages": {
+                                "req": { "payload": { "$ref": "../upstream/module.json#/asyncapi/components/schemas/Ping" } }
+                            }
+                        }
+                    },
+                    "operations": {
+                        "handle": {
+                            "action": "receive",
+                            "channel": { "$ref": "#/channels/rpc" },
+                            "x-mode": "request",
+                            "x-locality": "central",
+                            "messages": [{ "$ref": "#/channels/rpc/messages/req" }]
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let paths = RidePaths::new(base.join("home"));
+        // Directory input -> file output.
+        run_bundle(
+            &paths,
+            &BundleArgs {
+                path: consumer.clone(),
+                refresh: false,
+                output: Some(out_file.clone()),
+            },
+        )
+        .await
+        .expect("bundles from directory");
+        let text = std::fs::read_to_string(&out_file).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(ride_kernel::asyncapi::bundle::find_external_ref(&parsed["asyncapi"]).is_none());
+        assert!(
+            parsed["asyncapi"]["components"]["schemas"]
+                .get("Ping")
+                .is_some()
+        );
+
+        // Direct module.json path input.
+        let out_file2 = base.join("out/bundled2.json");
+        run_bundle(
+            &paths,
+            &BundleArgs {
+                path: consumer.join("module.json"),
+                refresh: false,
+                output: Some(out_file2.clone()),
+            },
+        )
+        .await
+        .expect("bundles from direct manifest file");
+        assert_eq!(std::fs::read_to_string(&out_file2).unwrap(), text);
+
+        // Offline `ride module manifest oci://...` reads cached remote manifest without Central.
+        let oci_spec = format!(
+            "ghcr.io/acme/demo:protocol-{}",
+            ride_kernel::PROTOCOL_VERSION
+        );
+        let cache_dir = paths.asyncapi_oci_cache();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            ride_kernel::asyncapi::bundle::oci_cache_file(&cache_dir, &oci_spec),
+            &text,
+        )
+        .unwrap();
+        let out_oci = base.join("out/oci_manifest.json");
+        run_manifest(
+            &paths,
+            &ManifestArgs {
+                id: "oci://ghcr.io/acme/demo".to_string(),
+                refresh: false,
+                output: Some(out_oci.clone()),
+            },
+            None,
+        )
+        .await
+        .expect("reads cached oci:// manifest offline");
+        assert_eq!(std::fs::read_to_string(&out_oci).unwrap(), text);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -20,9 +20,7 @@ use state::{SUBAGENT_GROUP, SubagentState, relation_of_view};
 use std::collections::{HashMap, HashSet};
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 const STATE_PATH: &str = "/module/subagents.json";
 const CHAT_EXT_DECORATE_ROW: &str = crate::contract::channels::PEER_EXT_DECORATE_ROW;

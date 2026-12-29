@@ -7,9 +7,7 @@ mod protocol;
 pub(crate) mod sync;
 pub(crate) mod view;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 wit_bindgen::generate!({
     path: "wit",

@@ -24,9 +24,7 @@ mod view;
 mod view_actions;
 mod virtual_list;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 wit_bindgen::generate!({
     path: "wit",

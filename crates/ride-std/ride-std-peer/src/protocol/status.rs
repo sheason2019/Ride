@@ -53,8 +53,8 @@ impl AgentChange {
             }
             Self::Changed(info) => {
                 match agents.iter_mut().find(|held| held.meta.id == info.meta.id) {
-                    Some(slot) => *slot = info.clone(),
-                    None => agents.push(info.clone()),
+                    Some(slot) => *slot = (**info).clone(),
+                    None => agents.push((**info).clone()),
                 }
                 agents.sort_by(AgentInfo::listing_order);
             }

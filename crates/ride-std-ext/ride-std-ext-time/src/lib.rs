@@ -27,9 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 wit_bindgen::generate!({
     path: "wit",

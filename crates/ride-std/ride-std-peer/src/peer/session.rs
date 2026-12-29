@@ -335,7 +335,7 @@ impl State {
                     }
                 }
             }
-            AgentChange::Changed(info) => self.keep_row(&info.meta.id, "agent.json", info),
+            AgentChange::Changed(info) => self.keep_row(&info.meta.id, "agent.json", info.as_ref()),
             AgentChange::Removed(id) => self.evict(id),
         }
     }

@@ -107,7 +107,7 @@ pub fn snapshot_watch_tree(root: &Path) -> BTreeMap<PathBuf, (u64, u128)> {
 pub fn pack_module_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
     Ok(pack_module_dir(
         dir,
-        ride_asyncapi_bundle::default_oci_cache_dir().as_deref(),
+        crate::asyncapi::bundle::default_oci_cache_dir().as_deref(),
     )?
     .0)
 }
@@ -115,7 +115,7 @@ pub fn pack_module_dir_to_oci_tar(dir: &Path) -> Result<Vec<u8>, String> {
 pub fn pack_module_dir_to_oci_tar_with_digest(dir: &Path) -> Result<(Vec<u8>, String), String> {
     pack_module_dir(
         dir,
-        ride_asyncapi_bundle::default_oci_cache_dir().as_deref(),
+        crate::asyncapi::bundle::default_oci_cache_dir().as_deref(),
     )
 }
 
@@ -192,7 +192,7 @@ fn pack_module_dir(dir: &Path, oci_cache_dir: Option<&Path>) -> Result<(Vec<u8>,
         return Err(format!("`{}` is not a directory", dir.display()));
     }
     let manifest_path = confined_source_file(&canon_root, dir, Path::new(archive::MANIFEST))?;
-    let bundled = ride_asyncapi_bundle::bundle_manifest_file(&manifest_path, oci_cache_dir)?;
+    let bundled = crate::asyncapi::bundle::bundle_manifest_file(&manifest_path, oci_cache_dir)?;
     let metadata_bytes = bundled.json.into_bytes();
     if metadata_bytes.len() > MAX_CONFIG_BYTES {
         return Err(format!(
@@ -552,7 +552,7 @@ mod tests {
         let meta_layer = verified.validated.metadata_layer().expect("meta layer");
         let meta_val: serde_json::Value =
             serde_json::from_slice(&verified.blobs[&meta_layer.digest_hex]).unwrap();
-        assert!(ride_asyncapi_bundle::find_external_ref(&meta_val["asyncapi"]).is_none());
+        assert!(crate::asyncapi::bundle::find_external_ref(&meta_val["asyncapi"]).is_none());
         assert!(
             meta_val["asyncapi"]["components"]["schemas"]
                 .get("SharedPayload")

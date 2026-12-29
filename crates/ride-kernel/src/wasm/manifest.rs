@@ -210,7 +210,7 @@ impl ModuleManifest {
     pub fn parse(raw: &str) -> Result<Self, String> {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw)
             && let Some(asyncapi) = val.get("asyncapi")
-            && let Some(ext_ref) = ride_asyncapi_bundle::find_external_ref(asyncapi)
+            && let Some(ext_ref) = crate::asyncapi::bundle::find_external_ref(asyncapi)
         {
             return Err(format!(
                 "external $ref `{ext_ref}` in `asyncapi` must be bundled at pack time before runtime parsing"

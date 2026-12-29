@@ -74,7 +74,7 @@ pub async fn create_agent(
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err(Failure::other("unexpected reply to agent create")),
     }
 }
@@ -86,7 +86,7 @@ pub async fn get_agent(agent_id: &str) -> Result<AgentInfo, Failure> {
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err(Failure::other("unexpected reply to agent get")),
     }
 }

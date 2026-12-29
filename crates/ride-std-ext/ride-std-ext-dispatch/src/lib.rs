@@ -33,9 +33,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 const CHAT_EXT_CHROME: &str = crate::contract::channels::PEER_EXT_CHROME;
 const CHAT_EXT_PASTE: &str = crate::contract::channels::PEER_EXT_PASTE;

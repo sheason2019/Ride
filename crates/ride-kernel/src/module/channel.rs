@@ -44,6 +44,11 @@ pub enum ModuleOp {
     InspectManifest {
         manifest_json: String,
     },
+    ReadManifest {
+        package_id: String,
+        #[serde(default)]
+        refresh: bool,
+    },
     ReadPackageFiles {
         package_id: String,
     },
@@ -130,6 +135,7 @@ impl ModuleOp {
                 | Self::PeerManifest
                 | Self::InspectRemote { .. }
                 | Self::InspectManifest { .. }
+                | Self::ReadManifest { .. }
                 | Self::ReadPackageFiles { .. }
                 | Self::HttpProbe { .. }
                 | Self::BusProbe { .. }
@@ -625,6 +631,12 @@ async fn answer(bus: &crate::wasm::Bus, op: ModuleOp) -> Result<Value, String> {
         ModuleOp::InspectManifest { manifest_json } => Ok(json!(
             super::install_helpers::inspect_manifest(&loader, &manifest_json)?
         )),
+        ModuleOp::ReadManifest {
+            package_id,
+            refresh,
+        } => Ok(json!(
+            super::install_helpers::read_manifest(&loader, &package_id, refresh).await?
+        )),
         ModuleOp::ReadPackageFiles { package_id } => Ok(json!(
             super::install_helpers::read_package_files(&loader, &package_id)?
         )),
@@ -1084,6 +1096,10 @@ mod tests {
 
         for op in [
             ModuleOp::List,
+            ModuleOp::ReadManifest {
+                package_id: "local/essential-mod".into(),
+                refresh: false,
+            },
             ModuleOp::Rollback {
                 package_id: "local/essential-mod".into(),
             },
@@ -1165,8 +1181,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn read_package_files_exports_utf8_and_skips_binary() {
+    #[tokio::test]
+    async fn read_package_files_exports_utf8_and_skips_binary() {
         let home = tempfile::tempdir().unwrap();
         let paths = crate::host::RidePaths::new(home.path());
         let loader = crate::module::ModuleLoader::new(crate::module::LoaderContext::new(
@@ -1205,6 +1221,54 @@ mod tests {
         )
         .unwrap();
         crate::module::seed_module_from_dir(&paths, &pkg_dir).unwrap();
+
+        assert!(
+            !ModuleOp::ReadManifest {
+                package_id: "local/js-mod".into(),
+                refresh: false,
+            }
+            .mutates()
+        );
+        let manifest_only =
+            super::super::install_helpers::read_manifest(&loader, "local/js-mod", false)
+                .await
+                .unwrap();
+        assert_eq!(manifest_only.id, "local/js-mod");
+        assert_eq!(manifest_only.version, "0.1.0");
+        assert!(manifest_only.manifest_json.contains("\"local/js-mod\""));
+        assert!(
+            super::super::install_helpers::read_manifest(&loader, "local/missing", false)
+                .await
+                .is_err()
+        );
+
+        // Cached remote `oci://` manifest lookup resolves offline without installing.
+        let oci_spec = format!(
+            "ghcr.io/acme/remote-mod:protocol-{}",
+            crate::foundation::PROTOCOL_VERSION
+        );
+        let cache_dir = paths.asyncapi_oci_cache();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            crate::asyncapi::bundle::oci_cache_file(&cache_dir, &oci_spec),
+            serde_json::json!({
+                "id": "ghcr.io/acme/remote-mod",
+                "version": "1.2.3",
+                "protocol": crate::foundation::PROTOCOL_VERSION,
+                "wasm": "remote.wasm"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let remote = super::super::install_helpers::read_manifest(
+            &loader,
+            "oci://ghcr.io/acme/remote-mod",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(remote.id, "ghcr.io/acme/remote-mod");
+        assert_eq!(remote.version, "1.2.3");
 
         assert!(
             !ModuleOp::ReadPackageFiles {

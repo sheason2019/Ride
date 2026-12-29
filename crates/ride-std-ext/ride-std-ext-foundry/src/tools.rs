@@ -69,7 +69,7 @@ pub fn specs() -> Vec<ToolSpec> {
                         "enum": ["agent_tools", "mini_app", "tauri_entry", "service"],
                         "description": "`agent_tools`: injects callable Agent tools next turn; `mini_app`: Chat MiniApp UI; `tauri_entry`: top-level Tauri tab/activity; `service`: headless RPC only (no UI or Agent tools)."
                     },
-                    "from_installed": { "type": "string", "description": "Canonical module ID to export and import into this draft workspace for iterative editing." },
+                    "from_installed": { "type": "string", "description": "Canonical module ID of an installed JS (`ride_js_runtime.wasm`) module to export and import into this draft workspace for iterative editing (non-UTF-8 binary assets are skipped)." },
                     "id": { "type": "string", "description": "Module ID (`local/<name>` or `<registry>/<repo>`). Bare names auto-normalize to `local/<name>`." },
                     "title": { "type": "string", "description": "Human-readable module title." },
                     "version": { "type": "string", "description": "SemVer string (defaults to `0.1.0`)." },
@@ -137,13 +137,14 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "foundry_manage".into(),
-            description: "Inspect, self-debug, or manage installed modules on Central: `list`, `version`, `http_probe` (in-kernel loopback HTTP test), `bus_probe` (single-module `request`/`gather` receive delivery + AsyncAPI schema check), `logs` (read `.ride-js.log` & mount state), `enable`, `disable`, `rollback`, `remove`, or `gc`.".into(),
+            description: "Inspect, self-debug, or manage installed modules on Central: `list` (includes `required_permissions`, `pending_permissions`, `warnings`, `last_error`), `version`, `manifest` (read an installed module's or remote `oci://...` module's complete self-contained `module.json` contract without assets), `http_probe` (in-kernel loopback HTTP test), `bus_probe` (single-module `request`/`gather` receive delivery + AsyncAPI schema check), `logs` (read `.ride-js.log` & mount state), `enable`, `disable`, `rollback`, `remove`, or `gc`.".into(),
             input_schema_json: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "version", "http_probe", "bus_probe", "logs", "enable", "disable", "rollback", "remove", "gc"], "description": "Lifecycle or debugging operation to perform." },
-                    "package_id": { "type": "string", "description": "Canonical module ID (required for `http_probe`, `bus_probe`, `logs`, `enable`, `disable`, `rollback`, `remove`)." },
+                    "action": { "type": "string", "enum": ["list", "version", "manifest", "http_probe", "bus_probe", "logs", "enable", "disable", "rollback", "remove", "gc"], "description": "Lifecycle or debugging operation to perform." },
+                    "package_id": { "type": "string", "description": "Canonical module ID (required for `manifest`, `http_probe`, `bus_probe`, `logs`, `enable`, `disable`, `rollback`, `remove`). For `manifest`, also accepts a remote `oci://<registry>/<repo>[:tag]` reference." },
+                    "refresh": { "type": "boolean", "description": "When `action` is `manifest` with a remote `oci://` reference, bypass the local cache and re-fetch metadata." },
                     "method": { "type": "string", "description": "HTTP method for `http_probe` (default `GET`)." },
                     "path": { "type": "string", "description": "Request path (+ optional `?query`) starting with `/` for `http_probe` (default `/`, e.g. `/api/items`)." },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional request headers for `http_probe` (e.g. `{\"content-type\":\"application/json\"}`)." },
@@ -414,11 +415,49 @@ async fn run_install(args: &Value) -> Result<Value, String> {
     Ok(json!({ "pack": summary, "install": installed }))
 }
 
+fn decode_manifest_reply(package_id: &str, reply: &Value) -> Result<Value, String> {
+    let id = reply
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("read_manifest reply for `{package_id}` missing `id`"))?;
+    let version = reply
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("read_manifest reply for `{package_id}` missing `version`"))?;
+    let raw = reply
+        .get("manifest_json")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("read_manifest reply for `{package_id}` missing `manifest_json`"))?;
+    let manifest: Value = serde_json::from_str(raw)
+        .map_err(|e| format!("invalid manifest JSON for `{package_id}`: {e}"))?;
+    Ok(json!({
+        "id": id,
+        "version": version,
+        "manifest": manifest,
+    }))
+}
+
 async fn run_manage(args: &Value) -> Result<Value, String> {
     let action = req_str(args, "action")?;
     match action {
         "list" => call_kernel_modules(json!({ "op": "list" })).await,
         "version" => call_kernel_modules(json!({ "op": "version" })).await,
+        "manifest" => {
+            let package_id = req_str(args, "package_id")?;
+            let refresh = args
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let reply = call_kernel_modules(json!({
+                "op": "read_manifest",
+                "package_id": package_id,
+                "refresh": refresh,
+            }))
+            .await?;
+            decode_manifest_reply(package_id, &reply)
+        }
         "gc" => call_kernel_modules(json!({ "op": "gc" })).await,
         "http_probe" => {
             let package_id = req_str(args, "package_id")?;
@@ -491,5 +530,50 @@ async fn run_manage(args: &Value) -> Result<Value, String> {
             .await
         }
         other => Err(format!("unknown manage action `{other}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foundry_manage_spec_advertises_manifest_action() {
+        let manage = specs()
+            .into_iter()
+            .find(|s| s.name == "foundry_manage")
+            .expect("foundry_manage spec exists");
+        let schema: Value = serde_json::from_str(&manage.input_schema_json).unwrap();
+        let actions = schema["properties"]["action"]["enum"]
+            .as_array()
+            .expect("action enum array");
+        assert!(actions.iter().any(|v| v.as_str() == Some("manifest")));
+    }
+
+    #[test]
+    fn decode_manifest_reply_parses_valid_export_and_rejects_malformed_wire_fields() {
+        let valid = json!({
+            "id": "ghcr.io/sheason2019/ride-std-agent",
+            "version": "0.1.2-dev.5",
+            "manifest_json": "{\"id\":\"ghcr.io/sheason2019/ride-std-agent\",\"asyncapi\":{\"asyncapi\":\"3.0.0\"}}"
+        });
+        let decoded = decode_manifest_reply("ghcr.io/sheason2019/ride-std-agent", &valid).unwrap();
+        assert_eq!(decoded["id"], "ghcr.io/sheason2019/ride-std-agent");
+        assert_eq!(decoded["version"], "0.1.2-dev.5");
+        assert_eq!(decoded["manifest"]["asyncapi"]["asyncapi"], "3.0.0");
+
+        for bad in [
+            json!({ "version": "0.1.0", "manifest_json": "{}" }),
+            json!({ "id": "", "version": "0.1.0", "manifest_json": "{}" }),
+            json!({ "id": "local/a", "manifest_json": "{}" }),
+            json!({ "id": "local/a", "version": 123, "manifest_json": "{}" }),
+            json!({ "id": "local/a", "version": "0.1.0" }),
+            json!({ "id": "local/a", "version": "0.1.0", "manifest_json": "{not-json" }),
+        ] {
+            assert!(
+                decode_manifest_reply("local/a", &bad).is_err(),
+                "expected Err for {bad}"
+            );
+        }
     }
 }

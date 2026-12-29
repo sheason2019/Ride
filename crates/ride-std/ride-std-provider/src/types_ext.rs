@@ -38,13 +38,6 @@ impl ToolCall {
 }
 
 #[cfg(test)]
-impl Default for AuthStyle {
-    fn default() -> Self {
-        Self::XApiKey
-    }
-}
-
-#[cfg(test)]
 impl ApiType {
     pub const ALL: [Self; 3] = [
         Self::OpenaiChatComplete,

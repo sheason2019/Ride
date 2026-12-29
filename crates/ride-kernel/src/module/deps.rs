@@ -1880,7 +1880,7 @@ mod tests {
         let mut parsed = Vec::with_capacity(wasm_paths.len());
         let mut states = Vec::with_capacity(wasm_paths.len());
         for rel in wasm_paths {
-            let bundled = ride_asyncapi_bundle::bundle_manifest_file(&repo_root.join(rel), None)
+            let bundled = crate::asyncapi::bundle::bundle_manifest_file(&repo_root.join(rel), None)
                 .unwrap_or_else(|e| panic!("bundle {rel}: {e}"));
             let m =
                 ModuleManifest::parse(&bundled.json).unwrap_or_else(|e| panic!("parse {rel}: {e}"));
@@ -2012,7 +2012,7 @@ mod tests {
         ];
         for rel in wasm_paths {
             let bundled =
-                ride_asyncapi_bundle::bundle_manifest_file(&repo_root.join(rel), None).unwrap();
+                crate::asyncapi::bundle::bundle_manifest_file(&repo_root.join(rel), None).unwrap();
             let m = ModuleManifest::parse(&bundled.json).unwrap();
             let compiled = m.compiled_asyncapi().unwrap();
             let has_real_validator = compiled.operations.iter().any(|op| {
@@ -2040,7 +2040,7 @@ mod tests {
             ),
         ] {
             let bundled =
-                ride_asyncapi_bundle::bundle_manifest_file(&repo_root.join(rel), None).unwrap();
+                crate::asyncapi::bundle::bundle_manifest_file(&repo_root.join(rel), None).unwrap();
             let m = ModuleManifest::parse(&bundled.json).unwrap();
             let compiled = m.compiled_asyncapi().unwrap();
             let (op, _) = compiled

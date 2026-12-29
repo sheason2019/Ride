@@ -10,9 +10,7 @@ mod protocol;
 mod streams;
 mod types_ext;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 wit_bindgen::generate!({
     path: "wit",

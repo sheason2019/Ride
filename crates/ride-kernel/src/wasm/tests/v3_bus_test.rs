@@ -431,13 +431,13 @@ async fn liveliness_enforces_asyncapi_acl_and_history_on_local_bus() {
 #[tokio::test]
 async fn paste_channel_enforces_dispatch_authority_and_chat_optional_dependency() {
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dispatch_json = ride_asyncapi_bundle::bundle_manifest_file(
+    let dispatch_json = crate::asyncapi::bundle::bundle_manifest_file(
         &repo_root.join("crates/ride-std-ext/ride-std-ext-dispatch/module.json"),
         None,
     )
     .unwrap()
     .json;
-    let chat_json = ride_asyncapi_bundle::bundle_manifest_file(
+    let chat_json = crate::asyncapi::bundle::bundle_manifest_file(
         &repo_root.join("crates/ride-std/ride-std-chat/module.json"),
         None,
     )

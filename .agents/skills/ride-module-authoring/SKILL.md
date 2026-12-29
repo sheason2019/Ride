@@ -19,47 +19,130 @@ ride module spec
 ride module spec --channels
 ride module spec --json
 
-# 2. Export the exact host WIT contracts for native WASM builds
+# 2. Export verbatim host & WASI WIT contracts into wit/deps/ (for native Rust WASM builds)
 mkdir -p wit/deps
-ride module spec --wit kernel > wit/kernel.wit
-ride module spec --wit ratatui > wit/deps/ratatui.wit
+ride module spec --wit kernel      > wit/deps/kernel.wit
+ride module spec --wit wasi-http   > wit/deps/http.wit     # if exporting wasi:http/handler@0.3.0 or calling fetch
+ride module spec --wit wasi-clocks > wit/deps/clocks.wit   # required by wasi:http or monotonic-clock
+ride module spec --wit ratatui     > wit/deps/ratatui.wit  # if rendering a Ratatui TUI view
 
-# 3. Fetch & cache any external oci:// AsyncAPI schema refs (also runs automatically on check/pack/install/dev)
-ride module pull-deps ./my-module
+# 3. Discover installed or remote OCI upstream contracts before writing module.json
+ride module list                                                    # installed modules, status, warnings
+ride module manifest ghcr.io/sheason2019/ride-std-agent             # complete module.json of an installed module on Central
+ride module manifest oci://ghcr.io/acme/billing                     # remote OCI module.json (offline from Central; --refresh bypasses cache)
+ride module login ghcr.io                                           # save credentials for private OCI registries
 
-# 4. Validate manifest, WASM component, assets confinement, and license declaration
-ride module check ./my-module --manifest-only       # before compiling .wasm
-ride module check ./my-module                       # full local pack validation
-ride module check ./my-module --online --json       # also check Central authority & schema drift warnings
+# 4. Pull/refresh oci:// $refs and inspect your compiled self-contained module.json
+ride module pull-deps ./my-module                                   # cache oci:// metadata (--refresh re-fetches floating tags)
+ride module bundle ./my-module                                      # print compiled self-contained module.json (-o out.json, --refresh)
 
-# 4. Install or hot-reload against a running Central
-ride module install ./my-module
-ride module dev ./my-module
+# 5. Validate manifest, WASM component, assets confinement, and license declaration
+ride module check ./my-module --manifest-only                       # before compiling .wasm
+ride module check ./my-module                                       # full local pack validation
+ride module check ./my-module --online --json                       # also check Central authority conflicts & schema drift warnings
 
-# 5. Self-verify live subscriptions, HTTP endpoints, logs, and About license aggregation
-ride module probe <module-id> --channel kernel/ext/licenses
+# 6. Install or hot-reload against a running Central, and manage channel permissions
+ride module install ./my-module [--approve <channel>...]            # e.g. --approve agent/session/api,kernel/host/fs
+ride module dev ./my-module                                         # watch & hot-install on edit
+ride module permissions [<id>]                                      # view grants & pending prompts
+ride module grant <id> <channel> allow|ask|deny                     # persist channel grant
+ride module approve <request-id> allow-once|allow-always|deny-once|deny-always
+
+# 7. Self-verify live subscriptions, HTTP endpoints, logs, and About license aggregation
+ride module probe <module-id> --channel kernel/ext/licenses         # request/gather receive channels on non-essential modules
 ride module probe <module-id> --channel <ns>/rpc --payload '{"op":"ping"}'
 ride module probe <module-id> --http / --method GET
 ride module logs <module-id> --tail 100
 ride about
 
-# 6. Export an installed module's UTF-8 manifest and assets to iterate offline
+# 8. Export an installed module's UTF-8 manifest and assets for inspection/editing
+#    (binary files such as `.wasm` and images are skipped; re-packing native modules requires supplying the rebuilt `.wasm`)
 ride module export <module-id> ./draft
 ```
-
-In-repo template starting point: `templates/kernel-wasm/` (includes `kernel/ext/licenses`) and `templates/ghcr-publish.yml` (deterministic CI pack + `oras` publish).
 
 ## 2. Module Forms (`1 OCI Package = 1 Module`)
 
 | Form | Manifest shape | Runs where | Build needed |
 | --- | --- | --- | --- |
-| **Native Isomorphic WASM** | `wasm: "*.wasm"` implementing `ride:kernel/ride-module@0.1.2` + `asyncapi` (`channels` + `operations`) | Runs on Central (`node-info().role == central`) and Peer (`peer`) from one component via `module-guest::start(ctx)` | Rust + `wasm32-wasip3` target (desktop/Linux) |
+| **Native Isomorphic WASM** | `wasm: "*.wasm"` exporting `ride:kernel/module-guest@0.1.2` + `asyncapi` (`channels` + `operations`) | Runs on Central (`node-info().role == central`) and Peer (`peer`) from one component via `module-guest::start(ctx)` | Rust (`rustup target add wasm32-wasip3`) |
 | **Native WASM + Web UI** | Same as above + `wasi:http/handler@0.3.0` export + `assets: "ui"` (served on Central's single HTTP(S) port under `/mods/<ticket>/<storage_key>/*`) | Desktop GUI, remote Linux Central, Android embedded Central (pre-built OCI) | Rust + `wasm32-wasip3`; plain HTML/JS or optional framework build |
-| **Ratatui TUI View** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3` + `ride module spec --wit ratatui > wit/deps/ratatui.wit` |
-| **Zero-Toolchain JS Module (Foundry)** | `wasm: "ride_js_runtime.wasm"`, `assets: "assets"` (`assets/main.js` + optional `assets/ui/**`) | Authored, checked, packed, installed, and probed live inside any Ride Agent via `foundry_*` tools | None (no Rust or Node toolchain required) |
+| **Ratatui TUI View** | Guest WASM imports `ride:ratatui/host@0.1.2` and `ride:ratatui/dom@0.1.2` when `ctx.node-info().role == peer` and `ctx.has-extension("ride:ratatui@0.1.2")` | Desktop and remote Linux centrals with a Ratatui peer | Rust + `wasm32-wasip3` + `wit/deps/ratatui.wit` |
+| **Zero-Toolchain JS Module (Foundry)** | `wasm: "ride_js_runtime.wasm"`, `assets: "assets"` (`assets/main.js` + optional `assets/ui/**`) | Authored, checked, packed, installed, and probed live inside any Ride Agent via `foundry_*` tools (no CLI JS runtime bundle needed) | None (no Rust or Node toolchain required) |
 | **Zero-WASM Meta-Package** | `packages: [{ "package": "<canonical-id>", "version": "0.1.0" }]` (no `wasm` field) | Expands to preset module packages on install | None |
 
 Note: every executable module MUST declare `"wasm"`. Zero-WASM manifests without `"packages"` are rejected by `ModuleManifest::parse`.
+
+### Minimal Rust WASM Bootstrap (Repo-Free)
+
+Inside your module directory (containing `module.json`), run steps 1–4 verbatim:
+
+1. Export WIT deps into `wit/deps/` (see §1 step 2) and create `wit/world.wit`:
+   ```wit
+   package local:my-module@0.1.0;
+
+   world my-guest {
+       import ride:kernel/bus@0.1.2;
+       import ride:kernel/sys@0.1.2;
+       // Optional: import ride:kernel/sqlite@0.1.2; import ride:kernel/process@0.1.2;
+       export ride:kernel/module-guest@0.1.2;
+       // Optional (Web UI / HTTP — requires wit/deps/{http,clocks}.wit and impl exports::wasi::http::handler::Guest):
+       // export wasi:http/handler@0.3.0;
+   }
+   ```
+2. `Cargo.toml`:
+   ```toml
+   [package]
+   name = "my-module"
+   version = "0.1.0"
+   edition = "2024"
+
+   [lib]
+   crate-type = ["cdylib"]
+
+   [dependencies]
+   serde = { version = "1", features = ["derive"] }
+   serde_json = "1"
+   wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }
+   ```
+3. `src/lib.rs`:
+   ```rust
+   wit_bindgen::generate!({ path: "wit", world: "local:my-module/my-guest@0.1.0", generate_all });
+
+   use exports::ride::kernel::module_guest::Guest as ModuleGuest;
+   use ride::kernel::bus::{self, ModuleContext};
+   use ride::kernel::sys::NodeRole;
+   use wit_bindgen::rt::async_support::spawn_local;
+
+   pub struct MyModule;
+
+   impl ModuleGuest for MyModule {
+       async fn start(ctx: ModuleContext) -> Result<(), String> {
+           // Guard Central-owned state, RPC services, HTTP APIs, and Agent tools so Peers exit dormantly:
+           if ctx.node_info().role != NodeRole::Central {
+               return Ok(());
+           }
+           let mut sub = bus::subscribe("my-module/rpc".into()).await?;
+           spawn_local(async move {
+               while let Some(d) = sub.next().await {
+                   // For `publish` subscriptions, consume `d.payload()` and drop `d` (do NOT call `d.reply()`).
+                   d.reply(br#"{"ok":true}"#);
+               }
+           });
+           ctx.ready();
+           ctx.wait_teardown().await;
+           Ok(())
+       }
+   }
+
+   export!(MyModule);
+   ```
+4. Build and package (from the same module directory containing `module.json` with `"wasm": "my_module.wasm"`):
+   ```sh
+   rustup target add wasm32-wasip3
+   cargo build --release --target wasm32-wasip3
+   cp target/wasm32-wasip3/release/my_module.wasm ./my_module.wasm
+   ride module check . && ride module pack .
+   ```
 
 ## 3. `module.json` & AsyncAPI 3.0 Contract
 
@@ -86,9 +169,21 @@ Note: every executable module MUST declare `"wasm"`. Zero-WASM manifests without
           "reply": { "payload": { "type": "object" } }
         }
       },
-      "kernelExtLicenses": {
-        "address": "kernel/ext/licenses"
-      }
+      "upstreamBilling": {
+        "address": "billing/rpc",
+        "messages": {
+          "request": { "payload": { "$ref": "oci://ghcr.io/acme/billing:0.1.0#/asyncapi/components/schemas/ChargeReq" } },
+          "reply": { "payload": { "$ref": "oci://ghcr.io/acme/billing:0.1.0#/asyncapi/components/schemas/ChargeReply", "x-open": true } }
+        }
+      },
+      "agentEvents": {
+        "address": "agent/events/bus",
+        "messages": {
+          "event": { "payload": { "$ref": "oci://ghcr.io/sheason2019/ride-std-agent#/asyncapi/components/schemas/AgentEvent", "x-open": true } }
+        }
+      },
+      "kernelHostFs": { "address": "kernel/host/fs" },
+      "kernelExtLicenses": { "address": "kernel/ext/licenses" }
     },
     "operations": {
       "handle_rpc": {
@@ -101,6 +196,31 @@ Note: every executable module MUST declare `"wasm"`. Zero-WASM manifests without
           "channel": { "$ref": "#/channels/rpc" },
           "messages": [{ "$ref": "#/channels/rpc/messages/reply" }]
         }
+      },
+      "call_billing": {
+        "action": "send",
+        "x-mode": "request",
+        "x-locality": "central",
+        "x-optional": true,
+        "channel": { "$ref": "#/channels/upstreamBilling" },
+        "messages": [{ "$ref": "#/channels/upstreamBilling/messages/request" }],
+        "reply": {
+          "channel": { "$ref": "#/channels/upstreamBilling" },
+          "messages": [{ "$ref": "#/channels/upstreamBilling/messages/reply" }]
+        }
+      },
+      "on_agent_events": {
+        "action": "receive",
+        "x-mode": "publish",
+        "x-locality": "local",
+        "channel": { "$ref": "#/channels/agentEvents" },
+        "messages": [{ "$ref": "#/channels/agentEvents/messages/event" }]
+      },
+      "use_host_fs": {
+        "action": "send",
+        "x-mode": "virtual",
+        "x-locality": "local",
+        "channel": { "$ref": "#/channels/kernelHostFs" }
       },
       "on_licenses": {
         "action": "receive",
@@ -119,23 +239,30 @@ Note: every executable module MUST declare `"wasm"`. Zero-WASM manifests without
 - `essential` — platform modules only. Third-party modules must not declare `"essential": true`.
 - `wasm` — module-relative `.wasm` path (omitted only on zero-WASM meta-packages declaring `packages`).
 - `assets` — optional relative directory unpacked read-only to `/assets` in the sandbox.
-- `asyncapi` — AsyncAPI 3.0.0 contract (`channels` + `operations`). Every inbound subscription (`"action": "receive"`) and outbound call (`"action": "send"`) must be declared here with `x-mode` (`request`, `request_stream`, `gather`, `publish`, `liveliness`, `virtual`) and `x-locality` (`any`, `local`, `central`).
+- `asyncapi` — AsyncAPI 3.0.0 contract (`channels` + `operations`). Every inbound subscription (`"action": "receive"`) and outbound call (`"action": "send"`) must be declared with `x-mode` (`request`, `request_stream`, `gather`, `publish`, `liveliness`, `virtual`), `x-locality`, and optional `"x-optional": true` (marks an outbound `request`/`request_stream` call optional so a missing upstream provider does not block activation).
+- **`x-locality` guidance**:
+  - `"central"` — Central-only RPC/stream endpoints (`<ns>/rpc`, `agent/ext/tool-execute/<id>`, `kernel/config/*`).
+  - `"any"` — cross-node `gather` / `publish` channels (`chat/ext/miniapps`, `tauri/ext/entries`, `kernel/ext/licenses`, live event broadcasts).
+  - `"local"` — same-node channels (`kernel/host/*` virtual grants, `kernel/state/*`, `kernel/flush`, `agent/ext/tool-catalog`, `agent/ext/instruction`).
 - **Channel authority & permissions**:
   - For `request` / `request_stream`, `"action": "receive"` is the single authority; for `gather` / `publish` / `liveliness`, `"action": "send"` is the single authority.
   - Authorities control access with `x-default-permissions: "allow" | "approve" | "reject"` (default `"reject"`) and `x-allow-list: ["<canonical-module-id>"]`.
   - Reserved host namespaces (`kernel/**`, `tauri/**`, `ratatui/**`, `host/**`) are owned exclusively by the kernel; guest modules can never claim authority over them.
 - **Authoring-time external `$ref` (bundled into self-contained OCI packages)**:
-  - Reference upstream schemas once instead of copy-pasting them: use relative paths (`../ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent`) inside a multi-module repo, or cloud-native `oci://ghcr.io/<owner>/<repo>:protocol-0.1.2#/asyncapi/components/schemas/<Type>` outside the repo (tagless `oci://` refs default to `:protocol-0.1.2`; `ride module pull-deps` / `check` / `pack` / `install` / `dev` fetch only the small `module.json` metadata layer into `<home>/cache/asyncapi-oci/`).
+  - Reference upstream schemas once instead of copy-pasting them: use relative paths (`../ride-std-agent/module.json#/asyncapi/components/schemas/AgentEvent`) inside a multi-module repo, or cloud-native `oci://ghcr.io/<owner>/<repo>[:tag|@sha256:<hex>]#/asyncapi/components/schemas/<Type>` outside the repo.
+  - Note pointer-root syntax: local refs inside the same `module.json` start with `#/components/schemas/<Type>`, while external file / `oci://` refs point into the full manifest document (`#/asyncapi/components/schemas/<Type>` or `#/asyncapi/channels/<Key>`).
+  - Tagless `oci://` refs default to `:protocol-0.1.2` (pin with `:0.1.0` or `@sha256:<hex>` for immutability). `check`, `pack`, `install`, and `dev` auto-pull any uncached `oci://` metadata layers into `<home>/cache/asyncapi-oci/`; pass `--refresh` to `ride module pull-deps`, `bundle`, or `manifest oci://...` to re-fetch floating tags.
   - You can alias imported schemas to avoid name collisions (e.g. `"AgentInfo": { "$ref": "...#/asyncapi/components/schemas/AgentView" }`) or reference an upstream channel directly (authority-only `x-default-permissions` / `x-allow-list` are stripped automatically).
-  - During `ride_contract::generate!` and OCI packing, all external `$ref`s are dereferenced and tree-shaken into local `#/components/schemas/*` entries so the published `.oci` `module.json` is 100% self-contained. Runtime `ModuleManifest::parse` strictly rejects any unbundled external `$ref`.
+  - During `ride module bundle` and OCI packing, all external `$ref`s are dereferenced and tree-shaken into local `#/components/schemas/*` entries so the published `.oci` `module.json` is 100% self-contained. Runtime `ModuleManifest::parse` strictly rejects any unbundled external `$ref`.
+  - **Aligning implementation code with `module.json` (zero kernel codegen lock-in)**: the kernel only validates the self-contained AsyncAPI 3.0 `module.json` and wire payloads—it imposes no language-specific codegen dependency on modules. Run `ride module bundle ./my-module` (for local authoring) or `ride module manifest <installed-id-or-oci://spec>` (or `foundry_manage({"action":"manifest","package_id":"<id-or-oci://spec>"})` inside Foundry) to inspect the complete self-contained contract, write self-contained types/constants in your module's language (Rust `serde` structs, TypeScript/JS, etc.), and verify alignment with `ride module check` and `ride module probe`.
 - **Runtime compatibility warnings & extensible enums (`"x-open": true`)**:
-  - Missing required `request`/`request_stream` providers, `x-mode` mismatches, and dependency cycles block activation.
+  - Missing non-optional `request`/`request_stream` providers, `x-mode` mismatches, and dependency cycles block activation.
   - Directional payload schema drift (`Sender → Receiver` across `request`, `request_stream`, `publish`, and `gather`) emits non-blocking warnings on `ModuleView.warnings` (visible in `ride module list`, `ride doctor`, `ride module check --online`, and the GUI Incompatible badge/dialog) while keeping the module running.
-  - On subscriber `enum` / `oneOf` schemas that should tolerate future upstream variants without warnings or strict rejections, set `"x-open": true` (`ride_contract` emits `#[serde(other)] Unknown` or `#[serde(untagged)] Unknown(serde_json::Value)`).
+  - On subscriber `enum` / `oneOf` schemas that should tolerate future upstream variants without warnings or runtime rejections, set `"x-open": true` (supported both directly on the schema object and as a sibling next to `"$ref"`, e.g. `{ "$ref": "oci://...#/asyncapi/components/schemas/AgentEvent", "x-open": true }`) and handle unknown variants gracefully in your module code (e.g. `#[serde(other)] Unknown` or `#[serde(untagged)] Unknown(serde_json::Value)` in Rust).
 
 ## 4. Built-In Extension & Host Channel Wire Contracts
 
-### `kernel/ext/licenses` (`gather`, `x-locality: "any"`, `default_permission: "allow"`)
+### `kernel/ext/licenses` (`gather`, `x-locality: "any"`, `x-default-permissions: "allow"`)
 Declare this receive operation whenever your module links or bundles third-party open-source crates, npm packages, fonts, or static libraries (return `{"dependencies":[]}` if you have zero third-party deps). Replies are validated at runtime against the kernel schema (`name` and `license` are required non-empty strings):
 
 ```json
@@ -154,13 +281,13 @@ Declare this receive operation whenever your module links or bundles third-party
 }
 ```
 
-### `tauri/ext/entries` (`gather`, `x-locality: "any"`, `default_permission: "allow"`)
+### `tauri/ext/entries` (`gather`, `x-locality: "any"`, `x-default-permissions: "allow"`)
 Advertise a top-level shell entry under "进入服务器":
 ```json
 { "title": "My App", "title_i18n": { "zh": "我的应用" }, "order": 50 }
 ```
 
-### `chat/ext/miniapps` (`gather`, `x-locality: "any"`, `default_permission: "allow"`)
+### `chat/ext/miniapps` (`gather`, `x-locality: "any"`, `x-default-permissions: "allow"`)
 Advertise MiniApp entries inside Chat's MiniApp panel:
 ```json
 {
@@ -179,21 +306,34 @@ Advertise MiniApp entries inside Chat's MiniApp panel:
 ```
 
 ### Agent Extension Channels
-- `agent/ext/tool-catalog` (`gather`, `x-locality: "local"`): reply `{ "specs": [{ "name": "...", "description": "...", "input_schema_json": "...", "display": { ... } }] }`.
-- `agent/ext/tool-execute/<module-id>` (`request`, `x-locality: "central"`, `"x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"]`): request `{ agent_id, call_id, tool_name, arguments_json, vision, group?, output_sink? }`; reply `{ "content_json": "[{\"Text\":\"...\"}]", "is_error": false }`.
-- `agent/ext/instruction` (`gather`, `x-locality: "local"`): reply `{ "sections": [{ "id": "...", "priority": 50, "content": "..." }] }`.
+- `agent/ext/tool-catalog` (`gather`, `x-locality: "local"`): request `{ "agent_id": "...", "vision": true, "group": null }`; reply `{ "specs": [{ "name": "...", "description": "...", "input_schema_json": "...", "display": { "style": "Prose"|"Code"|"Path", "tail_preview": false, "icon": "...", "label": "...", "label_i18n": { "zh": "..." }, "running_label": "...", "running_label_i18n": { "zh": "..." }, "summary_key": "...", "location_key": "..." } }] }` (`display` is optional).
+- `agent/ext/tool-execute/<module-id>` (`request`, `x-locality: "central"`, `"x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"]`): request `{ "agent_id", "call_id", "tool_name", "arguments_json", "vision", "group"?, "output_sink"? }`; reply `{ "content_json": "[{\"Text\":\"...\"}]", "is_error": false }`.
+- `agent/ext/instruction` (`gather`, `x-locality: "local"`): request `{ "agent_id": "...", "group": null, "context_window": 128000 }`; reply `{ "sections": [{ "id": "...", "priority": 50, "content": "..." }] }`.
 
-### Kernel Virtual & Lifecycle Channels
-- Virtual host permissions (`"action": "send"`, `"x-mode": "virtual"`, `"x-locality": "local"`, approval-gated): `kernel/host/fs`, `kernel/host/exec`, `kernel/host/env`, `kernel/clipboard/read`, `kernel/clipboard/write`.
-- Shared config: `kernel/config/<section>` (`request`, `central`, approval-gated) and `kernel/config/reload`.
-- Lifecycle: `kernel/flush` (`publish`, `local`, `allow`).
-- Run `ride module spec --channels` or `ride module spec --json` to inspect the live table compiled into this `ride` binary.
+### Kernel Virtual, Config, State & Lifecycle Channels
+- **Virtual host permissions** (`"action": "send"`, `"x-mode": "virtual"`, `"x-locality": "local"`, approval-gated, no bus payload): `kernel/host/fs` (mounts host filesystem at `/host`), `kernel/host/exec` (`process.spawn`), `kernel/host/env` (`sys.env`), `kernel/clipboard/read`, `kernel/clipboard/write`.
+- **Shared config** (`kernel/config/<section>`, `request`, `central`, approval-gated):
+  - Read: `{"op":"get"}` → section JSON value (or `null` if unset).
+  - Write: `{"op":"set","value":<json>}` → writes `<home>/config.json` and publishes `{"sections":["<section>"]}` on `kernel/config/changed`.
+  - Reload: `kernel/config/reload` (`request`, `central`, empty/`{}` payload).
+- **Peer shared state** (`local`):
+  - `kernel/state/read` (`request`, `allow`): `{"op":"snapshot"}` → `{ "<key>": <value>, ... }`, or `{"op":"get","key":"<k>"}` → `<value|null>`.
+  - `kernel/state/write/<key>` (`request`, `approve`): `{"value":<json>}` → updates key and publishes `{"state":{...},"changed_keys":["<key>"]}` on `kernel/state/changed`.
+- **Lifecycle**: `kernel/flush` (`publish`, `local`, `allow`, empty payload before shutdown), `kernel/link/up` (`publish`, `local`, `allow`, Peer link established).
+- Run `ride module spec --channels` or `ride module spec --json` to inspect the live policy table compiled into this `ride` binary.
 
-## 5. Sandbox & WebView CSP Iron Rules
+## 5. Sandbox, HTTP Routing, Logging & WebView CSP Iron Rules
 
 - **Private sandbox (`/module`) & assets (`/assets`)**: every module gets an isolated writable `/module` directory (persists across upgrades until `remove --purge`) and read-only `/assets` containing unpacked package assets. Pure-UI/sandbox-only modules need zero `kernel/host/*` permissions.
-- **Central single-port HTTP(S) hosting**: UI assets and HTTP routes export via `wasi:http/handler@0.3.0` and are served under `/mods/<ticket>/<storage_key>/*`. Call backend routes using relative URLs (`fetch('./api/items')`), never hardcoded `http://localhost:...`.
-- **Optional shell bridge (`@ride/sdk`)**: UI pages running inside the shell iframe can use `connectHostBridge()` to receive theme, locale, safe-area insets, and navigation state over `postMessage`.
+- **Central single-port HTTP(S) hosting & `wasi:http/handler@0.3.0`**:
+  - The host strips the `/mods/<ticket>/<storage_key>` prefix before invoking `wasi:http/handler@0.3.0`: browser `fetch('./api/items?k=1')` arrives with exact `request.get_path_with_query() == "/api/items?k=1"`.
+  - The host does **not** auto-serve static files for native WASM modules—your `HttpHandler::handle` reads and serves static files from `/assets` (e.g. `/` → `/assets/index.html`) alongside `/api/...` routes. (In Foundry JS modules, `ride-js-runtime` serves `/assets/ui/**` automatically whenever `ride.http.onRequest` returns `null`.)
+  - Always call backend routes using relative URLs (`fetch('./api/items')`), never hardcoded `http://localhost:...`.
+- **Diagnostics & `ride module logs <id>`**:
+  - `ride module logs` reports Central mount state (`mounted_on_central`, `active_http_on_central`, `last_error`) and tails `/module/.ride-js.log` (automatically written by `console.*` in Foundry JS modules; native Rust WASM modules can optionally append UTF-8 lines to `/module/.ride-js.log` if they want `ride module logs` to display runtime log lines alongside mount status).
+  - `ride module probe` supports `request` and `gather` receive channels (and loopback `--http`) on non-`essential` modules.
+- **Shell iframe `postMessage` bridge (zero-bundler compatible)**:
+  - Embedded Web UI pages announce readiness via `window.parent.postMessage({ type: "ride:ready" }, "*")` and receive `window.addEventListener("message", (e) => ...)` events with `e.data.type` in `"ride:env"` (`{ theme: { mode }, locale, platform, insets }`), `"ride:theme"`, `"ride:locale"`, `"ride:insets"`, `"ride:nav-state"`, `"ride:back"`. (In-repo UI packages wrap this via `@ride/sdk`'s `connectHostBridge()`.)
 - **Strict per-module CSP**: inline `<script>` blocks and inline DOM event handlers (`onclick=...`) are blocked. Load external scripts with `<script type="module" src="./app.js"></script>` and bind listeners via `addEventListener`. If using Vite, set `build.modulePreload: { polyfill: false }`.
 
 ## 6. Deterministic Packing, Toggles & GHCR Publishing
@@ -205,6 +345,7 @@ ride module pack ./my-module -o my-module.oci.tar
 
 ride module list
 ride module info ghcr.io/<owner>/<repo>
+ride module manifest oci://ghcr.io/<owner>/<repo>
 ride module enable <id> [--approve <channel>...]
 ride module disable <id>
 ride module rollback <id>

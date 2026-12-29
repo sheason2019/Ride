@@ -137,7 +137,7 @@ pub struct ModuleView {
 /// shipping the bytes is the trust act.
 pub fn seed_module_from_dir(paths: &RidePaths, source_dir: &std::path::Path) -> Result<(), String> {
     let manifest_path = source_dir.join(archive::MANIFEST);
-    let bundled = ride_asyncapi_bundle::bundle_manifest_file(
+    let bundled = crate::asyncapi::bundle::bundle_manifest_file(
         &manifest_path,
         Some(&paths.asyncapi_oci_cache()),
     )

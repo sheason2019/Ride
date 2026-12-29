@@ -25,9 +25,7 @@ wit_bindgen::generate!({
     generate_all,
 });
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 use exports::ride::kernel::module_guest::Guest as ModuleGuest;
 use exports::wasi::http::handler::Guest as HttpHandler;

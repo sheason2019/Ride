@@ -1,9 +1,100 @@
+//! Build- and pack-time AsyncAPI 3.0 `$ref` dereferencer and tree-shaker.
+//!
+//! Resolves external references (`./...`, `../...`, and cached `oci://...`
+//! module metadata documents) into a 100% self-contained `module.json` with
+//! only local `#/...` references so runtime `ModuleManifest::parse` stays
+//! pure, synchronous, and offline-deterministic.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
-use crate::{BundledManifest, normalize_oci_spec, oci_cache_file};
+/// Result of bundling an authoring-time `module.json` into a self-contained manifest.
+#[derive(Debug, Clone)]
+pub struct BundledManifest {
+    pub json: String,
+    pub cache_files_read: Vec<PathBuf>,
+}
+
+/// Default local cache directory for fetched `oci://` AsyncAPI metadata blobs.
+pub fn default_oci_cache_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("RIDE_ASYNCAPI_CACHE_DIR")
+        && !explicit.trim().is_empty()
+    {
+        return Some(PathBuf::from(explicit.trim()));
+    }
+    if let Ok(home) = std::env::var("RIDE_HOME")
+        && !home.trim().is_empty()
+    {
+        return Some(
+            PathBuf::from(home.trim())
+                .join("cache")
+                .join("asyncapi-oci"),
+        );
+    }
+    let user_home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()?;
+    let trimmed = user_home.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        PathBuf::from(trimmed)
+            .join(".ride")
+            .join("cache")
+            .join("asyncapi-oci"),
+    )
+}
+
+/// Normalizes an `oci://` document URI (without `#fragment`) into a registry reference string.
+///
+/// Tagless references default to `:protocol-<default_protocol>` (e.g. `:protocol-0.1.2`).
+pub(crate) fn normalize_oci_spec(raw_uri: &str, default_protocol: &str) -> Result<String, String> {
+    let Some(rest) = raw_uri.strip_prefix("oci://") else {
+        return Err(format!(
+            "invalid OCI reference `{raw_uri}`: expected `oci://` scheme"
+        ));
+    };
+    let spec = rest.trim();
+    if spec.is_empty() || spec.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "invalid OCI reference `{raw_uri}`: empty or contains whitespace"
+        ));
+    }
+    let Some((registry, repo)) = spec.split_once('/') else {
+        return Err(format!(
+            "invalid OCI reference `{raw_uri}`: expected `oci://<registry>/<repo>`"
+        ));
+    };
+    if registry.is_empty() || repo.is_empty() {
+        return Err(format!(
+            "invalid OCI reference `{raw_uri}`: empty registry or repository"
+        ));
+    }
+    if repo.contains("@sha256:") || repo.contains(':') {
+        Ok(spec.to_string())
+    } else {
+        let proto = default_protocol.trim();
+        let proto = if proto.is_empty() { "0.1.2" } else { proto };
+        Ok(format!("{spec}:protocol-{proto}"))
+    }
+}
+
+/// Deterministic cache file path for a normalized OCI spec string.
+pub fn oci_cache_file(cache_dir: &Path, normalized_spec: &str) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(normalized_spec.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    cache_dir.join(format!("{hex}.json"))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum DocId {
@@ -25,7 +116,6 @@ struct BundleCtx<'a> {
     default_protocol: String,
     oci_cache_dir: Option<&'a Path>,
     docs: BTreeMap<DocId, Value>,
-    local_files: BTreeSet<PathBuf>,
     cache_files: BTreeSet<PathBuf>,
     alias_map: BTreeMap<(DocId, String), String>,
     imported_map: BTreeMap<(DocId, String), String>,
@@ -52,14 +142,13 @@ pub fn bundle_manifest_file(
         .and_then(Value::as_str)
         .unwrap_or("0.1.2")
         .to_string();
-    let root_doc = DocId::Local(canon_root.clone());
+    let root_doc = DocId::Local(canon_root);
 
     let mut ctx = BundleCtx {
         root_doc: root_doc.clone(),
         default_protocol,
         oci_cache_dir,
         docs: BTreeMap::new(),
-        local_files: BTreeSet::from([canon_root]),
         cache_files: BTreeSet::new(),
         alias_map: BTreeMap::new(),
         imported_map: BTreeMap::new(),
@@ -76,8 +165,6 @@ pub fn bundle_manifest_file(
         let json = serialize_pretty(&root_val)?;
         return Ok(BundledManifest {
             json,
-            value: root_val,
-            local_files_read: ctx.local_files.into_iter().collect(),
             cache_files_read: Vec::new(),
         });
     }
@@ -174,29 +261,17 @@ pub fn bundle_manifest_file(
     let json = serialize_pretty(&root_val)?;
     Ok(BundledManifest {
         json,
-        value: root_val,
-        local_files_read: ctx.local_files.into_iter().collect(),
         cache_files_read: ctx.cache_files.into_iter().collect(),
     })
 }
 
-/// Scans `manifest_path` (and reachable local relative files) for all `oci://` refs.
-pub fn collect_external_oci_specs(manifest_path: &Path) -> Result<Vec<String>, String> {
-    collect_oci_specs(manifest_path, None)
-}
-
-/// Scans `manifest_path` (and reachable local files + already-cached OCI docs) for
-/// `oci://` specs whose cache file does not yet exist in `cache_dir`.
-pub fn collect_uncached_oci_specs(
+/// Scans `manifest_path` (and reachable local relative files; also follows already-cached
+/// OCI metadata docs when `cache_dir` is `Some`) for external `oci://` specs.
+/// When `uncached_only` is `true`, returns only specs absent from `cache_dir`.
+pub fn collect_oci_specs(
     manifest_path: &Path,
-    cache_dir: &Path,
-) -> Result<Vec<String>, String> {
-    collect_oci_specs(manifest_path, Some(cache_dir))
-}
-
-fn collect_oci_specs(
-    manifest_path: &Path,
-    filter_uncached_in: Option<&Path>,
+    cache_dir: Option<&Path>,
+    uncached_only: bool,
 ) -> Result<Vec<String>, String> {
     let canon_root = manifest_path
         .canonicalize()
@@ -213,7 +288,7 @@ fn collect_oci_specs(
 
     let mut visited = BTreeSet::new();
     let mut queue = vec![(DocId::Local(canon_root), root_val)];
-    let mut missing = BTreeSet::new();
+    let mut specs = BTreeSet::new();
 
     while let Some((doc_id, val)) = queue.pop() {
         if !visited.insert(doc_id.clone()) {
@@ -241,9 +316,12 @@ fn collect_oci_specs(
                     }
                 }
                 DocId::Oci(spec) => {
-                    if let Some(cache_dir) = filter_uncached_in {
-                        let cached_path = oci_cache_file(cache_dir, &spec);
+                    if let Some(dir) = cache_dir {
+                        let cached_path = oci_cache_file(dir, &spec);
                         if cached_path.is_file() {
+                            if !uncached_only {
+                                specs.insert(spec.clone());
+                            }
                             if !visited.contains(&DocId::Oci(spec.clone())) {
                                 let text =
                                     std::fs::read_to_string(&cached_path).map_err(|err| {
@@ -255,16 +333,16 @@ fn collect_oci_specs(
                                 queue.push((DocId::Oci(spec), parsed));
                             }
                         } else {
-                            missing.insert(spec);
+                            specs.insert(spec);
                         }
                     } else {
-                        missing.insert(spec);
+                        specs.insert(spec);
                     }
                 }
             }
         }
     }
-    Ok(missing.into_iter().collect())
+    Ok(specs.into_iter().collect())
 }
 
 /// Returns the first non-local (`!starts_with("#/")`) `$ref` found inside `value`.
@@ -285,7 +363,7 @@ pub fn find_external_ref(value: &Value) -> Option<String> {
 
 /// Verifies that a bundled manifest contains zero external `$ref`s and zero dangling
 /// `#/components/schemas/<Name>` pointers.
-pub fn validate_self_contained(root: &Value) -> Result<(), String> {
+fn validate_self_contained(root: &Value) -> Result<(), String> {
     let Some(asyncapi) = root.get("asyncapi") else {
         return Ok(());
     };
@@ -318,10 +396,7 @@ impl BundleCtx<'_> {
             return Ok(existing.clone());
         }
         let path = match doc_id {
-            DocId::Local(p) => {
-                self.local_files.insert(p.clone());
-                p.clone()
-            }
+            DocId::Local(p) => p.clone(),
             DocId::Oci(spec) => {
                 let Some(cache_dir) = self.oci_cache_dir else {
                     return Err(format!(
@@ -795,7 +870,18 @@ mod tests {
                     "asyncapi": "3.0.0",
                     "info": { "title": "peer", "version": "0.1.0" },
                     "channels": {
-                        "agentApi": { "$ref": "../agent/module.json#/asyncapi/channels/api" }
+                        "agentApi": { "$ref": "../agent/module.json#/asyncapi/channels/api" },
+                        "openEvent": {
+                            "address": "agent/events/open",
+                            "messages": {
+                                "event": {
+                                    "payload": {
+                                        "$ref": "../agent/module.json#/asyncapi/components/schemas/AgentView",
+                                        "x-open": true
+                                    }
+                                }
+                            }
+                        }
                     },
                     "components": {
                         "schemas": {
@@ -814,14 +900,15 @@ mod tests {
         .unwrap();
 
         let bundled = bundle_manifest_file(&peer_manifest, None).expect("bundles cleanly");
-        assert!(find_external_ref(&bundled.value["asyncapi"]).is_none());
+        let bundled_val: Value = serde_json::from_str(&bundled.json).unwrap();
+        assert!(find_external_ref(&bundled_val["asyncapi"]).is_none());
 
-        let api_ch = &bundled.value["asyncapi"]["channels"]["agentApi"];
+        let api_ch = &bundled_val["asyncapi"]["channels"]["agentApi"];
         assert_eq!(api_ch["address"], "agent/api");
         assert!(api_ch.get("x-default-permissions").is_none());
         assert!(api_ch.get("x-allow-list").is_none());
 
-        let schemas = bundled.value["asyncapi"]["components"]["schemas"]
+        let schemas = bundled_val["asyncapi"]["components"]["schemas"]
             .as_object()
             .unwrap();
         assert!(schemas.contains_key("AgentView"));
@@ -846,6 +933,10 @@ mod tests {
             schemas["AgentInfo"]["properties"]["usage"]["$ref"],
             "#/components/schemas/Usage"
         );
+        let open_payload =
+            &bundled_val["asyncapi"]["channels"]["openEvent"]["messages"]["event"]["payload"];
+        assert_eq!(open_payload["$ref"], "#/components/schemas/AgentInfo");
+        assert_eq!(open_payload["x-open"], json!(true));
     }
 
     #[test]
@@ -987,7 +1078,7 @@ mod tests {
         )
         .unwrap();
 
-        let uncached = collect_uncached_oci_specs(&consumer, &cache_dir).unwrap();
+        let uncached = collect_oci_specs(&consumer, Some(&cache_dir), true).unwrap();
         assert_eq!(uncached, vec![normalized.clone()]);
         let err = bundle_manifest_file(&consumer, Some(&cache_dir)).unwrap_err();
         assert!(err.contains("not cached"), "{err}");
@@ -998,17 +1089,22 @@ mod tests {
         )
         .unwrap();
         assert!(
-            collect_uncached_oci_specs(&consumer, &cache_dir)
+            collect_oci_specs(&consumer, Some(&cache_dir), true)
                 .unwrap()
                 .is_empty()
+        );
+        assert_eq!(
+            collect_oci_specs(&consumer, Some(&cache_dir), false).unwrap(),
+            vec![normalized]
         );
 
         let bundled =
             bundle_manifest_file(&consumer, Some(&cache_dir)).expect("bundles from cache");
-        assert!(find_external_ref(&bundled.value["asyncapi"]).is_none());
+        let bundled_val: Value = serde_json::from_str(&bundled.json).unwrap();
+        assert!(find_external_ref(&bundled_val["asyncapi"]).is_none());
         assert_eq!(bundled.cache_files_read.len(), 1);
         assert!(
-            bundled.value["asyncapi"]["components"]["schemas"]
+            bundled_val["asyncapi"]["components"]["schemas"]
                 .get("TreeNode")
                 .is_some()
         );

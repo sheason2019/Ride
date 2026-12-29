@@ -44,6 +44,14 @@ pub(super) struct ManifestInspection {
     pub compatibility_warnings: Vec<String>,
 }
 
+/// Complete self-contained `module.json` exported for an installed module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ManifestExport {
+    pub id: String,
+    pub version: String,
+    pub manifest_json: String,
+}
+
 /// UTF-8 package files exported for importing an installed module into a draft workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PackageFilesExport {
@@ -410,12 +418,10 @@ pub(super) fn read_module_logs(
     })
 }
 
-/// Exports an installed module's `module.json` and UTF-8 files under its `assets` dir.
-/// Symlinks are rejected and binary files are listed in `skipped_binary_files`.
-pub(super) fn read_package_files(
+fn load_installed_manifest(
     loader: &ModuleLoader,
     package_id: &str,
-) -> Result<PackageFilesExport, String> {
+) -> Result<(std::path::PathBuf, ModuleManifest, String), String> {
     let canonical = crate::identity::CanonicalId::parse(package_id)?.into_string();
     let dirs = ModuleDirs::new(&loader.context.paths, &canonical);
     let code_dir = dirs.code();
@@ -424,6 +430,42 @@ pub(super) fn read_package_files(
         .map_err(|err| format!("failed to read `{}`: {err}", manifest_path.display()))?;
     let manifest =
         ModuleManifest::parse(&manifest_json).map_err(|err| format!("module.json: {err}"))?;
+    Ok((code_dir, manifest, manifest_json))
+}
+
+/// Reads a module's complete self-contained `module.json` without traversing any
+/// `assets/` files. Accepts either an installed canonical module ID or a remote
+/// `oci://<registry>/<repo>[:tag|@sha256:...]` reference (cached unless `refresh`).
+pub(super) async fn read_manifest(
+    loader: &ModuleLoader,
+    package_id: &str,
+    refresh: bool,
+) -> Result<ManifestExport, String> {
+    let trimmed = package_id.trim();
+    if trimmed.starts_with("oci://") {
+        let (manifest, manifest_json) =
+            super::oci::read_oci_manifest_metadata(&loader.context.paths, trimmed, refresh).await?;
+        return Ok(ManifestExport {
+            id: manifest.id,
+            version: manifest.version,
+            manifest_json,
+        });
+    }
+    let (_, manifest, manifest_json) = load_installed_manifest(loader, trimmed)?;
+    Ok(ManifestExport {
+        id: manifest.id,
+        version: manifest.version,
+        manifest_json,
+    })
+}
+
+/// Exports an installed module's `module.json` and UTF-8 files under its `assets` dir.
+/// Symlinks are rejected and binary files are listed in `skipped_binary_files`.
+pub(super) fn read_package_files(
+    loader: &ModuleLoader,
+    package_id: &str,
+) -> Result<PackageFilesExport, String> {
+    let (code_dir, manifest, manifest_json) = load_installed_manifest(loader, package_id)?;
 
     let mut files = std::collections::BTreeMap::new();
     let mut skipped_binary_files = Vec::new();

@@ -135,7 +135,7 @@ pub(crate) async fn update_save_agent_config(
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err("unexpected reply from agent put".into()),
     }
 }
@@ -155,7 +155,7 @@ pub(crate) async fn create_save_agent(
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err("unexpected reply from agent create".into()),
     }
 }
@@ -167,7 +167,7 @@ pub(crate) async fn get_agent(agent_id: &str, open: bool) -> Result<AgentView, S
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err("unexpected reply from agent get".into()),
     }
 }

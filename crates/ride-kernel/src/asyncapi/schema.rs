@@ -165,7 +165,10 @@ impl<'a> SchemaCompiler<'a> {
     }
 
     pub fn compile_payload(&mut self, payload: &Value, ctx: &str) -> Result<usize, String> {
-        if let Some(ref_str) = payload.get("$ref").and_then(Value::as_str) {
+        if let Some(obj) = payload.as_object()
+            && obj.len() == 1
+            && let Some(ref_str) = obj.get("$ref").and_then(Value::as_str)
+        {
             let schema_name = ref_str
                 .strip_prefix("#/components/schemas/")
                 .ok_or_else(|| {
@@ -211,6 +214,7 @@ impl<'a> SchemaCompiler<'a> {
                 ));
             };
             node.ref_idx = Some(target_idx);
+            node.x_open = obj.get("x-open").and_then(Value::as_bool).unwrap_or(false);
             return Ok(node);
         }
 
@@ -393,12 +397,10 @@ fn validate_node(
             "payload validation depth exceeded at `{path}` (max {MAX_VALIDATION_DEPTH})"
         ));
     }
-    let Some(node) = nodes.get(idx) else {
+    let Some((resolved_idx, x_open)) = resolve_ref_with_open_checked(nodes, idx) else {
         return Ok(());
     };
-    if let Some(ref_idx) = node.ref_idx {
-        return validate_node(nodes, ref_idx, value, path, depth + 1);
-    }
+    let node = &nodes[resolved_idx];
     if !node.types.is_empty() && !node.types.iter().any(|t| t.matches(value)) {
         return Err(format!("type mismatch at `{path}`"));
     }
@@ -409,13 +411,13 @@ fn validate_node(
     }
     if let Some(allowed) = &node.enum_vals
         && !allowed.contains(value)
-        && !(node.x_open && value.is_string())
+        && !(x_open && value.is_string())
     {
         return Err(format!("value at `{path}` is not an allowed enum variant"));
     }
     validate_scalar_bounds(node, value, path)?;
     validate_containers(nodes, node, value, path, depth)?;
-    validate_combinators(nodes, node, value, path, depth)
+    validate_combinators(nodes, node, x_open, value, path, depth)
 }
 
 fn validate_scalar_bounds(node: &SchemaNode, value: &Value, path: &str) -> Result<(), String> {
@@ -502,6 +504,7 @@ fn validate_containers(
 fn validate_combinators(
     nodes: &[SchemaNode],
     node: &SchemaNode,
+    x_open: bool,
     value: &Value,
     path: &str,
     depth: usize,
@@ -523,11 +526,14 @@ fn validate_combinators(
             .iter()
             .filter(|&&b| validate_node(nodes, b, value, path, depth + 1).is_ok())
             .count();
-        if matched != 1
-            && !(node.x_open
-                && matched == 0
-                && matches!(value, Value::String(_) | Value::Object(_)))
-        {
+        let is_unknown_open_variant = x_open
+            && matched == 0
+            && matches!(value, Value::String(_) | Value::Object(_))
+            && !node
+                .one_of
+                .iter()
+                .any(|&b| value_matches_known_branch_tag(nodes, b, value));
+        if matched != 1 && !is_unknown_open_variant {
             return Err(format!(
                 "value at `{path}` matched {matched} oneOf branches (expected 1)"
             ));
@@ -571,15 +577,36 @@ pub fn check_sender_to_receiver(
     }
 }
 
-fn resolve_ref_idx(nodes: &[SchemaNode], mut idx: usize) -> usize {
+fn resolve_ref_idx(nodes: &[SchemaNode], idx: usize) -> usize {
+    resolve_ref_with_open(nodes, idx).0
+}
+
+fn resolve_ref_with_open(nodes: &[SchemaNode], mut idx: usize) -> (usize, bool) {
+    let mut open = false;
     for _ in 0..MAX_VALIDATION_DEPTH {
+        open |= nodes[idx].x_open;
         if let Some(next) = nodes[idx].ref_idx {
             idx = next;
         } else {
             break;
         }
     }
-    idx
+    (idx, open | nodes[idx].x_open)
+}
+
+fn resolve_ref_with_open_checked(nodes: &[SchemaNode], mut idx: usize) -> Option<(usize, bool)> {
+    let mut open = false;
+    for _ in 0..MAX_VALIDATION_DEPTH {
+        let node = nodes.get(idx)?;
+        open |= node.x_open;
+        if let Some(next) = node.ref_idx {
+            idx = next;
+        } else {
+            return Some((idx, open));
+        }
+    }
+    let node = nodes.get(idx)?;
+    Some((idx, open | node.x_open))
 }
 
 fn int_format_widens(sender: IntFormat, receiver: IntFormat) -> bool {
@@ -634,20 +661,38 @@ fn branch_tag(nodes: &[SchemaNode], node: &SchemaNode) -> Option<(String, String
     None
 }
 
+fn value_matches_known_branch_tag(nodes: &[SchemaNode], branch_idx: usize, value: &Value) -> bool {
+    let branch = &nodes[resolve_ref_idx(nodes, branch_idx)];
+    match branch_tag(nodes, branch) {
+        Some((kind, tag)) if kind == "const" => value.as_str() == Some(tag.as_str()),
+        Some((kind, tag)) if kind == "ext" => {
+            value.as_object().is_some_and(|m| m.contains_key(&tag))
+        }
+        Some((kind, tag)) => kind.strip_prefix("tag:").is_some_and(|field| {
+            value
+                .as_object()
+                .and_then(|m| m.get(field))
+                .and_then(Value::as_str)
+                == Some(tag.as_str())
+        }),
+        None => false,
+    }
+}
+
 fn check_nodes(
     s_nodes: &[SchemaNode],
     s_idx: usize,
     r_nodes: &[SchemaNode],
     r_idx: usize,
-    visited: &mut BTreeSet<(usize, usize)>,
+    visited: &mut BTreeSet<(usize, usize, bool)>,
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_VALIDATION_DEPTH {
         return Err("schema compatibility check exceeded max nesting depth".to_string());
     }
     let s_resolved = resolve_ref_idx(s_nodes, s_idx);
-    let r_resolved = resolve_ref_idx(r_nodes, r_idx);
-    if !visited.insert((s_resolved, r_resolved)) {
+    let (r_resolved, r_open) = resolve_ref_with_open(r_nodes, r_idx);
+    if !visited.insert((s_resolved, r_resolved, r_open)) {
         return Ok(());
     }
     let s = &s_nodes[s_resolved];
@@ -657,7 +702,7 @@ fn check_nodes(
     if let Some(s_branches) = union_branches(s) {
         for &sb in s_branches {
             let sb_node = &s_nodes[resolve_ref_idx(s_nodes, sb)];
-            if let Err(err) = check_nodes(s_nodes, sb, r_nodes, r_resolved, visited, depth + 1) {
+            if let Err(err) = check_nodes(s_nodes, sb, r_nodes, r_idx, visited, depth + 1) {
                 let tag_label = branch_tag(s_nodes, sb_node).map(|(_, v)| v);
                 if let Some(tag) = tag_label {
                     return Err(format!("variant `{tag}`: {err}"));
@@ -692,12 +737,13 @@ fn check_nodes(
                     let mut single = s.clone();
                     single.types = vec![*st];
                     let mut probe = visited.clone();
-                    let rb_node = &r_nodes[resolve_ref_idx(r_nodes, rb)];
+                    let (rb_resolved, rb_open) = resolve_ref_with_open(r_nodes, rb);
                     check_scalar_and_container(
                         s_nodes,
                         &single,
                         r_nodes,
-                        rb_node,
+                        &r_nodes[rb_resolved],
+                        rb_open,
                         &mut probe,
                         depth + 1,
                     )
@@ -707,7 +753,7 @@ fn check_nodes(
         {
             return Ok(());
         }
-        if r.x_open && s_tag.is_some() {
+        if r_open && s_tag.is_some() {
             return Ok(());
         }
         return if let Some((_, tag)) = s_tag {
@@ -719,7 +765,7 @@ fn check_nodes(
         };
     }
 
-    check_scalar_and_container(s_nodes, s, r_nodes, r, visited, depth)
+    check_scalar_and_container(s_nodes, s, r_nodes, r, r_open, visited, depth)
 }
 
 fn check_scalar_and_container(
@@ -727,7 +773,8 @@ fn check_scalar_and_container(
     s: &SchemaNode,
     r_nodes: &[SchemaNode],
     r: &SchemaNode,
-    visited: &mut BTreeSet<(usize, usize)>,
+    r_open: bool,
+    visited: &mut BTreeSet<(usize, usize, bool)>,
     depth: usize,
 ) -> Result<(), String> {
     if !s.types.is_empty()
@@ -750,7 +797,7 @@ fn check_scalar_and_container(
         return Err(format!("const mismatch: {sc} vs {rc}"));
     }
     if let (Some(s_enum), Some(r_enum)) = (&s.enum_vals, &r.enum_vals)
-        && !r.x_open
+        && !r_open
         && let Some(missing) = s_enum.iter().find(|sv| !r_enum.contains(sv))
     {
         return Err(format!(
@@ -976,5 +1023,43 @@ mod tests {
             max_bytes: None,
         };
         assert!(check_sender_to_receiver(&rec_v, &rec_v).is_ok());
+
+        // Sibling `"x-open": true` next to `$ref` propagates to both runtime validation
+        // and sender->receiver compatibility checks.
+        let ref_open_schemas: Map<String, Value> = serde_json::from_value(json!({
+            "Ev": {
+                "oneOf": [
+                    { "type": "object", "required": ["A"], "additionalProperties": false, "properties": { "A": { "type": "string" } } }
+                ]
+            }
+        }))
+        .unwrap();
+        let mut compiler = SchemaCompiler::new(&ref_open_schemas).unwrap();
+        let open_root = compiler
+            .compile_payload(
+                &json!({ "$ref": "#/components/schemas/Ev", "x-open": true }),
+                "open_ev",
+            )
+            .unwrap();
+        let (onodes, onames) = compiler.finish();
+        let recv_ref_open = PayloadValidator::Json {
+            root: open_root,
+            nodes: onodes,
+            names: onames,
+            max_bytes: None,
+        };
+        assert!(check_sender_to_receiver(&sender_ev, &recv_ref_open).is_ok());
+        assert!(recv_ref_open.validate_bytes(br#"{"B":42}"#).is_ok());
+        assert!(
+            recv_ref_open
+                .validate_bytes(br#"{"FutureEvent":{"A":1}}"#)
+                .is_ok()
+        );
+        assert!(recv_ref_open.validate_bytes(br#"{"A":42}"#).is_err());
+        assert!(
+            recv_ref_open
+                .validate_bytes(br#"{"A":"ok","extra":1}"#)
+                .is_err()
+        );
     }
 }

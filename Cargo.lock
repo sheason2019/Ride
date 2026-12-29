@@ -4943,37 +4943,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ride-asyncapi-bundle"
-version = "0.1.2-dev.5"
-dependencies = [
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
-]
-
-[[package]]
 name = "ride-cli"
 version = "0.1.2-dev.5"
 dependencies = [
  "clap",
- "ride-asyncapi-bundle",
  "ride-kernel",
  "ride-license-build",
  "ride-ratatui",
  "rpassword",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "ride-contract"
-version = "0.1.2-dev.5"
-dependencies = [
- "proc-macro2",
- "quote",
- "ride-asyncapi-bundle",
- "serde_json",
- "syn 2.0.118",
 ]
 
 [[package]]
@@ -5006,7 +4985,6 @@ dependencies = [
  "oci-spec",
  "rand 0.10.2",
  "reqwest",
- "ride-asyncapi-bundle",
  "rusqlite",
  "rustls",
  "semver",
@@ -5074,7 +5052,6 @@ dependencies = [
  "chrono",
  "futures",
  "infer",
- "ride-contract",
  "ride-license-build",
  "rusqlite",
  "serde",
@@ -5092,7 +5069,6 @@ version = "0.1.2-dev.5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "ride-contract",
  "ride-license-build",
  "serde",
  "serde_json",
@@ -5104,7 +5080,6 @@ dependencies = [
 name = "ride-std-ext-counter"
 version = "0.1.2-dev.5"
 dependencies = [
- "ride-contract",
  "ride-license-build",
  "serde",
  "serde_json",
@@ -5120,7 +5095,6 @@ dependencies = [
  "glob",
  "infer",
  "regex",
- "ride-contract",
  "ride-license-build",
  "schemars 1.2.3",
  "serde",
@@ -5137,7 +5111,6 @@ name = "ride-std-ext-foundry"
 version = "0.1.2-dev.5"
 dependencies = [
  "flate2",
- "ride-contract",
  "ride-license-build",
  "rquickjs",
  "serde",
@@ -5154,7 +5127,6 @@ name = "ride-std-ext-mcp"
 version = "0.1.2-dev.5"
 dependencies = [
  "futures",
- "ride-contract",
  "ride-license-build",
  "schemars 1.2.3",
  "serde",
@@ -5167,7 +5139,6 @@ name = "ride-std-ext-novel"
 version = "0.1.2-dev.5"
 dependencies = [
  "futures",
- "ride-contract",
  "ride-license-build",
  "schemars 1.2.3",
  "serde",
@@ -5181,7 +5152,6 @@ dependencies = [
 name = "ride-std-ext-subagents"
 version = "0.1.2-dev.5"
 dependencies = [
- "ride-contract",
  "ride-license-build",
  "schemars 1.2.3",
  "serde",
@@ -5195,7 +5165,6 @@ name = "ride-std-ext-time"
 version = "0.1.2-dev.5"
 dependencies = [
  "chrono",
- "ride-contract",
  "ride-license-build",
  "serde",
  "serde_json",
@@ -5211,7 +5180,6 @@ dependencies = [
  "futures",
  "image",
  "infer",
- "ride-contract",
  "ride-license-build",
  "rusqlite",
  "serde",
@@ -5228,7 +5196,6 @@ version = "0.1.2-dev.5"
 dependencies = [
  "async-stream",
  "futures",
- "ride-contract",
  "ride-license-build",
  "serde",
  "serde_json",

@@ -25,9 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use wit_bindgen::rt::async_support::spawn_local;
 
-pub(crate) mod contract {
-    ride_contract::generate!("module.json");
-}
+pub(crate) mod contract;
 
 wit_bindgen::generate!({
     path: "wit",

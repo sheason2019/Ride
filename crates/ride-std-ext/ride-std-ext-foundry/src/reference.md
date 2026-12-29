@@ -121,7 +121,8 @@ export async function start(ctx) {
         "label_i18n": { "zh": "执行工具" },
         "running_label": "Running Tool",
         "running_label_i18n": { "zh": "正在执行工具" },
-        "summary_key": "x"
+        "summary_key": "x",
+        "location_key": "path"
       }
     }
   ]
@@ -144,31 +145,88 @@ export async function start(ctx) {
 - Reply: `{ title: "App", title_i18n?: { "zh": "应用" }, order: 50 }`
 
 ### `kernel/ext/licenses` (gather reply)
-- Declare `{ "action": "receive", "x-mode": "gather", "x-locality": "any" }` on channel `kernel/ext/licenses` (`default_permission: "allow"`) so Ride's About page and `ride about` can credit third-party dependencies.
+- Declare `{ "action": "receive", "x-mode": "gather", "x-locality": "any" }` on channel `kernel/ext/licenses` (`x-default-permissions: "allow"`) so Ride's About page and `ride about` can credit third-party dependencies.
 - Reply is validated by the kernel schema at runtime (`name` and `license` are required non-empty strings): `{ dependencies: [{ name: "pkg", version?: "1.0.0", license: "MIT", ecosystem?: "npm", repository?: "https://...", authors?: "...", notice?: "..." }] }` (or `{ dependencies: [] }` when zero third-party deps are bundled).
 
-## 3. Outbound Bus RPC & Permissions
+## 3. Outbound Bus RPC, Complete `ride.bus` / Host APIs & Permissions
 
-To call another module's channel (e.g. `other/rpc`), declare an outbound `"action": "send"` operation in `module.json`:
+To call or subscribe to another module's channel (inspect its full contract first via `foundry_manage({"action":"manifest","package_id":"<installed-id-or-oci://spec>"})`; tagless `oci://` refs default to `:protocol-0.1.2`, and `:semver` / `@sha256:<hex>` are supported), declare the matching operation in a **self-contained** `module.json`. Foundry does not bundle external `$ref`s—inline only the message schemas you validate under `components.schemas` (referencing them locally via `#/components/schemas/<Type>`), or omit `messages` to skip payload validation; add `"x-open": true` on subscriber `enum`/`oneOf` schemas (directly or next to local `$ref`) to avoid schema-drift warnings when upstream adds variants:
 ```json
 "channels": {
-  "otherRpc": { "address": "other/rpc" }
+  "otherRpc": {
+    "address": "other/rpc",
+    "messages": {
+      "request": { "payload": { "type": "object", "required": ["op"], "properties": { "op": { "type": "string" } } } },
+      "reply": { "payload": { "$ref": "#/components/schemas/OtherReply", "x-open": true } }
+    }
+  },
+  "agentEvents": { "address": "agent/events/bus" }
 },
 "operations": {
-  "callOther": { "action": "send", "channel": { "$ref": "#/channels/otherRpc" }, "x-mode": "request", "x-locality": "central" }
+  "callOther": {
+    "action": "send",
+    "channel": { "$ref": "#/channels/otherRpc" },
+    "x-mode": "request",
+    "x-locality": "central",
+    "x-optional": true,
+    "messages": [{ "$ref": "#/channels/otherRpc/messages/request" }],
+    "reply": { "channel": { "$ref": "#/channels/otherRpc" }, "messages": [{ "$ref": "#/channels/otherRpc/messages/reply" }] }
+  },
+  "onAgentEvents": { "action": "receive", "channel": { "$ref": "#/channels/agentEvents" }, "x-mode": "publish", "x-locality": "local" }
+},
+"components": {
+  "schemas": {
+    "OtherReply": {
+      "oneOf": [
+        { "type": "object", "required": ["Ok"], "additionalProperties": false, "properties": { "Ok": { "type": "string" } } }
+      ]
+    }
+  }
 }
 ```
-Then invoke:
-```js
-const data = await ride.bus.requestJson("other/rpc", { op: "ping" }, { node: "central", timeoutMs: 30000 });
-```
-- **`default_permission: "allow"`**: auto-allowed (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `kernel/ext/licenses`, `agent/ext/tool-catalog`).
-- **`default_permission: "approve"`**: requires user approval in the shell unless the caller ID is in the provider's `"x-allow-list"`.
+- **`x-default-permissions: "allow"`**: auto-allowed (e.g. `chat/ext/miniapps`, `tauri/ext/entries`, `kernel/ext/licenses`, `agent/ext/tool-catalog`).
+- **`x-default-permissions: "approve"`**: blocks mounting (`pending_permissions` on `foundry_install` / `foundry_manage({"action":"list"})`) until the user approves in the shell, unless the caller ID is in the provider's `"x-allow-list"`.
 - **Authority polarity (`gather` / `publish` / `liveliness` vs `request`)**:
   - For `request` / `request_stream`, `"action": "receive"` is the single channel owner and `"action": "send"` is for callers.
   - For `gather` / `publish` / `liveliness`, `"action": "send"` is the **single channel owner** (e.g. `ride-std-chat` owns `chat/ext/miniapps`, `ride-std-agent` owns `agent/ext/*`) and `"action": "receive"` is for contributors/subscribers. Third-party modules contribute via `"action": "receive", "x-mode": "gather"` and can only `"action": "send", "x-mode": "gather"` on extension channels they define themselves (`<my-ns>/ext/*`).
-- **`x-locality` guide**: `"central"` for Central RPCs (`request` / `request_stream`); `"any"` for cross-node `gather` (`chat/ext/miniapps`, `tauri/ext/entries`); `"local"` only when caller and handler always run on the same node (`agent/ext/tool-catalog`).
-- Foundry never pre-approves permissions on install.
+- **`x-locality` guide**: `"central"` for Central RPCs (`request` / `request_stream`); `"any"` for cross-node `gather` (`chat/ext/miniapps`, `tauri/ext/entries`, `kernel/ext/licenses`); `"local"` when caller and handler run on the same node (`agent/ext/tool-catalog`, `agent/ext/instruction`, `kernel/host/*`, `kernel/state/*`, `kernel/flush`).
+- Foundry never pre-approves permissions on install. Bumping `version` on hot-upgrade is optional (same version overwrites the package digest).
+
+### Complete `ride.bus` API Reference
+All `payload` args accept `string | Uint8Array | ArrayBuffer | JSON object` (objects are JSON-encoded). Errors reject with a standard `Error(message)` string (permission denied, upstream `d.fail(msg)`, or timeout):
+- `await ride.bus.request(ch, payload, opts?) -> Uint8Array` / `await ride.bus.requestJson(ch, payload, opts?) -> any`
+  `opts = { node?: "auto"|"local"|"central"|"peer", peer?: "<peer-id>", target?: "<canonical-module-id>", allowDraining?: boolean, timeoutMs?: number, traceId?: number }`. (`peer` is required when `node === "peer"`; `target` pins a specific responder module ID.)
+- `const chunks = await ride.bus.requestStream(ch, payload, opts?)` → async iterable of `Uint8Array` chunks (`for await (const chunk of chunks) { const text = new TextDecoder().decode(chunk); }`). Server-side streaming handlers call `d.replyChunk(data)` (`string | Uint8Array | JSON object`) zero or more times, then `d.close()` (or `d.fail(reason)`).
+- `await ride.bus.gather(ch, payload, opts?) -> Array<{ source: string, ok: true, dataBase64: string } | { source: string, ok: false, error: string }>`
+  `opts = { scope?: "all"|"local"|"central", timeoutMs?: number, traceId?: number }`.
+- `await ride.bus.publish(ch, payload, opts?) -> void`
+  `opts = { target?: "broadcast"|"local"|"central"|"peer", peer?, orderingKey?, congestion?: "drop"|"block", priority?: "real-time"|"interactive-high"|"interactive-low"|"data-high"|"data"|"data-low"|"background", express?: boolean, traceId? }`.
+- `const sub = await ride.bus.subscribe(ch)` (identical to `ctx.subscribe(ch)`) → async iterable of deliveries `d`. For `publish` subscriptions, simply consume `d.json()` / `d.text()` and call `d.close()` (do not call `d.reply()`).
+- `const tok = await ride.bus.declareLiveliness(ch)` → `{ close() }`; `const evs = await ride.bus.subscribeLiveliness(pattern, history = true)` → async iterable of `{ channel, caller, peer, alive: boolean }`.
+
+### Built-In `kernel/*` Channels, Virtual Grants & Host Globals
+- **Virtual permissions** (declare `"action": "send", "x-mode": "virtual", "x-locality": "local"`, approval-gated):
+  - `kernel/host/fs` → mounts host FS at `/host` (use `ride.sys.hostFsPath(hostPath)` / `unmapHostPath(guestPath)` with `ride.fs`).
+  - `kernel/host/env` → `ride.sys.env() -> { cwd, os, arch, machineCode, connectId }`.
+  - `kernel/host/exec` → `const proc = await ride.process.spawn({ command, args?, env?, cwd? }, withStdin = false)` returns `{ events, writeStdin, closeStdin, kill }` where `for await (const ev of proc.events)` yields `{ type: "stdout"|"stderr", data: string }` and `{ type: "exit", code: number }`.
+  - `kernel/clipboard/read` & `kernel/clipboard/write` → `ride.ratatui.clipboardReadText()` / `clipboardWrite(text)`.
+- **Shared config** (`kernel/config/<section>`, `action: "send", x-mode: "request", x-locality: "central"`, `approve`): `{"op":"get"}` → value|null; `{"op":"set","value":...}` → updates `<home>/config.json` and emits `{"sections":["<section>"]}` on `kernel/config/changed` (`receive`, `publish`, `local`, `allow`). Reload disk config via `kernel/config/reload` (`request`, `central`, `approve`).
+- **Peer shared state** (`x-locality: "local"`): `kernel/state/read` (`request`, `allow`: `{"op":"snapshot"}` or `{"op":"get","key":"<k>"}`); `kernel/state/write/<key>` (`request`, `approve`: `{"value":...}`); `kernel/state/changed` (`receive`, `publish`, `local`, `allow`: `{"state":{...},"changed_keys":["<key>"]}`).
+- **Reserved namespaces**: `kernel/**`, `tauri/**`, `ratatui/**`, `host/**` are owned exclusively by the kernel—guest modules can never declare authority over them.
+- **Lifecycle**: `kernel/flush` (`receive`, `publish`, `local`, `allow`), `kernel/link/up` (`receive`, `publish`, `local`, `allow`).
+- **Outbound HTTP (`fetch`)**: `const res = await fetch(url, { method?, headers?, body? })` → `{ ok, status, headers, arrayBuffer(), bytes(), text(), json() }` (no extra `kernel/*` permission required).
+
+### Zero-Bundler Shell UI `postMessage` Bridge (`assets/ui/**`)
+To receive host theme, locale, and mobile safe-area insets inside a MiniApp / Tauri Entry iframe without npm packages:
+```js
+window.addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || typeof m !== "object") return;
+  if (m.type === "ride:env" || m.type === "ride:theme") document.documentElement.dataset.theme = m.theme?.mode || "light";
+  if (m.type === "ride:env" || m.type === "ride:locale") document.documentElement.lang = m.locale || "en";
+});
+if (window.parent !== window) window.parent.postMessage({ type: "ride:ready" }, "*");
+```
 
 ## 4. Peer-Local & TUI (`ride.ratatui`)
 
@@ -216,7 +274,7 @@ Always verify live modules yourself after `foundry_install` before asking the us
 { "action": "bus_probe", "package_id": "local/counter", "channel": "counter/rpc", "payload": "{\"op\":\"list\"}" }
 ```
 - Delivers directly to the target module's active Central subscription (never fans out to other modules) and validates the reply against the channel's AsyncAPI schema — no outbound `gather` declaration needed in `module.json`.
-- Unavailable on `essential: true` modules.
+- Supports `request` and `gather` receive channels on non-`essential` modules (to self-test `publish` subscribers, expose a lightweight diagnostic HTTP/RPC route or inspect `logs`).
 
 ### Read & clear runtime logs (`.ride-js.log`) + mount diagnostics
 ```json

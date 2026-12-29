@@ -19,7 +19,7 @@
 | 1 | Rust 存量与新增的一切 clippy 违规（native crates） | `cargo clippy --tests -- -D warnings` | 打印违规行，拒 commit |
 | 2 | 同上，但目标是 wasm 的十二个 `ride-std` / `ride-std-ext` / `ride-js-runtime` 同构模块 | 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（12 个 crate 并行） | 同上 |
 | 3 | 新增的**逐字重复代码**（Rust + `ride-std/ui` + `ride-tauri/ui` TypeScript/TSX） | `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0` | 打印新 clone 的位置，拒 commit |
-| 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
+| 4 | 超过 1000 生产行的文件（`.rs` / `.ts` / `.tsx`；已移除空 `frozen` 清单，排除 `__tests__/`、`tests/`、`*.test.*`、`*.spec.*`、`**/contract.rs`、`*.gen.rs`） | pre-commit 内的行数检查 | 列出超限文件与上限，拒 commit |
 | 5 | 全仓清单 `version` 漂移、误改 `protocol`、或新前端 workspace 包漏登记 | `node scripts/version.mjs check`（含 `pnpm-workspace.yaml` 覆盖校验；`PROTOCOL_VERSION` 唯一源在 `crates/ride-kernel/src/foundation.rs`） | 列出漂移清单路径与期望值，拒 commit |
 | 6 | 前端全工作区 TypeScript 类型与双端单测 | `pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test` | 打印错误，拒 commit |
 
@@ -70,9 +70,9 @@
 
 ## 重复代码扫描覆盖哪些目录（第 3 道）
 
-`crates/ride-kernel/src`、`crates/ride-contract/src`、十个 `ride-std` / `ride-std-ext` wasm crate 的 `src`，加上 `crates/ride-ratatui/src`、
-`crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-tauri/ui/{apps/shell,packages/sdk,packages/ui}/src`。
-`ride-std-core`、`ride-std-conversation`、`ride-std-peer-adapter` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
+`crates/ride-kernel/src`、`crates/ride-license-build/src`、十二个 `ride-std` / `ride-std-ext` / `ride-js-runtime` wasm crate 的 `src`（排除各独立模块自包含的 `**/contract.rs` 与 `**/*.gen.rs` 契约类型镜像文件），加上 `crates/ride-ratatui/src`、
+`crates/ride-cli/src`、`crates/ride-tauri/src`、`crates/ride-std/ui/src`、`crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`。
+原 `ride-contract`、`ride-asyncapi-bundle`（已并入 `ride-kernel::asyncapi::bundle`）、`ride-std-core`、`ride-std-conversation`、`ride-std-peer-adapter` 与已下线的 `crates/ride-flutter` 均已删除，不再扫描。
 
 历史上把共享 rlib 补进扫描范围时抓到过一处真实重复，说明「只扫 wasm crate 的 src」在存在共享 rlib 时是漏的：
 
@@ -139,7 +139,7 @@ excessive-nesting-threshold = 8     # 不设这个值 excessive_nesting 根本�
 ### 生成文件豁免
 
 `std_bindings.rs` / `wit_bindgen::generate!` 的产物由宏展开在 `OUT_DIR`，
-源码里没有可 lint 的展开体，不需要额外豁免。`crates/ride-tauri/gen/schemas/`
+源码里没有可 lint 的展开体，不需要额外豁免。各独立 WASM 模块的 `src/contract.rs`（以及 `*.gen.rs`）是与自身 `module.json` 镜像对齐的自包含协议 DTO 与 channel 常量清单（原 `ride-contract` 过程宏删除后各模块保持零共享 rlib、零宏依赖），跨模块共享同一上游 wire 协议（如 `AgentEvent`、`ApiRequest`、`ContentBlock`）属于有意边界镜像，因此在 `.githooks/pre-commit` 的 `jscpd` 与 1000 生产行门禁中跳过 `**/contract.rs` 与 `**/*.gen.rs`（`cargo fmt` 与 `cargo clippy --tests -- -D warnings` 仍照常检查）。`crates/ride-tauri/gen/schemas/`
 与前端 `dist/` 不入版本库，由 `.gitignore` 忽略。
 
 ## 重复代码：为什么是 jscpd + baseline，不是自己写
@@ -216,18 +216,25 @@ EOF」这个前提已经不成立，结论却仍然成立，因为前提本身�
 
 ```sh
 jscpd --min-tokens 100 --format rust,typescript,tsx \
-  --ignore '**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**' \
+  --ignore '**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**,**/contract.rs,**/*.gen.rs' \
   --baseline .jscpd-baseline.json --update-baseline \
+  crates/ride-license-build/src \
   crates/ride-kernel/src \
   crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
   crates/ride-std/ride-std-peer/src \
   crates/ride-std/ride-std-chat/src \
+  crates/ride-std/ui/src \
   crates/ride-std-ext/ride-std-ext-dispatch/src \
   crates/ride-std-ext/ride-std-ext-subagents/src \
-  crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src crates/ride-std-ext/ride-std-ext-counter/src crates/ride-std-ext/ride-std-ext-novel/src crates/ride-std-ext/ride-std-ext-foundry/src crates/ride-std-ext/ride-js-runtime/src \
+  crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src \
+  crates/ride-std-ext/ride-std-ext-counter/src \
+  crates/ride-std-ext/ride-std-ext-novel/src \
+  crates/ride-std-ext/ride-std-ext-foundry/src \
+  crates/ride-std-ext/ride-js-runtime/src \
   crates/ride-ratatui/src \
   crates/ride-cli/src crates/ride-tauri/src \
   crates/ride-tauri/ui/apps/shell/src \
+  crates/ride-tauri/ui/packages/tokens/src \
   crates/ride-tauri/ui/packages/sdk/src \
   crates/ride-tauri/ui/packages/ui/src
 ```
@@ -412,8 +419,20 @@ for c in ride-std-agent ride-std-provider \
          ride-std-ext-dispatch ride-std-ext-subagents ride-std-ext-mcp ride-std-ext-time ride-std-ext-counter ride-std-ext-novel ride-std-ext-foundry ride-js-runtime; do
   cargo clippy -p "$c" --target wasm32-wasip3 --tests -- -D warnings
 done
-jscpd --min-tokens 100 --format rust,typescript,tsx --baseline .jscpd-baseline.json \
-      --fail-on-new-clones 0 crates/ride-kernel/src crates/ride-std/ride-std-*/src crates/ride-std-ext/ride-std-ext-*/src crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
+jscpd --min-tokens 100 --format rust,typescript,tsx \
+      --ignore '**/__tests__/**,**/dist/**,**/node_modules/**,**/target/**,**/gen/**,**/contract.rs,**/*.gen.rs' \
+      --baseline .jscpd-baseline.json --fail-on-new-clones 0 \
+      crates/ride-license-build/src crates/ride-kernel/src \
+      crates/ride-std/ride-std-provider/src crates/ride-std/ride-std-agent/src \
+      crates/ride-std/ride-std-peer/src crates/ride-std/ride-std-chat/src \
+      crates/ride-std/ui/src \
+      crates/ride-std-ext/ride-std-ext-dispatch/src crates/ride-std-ext/ride-std-ext-subagents/src \
+      crates/ride-std-ext/ride-std-ext-mcp/src crates/ride-std-ext/ride-std-ext-time/src \
+      crates/ride-std-ext/ride-std-ext-counter/src crates/ride-std-ext/ride-std-ext-novel/src \
+      crates/ride-std-ext/ride-std-ext-foundry/src crates/ride-std-ext/ride-js-runtime/src \
+      crates/ride-ratatui/src crates/ride-cli/src crates/ride-tauri/src \
+      crates/ride-tauri/ui/apps/shell/src crates/ride-tauri/ui/packages/tokens/src \
+      crates/ride-tauri/ui/packages/sdk/src crates/ride-tauri/ui/packages/ui/src
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell typecheck
 pnpm --dir crates/ride-tauri/ui --filter @ride/shell test
 node scripts/version.mjs check

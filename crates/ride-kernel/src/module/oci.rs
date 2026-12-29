@@ -447,7 +447,7 @@ pub async fn pull_oci_manifest_metadata_to_cache(
     let cache_dir = paths.asyncapi_oci_cache();
     std::fs::create_dir_all(&cache_dir)
         .map_err(|err| format!("create `{}`: {err}", cache_dir.display()))?;
-    let dest = ride_asyncapi_bundle::oci_cache_file(&cache_dir, normalized_spec);
+    let dest = crate::asyncapi::bundle::oci_cache_file(&cache_dir, normalized_spec);
     let tmp = dest.with_extension(format!("json.tmp.{}", std::process::id()));
     std::fs::write(&tmp, &bytes).map_err(|err| format!("write `{}`: {err}", tmp.display()))?;
     std::fs::rename(&tmp, &dest)
@@ -455,18 +455,51 @@ pub async fn pull_oci_manifest_metadata_to_cache(
     Ok(dest)
 }
 
-/// Recursively pulls and caches every uncached `oci://` AsyncAPI `$ref` referenced
-/// by `manifest_path` (including transitive `oci://` refs inside pulled metadata).
+/// Reads the complete self-contained `module.json` metadata layer for a remote
+/// `oci://<registry>/<repo>[:tag|@sha256:...]` reference, using the local
+/// `<home>/cache/asyncapi-oci/` cache unless `refresh` is `true`.
+pub async fn read_oci_manifest_metadata(
+    paths: &RidePaths,
+    raw_oci_uri: &str,
+    refresh: bool,
+) -> Result<(crate::wasm::ModuleManifest, String), String> {
+    let normalized = crate::asyncapi::bundle::normalize_oci_spec(
+        raw_oci_uri,
+        crate::foundation::PROTOCOL_VERSION,
+    )?;
+    let cache_path =
+        crate::asyncapi::bundle::oci_cache_file(&paths.asyncapi_oci_cache(), &normalized);
+    let file = if !refresh && cache_path.is_file() {
+        cache_path
+    } else {
+        pull_oci_manifest_metadata_to_cache(paths, &normalized).await?
+    };
+    let raw = std::fs::read_to_string(&file).map_err(|err| {
+        format!(
+            "failed to read cached OCI manifest `{}`: {err}",
+            file.display()
+        )
+    })?;
+    let manifest =
+        crate::wasm::ModuleManifest::parse(&raw).map_err(|err| format!("module.json: {err}"))?;
+    Ok((manifest, raw))
+}
+
+/// Recursively pulls and caches every `oci://` AsyncAPI `$ref` referenced by
+/// `manifest_path` (including transitive `oci://` refs inside pulled metadata).
+/// When `refresh` is `true`, re-fetches already-cached specs (e.g. floating `:protocol-*` tags).
 pub async fn ensure_manifest_oci_refs_cached(
     paths: &RidePaths,
     manifest_path: &std::path::Path,
+    refresh: bool,
 ) -> Result<Vec<(String, PathBuf)>, String> {
     let cache_dir = paths.asyncapi_oci_cache();
     let mut pulled = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     loop {
-        let missing = ride_asyncapi_bundle::collect_uncached_oci_specs(manifest_path, &cache_dir)?;
-        let next: Vec<String> = missing
+        let targets =
+            crate::asyncapi::bundle::collect_oci_specs(manifest_path, Some(&cache_dir), !refresh)?;
+        let next: Vec<String> = targets
             .into_iter()
             .filter(|spec| seen.insert(spec.clone()))
             .collect();

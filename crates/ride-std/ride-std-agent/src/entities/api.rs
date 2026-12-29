@@ -108,7 +108,7 @@ pub(crate) fn spawn_agents_publisher() {
 
 async fn read_change(reg: &Arc<Agents>, id: String) -> Option<Vec<u8>> {
     let change = match reg.view(&id, false).await {
-        Ok(view) => AgentChange::Changed(wire_view(view)),
+        Ok(view) => AgentChange::Changed(Box::new(wire_view(view))),
         Err(AgentError::Agent { code, .. }) if code == "unknown_agent" => AgentChange::Removed(id),
         Err(err) => {
             eprintln!("warning: read agent {id}: {err}");
@@ -197,11 +197,13 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
                 })
                 .await
                 .map_err(|e| e.failure())?;
-            Ok(ApiReply::View(wire_view(agents::cold_view_of(record))))
+            Ok(ApiReply::View(Box::new(wire_view(agents::cold_view_of(
+                record,
+            )))))
         }
         ApiRequest::Get(GetRequest { id, open }) => {
             let view = reg.view(&id, open).await.map_err(|e| e.failure())?;
-            Ok(ApiReply::View(wire_view(view)))
+            Ok(ApiReply::View(Box::new(wire_view(view))))
         }
         ApiRequest::ListAgents => {
             let views = reg.views().await.map_err(|e| e.failure())?;
@@ -211,7 +213,7 @@ pub(crate) async fn answer(caller: &str, request: ApiRequest) -> Result<ApiReply
             let id = req.id.clone();
             put(&reg, req).await?;
             let view = reg.view(&id, false).await.map_err(|e| e.failure())?;
-            Ok(ApiReply::View(wire_view(view)))
+            Ok(ApiReply::View(Box::new(wire_view(view))))
         }
         ApiRequest::Delete(id) => {
             reg.delete(&id).await.map_err(|e| e.failure())?;

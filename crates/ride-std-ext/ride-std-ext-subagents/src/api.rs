@@ -111,7 +111,7 @@ pub(crate) async fn set_model(id: &str, model: &str) -> Result<AgentView, String
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err("the agent answered put with something else".into()),
     }
 }
@@ -123,7 +123,7 @@ pub(crate) async fn view(id: &str) -> Result<AgentView, String> {
     }))
     .await?
     {
-        ApiReply::View(view) => Ok(view),
+        ApiReply::View(view) => Ok(*view),
         _ => Err("the agent answered get with something else".into()),
     }
 }
@@ -151,7 +151,7 @@ pub(crate) async fn create(
     }))
     .await?
     {
-        ApiReply::View(view) => view,
+        ApiReply::View(view) => *view,
         _ => return Err("the agent answered create with something else".into()),
     };
     crate::state::record_relation(&view.meta.id, parent_id, alias);

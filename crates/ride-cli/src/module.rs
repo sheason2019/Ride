@@ -54,13 +54,12 @@ enum ModuleCommand {
     List,
     /// Install (or upgrade) a code module package from an OCI reference, an OCI layout directory, a plain module directory, or a `.oci.tar` / `.oci.tar.gz` file
     Install {
-        /// OCI reference (`ghcr.io/org/mod`, `owner/repo[@tag]`), local OCI layout directory, plain module directory with `module.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
+        /// OCI reference (`ghcr.io/org/mod`, `owner/repo[:tag|@sha256:<digest>]`), local OCI layout directory, plain module directory with `module.json` (packed automatically), or `.oci.tar` / `.oci.tar.gz` file
         source: String,
-        /// Approve permissions (`<origin>:<name>`, comma-separated allowed); repeatable
+        /// Approve channel permissions (slash-delimited channel path, e.g. `kernel/host/fs`; comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
-        /// Approve everything the module declares. Only with a non-interactive
-        /// stdin, so a pipe cannot grant a permission silently
+        /// Approve every declared permission without prompting (requires non-interactive stdin such as CI/scripts; interactive terminals must omit `--yes` or pass `--approve`)
         #[arg(long)]
         yes: bool,
         /// Install and leave it off, approving nothing yet
@@ -71,10 +70,10 @@ enum ModuleCommand {
     Dev {
         /// Local OCI layout directory, plain module directory (`module.json`), or `.oci.tar` / `.oci.tar.gz` archive
         source: String,
-        /// Approve permissions (`<origin>:<name>`, comma-separated allowed); repeatable
+        /// Approve channel permissions (slash-delimited channel path, e.g. `kernel/host/fs`; comma-separated allowed); repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
-        /// Approve everything the module declares on initial install (non-interactive stdin only)
+        /// Approve every declared permission on initial install without prompting (requires non-interactive stdin)
         #[arg(long)]
         yes: bool,
         /// Polling interval in milliseconds
@@ -87,11 +86,15 @@ enum ModuleCommand {
     Check(authoring::CheckArgs),
     /// Pull and cache external `oci://` AsyncAPI schema references declared in `module.json`
     PullDeps(authoring::PullDepsArgs),
+    /// Compile/bundle a local `module.json` (resolving relative and `oci://` `$ref`s) into a complete self-contained manifest
+    Bundle(authoring::BundleArgs),
+    /// Print the complete self-contained `module.json` of an installed module on Central or a remote `oci://` module
+    Manifest(authoring::ManifestArgs),
     /// Probe a mounted module's bus receive channel or loopback HTTP route on Central
     Probe(authoring::ProbeArgs),
     /// Read a mounted module's runtime log and Central mount diagnostics
     Logs(authoring::LogsArgs),
-    /// Export an installed module's `module.json` and UTF-8 assets into a local directory
+    /// Export an installed module's `module.json` and UTF-8 assets into a local directory (binary files like `.wasm` are skipped)
     Export(authoring::ExportArgs),
     /// Pack a plain module directory (`module.json` + optional assets + wasm) into an OCI tar archive
     Pack {
@@ -114,7 +117,7 @@ enum ModuleCommand {
     /// Switch an installed module on
     Enable {
         id: String,
-        /// Approve permissions (`<origin>:<name>`) while enabling; repeatable
+        /// Approve channel permissions (e.g. `kernel/host/fs`) while enabling; repeatable
         #[arg(long = "approve", value_parser = parse_approve_specs)]
         approve: Vec<Vec<String>>,
     },
@@ -136,7 +139,7 @@ enum ModuleCommand {
     Grant {
         /// Target module ID
         id: String,
-        /// Canonical permission ID (`<origin>:<name>`)
+        /// Canonical channel permission path (e.g. `kernel/host/fs`, `agent/session/api`)
         #[arg(value_parser = parse_approval_token)]
         permission: String,
         /// Grant decision
@@ -286,6 +289,14 @@ impl ModuleArgs {
                 authoring::run_pull_deps(&paths, args).await?;
                 return Ok(None);
             }
+            ModuleCommand::Bundle(args) => {
+                authoring::run_bundle(&paths, args).await?;
+                return Ok(None);
+            }
+            ModuleCommand::Manifest(args) if args.id.trim().starts_with("oci://") => {
+                authoring::run_manifest(&paths, args, None).await?;
+                return Ok(None);
+            }
             ModuleCommand::Pack { dir, output } => {
                 authoring::run_pack(&paths, dir, output.as_deref()).await?;
                 return Ok(None);
@@ -430,6 +441,10 @@ async fn run_central_command(
             authoring::run_check(paths, &args, Some(&peer)).await?;
             Ok(None)
         }
+        ModuleCommand::Manifest(args) => {
+            authoring::run_manifest(paths, &args, Some(&peer)).await?;
+            Ok(None)
+        }
         ModuleCommand::Probe(args) => {
             authoring::run_probe(&args, &peer).await?;
             Ok(None)
@@ -447,6 +462,7 @@ async fn run_central_command(
         | ModuleCommand::Mirror { .. }
         | ModuleCommand::Spec(_)
         | ModuleCommand::PullDeps(_)
+        | ModuleCommand::Bundle(_)
         | ModuleCommand::Pack { .. } => unreachable!(),
     }
 }
@@ -519,7 +535,7 @@ pub(crate) async fn push_local_module(
         && !ride_kernel::module::is_oci_layout_path(path)
         && path.join("module.json").is_file()
     {
-        authoring::ensure_dir_oci_deps(paths, path).await?;
+        authoring::ensure_dir_oci_deps(paths, path, false).await?;
         let (archive, _) = pack_module_dir_to_oci_tar_with_digest_and_cache(
             path,
             Some(&paths.asyncapi_oci_cache()),
