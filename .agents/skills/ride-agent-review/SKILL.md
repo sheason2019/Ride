@@ -1,13 +1,13 @@
 ---
 name: ride-agent-review
-description: Author execution-ready specs and run mandatory adversarial code reviews via an independent clean-context read-only Reviewer Subagent only right before merging a Ride worktree into main (after user confirmation).
+description: Author execution-ready specs and run mandatory adversarial code reviews via an independent clean-context read-only Reviewer Subagent right before opening a GitHub PR into main (after user confirmation).
 ---
 
 # Ride Agent Review & Handoff Protocol
 
 This skill replaces manual line-by-line diff review with a clean-context, physically read-only **Reviewer Subagent** issuing a binary `APPROVE` / `REJECT` verdict on top of local `.githooks/pre-commit`, targeted tests, and `node scripts/version.mjs status`.
 
-> **When to run**: Run Phase 2–4 **ONLY when the user explicitly confirms the worktree is ready to merge into `main`** (or explicitly pre-authorized review+merge in the current instruction / `/goal`). Do **NOT** run full test suites, `.githooks/pre-commit`, or Reviewer Subagent loops after every intermediate iteration/fix during active debugging or multi-turn iteration.
+> **When to run**: Run Phase 2–4 **ONLY when the user explicitly confirms the worktree is ready for review / GitHub PR** (e.g. "提审", "发 PR", "准备合入", or explicit pre-authorization in the current instruction / `/goal`). Do **NOT** run full test suites, `.githooks/pre-commit`, or Reviewer Subagent loops after every intermediate iteration/fix during active debugging or multi-turn iteration.
 
 ---
 
@@ -28,9 +28,9 @@ Every handoff plan MUST include four blocks:
 
 ---
 
-## Phase 2: Pre-Merge Independent Adversarial Review (User-Triggered Only)
+## Phase 2: Pre-PR Independent Adversarial Review (User-Triggered Only)
 
-**Author self-review is banned.** An agent that just authored the diff suffers from confirmation bias and sunk-cost anchoring. Once the user confirms the branch is ready to merge into `main` (never automatically after intermediate iteration rounds):
+**Author self-review is banned.** An agent that just authored the diff suffers from confirmation bias and sunk-cost anchoring. Once the user confirms the branch is ready for review / PR (never automatically after intermediate iteration rounds):
 
 1. **Final Local Verification & Gate**:
    - Worktree is isolated under `.worktrees/<task>` on a named task branch with a clean working tree and lowercase imperative commit messages.
@@ -39,7 +39,7 @@ Every handoff plan MUST include four blocks:
    - Spawn an independent subagent with **write tools disabled** (`EnableWriteTools: false`, `EnableSubagentTools: false`).
    - **Anti-Anchoring Input Rule**: Pass the Reviewer Subagent **ONLY**:
      - The original `<USER_REQUEST>` (and any user `ask_question` decisions verbatim);
-     - The target worktree path and `main..HEAD` commit hash(es);
+     - The target worktree path and `origin/main..HEAD` commit hash(es);
      - The verification command results (pre-commit / test / build pass status) and raw `node scripts/version.mjs status` output.
    - **FORBIDDEN**: Passing the author's design rationale, "why this workaround is fine", or narrative summary.
 
@@ -47,10 +47,10 @@ Every handoff plan MUST include four blocks:
 
 ## Phase 3: Seven-Dimension Ride Adversarial Rubric
 
-The Reviewer Subagent MUST inspect `git diff main..HEAD` and read the actual files on disk, treating the diff as guilty until proven innocent and verifying every dimension with `file:line` evidence:
+The Reviewer Subagent MUST inspect `git diff origin/main..HEAD` and read the actual files on disk, treating the diff as guilty until proven innocent and verifying every dimension with `file:line` evidence:
 
 - **D1. 真减法 vs 假重构 / Adapter 搬家 (True Subtraction)**
-  Inspect `git diff --stat main..HEAD` and the diff itself. Verify replaced legacy endpoints, UI routes, enum variants, parameters, WIT deps, and build-script entries are completely deleted—not displaced into new forwarding layers or parallel adapters. **Auto-Reject Triggers** (any hit = immediate `VERDICT: REJECT`):
+  Inspect `git diff --stat origin/main..HEAD` and the diff itself. Verify replaced legacy endpoints, UI routes, enum variants, parameters, WIT deps, and build-script entries are completely deleted—not displaced into new forwarding layers or parallel adapters. **Auto-Reject Triggers** (any hit = immediate `VERDICT: REJECT`):
   1. *Single-impl internal trait/facade*: new or kept internal `trait`/`Bridge` with only 1 production impl (extra impl exists only in tests/mocks), outside thin OS/physical-boundary seams.
   2. *Same-boundary mirror DTO*: parallel structs with near-1:1 fields plus `From`/`TryFrom`/converter glue inside the same crate or runtime boundary.
   3. *Pass-through forwarding shell*: new or kept `Adapter`/`Bridge`/`Wrapper`/`Shim` methods that merely forward arguments, rename fields, or wrap `.map_err()`.
@@ -71,7 +71,7 @@ The Reviewer Subagent MUST inspect `git diff main..HEAD` and read the actual fil
 
 ---
 
-## Phase 4: Binary Verdict, Auto-Rework Loop & User Verdict Card
+## Phase 4: Binary Verdict, Auto-Rework Loop & GitHub PR Handoff
 
 ### Reviewer Subagent Output Contract
 1. **Line 1** MUST be exactly `VERDICT: APPROVE` or `VERDICT: REJECT` (never soft-approve with blockers).
@@ -86,10 +86,10 @@ The Reviewer Subagent MUST inspect `git diff main..HEAD` and read the actual fil
 - On `VERDICT: REJECT`: fix **every** blocker in one batch inside `.worktrees/<task>`, commit atomically with worktree-local `.githooks/pre-commit`, re-run affected tests, and `send_message` to the same Reviewer Subagent to re-verify.
 - Maximum **3 rounds**. If still `REJECT` or if resolving a blocker requires a user design decision, stop and escalate to the user.
 
-### 《Agent 评审裁决单》 (Presented to User on `APPROVE`)
+### 《Agent 评审裁决单》 & PR Delivery (On `APPROVE`)
 Keep it under 25 lines with clickable `file://` links:
-1. **分支 / Commit / 净代码量**：`<branch>` (`<sha>`) | `git diff --stat main..HEAD` 摘要
+1. **分支 / Commit / 净代码量**：`<branch>` (`<sha>`) | `git diff --stat origin/main..HEAD` 摘要
 2. **本地门禁与测试**：`.githooks/pre-commit` + 变更 crate 单测 + UI 构建（若涉及）通过情况
 3. **独立 Reviewer 7 维裁决 (`VERDICT: APPROVE`)**：实测抽检的关键契约对账、视觉一致性（若含 UI）、删减证据与（若有）自动返工轮次
 4. **远端版本锚定 (`version.mjs status`)**：本地版本 vs 远端 Tag 及建议（保持现值 / 候选 bump）
-5. **合入状态**：默认停下等待用户一句“合入”；仅当用户本轮明确授权“审过直接合”且无 `"protocol"` 变更与版本分歧时直接合入并汇报结果。合入 `main` 默认一律采用 **Squash 合入**（通过 `git commit-tree HEAD^{tree} -p "$old_main" -m "<all-lowercase imperative sentence>"` 生成单个 commit，严禁直接 fast-forward 多 commit 分支，除非用户明确要求保留多条历史）。
+5. **PR 交付状态（严禁本地合入 `main`）**：**禁止**在本地执行 `git merge`、`git update-ref refs/heads/main` 或 `git push origin main`。评审通过后将特性分支推送至 `origin/<task>` 并通过 `gh pr create --base main --head <task>` 创建 GitHub PR（PR 正文附裁决单与验证证据），汇报 PR 链接交由用户在 GitHub 上完成合入（推荐 Squash and merge）；未经用户明确指令严禁自行执行 `gh pr merge`。
