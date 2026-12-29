@@ -1,0 +1,149 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "@base-ui/react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/mui/base-ui"
+    },
+    {
+      "name": "@streamdown/code",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/vercel/streamdown"
+    },
+    {
+      "name": "@streamdown/math",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/vercel/streamdown"
+    },
+    {
+      "name": "@streamdown/mermaid",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/vercel/streamdown"
+    },
+    {
+      "name": "@tanstack/react-virtual",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/TanStack/virtual"
+    },
+    {
+      "name": "base64",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/marshallpierce/rust-base64"
+    },
+    {
+      "name": "chrono",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/chronotope/chrono"
+    },
+    {
+      "name": "class-variance-authority",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/joe-bell/cva"
+    },
+    {
+      "name": "clsx",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lukeed/clsx"
+    },
+    {
+      "name": "cmdk",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/pacocoursey/cmdk"
+    },
+    {
+      "name": "i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/i18next"
+    },
+    {
+      "name": "katex",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/KaTeX/KaTeX"
+    },
+    {
+      "name": "lucide-react",
+      "license": "ISC",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lucide-icons/lucide"
+    },
+    {
+      "name": "motion",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/motiondivision/motion"
+    },
+    {
+      "name": "react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "react-dom",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "react-i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/react-i18next"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "shiki",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/shikijs/shiki"
+    },
+    {
+      "name": "streamdown",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/vercel/streamdown"
+    },
+    {
+      "name": "tailwind-merge",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/dcastil/tailwind-merge"
+    },
+    {
+      "name": "unicode-width",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/unicode-rs/unicode-width"
+    },
+    {
+      "name": "wit-bindgen",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wit-bindgen"
+    }
+  ]
+}

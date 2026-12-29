@@ -1,8 +1,10 @@
-//! Pack a plain module directory (`module.json` + optional `.wasm` + optional
-//! `assets`) into a CNCF-standard Wasm OCI Image Layout tar archive:
+//! Pack a plain module directory (`module.json` + optional `.wasm`, optional
+//! `license.json`, + optional `assets`) into a CNCF-standard Wasm OCI Image Layout
+//! tar archive:
 //! - Config: `application/vnd.wasm.config.v0+json`
 //! - Layers: optional `application/wasm`, `application/vnd.ride.module.v1+json`,
-//!   and optional `application/vnd.ride.assets.v1.tar+gzip`.
+//!   optional `application/vnd.ride.license.v1+json`, and optional
+//!   `application/vnd.ride.assets.v1.tar+gzip`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,8 +16,8 @@ use super::archive::{self, MAX_MODULE_ARTIFACT_BYTES};
 use super::distribute::{pack_assets_tar_gz, read_confined_file};
 use super::oci_contract::{
     MAX_CONFIG_BYTES, MAX_OCI_LAYERS, OCI_INDEX_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE,
-    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE, RIDE_WASM_MEDIA_TYPE,
-    WASM_CONFIG_MEDIA_TYPE, WasmOciConfig, inspect_wasm_component_meta,
+    RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_LICENSE_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE,
+    RIDE_WASM_MEDIA_TYPE, WASM_CONFIG_MEDIA_TYPE, WasmOciConfig, inspect_wasm_component_meta,
 };
 use super::{confined_source_file, sha256_hex};
 use crate::wasm::ModuleManifest;
@@ -228,6 +230,28 @@ fn pack_module_dir(dir: &Path, oci_cache_dir: Option<&Path>) -> Result<(Vec<u8>,
         bytes: metadata_bytes,
     });
 
+    let mut declared_license: Option<String> = None;
+    let license_candidate = dir.join(archive::LICENSE);
+    if license_candidate.exists() {
+        let license_path = confined_source_file(&canon_root, dir, Path::new(archive::LICENSE))?;
+        let license_bytes = std::fs::read(&license_path)
+            .map_err(|err| format!("{}: {err}", license_path.display()))?;
+        if license_bytes.len() > MAX_CONFIG_BYTES {
+            return Err(format!(
+                "license.json is {} bytes, exceeding {MAX_CONFIG_BYTES} byte limit",
+                license_bytes.len()
+            ));
+        }
+        let parsed = crate::about::validate_license_file(&license_bytes)?;
+        declared_license = parsed.license;
+        layers.push(PackLayer {
+            title: archive::LICENSE.to_string(),
+            media_type: RIDE_LICENSE_MEDIA_TYPE.to_string(),
+            assets_prefix: None,
+            bytes: license_bytes,
+        });
+    }
+
     if let Some(assets) = manifest.normalized_assets() {
         let assets_rel = archive::safe_relative(&assets)?;
         let bytes = pack_assets_tar_gz(dir, &dir.join(&assets_rel))?;
@@ -249,11 +273,12 @@ fn pack_module_dir(dir: &Path, oci_cache_dir: Option<&Path>) -> Result<(Vec<u8>,
     };
     let config_bytes = serde_json::to_vec_pretty(&wasm_config)
         .map_err(|err| format!("wasm oci config write error: {err}"))?;
-    layout_entries(&manifest, config_bytes, layers)
+    layout_entries(&manifest, declared_license.as_deref(), config_bytes, layers)
 }
 
 fn layout_entries(
     manifest: &ModuleManifest,
+    declared_license: Option<&str>,
     config_bytes: Vec<u8>,
     layers: Vec<PackLayer>,
 ) -> Result<(Vec<u8>, String), String> {
@@ -290,6 +315,13 @@ fn layout_entries(
             })
         })
         .collect();
+    let mut manifest_annotations = json!({
+        "org.opencontainers.image.title": manifest.id,
+        "org.opencontainers.image.version": manifest.version,
+    });
+    if let Some(lic) = declared_license {
+        manifest_annotations["org.opencontainers.image.licenses"] = json!(lic);
+    }
     let manifest_json = json!({
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST_MEDIA_TYPE,
@@ -299,10 +331,7 @@ fn layout_entries(
             "size": config_bytes.len(),
         },
         "layers": layer_json,
-        "annotations": {
-            "org.opencontainers.image.title": manifest.id,
-            "org.opencontainers.image.version": manifest.version,
-        },
+        "annotations": manifest_annotations,
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest_json)
         .map_err(|err| format!("oci manifest write error: {err}"))?;
@@ -558,5 +587,56 @@ mod tests {
                 .get("SharedPayload")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn pack_and_stage_preserves_optional_license_json_and_rejects_malformed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mod_dir = tmp.path().join("licensed");
+        let lic_json = json!({
+            "license": "MIT",
+            "dependencies": [
+                { "name": "mini-dep", "version": "1.0.0", "license": "ISC", "ecosystem": "npm" }
+            ]
+        })
+        .to_string();
+        write_module_dir(
+            &mod_dir,
+            sample_manifest(),
+            &[
+                ("hello.wasm", b"\x00asm\x01\x00\x00\x00"),
+                ("assets/entry.js", b"export {};"),
+                ("license.json", lic_json.as_bytes()),
+            ],
+        );
+
+        let tar = pack_module_dir_to_oci_tar(&mod_dir).expect("packs with license.json");
+        let verified = load_oci_tar_bytes(&tar).expect("verifies license layer");
+        let lic_layer = verified.validated.license_layer().expect("license layer");
+        assert_eq!(lic_layer.role, OciLayerRole::License);
+        assert_eq!(lic_layer.media_type, RIDE_LICENSE_MEDIA_TYPE);
+
+        let home = crate::host::RidePaths::new(tmp.path().join("home"));
+        let staged = crate::module::layout::stage_oci_package(&home, &verified).unwrap();
+        let staged_bytes = std::fs::read(staged.join(archive::LICENSE)).unwrap();
+        let parsed = crate::about::parse_license_file(&staged_bytes).unwrap();
+        assert_eq!(parsed.license.as_deref(), Some("MIT"));
+        assert_eq!(parsed.dependencies.len(), 1);
+        assert_eq!(parsed.dependencies[0].name, "mini-dep");
+
+        let bad_dir = tmp.path().join("bad-license");
+        write_module_dir(
+            &bad_dir,
+            sample_manifest(),
+            &[
+                ("hello.wasm", b"\x00asm\x01\x00\x00\x00"),
+                ("assets/entry.js", b"export {};"),
+                (
+                    "license.json",
+                    br#"{"dependencies":[{"name":"","license":"MIT"}]}"#,
+                ),
+            ],
+        );
+        assert!(pack_module_dir_to_oci_tar(&bad_dir).is_err());
     }
 }

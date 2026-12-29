@@ -14,7 +14,6 @@ pub mod channels {
     pub const CHAT_CONFIG_SCHEMA: &str = "chat/config/schema";
     pub const KERNEL_CONFIG_CHANGED: &str = "kernel/config/changed";
     pub const KERNEL_CONFIG_MCP: &str = "kernel/config/mcp";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const PEER_EXT_CHANGED: &str = "peer/ext/changed";
     pub const PEER_EXT_DECORATE_ROW: &str = "peer/ext/decorate-row";
 }

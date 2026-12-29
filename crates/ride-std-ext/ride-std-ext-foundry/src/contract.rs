@@ -7,7 +7,6 @@ pub mod channels {
     pub const AGENT_EXT_TOOL_CATALOG: &str = "agent/ext/tool-catalog";
     pub const AGENT_EXT_TOOL_EXECUTE_SELF: &str =
         "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-foundry";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const KERNEL_MODULES: &str = "kernel/modules";
     pub const KERNEL_MODULES_INSTALL: &str = "kernel/modules/install";
 }

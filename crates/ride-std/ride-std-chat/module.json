@@ -30,8 +30,7 @@
       "chatConfigRpc": {"address":"chat/config/rpc","description":"Central configuration coordination RPC","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-chat"]},
       "chatConfigSchema": {"address":"chat/config/schema","description":"Gather declarative configuration schemas from modules","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-mcp"]},
       "chatConfigApply": {"address":"chat/config/apply/**"},
-      "chatExtMiniapps": {"address":"chat/ext/miniapps","description":"Gather MiniApp entries for ride-std-chat","x-default-permissions":"allow","messages":{"reply":{"payload":{"type":"object","required":["miniapps"],"properties":{"miniapps":{"type":"array","items":{"type":"object"}}}}}}},
-      "kernelExtLicenses": {"address":"kernel/ext/licenses"}
+      "chatExtMiniapps": {"address":"chat/ext/miniapps","description":"Gather MiniApp entries for ride-std-chat","x-default-permissions":"allow","messages":{"reply":{"payload":{"type":"object","required":["miniapps"],"properties":{"miniapps":{"type":"array","items":{"type":"object"}}}}}}}
     },
     "operations": {
       "onTauriEntries": {"action":"receive","channel":{"$ref":"#/channels/tauriExtEntries"},"x-mode":"gather","x-locality":"any"},
@@ -52,8 +51,7 @@
       "callConfigRpc": {"action":"send","channel":{"$ref":"#/channels/chatConfigRpc"},"x-mode":"request","x-locality":"central"},
       "gatherConfigSchema": {"action":"send","channel":{"$ref":"#/channels/chatConfigSchema"},"x-mode":"gather","x-locality":"any"},
       "applyModuleConfig": {"action":"send","channel":{"$ref":"#/channels/chatConfigApply"},"x-mode":"request","x-locality":"central","x-optional":true},
-      "gatherMiniapps": {"action":"send","channel":{"$ref":"#/channels/chatExtMiniapps"},"x-mode":"gather","x-locality":"any","reply":{"channel":{"$ref":"#/channels/chatExtMiniapps"},"messages":[{"$ref":"#/channels/chatExtMiniapps/messages/reply"}]}},
-      "onKernelLicenses": {"action":"receive","channel":{"$ref":"#/channels/kernelExtLicenses"},"x-mode":"gather","x-locality":"any"}
+      "gatherMiniapps": {"action":"send","channel":{"$ref":"#/channels/chatExtMiniapps"},"x-mode":"gather","x-locality":"any","reply":{"channel":{"$ref":"#/channels/chatExtMiniapps"},"messages":[{"$ref":"#/channels/chatExtMiniapps/messages/reply"}]}}
     },
     "components": {
       "schemas": {

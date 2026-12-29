@@ -470,6 +470,28 @@ pub(super) fn read_package_files(
     let mut files = std::collections::BTreeMap::new();
     let mut skipped_binary_files = Vec::new();
     let mut total_bytes = 0usize;
+    let license_path = code_dir.join(super::archive::LICENSE);
+    if license_path.exists() {
+        let meta = std::fs::symlink_metadata(&license_path)
+            .map_err(|err| format!("stat `{}`: {err}", license_path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "symlink forbidden in package: `{}`",
+                license_path.display()
+            ));
+        }
+        if meta.is_file() {
+            let text = std::fs::read_to_string(&license_path)
+                .map_err(|err| format!("read `{}`: {err}", license_path.display()))?;
+            total_bytes = total_bytes.saturating_add(text.len());
+            if total_bytes > MAX_EXPORTED_UTF8_BYTES {
+                return Err(format!(
+                    "exported package files exceed {MAX_EXPORTED_UTF8_BYTES} byte limit"
+                ));
+            }
+            files.insert(super::archive::LICENSE.to_string(), text);
+        }
+    }
     if let Some(assets_str) = manifest.normalized_assets() {
         let assets_root = code_dir.join(&assets_str);
         if assets_root.is_dir() {
@@ -694,4 +716,86 @@ pub(super) fn grants_for(
         }
     }
     grants
+}
+
+/// Reads optional static `license.json` files from all installed module directories.
+pub(super) fn list_installed_licenses(
+    loader: &ModuleLoader,
+) -> Result<Vec<crate::about::InstalledModuleLicense>, String> {
+    let mut out = Vec::new();
+    for (id, res) in loader.scan_module_entries() {
+        let (mod_id, version, dirs) = match res {
+            Ok(state) => {
+                let dirs = ModuleDirs::new(&loader.context.paths, &state.id);
+                (state.id, state.version, dirs)
+            }
+            Err(_) => {
+                let dirs = ModuleDirs::new(&loader.context.paths, &id);
+                let version = super::lifecycle::read_json_string_field(
+                    &dirs.code().join(super::archive::MANIFEST),
+                    "version",
+                )
+                .unwrap_or_default();
+                (id, version, dirs)
+            }
+        };
+        let license_path = dirs.code().join(super::archive::LICENSE);
+        if !license_path.exists() {
+            continue;
+        }
+        let (manifest, error) = match std::fs::symlink_metadata(&license_path) {
+            Ok(meta) if meta.file_type().is_symlink() => (
+                None,
+                Some("symlink license.json is not permitted in module package".to_string()),
+            ),
+            Ok(meta) if !meta.is_file() => continue,
+            Ok(meta) if meta.len() > MAX_CONFIG_BYTES as u64 => (
+                None,
+                Some(format!(
+                    "license.json exceeds {MAX_CONFIG_BYTES} byte limit"
+                )),
+            ),
+            Ok(_) => match std::fs::read(&license_path) {
+                Ok(bytes) => match crate::about::parse_license_file(&bytes) {
+                    Ok(parsed) => (Some(parsed), None),
+                    Err(err) => (None, Some(err)),
+                },
+                Err(err) => (None, Some(format!("failed to read license.json: {err}"))),
+            },
+            Err(err) => (None, Some(format!("failed to stat license.json: {err}"))),
+        };
+        out.push(crate::about::InstalledModuleLicense {
+            id: mod_id,
+            version,
+            manifest,
+            error,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+pub(crate) async fn collect_bus_resource_snapshot(
+    bus: &crate::wasm::Bus,
+    paths: crate::host::RidePaths,
+) -> Result<crate::wasm::NodeResourceSnapshot, String> {
+    let mut modules = bus.collect_module_resource_stats();
+    let role = bus.role();
+    let (modules, process) = tokio::task::spawn_blocking(move || {
+        for item in &mut modules {
+            let sandbox = paths.module_sandbox(&item.id);
+            item.sandbox_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&sandbox);
+            let dirs = ModuleDirs::new(&paths, &item.id);
+            item.code_disk_bytes = crate::wasm::telemetry::dir_size_bytes(&dirs.code());
+        }
+        (modules, crate::wasm::sample_self_process_stats())
+    })
+    .await
+    .map_err(|err| format!("resource stats worker failed: {err}"))?;
+    Ok(crate::wasm::NodeResourceSnapshot {
+        role,
+        captured_at_ms: crate::wasm::telemetry::now_unix_ms(),
+        process: Some(process),
+        modules,
+    })
 }

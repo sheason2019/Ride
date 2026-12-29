@@ -49,8 +49,6 @@ impl Guest for ChatComponent {
             return config_schema::start_central(ctx).await;
         }
         let mut entries_rx = bus::subscribe(TAURI_EXT_ENTRIES.to_string()).await?;
-        let mut licenses_rx =
-            bus::subscribe(crate::contract::channels::KERNEL_EXT_LICENSES.to_string()).await?;
         let entry_payload = serde_json::json!({
             "title": "Ride Standard AI Suite",
             "title_i18n": { "zh": "Ride 标准 AI 套件" },
@@ -61,11 +59,6 @@ impl Guest for ChatComponent {
         spawn_local(async move {
             while let Some(delivery) = entries_rx.next().await {
                 delivery.reply(&entry_payload);
-            }
-        });
-        spawn_local(async move {
-            while let Some(delivery) = licenses_rx.next().await {
-                delivery.reply(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")));
             }
         });
         if ctx.has_extension("ride:ratatui@0.1.2") {

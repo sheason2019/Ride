@@ -9,8 +9,6 @@ description = "Foundry: zero-dispatch JS module authoring workspace using the bu
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 rquickjs = { version = "0.15", default-features = false, features = ["std", "loader"] }

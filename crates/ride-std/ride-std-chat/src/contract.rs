@@ -8,7 +8,6 @@ pub mod channels {
     pub const CHAT_CONFIG_SCHEMA: &str = "chat/config/schema";
     pub const CHAT_EXT_MINIAPPS: &str = "chat/ext/miniapps";
     pub const KERNEL_CONFIG_RELOAD: &str = "kernel/config/reload";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const KERNEL_STATE_CHANGED: &str = "kernel/state/changed";
     pub const KERNEL_STATE_READ: &str = "kernel/state/read";
     pub const KERNEL_STATE_WRITE_ACTIVE_AGENT: &str = "kernel/state/write/ride-std.active-agent";

@@ -6,7 +6,6 @@ pub mod channels {
     pub const KERNEL_CONFIG_CHANGED: &str = "kernel/config/changed";
     pub const KERNEL_CONFIG_PROVIDERS: &str = "kernel/config/providers";
     pub const KERNEL_CONFIG_RELOAD: &str = "kernel/config/reload";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const PROVIDER_CATALOG_READ: &str = "provider/catalog/read";
     pub const PROVIDER_CATALOG_RELOAD: &str = "provider/catalog/reload";
     pub const PROVIDER_CONFIG_RPC: &str = "provider/config/rpc";

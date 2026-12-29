@@ -1,6 +1,7 @@
 //! Locked CNCF Wasm OCI Artifact (`application/vnd.wasm.config.v0+json` +
-//! `application/wasm` + optional `application/vnd.ride.module.v1+json` &
-//! `application/vnd.ride.assets.v1.tar+gzip`) validation gates and safe `.tar.gz` unpacking.
+//! `application/wasm` + optional `application/vnd.ride.module.v1+json`,
+//! `application/vnd.ride.license.v1+json`, & `application/vnd.ride.assets.v1.tar+gzip`)
+//! validation gates and safe `.tar.gz` unpacking.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -22,6 +23,7 @@ pub const OCI_EMPTY_CONFIG_MEDIA_TYPE: &str = "application/vnd.oci.empty.v1+json
 pub const WASM_CONFIG_MEDIA_TYPE: &str = "application/vnd.wasm.config.v0+json";
 pub const RIDE_WASM_MEDIA_TYPE: &str = "application/wasm";
 pub const RIDE_MODULE_METADATA_MEDIA_TYPE: &str = "application/vnd.ride.module.v1+json";
+pub const RIDE_LICENSE_MEDIA_TYPE: &str = "application/vnd.ride.license.v1+json";
 pub const RIDE_ASSETS_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.assets.v1.tar+gzip";
 pub const RIDE_CANDIDATE_MEDIA_TYPE: &str = "application/vnd.ride.candidate.v1+json";
 
@@ -109,6 +111,7 @@ pub fn inspect_wasm_component_meta(bytes: &[u8]) -> Result<Option<WasmComponentM
 pub enum OciLayerRole {
     Wasm,
     ModuleMetadata,
+    License,
     Assets,
 }
 
@@ -140,6 +143,10 @@ impl ValidatedOciManifest {
         self.layers
             .iter()
             .find(|l| l.role == OciLayerRole::ModuleMetadata)
+    }
+
+    pub fn license_layer(&self) -> Option<&OciLayerPlan> {
+        self.layers.iter().find(|l| l.role == OciLayerRole::License)
     }
 
     pub fn assets_layer(&self) -> Option<&OciLayerPlan> {
@@ -273,6 +280,7 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
     let role = match media_type.as_str() {
         RIDE_WASM_MEDIA_TYPE => OciLayerRole::Wasm,
         RIDE_MODULE_METADATA_MEDIA_TYPE => OciLayerRole::ModuleMetadata,
+        RIDE_LICENSE_MEDIA_TYPE => OciLayerRole::License,
         RIDE_ASSETS_LAYER_MEDIA_TYPE => OciLayerRole::Assets,
         other => {
             return Err(format!(
@@ -280,9 +288,16 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
             ));
         }
     };
+    if role == OciLayerRole::License && desc.size() > MAX_CONFIG_BYTES as u64 {
+        return Err(format!(
+            "OCI license layer is {} bytes, exceeding {MAX_CONFIG_BYTES} byte limit",
+            desc.size()
+        ));
+    }
     let default_title = match role {
         OciLayerRole::Wasm => "module.wasm",
         OciLayerRole::ModuleMetadata => "module.json",
+        OciLayerRole::License => archive::LICENSE,
         OciLayerRole::Assets => "assets.tar.gz",
     };
     let annotations = desc.annotations().as_ref();
@@ -302,7 +317,7 @@ fn parse_layer_descriptor(desc: &Descriptor) -> Result<OciLayerPlan, String> {
             archive::safe_relative(&prefix)?;
             Some(prefix)
         }
-        OciLayerRole::Wasm | OciLayerRole::ModuleMetadata => None,
+        OciLayerRole::Wasm | OciLayerRole::ModuleMetadata | OciLayerRole::License => None,
     };
     Ok(OciLayerPlan {
         digest_hex,

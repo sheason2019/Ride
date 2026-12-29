@@ -1,29 +1,26 @@
 //! `ride about`: display build provenance and open-source dependency
-//! attributions aggregated from the CLI binary and mounted Central modules
-//! over `kernel/ext/licenses`.
+//! attributions aggregated from the CLI binary and installed Central modules'
+//! optional `license.json` files.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use clap::Args;
 use ride_kernel::{
-    AboutGatherWarning, AboutReport, CentralAboutInfo, KERNEL_EXT_LICENSES_CHANNEL, ModuleRpcExt,
-    RidePaths, ZenohRpc, about::build_about_report, standard_license_text,
+    AboutGatherWarning, AboutReport, CentralAboutInfo, ModuleRpcExt, RidePaths, ZenohRpc,
+    about::build_about_report, standard_license_text,
 };
 
-const HOST_CLI_LICENSES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json"));
-const GATHER_TIMEOUT: Duration = Duration::from_millis(1_500);
+const HOST_CLI_LICENSES: &[u8] = include_bytes!("../license.json");
 
 const ABOUT_AFTER_HELP: &str = "\
-Module License Declaration (`kernel/ext/licenses`):
-  Modules declare third-party open-source dependencies by subscribing to
-  `kernel/ext/licenses` (`action: \"receive\"`, `x-mode: \"gather\"`,
-  `x-locality: \"any\"`, default permission `allow`) and replying with:
-    {\"dependencies\":[{\"name\":\"pkg\",\"version\":\"1.0.0\",\"license\":\"MIT\",\"ecosystem\":\"cargo|npm\"}]}
-  Optional fields: `repository`, `authors`, `notice` (return `[]` when zero third-party deps).
-  Full guide & live channel contracts: `ride module spec`
-  Verify a mounted module: `ride module probe <id> --channel kernel/ext/licenses`";
+Module Open-Source Attribution (`license.json`):
+  Modules may place an optional `license.json` next to `module.json` to declare
+  their own SPDX license and credit bundled third-party open-source dependencies:
+    {\"license\":\"MIT\",\"dependencies\":[{\"name\":\"pkg\",\"version\":\"1.0.0\",\"license\":\"MIT\",\"ecosystem\":\"cargo|npm\"}]}
+  Optional dependency fields: `version`, `ecosystem`, `repository`, `authors`, `notice`.
+  Packed automatically into OCI layer `application/vnd.ride.license.v1+json` (zero runtime code).
+  Full guide: `ride module spec`";
 
 #[derive(Debug, Args)]
 #[command(after_help = ABOUT_AFTER_HELP)]
@@ -75,8 +72,7 @@ impl AboutArgs {
 
     async fn collect(&self) -> Result<AboutReport, Box<dyn std::error::Error>> {
         let mut central_info: Option<CentralAboutInfo> = None;
-        let mut module_versions = BTreeMap::new();
-        let mut gathered = Vec::new();
+        let mut module_licenses = Vec::new();
         let mut warnings = Vec::new();
 
         if !self.offline {
@@ -95,21 +91,9 @@ impl AboutArgs {
             };
             if let Some(peer) = peer {
                 let is_remote = explicit_url && !ride_kernel::locator_is_loopback(peer.locator());
-                let (ver_res, gather_res) = tokio::join!(
-                    peer.version(),
-                    peer.gather(KERNEL_EXT_LICENSES_CHANNEL, b"{}".to_vec(), GATHER_TIMEOUT)
-                );
+                let (ver_res, lic_res) = tokio::join!(peer.version(), peer.licenses());
                 match ver_res {
                     Ok(ver) => {
-                        if let Some(mods) = ver["modules"].as_array() {
-                            for m in mods {
-                                if let (Some(id), Some(v)) =
-                                    (m["id"].as_str(), m["version"].as_str())
-                                {
-                                    module_versions.insert(id.to_string(), v.to_string());
-                                }
-                            }
-                        }
                         central_info = Some(CentralAboutInfo {
                             url: peer.locator().to_string(),
                             is_remote,
@@ -125,8 +109,8 @@ impl AboutArgs {
                         message: err.reason(),
                     }),
                 }
-                match gather_res {
-                    Ok(items) => gathered = items,
+                match lic_res {
+                    Ok(items) => module_licenses = items,
                     Err(err) if explicit_url => return Err(err.reason().into()),
                     Err(err) => warnings.push(AboutGatherWarning {
                         source: "central".to_string(),
@@ -144,8 +128,7 @@ impl AboutArgs {
                 ride_kernel::BUILD_INFO.version,
                 HOST_CLI_LICENSES,
             ),
-            &module_versions,
-            &gathered,
+            &module_licenses,
             warnings,
         );
         if let Some(filter) = self.license.as_deref() {
@@ -205,7 +188,16 @@ pub(crate) fn format_human_report(report: &AboutReport, include_texts: bool) -> 
             .as_deref()
             .map(|v| format!(" v{v}"))
             .unwrap_or_default();
-        let _ = writeln!(out, "  - {}{} ({} deps)", src.id, ver, src.dependency_count);
+        let lic = src
+            .license
+            .as_deref()
+            .map(|l| format!(" [{l}]"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  - {}{ver}{lic} ({} deps)",
+            src.id, src.dependency_count
+        );
     }
     if !report.warnings.is_empty() {
         let _ = writeln!(out, "\nWarnings:");
@@ -262,8 +254,7 @@ pub(crate) fn format_human_report(report: &AboutReport, include_texts: bool) -> 
 mod tests {
     use super::*;
     use clap::Parser;
-    use ride_kernel::ModuleKey;
-    use ride_kernel::zenoh_proto::ContributionData;
+    use ride_kernel::{InstalledModuleLicense, about::parse_license_file};
 
     #[derive(Parser)]
     struct TestCli {
@@ -290,12 +281,17 @@ mod tests {
 
     #[test]
     fn embedded_cli_licenses_json_builds_valid_report_and_filters() {
-        let mod_contrib = ContributionData {
-            source: ModuleKey::new("local/demo"),
-            outcome: Ok(br#"{"dependencies":[{"name":"demo-pkg","version":"1.2.3","license":"ISC","ecosystem":"cargo"}]}"#.to_vec()),
+        let mod_lic = InstalledModuleLicense {
+            id: "local/demo".into(),
+            version: "0.1.0".into(),
+            manifest: Some(
+                parse_license_file(
+                    br#"{"license":"MIT","dependencies":[{"name":"demo-pkg","version":"1.2.3","license":"ISC","ecosystem":"cargo"}]}"#,
+                )
+                .unwrap(),
+            ),
+            error: None,
         };
-        let mut versions = BTreeMap::new();
-        versions.insert("local/demo".to_string(), "0.1.0".to_string());
 
         let mut report = build_about_report(
             ride_kernel::BUILD_INFO,
@@ -305,11 +301,10 @@ mod tests {
                 ride_kernel::BUILD_INFO.version,
                 HOST_CLI_LICENSES,
             ),
-            &versions,
-            &[mod_contrib],
+            &[mod_lic],
             Vec::new(),
         );
-        assert!(report.total_dependencies > 100);
+        assert!(report.total_dependencies >= 10);
         assert!(report.warnings.is_empty());
 
         apply_license_filter(&mut report, "isc");
@@ -321,6 +316,7 @@ mod tests {
                 .all(|g| g.license.to_ascii_lowercase().contains("isc"))
         );
         let rendered = format_human_report(&report, true);
+        assert!(rendered.contains("local/demo v0.1.0 [MIT] (1 deps)"));
         assert!(rendered.contains("demo-pkg 1.2.3"));
         assert!(rendered.contains("Standard License: ISC"));
         let json_out = serde_json::to_string(&report).expect("serialize report");

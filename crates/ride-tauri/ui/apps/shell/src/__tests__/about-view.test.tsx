@@ -27,8 +27,27 @@ function makeAboutReport(isRemoteCentral = false): AboutReport {
       build_time: '2026-12-28T03:00:00Z',
     },
     sources: [
-      { id: 'host/tauri', kind: 'host', version: '0.1.2-dev.5', dependency_count: 2 },
-      { id: 'local/demo-mod', kind: 'module', version: '0.2.0', dependency_count: 1 },
+      {
+        id: 'host/tauri',
+        kind: 'host',
+        version: '0.1.2-dev.5',
+        license: 'MIT OR Apache-2.0',
+        dependency_count: 2,
+      },
+      {
+        id: 'local/demo-mod',
+        kind: 'module',
+        version: '0.2.0',
+        license: 'MIT',
+        dependency_count: 1,
+      },
+      {
+        id: 'local/license-only-mod',
+        kind: 'module',
+        version: '0.1.0',
+        license: 'Apache-2.0',
+        dependency_count: 0,
+      },
     ],
     license_groups: [
       {
@@ -155,14 +174,33 @@ describe('AboutView & Settings entry', () => {
       'https://github.com/sheason2019/ride',
     );
 
-    // Section 2: module-grouped collapsible rows, collapsed by default
+    // Section 2: module-grouped collapsible rows, collapsed by default; license-only modules show static row
     expect(screen.getByTestId('about-warnings-banner')).toHaveTextContent('local/broken');
     const hostToggle = screen.getByTestId('about-module-toggle-host%2Ftauri');
     const modToggle = screen.getByTestId('about-module-toggle-local%2Fdemo-mod');
     expect(hostToggle).toHaveAttribute('aria-expanded', 'false');
     expect(modToggle).toHaveAttribute('aria-expanded', 'false');
+    const modLicenseBtn = screen.getByTestId('about-source-license-local%2Fdemo-mod');
+    const modChevron = screen.getByTestId('about-module-chevron-local%2Fdemo-mod');
+    expect(modLicenseBtn).toHaveTextContent('MIT');
+    expect(
+      modLicenseBtn.compareDocumentPosition(modChevron) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByTestId('about-module-static-local%2Flicense-only-mod')).toBeInTheDocument();
+    expect(screen.getByTestId('about-source-license-local%2Flicense-only-mod')).toHaveTextContent(
+      'Apache-2.0',
+    );
     expect(screen.queryByText('serde')).not.toBeInTheDocument();
     expect(screen.queryByText('demo-isc-pkg')).not.toBeInTheDocument();
+
+    // Clicking the module's license badge opens its license dialog without expanding the row
+    await user.click(modLicenseBtn);
+    expect(await screen.findByTestId('about-license-text-MIT')).toHaveTextContent('MIT License');
+    expect(modToggle).toHaveAttribute('aria-expanded', 'false');
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('about-license-text-MIT')).not.toBeInTheDocument();
+    });
 
     // Expand module row and inspect license dialog
     await user.click(modToggle);

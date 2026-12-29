@@ -26,8 +26,7 @@
       "peerExtChanged": {"address":"peer/ext/changed"},
       "dispatchMachinesOnline": {"address":"dispatch/machines/online","description":"Peer presence liveliness channel","x-default-permissions":"allow"},
       "dispatchRemoteExecute": {"address":"dispatch/remote/execute","description":"Stream remote tool execution from central to peer","x-default-permissions":"reject","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-dispatch"]},
-      "dispatchMachinesIdentity": {"address":"dispatch/machines/identity","description":"Inspect connected Dispatch machine identities","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-dispatch"]},
-      "kernelExtLicenses": {"address":"kernel/ext/licenses"}
+      "dispatchMachinesIdentity": {"address":"dispatch/machines/identity","description":"Inspect connected Dispatch machine identities","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-dispatch"]}
     },
     "operations": {
       "useHostFs": {"action":"send","channel":{"$ref":"#/channels/kernelHostFs"},"x-mode":"virtual","x-locality":"local","summary":"Read, write, and search files on the connected machine"},
@@ -48,8 +47,7 @@
       "serveRemoteExecute": {"action":"receive","channel":{"$ref":"#/channels/dispatchRemoteExecute"},"x-mode":"request_stream","x-locality":"any"},
       "callRemoteExecute": {"action":"send","channel":{"$ref":"#/channels/dispatchRemoteExecute"},"x-mode":"request_stream","x-locality":"any","x-optional":true},
       "serveIdentity": {"action":"receive","channel":{"$ref":"#/channels/dispatchMachinesIdentity"},"x-mode":"request","x-locality":"any"},
-      "callIdentity": {"action":"send","channel":{"$ref":"#/channels/dispatchMachinesIdentity"},"x-mode":"request","x-locality":"any","x-optional":true},
-      "onKernelLicenses": {"action":"receive","channel":{"$ref":"#/channels/kernelExtLicenses"},"x-mode":"gather","x-locality":"any"}
+      "callIdentity": {"action":"send","channel":{"$ref":"#/channels/dispatchMachinesIdentity"},"x-mode":"request","x-locality":"any","x-optional":true}
     },
     "components": {
       "schemas": {

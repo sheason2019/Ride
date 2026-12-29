@@ -52,22 +52,9 @@ pub fn generate(spec: &TemplateSpec<'_>) -> Vec<GeneratedFile> {
 fn build_manifest(
     spec: &TemplateSpec<'_>,
     description: String,
-    channels: &mut serde_json::Map<String, serde_json::Value>,
-    operations: &mut serde_json::Map<String, serde_json::Value>,
+    channels: &serde_json::Map<String, serde_json::Value>,
+    operations: &serde_json::Map<String, serde_json::Value>,
 ) -> GeneratedFile {
-    channels.insert(
-        "kernelExtLicenses".into(),
-        json!({ "address": "kernel/ext/licenses" }),
-    );
-    operations.insert(
-        "onLicenses".into(),
-        json!({
-            "action": "receive",
-            "channel": { "$ref": "#/channels/kernelExtLicenses" },
-            "x-mode": "gather",
-            "x-locality": "any"
-        }),
-    );
     let doc = json!({
         "id": spec.id,
         "version": spec.version,
@@ -116,8 +103,8 @@ fn manifest_agent_tools(spec: &TemplateSpec<'_>) -> GeneratedFile {
     build_manifest(
         spec,
         format!("JavaScript Agent tool extension: {}", spec.title),
-        &mut channels,
-        &mut operations,
+        &channels,
+        &operations,
     )
 }
 
@@ -135,8 +122,8 @@ fn manifest_mini_app(spec: &TemplateSpec<'_>) -> GeneratedFile {
     build_manifest(
         spec,
         format!("JavaScript MiniApp module: {}", spec.title),
-        &mut channels,
-        &mut operations,
+        &channels,
+        &operations,
     )
 }
 
@@ -154,8 +141,8 @@ fn manifest_tauri_entry(spec: &TemplateSpec<'_>) -> GeneratedFile {
     build_manifest(
         spec,
         format!("JavaScript Tauri entry module: {}", spec.title),
-        &mut channels,
-        &mut operations,
+        &channels,
+        &operations,
     )
 }
 
@@ -178,8 +165,8 @@ fn manifest_service(spec: &TemplateSpec<'_>) -> GeneratedFile {
     build_manifest(
         spec,
         format!("JavaScript RPC service module: {}", spec.title),
-        &mut channels,
-        &mut operations,
+        &channels,
+        &operations,
     )
 }
 
@@ -190,22 +177,11 @@ fn json_file(rel_path: &str, val: serde_json::Value) -> GeneratedFile {
     }
 }
 
-const THIRD_PARTY_DEPS_DECL: &str = r#"// Declare any bundled third-party JS/CSS/font/library dependencies with SPDX license identifiers.
-const THIRD_PARTY_DEPS = [];"#;
-
-const LICENSES_SUBSCRIBE_BLOCK: &str = r#"  const licensesSub = await ctx.subscribe("kernel/ext/licenses");
-  (async () => {
-    for await (const d of licensesSub) {
-      d.replyJson({ dependencies: THIRD_PARTY_DEPS });
-    }
-  })();"#;
-
 fn js_agent_tools(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let tool_name = format!("{}_hello", spec.slug.replace('-', "_"));
     let exec_ch = format!("agent/ext/tool-execute/{}", spec.id);
     let content = format!(
-        r#"{THIRD_PARTY_DEPS_DECL}
-const EXEC_CHANNEL = "{exec_ch}";
+        r#"const EXEC_CHANNEL = "{exec_ch}";
 const TOOL_SPEC = {{
   name: "{tool_name}",
   description: "Example tool provided by {title}.",
@@ -242,7 +218,6 @@ export async function start(ctx) {{
   (async () => {{
     for await (const d of execSub) handleExecute(d);
   }})();
-{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#,
         title = spec.title
@@ -276,9 +251,7 @@ fn sqlite_items_http_block() -> &'static str {
 fn js_mini_app(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let http_block = sqlite_items_http_block();
     let content = format!(
-        r#"{THIRD_PARTY_DEPS_DECL}
-
-export async function start(ctx) {{
+        r#"export async function start(ctx) {{
   if (ctx.role !== "central") return;
 {http_block}
 
@@ -291,7 +264,6 @@ export async function start(ctx) {{
       d.replyJson(descriptor);
     }}
   }})();
-{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#,
         slug = spec.slug,
@@ -306,9 +278,7 @@ export async function start(ctx) {{
 fn js_tauri_entry(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let http_block = sqlite_items_http_block();
     let content = format!(
-        r#"{THIRD_PARTY_DEPS_DECL}
-
-export async function start(ctx) {{
+        r#"export async function start(ctx) {{
   if (ctx.role !== "central") return;
 {http_block}
 
@@ -319,7 +289,6 @@ export async function start(ctx) {{
       d.replyJson(entry);
     }}
   }})();
-{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#,
         title = spec.title
@@ -333,9 +302,7 @@ export async function start(ctx) {{
 fn js_service(spec: &TemplateSpec<'_>) -> GeneratedFile {
     let addr = format!("{}/rpc", spec.slug.to_ascii_lowercase());
     let content = format!(
-        r#"{THIRD_PARTY_DEPS_DECL}
-
-export async function start(ctx) {{
+        r#"export async function start(ctx) {{
   if (ctx.role !== "central") return;
   const sub = await ctx.subscribe("{addr}");
   (async () => {{
@@ -343,7 +310,6 @@ export async function start(ctx) {{
       d.replyJson({{ ok: true, echo: d.text() }});
     }}
   }})();
-{LICENSES_SUBSCRIBE_BLOCK}
 }}
 "#
     );

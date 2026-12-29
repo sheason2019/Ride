@@ -19,8 +19,7 @@
       "providerCatalogReload": { "address": "provider/catalog/reload", "description": "Reload provider configuration and republish catalog", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-peer", "ghcr.io/sheason2019/ride-std-chat"], "messages": { "reply": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
       "providerConfigRpc": { "address": "provider/config/rpc", "description": "Inspect, validate, and save provider configurations", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-chat"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProvidersRequest" } } } },
       "providerModelsLive": { "address": "provider/models/live", "description": "Broadcast refreshed model catalog snapshots", "x-default-permissions": "allow", "messages": { "event": { "payload": { "$ref": "#/components/schemas/CatalogResponse" } } } },
-      "providerLlmStream": { "address": "provider/llm/stream", "description": "Stream LLM completion deltas", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProviderStreamRequest" } }, "delta": { "payload": { "type": "array", "items": { "$ref": "#/components/schemas/PromptDelta" } } } } },
-      "kernelExtLicenses": { "address": "kernel/ext/licenses" }
+      "providerLlmStream": { "address": "provider/llm/stream", "description": "Stream LLM completion deltas", "x-default-permissions": "approve", "x-allow-list": ["ghcr.io/sheason2019/ride-std-agent"], "messages": { "request": { "payload": { "$ref": "#/components/schemas/ProviderStreamRequest" } }, "delta": { "payload": { "type": "array", "items": { "$ref": "#/components/schemas/PromptDelta" } } } } }
     },
     "operations": {
       "accessProvidersConfig": { "action": "send", "channel": { "$ref": "#/channels/kernelConfigProviders" }, "x-mode": "request", "x-locality": "central", "summary": "Read and update LLM provider configurations" },
@@ -30,8 +29,7 @@
       "serveCatalogReload": { "action": "receive", "channel": { "$ref": "#/channels/providerCatalogReload" }, "x-mode": "request", "x-locality": "central", "reply": { "channel": { "$ref": "#/channels/providerCatalogReload" }, "messages": [{ "$ref": "#/channels/providerCatalogReload/messages/reply" }] } },
       "serveConfigRpc": { "action": "receive", "channel": { "$ref": "#/channels/providerConfigRpc" }, "x-mode": "request", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerConfigRpc/messages/request" }] },
       "publishModelsLive": { "action": "send", "channel": { "$ref": "#/channels/providerModelsLive" }, "x-mode": "publish", "x-locality": "any", "messages": [{ "$ref": "#/channels/providerModelsLive/messages/event" }] },
-      "serveLlmStream": { "action": "receive", "channel": { "$ref": "#/channels/providerLlmStream" }, "x-mode": "request_stream", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerLlmStream/messages/request" }], "reply": { "channel": { "$ref": "#/channels/providerLlmStream" }, "messages": [{ "$ref": "#/channels/providerLlmStream/messages/delta" }] } },
-      "onKernelLicenses": { "action": "receive", "channel": { "$ref": "#/channels/kernelExtLicenses" }, "x-mode": "gather", "x-locality": "any" }
+      "serveLlmStream": { "action": "receive", "channel": { "$ref": "#/channels/providerLlmStream" }, "x-mode": "request_stream", "x-locality": "central", "messages": [{ "$ref": "#/channels/providerLlmStream/messages/request" }], "reply": { "channel": { "$ref": "#/channels/providerLlmStream" }, "messages": [{ "$ref": "#/channels/providerLlmStream/messages/delta" }] } }
     },
     "components": {
       "schemas": {

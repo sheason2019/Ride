@@ -9,8 +9,6 @@ description = "Dispatch: the six machine tools and the road a call takes to one,
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 wit-bindgen = { version = "0.64", features = ["async-spawn", "futures-stream", "inter-task-wakeup"] }

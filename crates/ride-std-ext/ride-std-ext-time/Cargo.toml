@@ -9,8 +9,6 @@ description = "Zero-permission ride-std-ext extension module: stamps write-time 
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 chrono = { workspace = true }

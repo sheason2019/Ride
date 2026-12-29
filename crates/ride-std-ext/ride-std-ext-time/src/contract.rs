@@ -8,7 +8,6 @@ pub mod channels {
     pub const AGENT_EXT_INSTRUCTION: &str = "agent/ext/instruction";
     pub const AGENT_EXT_PROMPT_INGEST: &str = "agent/ext/prompt-ingest";
     pub const AGENT_EXT_TOOL_ANNOTATE: &str = "agent/ext/tool-annotate";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const PEER_EXT_CHANGED: &str = "peer/ext/changed";
     pub const PEER_EXT_DECORATE_AGENTS: &str = "peer/ext/decorate-agents";
     pub const PEER_EXT_DECORATE_ROW: &str = "peer/ext/decorate-row";

@@ -42,7 +42,8 @@ fn spawn_central_resource_logger(
         loop {
             tick.tick().await;
             let Ok(snap) =
-                crate::module::channel::collect_bus_resource_snapshot(&bus, paths.clone()).await
+                crate::module::install_helpers::collect_bus_resource_snapshot(&bus, paths.clone())
+                    .await
             else {
                 continue;
             };

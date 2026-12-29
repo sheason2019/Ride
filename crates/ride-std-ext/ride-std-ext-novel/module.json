@@ -21,8 +21,7 @@
       "agentExtToolExecuteSelf": {"address":"agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-novel","description":"Execute dynamic novel authoring and turn-presentation tools","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-agent"],"messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/ToolExecuteResponse"}}}},
       "agentExtCompactionFacts": {"address":"agent/ext/compaction-facts","messages":{"request":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsRequest"}},"reply":{"payload":{"$ref":"../../ride-std/ride-std-agent/module.json#/asyncapi/components/schemas/CompactionFactsResponse"}}}},
       "novelRpc": {"address":"novel/rpc","description":"Dynamic novel library, blueprint editor, save manager, and converged turn action RPC","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-novel"],"messages":{"request":{"payload":{"type":"object","required":["op"],"properties":{"op":{"type":"string"}}}}}},
-      "novelStream": {"address":"novel/stream","description":"Live SSE event stream for dynamic novel catalog, blueprint detail, and active save sessions","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-novel"],"messages":{"request":{"payload":{"type":"object","properties":{"save_id":{"type":["string","null"]},"novel_id":{"type":["string","null"]}}}}}},
-      "kernelExtLicenses": {"address":"kernel/ext/licenses"}
+      "novelStream": {"address":"novel/stream","description":"Live SSE event stream for dynamic novel catalog, blueprint detail, and active save sessions","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-novel"],"messages":{"request":{"payload":{"type":"object","properties":{"save_id":{"type":["string","null"]},"novel_id":{"type":["string","null"]}}}}}}
     },
     "operations": {
       "onMiniappsGather": {"action":"receive","channel":{"$ref":"#/channels/chatExtMiniapps"},"x-mode":"gather","x-locality":"any","summary":"Respond with the Dynamic Novel MiniApp entry descriptor","reply":{"channel":{"$ref":"#/channels/chatExtMiniapps"},"messages":[{"$ref":"#/channels/chatExtMiniapps/messages/reply"}]}},
@@ -36,8 +35,7 @@
       "serveNovelRpc": {"action":"receive","channel":{"$ref":"#/channels/novelRpc"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/novelRpc/messages/request"}]},
       "callNovelRpc": {"action":"send","channel":{"$ref":"#/channels/novelRpc"},"x-mode":"request","x-locality":"central","messages":[{"$ref":"#/channels/novelRpc/messages/request"}]},
       "serveNovelStream": {"action":"receive","channel":{"$ref":"#/channels/novelStream"},"x-mode":"request_stream","x-locality":"central","messages":[{"$ref":"#/channels/novelStream/messages/request"}]},
-      "callNovelStream": {"action":"send","channel":{"$ref":"#/channels/novelStream"},"x-mode":"request_stream","x-locality":"central","messages":[{"$ref":"#/channels/novelStream/messages/request"}]},
-      "onKernelLicenses": {"action":"receive","channel":{"$ref":"#/channels/kernelExtLicenses"},"x-mode":"gather","x-locality":"any"}
+      "callNovelStream": {"action":"send","channel":{"$ref":"#/channels/novelStream"},"x-mode":"request_stream","x-locality":"central","messages":[{"$ref":"#/channels/novelStream/messages/request"}]}
     }
   }
 }

@@ -9,7 +9,6 @@ pub mod channels {
     pub const AGENT_EXT_TOOL_EXECUTE_SELF: &str =
         "agent/ext/tool-execute/ghcr.io/sheason2019/ride-std-ext-subagents";
     pub const AGENT_SESSION_API: &str = "agent/session/api";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const PEER_EXT_CHANGED: &str = "peer/ext/changed";
     pub const PEER_EXT_CHROME: &str = "peer/ext/chrome";
     pub const PEER_EXT_DECORATE_ROW: &str = "peer/ext/decorate-row";

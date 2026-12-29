@@ -157,7 +157,7 @@ impl Bus {
                 default_permission: rule.default_permission,
                 allow_list: rule.allow_list,
                 request_validator: PayloadValidator::Any,
-                reply_validator: rule.reply_validator,
+                reply_validator: PayloadValidator::Any,
             });
         }
         let table = self.0.table.read().expect("orchestrator lock");
@@ -207,7 +207,7 @@ impl Bus {
                     default_permission: rule.default_permission,
                     allow_list: rule.allow_list,
                     request_validator: PayloadValidator::Any,
-                    reply_validator: rule.reply_validator,
+                    reply_validator: PayloadValidator::Any,
                 });
             }
         }
@@ -227,7 +227,7 @@ impl Bus {
                 default_permission: rule.default_permission,
                 allow_list: rule.allow_list,
                 request_validator: PayloadValidator::Any,
-                reply_validator: rule.reply_validator,
+                reply_validator: PayloadValidator::Any,
             });
         }
         let table = self.0.table.read().expect("orchestrator lock");

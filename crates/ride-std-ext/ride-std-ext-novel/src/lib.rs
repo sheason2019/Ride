@@ -72,7 +72,6 @@ impl ModuleGuest for NovelComponent {
             contract::channels::AGENT_EXT_COMPACTION_FACTS,
             contract::channels::NOVEL_RPC,
             contract::channels::NOVEL_STREAM,
-            contract::channels::KERNEL_EXT_LICENSES,
         ];
         let mut tasks = Vec::with_capacity(channels.len());
         for ch in channels {
@@ -101,10 +100,6 @@ impl ModuleGuest for NovelComponent {
                                 tools::handle_compaction_facts(&d.payload()).await
                             }
                             contract::channels::NOVEL_RPC => rpc::handle_rpc(&d.payload()).await,
-                            contract::channels::KERNEL_EXT_LICENSES => {
-                                Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json"))
-                                    .to_vec())
-                            }
                             other => Err(format!("unknown novel channel `{other}`")),
                         };
                         match out {

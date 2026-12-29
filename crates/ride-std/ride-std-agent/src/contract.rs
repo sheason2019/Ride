@@ -27,7 +27,6 @@ pub mod channels {
     pub const AGENT_MEDIA_READ: &str = "agent/media/read";
     pub const AGENT_MEDIA_WRITE: &str = "agent/media/write";
     pub const AGENT_SESSION_API: &str = "agent/session/api";
-    pub const KERNEL_EXT_LICENSES: &str = "kernel/ext/licenses";
     pub const PROVIDER_CATALOG_READ: &str = "provider/catalog/read";
     pub const PROVIDER_LLM_STREAM: &str = "provider/llm/stream";
     pub const PROVIDER_MODELS_LIVE: &str = "provider/models/live";

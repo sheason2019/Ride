@@ -53,9 +53,9 @@
 - **Pre-commit 钩子**：仓库启用了 `.githooks/pre-commit`，它跑的不是「能不能编译」，而是「这份代码配不配进入 `main`」（缺 `node`/`pnpm`/`jscpd`/`node_modules` 直接 fail closed）：
   0. `cargo fmt --check`（Rust 格式化校验）
   1. `cargo clippy --tests -- -D warnings`（native crates，含 `ride-tauri`）
-  2. 4 个纯安全 `ride-std` + 5 个 `ride-std-ext` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
-     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time` / `ride-std-ext-counter`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
-  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust（含 `crates/ride-license-build/src`，忽略各模块自包含的 `**/contract.rs` / `**/*.gen.rs` 契约镜像文件）、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
+  2. 4 个纯安全 `ride-std` + 6 个 `ride-std-ext` + `ride-js-runtime` wasm crate 单条统一 `cargo clippy -p ... --target wasm32-wasip3 --tests -- -D warnings`（合并依赖 features 并行检查）
+     （纯安全核心 `ride-std`：`ride-std-agent` / `ride-std-provider` / `ride-std-peer` / `ride-std-chat`；可选扩展 `ride-std-ext`：`ride-std-ext-dispatch` / `ride-std-ext-subagents` / `ride-std-ext-mcp` / `ride-std-ext-time` / `ride-std-ext-novel` / `ride-std-ext-foundry`；TUI guest 仅通过 `wit/deps/ratatui.wit` 与纯原生 Host `ride-ratatui` 解耦，不依赖 `ride-ratatui` Cargo 包）
+  3. `jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 0`（新增逐字重复；覆盖 Rust（忽略各模块自包含的 `**/contract.rs` / `**/*.gen.rs` 契约镜像文件）、`crates/ride-std/ui/src` 与 `crates/ride-tauri/ui/{apps/shell,packages/tokens,packages/sdk,packages/ui}/src`）
   4. 文件生产行数 ≤ 1000（存量 0 超标，已移除空 `frozen` 清单）
   5. 全仓版本号锁步校验（`node scripts/version.mjs check`，校验 `Cargo.toml`、`tauri.conf.json`、前端 `package.json`（含 `pnpm-workspace.yaml` 全量覆盖校验）与 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）的 `version` 一致，且 `"protocol"` 未漂移）
   6. 前端全工作区 TypeScript 类型检查与双端 Vitest 测试（`pnpm --dir crates/ride-tauri/ui -r typecheck` + `@ride/shell test` + `@ride/std-ui test`）
@@ -126,6 +126,10 @@
 ### 4. 全仓统一版本与远端锚定铁律 (Remote-Anchored Lockstep Versioning)
 - **全仓锁步、协议解耦**：`Cargo.toml`、`crates/ride-tauri/tauri.conf.json`、6 个前端 `package.json` 与 `ride-std` / `ride-std-ext` 全部 11 个 `module.json`（共 19 份清单，含元包 `packages[].version`）共用唯一一个发版 `version`（由 `scripts/version.mjs` 统一管理并受 `.githooks/pre-commit` 第 5 道门禁守卫）；`PROTOCOL_VERSION`、`module.json` `"protocol"` 与 `*.wit` `@x.y.z` 属于宿主-插件 ABI 协议号，无宿主 WIT 契约变更时严禁随发版号修改。
 - **以远端 Tag 为唯一演进锚点，杜绝本地多轮合入版本膨胀**：版本基线只认远端实际状态（`git ls-remote --tags origin` / `node scripts/version.mjs status`），绝不依赖对话历史或上下文压缩后的记忆。只要本地 `version` 已高于远端最新 Tag（处于尚未推送打 Tag 的本地开发周期，例如远端最新为 `0.1.2-dev` 而本地为 `0.1.2-dev.1`），后续本地无论连续合入多少个 worktree、经历多少轮上下文压缩，**默认一律保持当前开发版本号不变**；仅当该版本已在远端打 Tag 发布后开启新周期，或用户明确要求切版/转正式版时才 bump。
+
+### 5. 纯声明式开源归属 (`license.json`)
+- **零生成脚本、按需声明**：每个宿主产物（`crates/ride-cli/license.json`、`crates/ride-tauri/license.json`）及模块包目录（与 `module.json` 同级的 `license.json`，可选）直接维护静态声明式 `license.json`，格式为 `{ "license"?: "<SPDX>", "dependencies"?: [{ "name", "license", "ecosystem"?, "repository"?, "version"?, "authors"?, "notice"? }] }`。
+- **Agent 维护规范**：不引入依赖自动扫描脚本或锁步构建期采集器；当你在本仓新增、替换或移除宿主/模块的**直接第三方开源依赖或打包第三方资源**时，顺手同步更新对应目录的 `license.json` 即可，表达对上游开源协议与作者的尊重。
 
 ---
 

@@ -8,8 +8,6 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[build-dependencies]
-ride-license-build = { path = "../../ride-license-build" }
 
 [dependencies]
 base64 = "0.23"

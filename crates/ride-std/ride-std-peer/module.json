@@ -35,8 +35,7 @@
       "peerExtPanelAction": {"address":"peer/ext/panel-action","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-subagents"]},
       "peerExtChrome": {"address":"peer/ext/chrome","x-default-permissions":"approve","x-allow-list":["ghcr.io/sheason2019/ride-std-ext-dispatch","ghcr.io/sheason2019/ride-std-ext-subagents"]},
       "peerExtCommands": {"address":"peer/ext/commands","x-default-permissions":"allow"},
-      "peerExtCommandRun": {"address":"peer/ext/command-run","x-default-permissions":"allow"},
-      "kernelExtLicenses": {"address":"kernel/ext/licenses"}
+      "peerExtCommandRun": {"address":"peer/ext/command-run","x-default-permissions":"allow"}
     },
     "operations": {
       "onLinkUp": {"action":"receive","channel":{"$ref":"#/channels/kernelLinkUp"},"x-mode":"publish","x-locality":"local"},
@@ -62,8 +61,7 @@
       "gatherPanelAction": {"action":"send","channel":{"$ref":"#/channels/peerExtPanelAction"},"x-mode":"gather","x-locality":"local"},
       "gatherChrome": {"action":"send","channel":{"$ref":"#/channels/peerExtChrome"},"x-mode":"gather","x-locality":"local"},
       "gatherCommands": {"action":"send","channel":{"$ref":"#/channels/peerExtCommands"},"x-mode":"gather","x-locality":"local"},
-      "gatherCommandRun": {"action":"send","channel":{"$ref":"#/channels/peerExtCommandRun"},"x-mode":"gather","x-locality":"local"},
-      "onKernelLicenses": {"action":"receive","channel":{"$ref":"#/channels/kernelExtLicenses"},"x-mode":"gather","x-locality":"any"}
+      "gatherCommandRun": {"action":"send","channel":{"$ref":"#/channels/peerExtCommandRun"},"x-mode":"gather","x-locality":"local"}
     },
     "components": {
       "schemas": {

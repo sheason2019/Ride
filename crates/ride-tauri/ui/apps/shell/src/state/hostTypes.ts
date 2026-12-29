@@ -389,6 +389,7 @@ export interface AboutSourceSummary {
   id: string;
   kind: 'host' | 'module';
   version?: string;
+  license?: string;
   dependency_count: number;
 }
 

@@ -54,7 +54,6 @@ impl exports::ride::kernel::module_guest::Guest for AgentComponent {
             schema::APPLY_SELF_CHANNEL,
             model_cache::MODELS_LIVE_CHANNEL,
             TOOL_OUTPUT_CHANNEL,
-            crate::contract::channels::KERNEL_EXT_LICENSES,
         ];
         let mut subs = Vec::with_capacity(channels.len());
         for &ch in channels {
@@ -142,9 +141,6 @@ async fn route(channel: &str, d: &Delivery) -> Result<Vec<u8>, String> {
             }))
             .await;
             Ok(Vec::new())
-        }
-        crate::contract::channels::KERNEL_EXT_LICENSES => {
-            Ok(include_bytes!(concat!(env!("OUT_DIR"), "/licenses.json")).to_vec())
         }
         other => Err(format!("ride-std-agent does not listen on `{other}`")),
     }

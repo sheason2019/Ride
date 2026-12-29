@@ -1,28 +1,17 @@
-//! Sandboxed workspace management, QuickJS syntax validation, CSP checks,
-//! and deterministic CNCF Wasm OCI packing for Foundry JS modules.
+//! Sandboxed workspace management, QuickJS syntax validation, and CSP checks
+//! for Foundry JS modules.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Module, Result as JsResult, Runtime};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tar::{Builder, Header};
+use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::oci::read_optional_license_file;
 use crate::templates::{DEFAULT_PROTOCOL, JS_RUNTIME_WASM, TemplateSpec, generate};
-
-const OCI_INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
-const OCI_MANIFEST_MEDIA_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
-const WASM_CONFIG_MEDIA_TYPE: &str = "application/vnd.wasm.config.v0+json";
-const RIDE_WASM_MEDIA_TYPE: &str = "application/wasm";
-const RIDE_MODULE_METADATA_MEDIA_TYPE: &str = "application/vnd.ride.module.v1+json";
-const RIDE_ASSETS_LAYER_MEDIA_TYPE: &str = "application/vnd.ride.assets.v1.tar+gzip";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckReport {
@@ -33,14 +22,6 @@ pub struct CheckReport {
     pub manifest_json: String,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PackSummary {
-    pub id: String,
-    pub version: String,
-    pub digest: String,
-    pub size_bytes: usize,
 }
 
 pub enum WriteOp {
@@ -90,7 +71,7 @@ pub fn safe_rel_path(raw: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-fn ws_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn ws_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(root.join(safe_workspace_name(name)?))
 }
 
@@ -318,9 +299,11 @@ pub fn validate_workspace(root: &Path, name: &str) -> Result<CheckReport, String
     if assets_dir.is_dir() {
         check_js_and_html(&assets_dir, &mut errors, &mut warnings);
     }
+    if let Err(err) = read_optional_license_file(&dir) {
+        errors.push(err);
+    }
     if errors.is_empty() {
         check_headless_surface(&val, &assets_dir.join("main.js"), &mut warnings);
-        check_license_declaration(&val, &mut warnings);
     }
 
     Ok(CheckReport {
@@ -581,39 +564,6 @@ fn check_headless_surface(manifest: &Value, main_js: &Path, warnings: &mut Vec<S
     );
 }
 
-fn check_license_declaration(manifest: &Value, warnings: &mut Vec<String>) {
-    let channels = manifest
-        .pointer("/asyncapi/channels")
-        .and_then(Value::as_object);
-    let operations = manifest
-        .pointer("/asyncapi/operations")
-        .and_then(Value::as_object);
-    let declared = match (channels, operations) {
-        (Some(ch_map), Some(op_map)) => op_map.values().any(|op| {
-            op.get("action").and_then(Value::as_str) == Some("receive")
-                && op.get("x-mode").and_then(Value::as_str) == Some("gather")
-                && matches!(
-                    op.get("x-locality").and_then(Value::as_str),
-                    None | Some("any")
-                )
-                && op
-                    .pointer("/channel/$ref")
-                    .and_then(Value::as_str)
-                    .and_then(|r| r.strip_prefix("#/channels/"))
-                    .and_then(|k| ch_map.get(k))
-                    .and_then(|ch| ch.get("address"))
-                    .and_then(Value::as_str)
-                    == Some(crate::contract::channels::KERNEL_EXT_LICENSES)
-        }),
-        _ => false,
-    };
-    if !declared {
-        warnings.push(
-            "missing `kernel/ext/licenses` gather declaration: add channel `kernelExtLicenses` (`address: \"kernel/ext/licenses\"`) with operation `action: \"receive\"`, `x-mode: \"gather\"`, `x-locality: \"any\"`, and reply `{ dependencies: [...] }` (or `[]` when zero third-party deps) so `ride about` and the About view can credit dependencies.".into(),
-        );
-    }
-}
-
 fn check_import_targets(assets_dir: &Path, rel: &str, src: &str, errors: &mut Vec<String>) {
     let mut specs = Vec::new();
     collect_quoted_after(src, "from", &mut specs);
@@ -780,188 +730,20 @@ fn resolve_checked_spec(
     None
 }
 
-fn slash_rel(rel: &Path) -> String {
+pub(crate) fn slash_rel(rel: &Path) -> String {
     rel.components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let mut out = String::with_capacity(64);
-    for b in hasher.finalize() {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
-fn append_tar_file(builder: &mut Builder<Vec<u8>>, path: &str, data: &[u8]) -> Result<(), String> {
-    let mut hdr = Header::new_gnu();
-    hdr.set_size(data.len() as u64);
-    hdr.set_mode(0o644);
-    hdr.set_uid(0);
-    hdr.set_gid(0);
-    hdr.set_mtime(0);
-    hdr.set_cksum();
-    builder
-        .append_data(&mut hdr, path, data)
-        .map_err(|e| format!("tar append `{path}`: {e}"))
-}
-
-fn pack_assets_tar_gz(assets_dir: &Path) -> Result<Vec<u8>, String> {
-    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for entry in WalkDir::new(assets_dir).follow_links(false) {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if entry.file_type().is_symlink() {
-            return Err(format!("symlink forbidden: {}", entry.path().display()));
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let rel = entry
-            .path()
-            .strip_prefix(assets_dir)
-            .map_err(|e| e.to_string())?;
-        files.insert(slash_rel(rel), entry.path().to_path_buf());
-    }
-    let mut inner = Builder::new(Vec::new());
-    inner.mode(tar::HeaderMode::Deterministic);
-    for (rel, full) in files {
-        let data = std::fs::read(&full).map_err(|e| e.to_string())?;
-        append_tar_file(&mut inner, &rel, &data)?;
-    }
-    let tar_bytes = inner.into_inner().map_err(|e| e.to_string())?;
-    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-    gz.write_all(&tar_bytes).map_err(|e| e.to_string())?;
-    gz.finish().map_err(|e| e.to_string())
-}
-
-pub fn pack_workspace_oci_tar(
-    root: &Path,
-    name: &str,
-    runtime_wasm_bytes: &[u8],
-) -> Result<(Vec<u8>, PackSummary), String> {
-    if runtime_wasm_bytes.len() < 8
-        || &runtime_wasm_bytes[0..4] != b"\0asm"
-        || runtime_wasm_bytes[4..8] != [0x0d, 0x00, 0x01, 0x00]
-    {
-        return Err("bundled ride_js_runtime.wasm is missing or not a WASM component".into());
-    }
-    let dir = ws_dir(root, name)?;
-    let manifest_bytes =
-        std::fs::read(dir.join("module.json")).map_err(|e| format!("read module.json: {e}"))?;
-    let manifest_val: Value =
-        serde_json::from_slice(&manifest_bytes).map_err(|e| format!("parse module.json: {e}"))?;
-    let id = manifest_val
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "module.json missing `id`".to_string())?
-        .to_string();
-    let version = manifest_val
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("0.1.0")
-        .to_string();
-
-    let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut insert_blob = |data: Vec<u8>| -> (String, usize) {
-        let hash = sha256_hex(&data);
-        let len = data.len();
-        blobs.entry(hash.clone()).or_insert(data);
-        (hash, len)
-    };
-
-    let (wasm_hash, wasm_len) = insert_blob(runtime_wasm_bytes.to_vec());
-    let (meta_hash, meta_len) = insert_blob(manifest_bytes);
-    let gz_bytes = pack_assets_tar_gz(&dir.join("assets"))?;
-    let (assets_hash, assets_len) = insert_blob(gz_bytes);
-    let cfg = json!({
-        "architecture": "wasm",
-        "os": "wasip3",
-        "layerDigests": [format!("sha256:{wasm_hash}")]
-    });
-    let (cfg_hash, cfg_len) = insert_blob(serde_json::to_vec(&cfg).map_err(|e| e.to_string())?);
-
-    let oci_manifest = json!({
-        "schemaVersion": 2,
-        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
-        "config": {
-            "mediaType": WASM_CONFIG_MEDIA_TYPE,
-            "digest": format!("sha256:{cfg_hash}"),
-            "size": cfg_len
-        },
-        "layers": [
-            {
-                "mediaType": RIDE_WASM_MEDIA_TYPE,
-                "digest": format!("sha256:{wasm_hash}"),
-                "size": wasm_len,
-                "annotations": { "org.opencontainers.image.title": JS_RUNTIME_WASM }
-            },
-            {
-                "mediaType": RIDE_MODULE_METADATA_MEDIA_TYPE,
-                "digest": format!("sha256:{meta_hash}"),
-                "size": meta_len,
-                "annotations": { "org.opencontainers.image.title": "module.json" }
-            },
-            {
-                "mediaType": RIDE_ASSETS_LAYER_MEDIA_TYPE,
-                "digest": format!("sha256:{assets_hash}"),
-                "size": assets_len,
-                "annotations": {
-                    "org.opencontainers.image.title": "assets.tar.gz",
-                    "dev.ride.assets.prefix": "assets"
-                }
-            }
-        ],
-        "annotations": {
-            "org.opencontainers.image.title": id,
-            "org.opencontainers.image.version": version
-        }
-    });
-    let (img_hash, img_len) =
-        insert_blob(serde_json::to_vec(&oci_manifest).map_err(|e| e.to_string())?);
-    let index = json!({
-        "schemaVersion": 2,
-        "mediaType": OCI_INDEX_MEDIA_TYPE,
-        "manifests": [{
-            "mediaType": OCI_MANIFEST_MEDIA_TYPE,
-            "digest": format!("sha256:{img_hash}"),
-            "size": img_len,
-            "annotations": {
-                "org.opencontainers.image.ref.name": version,
-                "org.opencontainers.image.title": id
-            }
-        }]
-    });
-    let index_bytes = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
-    let mut outer = Builder::new(Vec::new());
-    outer.mode(tar::HeaderMode::Deterministic);
-    append_tar_file(
-        &mut outer,
-        "oci-layout",
-        br#"{"imageLayoutVersion":"1.0.0"}"#,
-    )?;
-    append_tar_file(&mut outer, "index.json", &index_bytes)?;
-    for (hash, data) in blobs {
-        append_tar_file(&mut outer, &format!("blobs/sha256/{hash}"), &data)?;
-    }
-    let archive = outer.into_inner().map_err(|e| e.to_string())?;
-    Ok((
-        archive.clone(),
-        PackSummary {
-            id,
-            version,
-            digest: format!("sha256:{img_hash}"),
-            size_bytes: archive.len(),
-        },
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oci::{
+        RIDE_ASSETS_LAYER_MEDIA_TYPE, RIDE_LICENSE_MEDIA_TYPE, RIDE_MODULE_METADATA_MEDIA_TYPE,
+        RIDE_WASM_MEDIA_TYPE, pack_workspace_oci_tar,
+    };
     use crate::templates::TemplateKind;
 
     #[test]
@@ -992,14 +774,7 @@ mod tests {
 
         let report = validate_workspace(tmp.path(), "notes").unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
-        assert!(
-            !report
-                .warnings
-                .iter()
-                .any(|w| w.contains("kernel/ext/licenses")),
-            "generated template should declare kernel/ext/licenses: {:?}",
-            report.warnings
-        );
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
         let dummy_wasm = b"\0asm\x0d\x00\x01\x00";
         let (t1, s1) = pack_workspace_oci_tar(tmp.path(), "notes", dummy_wasm).unwrap();
@@ -1010,6 +785,7 @@ mod tests {
         assert!(text.contains(RIDE_WASM_MEDIA_TYPE));
         assert!(text.contains(RIDE_MODULE_METADATA_MEDIA_TYPE));
         assert!(text.contains(RIDE_ASSETS_LAYER_MEDIA_TYPE));
+        assert!(!text.contains(RIDE_LICENSE_MEDIA_TYPE));
 
         write_or_edit_file(
             tmp.path(),
@@ -1226,44 +1002,64 @@ mod tests {
     }
 
     #[test]
-    fn warns_when_kernel_ext_licenses_is_missing() {
+    fn validates_and_packs_optional_license_json_without_requiring_it() {
         let tmp = tempfile::tempdir().unwrap();
         let spec = TemplateSpec {
-            id: "local/no-lic",
-            slug: "no-lic",
+            id: "local/lic-demo",
+            slug: "lic-demo",
             version: "0.1.0",
-            title: "No Lic",
+            title: "Lic Demo",
             template: TemplateKind::MiniApp,
         };
-        init_workspace(tmp.path(), "no-lic", &spec, false).unwrap();
-        let ok = validate_workspace(tmp.path(), "no-lic").unwrap();
-        assert!(
-            !ok.warnings
-                .iter()
-                .any(|w| w.contains("kernel/ext/licenses")),
-            "{:?}",
-            ok.warnings
-        );
+        init_workspace(tmp.path(), "lic-demo", &spec, false).unwrap();
+        let ok = validate_workspace(tmp.path(), "lic-demo").unwrap();
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
 
         write_or_edit_file(
             tmp.path(),
-            "no-lic",
-            "module.json",
-            WriteOp::Edit {
-                old_string: "\"action\": \"receive\"".into(),
-                new_string: "\"action\": \"send\"".into(),
-                replace_all: true,
+            "lic-demo",
+            "license.json",
+            WriteOp::Write {
+                content: r#"{"license":"MIT","dependencies":[{"name":"marked","version":"12.0.0","license":"MIT","ecosystem":"npm"}]}"#.into(),
             },
         )
         .unwrap();
-        let missing = validate_workspace(tmp.path(), "no-lic").unwrap();
-        assert!(
-            missing
-                .warnings
-                .iter()
-                .any(|w| w.contains("missing `kernel/ext/licenses`")),
-            "{:?}",
-            missing.warnings
-        );
+        let with_lic = validate_workspace(tmp.path(), "lic-demo").unwrap();
+        assert!(with_lic.errors.is_empty(), "{:?}", with_lic.errors);
+
+        let dummy_wasm = b"\0asm\x0d\x00\x01\x00";
+        let (tar, _) = pack_workspace_oci_tar(tmp.path(), "lic-demo", dummy_wasm).unwrap();
+        let text = String::from_utf8_lossy(&tar);
+        assert!(text.contains(RIDE_LICENSE_MEDIA_TYPE));
+        assert!(text.contains("\"org.opencontainers.image.licenses\":\"MIT\""));
+
+        for invalid in [
+            r#"{"dependencies":[{"name":"","license":"MIT"}]}"#,
+            r#"{"license":"/"}"#,
+            r#"{"dependencies":[{"name":"x","license":" / "}]}"#,
+            r#"{"dependencies":[{"name":"marked","license":"MIT","authors":["Alice"]}]}"#,
+            r#"{"dependencies":[{"name":"marked","license":"MIT","version":123}]}"#,
+        ] {
+            write_or_edit_file(
+                tmp.path(),
+                "lic-demo",
+                "license.json",
+                WriteOp::Write {
+                    content: invalid.into(),
+                },
+            )
+            .unwrap();
+            let bad = validate_workspace(tmp.path(), "lic-demo").unwrap();
+            assert!(
+                bad.errors.iter().any(|e| e.contains("license.json")),
+                "expected license.json error for {invalid}: {:?}",
+                bad.errors
+            );
+            assert!(
+                pack_workspace_oci_tar(tmp.path(), "lic-demo", dummy_wasm).is_err(),
+                "pack must reject {invalid}"
+            );
+        }
     }
 }

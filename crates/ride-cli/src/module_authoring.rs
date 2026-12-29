@@ -11,8 +11,8 @@ use ride_kernel::asyncapi::kernel_spec::{RESERVED_HOST_NAMESPACES, builtin_kerne
 use ride_kernel::module::channel::ModuleOp;
 use ride_kernel::module::{oci, pack_module_dir_to_oci_tar_with_digest_and_cache, safe_relative};
 use ride_kernel::{
-    BUILD_INFO, ChannelLocality, DefaultPermission, KERNEL_EXT_LICENSES_CHANNEL, ModuleManifest,
-    ModuleRpcExt, OperationMode, RidePaths, ZenohRpc, storage_key,
+    BUILD_INFO, ChannelLocality, DefaultPermission, ModuleManifest, ModuleRpcExt, OperationMode,
+    RidePaths, ZenohRpc, storage_key,
 };
 use serde_json::{Value, json};
 
@@ -74,7 +74,7 @@ pub struct ProbeArgs {
     /// Installed module ID on Central
     pub id: String,
 
-    /// Bus receive channel to probe directly (e.g. `kernel/ext/licenses`, `<ns>/rpc`)
+    /// Bus receive channel to probe directly (e.g. `chat/ext/miniapps`, `<ns>/rpc`)
     #[arg(long, conflicts_with = "http")]
     pub channel: Option<String>,
 
@@ -244,23 +244,6 @@ fn permission_str(perm: DefaultPermission) -> &'static str {
 fn extension_contracts_json() -> Vec<Value> {
     vec![
         json!({
-            "channel": KERNEL_EXT_LICENSES_CHANNEL,
-            "mode": "gather",
-            "locality": "any",
-            "default_permission": "allow",
-            "reply_example": {
-                "dependencies": [{
-                    "name": "serde_json",
-                    "version": "1.0.140",
-                    "license": "MIT OR Apache-2.0",
-                    "ecosystem": "cargo",
-                    "repository": "https://github.com/serde-rs/json",
-                    "authors": "Erick Tryzelaar, David Tolnay",
-                    "notice": Value::Null
-                }]
-            }
-        }),
-        json!({
             "channel": "tauri/ext/entries",
             "mode": "gather",
             "locality": "any",
@@ -426,16 +409,6 @@ pub fn run_spec(args: &SpecArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-pub fn missing_license_hint(manifest: &ModuleManifest) -> Option<String> {
-    if manifest.is_meta_package() || manifest.wasm.is_none() || manifest.declares_license_gather() {
-        return None;
-    }
-    Some(format!(
-        "module `{}` does not declare `{KERNEL_EXT_LICENSES_CHANNEL}` (action: receive, x-mode: gather, x-locality: any); add it to credit third-party dependencies in `ride about` and the About view (see `ride module spec --channels`).",
-        manifest.id
-    ))
-}
-
 pub async fn ensure_dir_oci_deps(
     paths: &RidePaths,
     dir: &Path,
@@ -515,9 +488,6 @@ pub async fn run_pack(
     std::fs::write(&out, archive)?;
     println!("packed {} -> {}", dir.display(), out.display());
     println!("manifestDigest {manifest_digest}");
-    if let Some(hint) = missing_license_hint(&manifest) {
-        eprintln!("hint: {hint}");
-    }
     Ok(())
 }
 
@@ -531,16 +501,20 @@ pub fn check_local_dir(
     let bundled =
         ride_kernel::asyncapi::bundle::bundle_manifest_file(&manifest_path, Some(&cache_dir))?;
     let manifest = ModuleManifest::parse(&bundled.json)?;
+    let license_path = dir.join("license.json");
+    let license_info = if license_path.exists() {
+        let bytes = std::fs::read(&license_path)
+            .map_err(|err| format!("{}: {err}", license_path.display()))?;
+        Some(ride_kernel::about::validate_license_file(&bytes)?)
+    } else {
+        None
+    };
     let manifest_digest = if manifest_only {
         None
     } else {
         Some(pack_module_dir_to_oci_tar_with_digest_and_cache(dir, Some(&cache_dir))?.1)
     };
-    let declares_licenses = manifest.declares_license_gather();
-    let mut warnings = Vec::new();
-    if let Some(hint) = missing_license_hint(&manifest) {
-        warnings.push(hint);
-    }
+    let warnings: Vec<String> = Vec::new();
     Ok((
         json!({
             "ok": true,
@@ -548,7 +522,8 @@ pub fn check_local_dir(
             "version": manifest.version,
             "protocol": manifest.protocol,
             "is_meta": manifest.is_meta_package(),
-            "declares_licenses": declares_licenses,
+            "has_license_file": license_info.is_some(),
+            "license": license_info.as_ref().and_then(|l| l.license.as_deref()),
             "manifest_digest": manifest_digest,
             "warnings": warnings,
         }),
@@ -588,7 +563,7 @@ pub async fn run_check(
         use std::fmt::Write as _;
         let _ = writeln!(
             out,
-            "{} {}@{} (protocol {}, licenses={})",
+            "{} {}@{} (protocol {}, license_file={})",
             if report["ok"].as_bool() == Some(true) {
                 "ok"
             } else {
@@ -597,9 +572,9 @@ pub async fn run_check(
             report["id"].as_str().ok_or("missing id")?,
             report["version"].as_str().ok_or("missing version")?,
             report["protocol"].as_str().ok_or("missing protocol")?,
-            report["declares_licenses"]
+            report["has_license_file"]
                 .as_bool()
-                .ok_or("missing declares_licenses")?
+                .ok_or("missing has_license_file")?
         );
         if let Some(digest) = report["manifest_digest"].as_str() {
             let _ = writeln!(out, "manifestDigest {digest}");
@@ -871,7 +846,7 @@ mod tests {
         })
         .unwrap();
         assert!(!guide.starts_with("---\n"));
-        assert!(guide.contains(KERNEL_EXT_LICENSES_CHANNEL));
+        assert!(guide.contains("license.json"));
         assert!(guide.contains("ride module probe"));
 
         let channels = render_spec(&SpecArgs {
@@ -880,7 +855,6 @@ mod tests {
             json: false,
         })
         .unwrap();
-        assert!(channels.contains(KERNEL_EXT_LICENSES_CHANNEL));
         assert!(channels.contains("tauri/ext/entries"));
 
         let json_text = render_spec(&SpecArgs {
@@ -896,7 +870,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|c| c["pattern"].as_str() == Some(KERNEL_EXT_LICENSES_CHANNEL))
+                .any(|c| c["pattern"].as_str() == Some("tauri/ext/entries"))
         );
 
         let kernel = render_spec(&SpecArgs {
@@ -917,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn check_validates_kernel_wasm_template_and_warns_when_licenses_missing() {
+    fn check_validates_example_modules_and_optional_license_json() {
         let tmp_home = std::env::temp_dir().join(format!(
             "ride-cli-check-home-{}-{}",
             std::process::id(),
@@ -927,12 +901,21 @@ mod tests {
                 .as_nanos()
         ));
         let paths = RidePaths::new(&tmp_home);
-        let template_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.agents/skills/ride-module-authoring/templates/kernel-wasm");
-        let (ok, _) = check_local_dir(&paths, &template_dir, true).unwrap();
-        assert_eq!(ok["ok"].as_bool(), Some(true));
-        assert_eq!(ok["declares_licenses"].as_bool(), Some(true));
-        assert!(ok["warnings"].as_array().unwrap().is_empty(), "{ok}");
+        for rel in [
+            "../../examples/kernel-wasm",
+            "../../examples/counter-example",
+        ] {
+            let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let (ok, _) = check_local_dir(&paths, &example_dir, true).unwrap();
+            assert_eq!(ok["ok"].as_bool(), Some(true), "{rel}: {ok}");
+            assert_eq!(ok["has_license_file"].as_bool(), Some(true), "{rel}: {ok}");
+            assert_eq!(
+                ok["license"].as_str(),
+                Some("MIT OR Apache-2.0"),
+                "{rel}: {ok}"
+            );
+            assert!(ok["warnings"].as_array().unwrap().is_empty(), "{rel}: {ok}");
+        }
 
         let tmp = std::env::temp_dir().join(format!(
             "ride-cli-check-no-lic-{}-{}",
@@ -953,16 +936,20 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let (warn, _) = check_local_dir(&paths, &tmp, true).unwrap();
-        assert_eq!(warn["declares_licenses"].as_bool(), Some(false));
+        let (no_lic, _) = check_local_dir(&paths, &tmp, true).unwrap();
+        assert_eq!(no_lic["has_license_file"].as_bool(), Some(false));
         assert!(
-            warn["warnings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|w| w.as_str().unwrap().contains(KERNEL_EXT_LICENSES_CHANNEL)),
-            "{warn}"
+            no_lic["warnings"].as_array().unwrap().is_empty(),
+            "{no_lic}"
         );
+
+        std::fs::write(
+            tmp.join("license.json"),
+            br#"{"dependencies":[{"name":"","license":"MIT"}]}"#,
+        )
+        .unwrap();
+        assert!(check_local_dir(&paths, &tmp, true).is_err());
+
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_dir_all(&tmp_home);
     }
@@ -992,10 +979,7 @@ mod tests {
             args: ProbeArgs,
         }
         assert!(ProbeCli::try_parse_from(["probe", "local/app"]).is_err());
-        assert!(
-            ProbeCli::try_parse_from(["probe", "local/app", "--channel", "kernel/ext/licenses"])
-                .is_ok()
-        );
+        assert!(ProbeCli::try_parse_from(["probe", "local/app", "--channel", "app/rpc"]).is_ok());
         assert!(
             ProbeCli::try_parse_from([
                 "probe",

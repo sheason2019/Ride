@@ -1,0 +1,353 @@
+{
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [
+    {
+      "name": "@base-ui/react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/mui/base-ui"
+    },
+    {
+      "name": "@tauri-apps/api",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/tauri-apps/tauri"
+    },
+    {
+      "name": "@tauri-apps/plugin-dialog",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/tauri-apps/plugins-workspace"
+    },
+    {
+      "name": "axum",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/axum"
+    },
+    {
+      "name": "base64",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/marshallpierce/rust-base64"
+    },
+    {
+      "name": "block2",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/madsmtm/objc2"
+    },
+    {
+      "name": "chrono",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/chronotope/chrono"
+    },
+    {
+      "name": "class-variance-authority",
+      "license": "Apache-2.0",
+      "ecosystem": "npm",
+      "repository": "https://github.com/joe-bell/cva"
+    },
+    {
+      "name": "clsx",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lukeed/clsx"
+    },
+    {
+      "name": "cmdk",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/pacocoursey/cmdk"
+    },
+    {
+      "name": "docker_credential",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/keirlawson/docker_credential"
+    },
+    {
+      "name": "flate2",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/flate2-rs"
+    },
+    {
+      "name": "flume",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/zesterer/flume"
+    },
+    {
+      "name": "futures",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/futures-rs"
+    },
+    {
+      "name": "http",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/hyperium/http"
+    },
+    {
+      "name": "http-body-util",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/hyperium/http-body"
+    },
+    {
+      "name": "i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/i18next"
+    },
+    {
+      "name": "jni",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/jni-rs/jni-rs"
+    },
+    {
+      "name": "libc",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-lang/libc"
+    },
+    {
+      "name": "lucide-react",
+      "license": "ISC",
+      "ecosystem": "npm",
+      "repository": "https://github.com/lucide-icons/lucide"
+    },
+    {
+      "name": "motion",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/motiondivision/motion"
+    },
+    {
+      "name": "objc2",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/madsmtm/objc2"
+    },
+    {
+      "name": "objc2-app-kit",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/madsmtm/objc2"
+    },
+    {
+      "name": "objc2-foundation",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/madsmtm/objc2"
+    },
+    {
+      "name": "oci-client",
+      "license": "Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/oras-project/rust-oci-client"
+    },
+    {
+      "name": "oci-spec",
+      "license": "Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/youki-dev/oci-spec-rs"
+    },
+    {
+      "name": "rand",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rust-random/rand"
+    },
+    {
+      "name": "react",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "react-dom",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/facebook/react"
+    },
+    {
+      "name": "react-i18next",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/i18next/react-i18next"
+    },
+    {
+      "name": "react-router",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/remix-run/react-router"
+    },
+    {
+      "name": "reqwest",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/seanmonstar/reqwest"
+    },
+    {
+      "name": "rusqlite",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rusqlite/rusqlite"
+    },
+    {
+      "name": "rustls",
+      "license": "Apache-2.0 OR ISC OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rustls/rustls"
+    },
+    {
+      "name": "semver",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/dtolnay/semver"
+    },
+    {
+      "name": "serde",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/serde"
+    },
+    {
+      "name": "serde_json",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/serde-rs/json"
+    },
+    {
+      "name": "sha2",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/RustCrypto/hashes"
+    },
+    {
+      "name": "sys-locale",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/1Password/sys-locale"
+    },
+    {
+      "name": "tailwind-merge",
+      "license": "MIT",
+      "ecosystem": "npm",
+      "repository": "https://github.com/dcastil/tailwind-merge"
+    },
+    {
+      "name": "tar",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/composefs/tar-rs"
+    },
+    {
+      "name": "tauri",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tauri-apps/tauri"
+    },
+    {
+      "name": "tauri-plugin-dialog",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tauri-apps/plugins-workspace"
+    },
+    {
+      "name": "tauri-plugin-opener",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tauri-apps/plugins-workspace"
+    },
+    {
+      "name": "tauri-plugin-single-instance",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tauri-apps/plugins-workspace"
+    },
+    {
+      "name": "thiserror",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/dtolnay/thiserror"
+    },
+    {
+      "name": "tokio",
+      "license": "MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/tokio-rs/tokio"
+    },
+    {
+      "name": "tokio-rustls",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rustls/tokio-rustls"
+    },
+    {
+      "name": "tokio-tungstenite",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/snapview/tokio-tungstenite"
+    },
+    {
+      "name": "url",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/servo/rust-url"
+    },
+    {
+      "name": "uuid",
+      "license": "MIT OR Apache-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/uuid-rs/uuid"
+    },
+    {
+      "name": "wasmparser",
+      "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wasm-tools"
+    },
+    {
+      "name": "wasmtime",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wasmtime"
+    },
+    {
+      "name": "wasmtime-wasi",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wasmtime"
+    },
+    {
+      "name": "wasmtime-wasi-http",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/bytecodealliance/wasmtime"
+    },
+    {
+      "name": "webpki-root-certs",
+      "license": "CDLA-Permissive-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rustls/webpki-roots"
+    },
+    {
+      "name": "webpki-roots",
+      "license": "CDLA-Permissive-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/rustls/webpki-roots"
+    },
+    {
+      "name": "zenoh",
+      "license": "Apache-2.0 OR EPL-2.0",
+      "ecosystem": "cargo",
+      "repository": "https://github.com/eclipse-zenoh/zenoh"
+    }
+  ]
+}
