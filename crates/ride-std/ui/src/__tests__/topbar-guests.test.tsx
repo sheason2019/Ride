@@ -60,11 +60,11 @@ function makeNavState(): NavigationStateSnapshot {
 
 function makeGuestSdk(opts: {
   rpcCall?: (arg: { target?: string; request: unknown }) => Promise<unknown>;
-  navigateApp?: ReturnType<typeof vi.fn>;
-  goBack?: ReturnType<typeof vi.fn>;
+  navigateApp?: RideModuleSdk['navigation']['navigateApp'];
+  goBack?: RideModuleSdk['navigation']['goBack'];
   navState?: NavigationStateSnapshot;
-  setTheme?: ReturnType<typeof vi.fn>;
-  setLocale?: ReturnType<typeof vi.fn>;
+  setTheme?: (theme: RideShellPreferences['theme']) => void | Promise<void>;
+  setLocale?: (locale: RideShellPreferences['locale']) => void | Promise<void>;
   initialStream?: PeerStreamPayload[];
 }): RideModuleSdk {
   const navState = opts.navState ?? makeNavState();

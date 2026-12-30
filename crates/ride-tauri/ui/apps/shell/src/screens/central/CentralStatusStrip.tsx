@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -37,7 +38,7 @@ export function CentralStatusDot({ tone }: { tone: StatusDotTone }) {
 
 export function computeSyncProgress(
   moduleSync: ModuleSyncState,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: TFunction,
 ): SyncProgressSummary | null {
   switch (moduleSync.phase) {
     case 'connecting':

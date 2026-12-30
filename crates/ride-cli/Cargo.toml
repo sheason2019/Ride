@@ -17,7 +17,7 @@ path = "src/main.rs"
 # Argument parsing only. The terminal UI lives in `ride-ratatui` (thin host shell);
 # the Wasmtime microkernel host & peer proxy live in `ride-kernel`.
 clap = { version = "4", features = ["derive"] }
-rpassword = "7"
+rpassword = "8"
 serde_json = "1"
 ride-kernel = { workspace = true }
 ride-ratatui = { workspace = true }

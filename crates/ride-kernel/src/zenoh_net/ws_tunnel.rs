@@ -330,7 +330,7 @@ where
     let (mut local_tx, mut local_rx) = local_ws.split();
     let (mut remote_tx, mut remote_rx) = remote_ws.split();
 
-    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel(8);
 
     let l2r = async {
         loop {

@@ -148,7 +148,7 @@ describe('Dialog & Toast Motion, positioning, sizing & Stained Glass styling', (
       expect(motionEl.style.opacity).toBe('1');
       expect(overlayBackdrop.style.opacity).toBe('1');
     });
-    expect(motionEl.style.transform).toContain('translateZ(0)');
+    expect(motionEl.style.transform).toMatch(/translateZ\(0(px)?\)/);
 
     // Verify DIALOG_MOTION constants
     expect(DIALOG_MOTION.popup.initial).toEqual({ opacity: 0, y: 14, scale: 0.94 });

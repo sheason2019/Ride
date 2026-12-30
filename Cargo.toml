@@ -38,7 +38,7 @@ ride-kernel = { version = "=0.1.2-rc.2", path = "crates/ride-kernel" }
 ride-ratatui = { version = "=0.1.2-rc.2", path = "crates/ride-ratatui" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 infer = { version = "0.22", default-features = false }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks", "backup"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "backup"] }
 
 [profile.dev]
 debug = "line-tables-only"

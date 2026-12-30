@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 function makeSdk(
-  rpcCall: ReturnType<typeof vi.fn>,
+  rpcCall: (arg: { url: string; request: unknown }) => Promise<unknown>,
   initialStream: PeerStreamPayload[],
 ): RideModuleSdk {
   activeMock?.restore();
