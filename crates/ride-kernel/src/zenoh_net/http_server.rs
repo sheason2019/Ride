@@ -1,6 +1,6 @@
 //! Unified Kernel HTTP gateway (Axum) shared by Central and Peer runtimes:
 //! - Central (`GatewayMode::Central`):
-//!   - Requires `Authorization: Bearer <token>` on every endpoint (`/mq`,
+//!   - Requires `Authorization: Bearer <token>` on every endpoint (`/zenoh`,
 //!     `/blobs/{sha256}`, `<storage_key>.*`, and `X-Ride-Module: <storage_key>`).
 //!   - Strips `Authorization` and `X-Ride-Module` before invoking module
 //!     `wasi:http/handler@0.3.0` so cluster credentials never reach WASM guests.
@@ -20,26 +20,26 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, HttpBody};
-use axum::extract::ws::{WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequest, Request as AxumRequest, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use axum::response::IntoResponse;
-use futures::future::BoxFuture;
+use futures::{SinkExt, StreamExt};
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message as TungMessage;
 
 use crate::auth::{AuthGate, PeerCredential, ct_eq};
-use crate::foundation::{KernelError, ensure_rustls_provider, is_valid_sha256_hex, sha256_hex};
+use crate::foundation::{ensure_rustls_provider, is_valid_sha256_hex};
 use crate::locator::{extract_module_subdomain, is_valid_dns_label, module_origin_url};
 use crate::wasm::BusModule;
 
 pub(crate) type BlobReader = Arc<dyn Fn(&str) -> Result<Option<Vec<u8>>, String> + Send + Sync>;
 pub(crate) type HttpHandlerResolver = Arc<dyn Fn(&str) -> Option<Arc<dyn BusModule>> + Send + Sync>;
-/// Backend-provided WebSocket upgrade handler mounted on Central's `/mq` endpoint.
-pub type MqWsHandler = Arc<dyn Fn(WebSocket) -> BoxFuture<'static, ()> + Send + Sync>;
 
 const RIDE_MODULE_HEADER: &str = "x-ride-module";
 const PEER_TICKET_CONTEXT: &[u8] = b"ride-peer-http-v1|";
@@ -51,7 +51,7 @@ const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub(crate) struct CentralApex {
     pub(crate) auth: AuthGate,
-    pub(crate) mq_ws_handler: MqWsHandler,
+    pub(crate) internal_zenoh_ws_url: String,
     pub(crate) read_blob: BlobReader,
 }
 
@@ -324,11 +324,12 @@ async fn dispatch_central(
     }
 
     let path = req.uri().path();
-    if path == "/mq" && req.method() == Method::GET {
+    if path == "/zenoh" && req.method() == Method::GET {
         return match WebSocketUpgrade::from_request(req, state).await {
             Ok(ws) => {
-                let handler = Arc::clone(&apex.mq_ws_handler);
-                ws.on_upgrade(move |socket| handler(socket)).into_response()
+                let internal_url = apex.internal_zenoh_ws_url.clone();
+                ws.on_upgrade(move |socket| bridge_axum_to_zenoh(socket, internal_url))
+                    .into_response()
             }
             Err(rejection) => rejection.into_response(),
         };
@@ -544,59 +545,67 @@ fn is_hop_by_hop_header(name_lower: &str, connection_tokens: &[String]) -> bool 
     ) || connection_tokens.iter().any(|t| t == name_lower)
 }
 
-/// Fetches a content-addressed `.wasm` blob from `GET <base_url>/blobs/<sha256>`
-/// using `Authorization: Bearer <token>` and verifies its SHA-256 digest.
-pub async fn fetch_verified_http_blob(
-    base_url: &str,
-    bearer_token: &str,
-    sha256: &str,
-    timeout: Duration,
-) -> Result<Vec<u8>, KernelError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(KernelError::invalid("invalid sha256 digest"));
+async fn bridge_axum_to_zenoh(peer_ws: WebSocket, internal_url: String) {
+    let Ok((zenoh_ws, _)) = connect_async(&internal_url).await else {
+        return;
+    };
+    let (mut peer_tx, mut peer_rx) = peer_ws.split();
+    let (mut zenoh_tx, mut zenoh_rx) = zenoh_ws.split();
+
+    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+
+    let c2z = async {
+        while let Some(msg) = peer_rx.next().await {
+            match msg {
+                Ok(AxumWsMessage::Binary(data)) => {
+                    if zenoh_tx.send(TungMessage::Binary(data)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(AxumWsMessage::Ping(payload)) => {
+                    let _ = pong_tx.try_send(payload.to_vec());
+                }
+                Ok(AxumWsMessage::Pong(_) | AxumWsMessage::Text(_)) => {}
+                Ok(AxumWsMessage::Close(_)) => {
+                    let _ = zenoh_tx.send(TungMessage::Close(None)).await;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = zenoh_tx.close().await;
+    };
+
+    let z2c = async {
+        loop {
+            tokio::select! {
+                Some(payload) = pong_rx.recv() => {
+                    if peer_tx.send(AxumWsMessage::Pong(payload.into())).await.is_err() {
+                        break;
+                    }
+                }
+                next = zenoh_rx.next() => match next {
+                    Some(Ok(TungMessage::Binary(data))) => {
+                        if peer_tx.send(AxumWsMessage::Binary(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(TungMessage::Close(_))) => {
+                        let _ = peer_tx.send(AxumWsMessage::Close(None)).await;
+                        break;
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
+                }
+            }
+        }
+        let _ = peer_tx.close().await;
+    };
+
+    tokio::select! {
+        _ = c2z => {}
+        _ = z2c => {}
     }
-    let url = format!("{}/blobs/{sha256}", base_url.trim_end_matches('/'));
-    let client = proxy_http_client()
-        .map_err(|err| KernelError::Transport(format!("http client init failed: {err}")))?;
-    let resp = client
-        .get(&url)
-        .bearer_auth(bearer_token)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(|err| KernelError::Transport(format!("GET {url}: {err}")))?;
-    match resp.status() {
-        reqwest::StatusCode::OK => {}
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
-            return Err(KernelError::Unauthorized(format!(
-                "central rejected blob request for {sha256}"
-            )));
-        }
-        reqwest::StatusCode::NOT_FOUND => {
-            return Err(KernelError::NotFound(format!("blob {sha256}")));
-        }
-        reqwest::StatusCode::BAD_REQUEST => {
-            return Err(KernelError::Invalid(format!(
-                "invalid blob request {sha256}"
-            )));
-        }
-        status => {
-            return Err(KernelError::Transport(format!(
-                "GET {url} returned HTTP {status}"
-            )));
-        }
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|err| KernelError::Transport(format!("reading {url}: {err}")))?
-        .to_vec();
-    if sha256_hex(&bytes) != sha256 {
-        return Err(KernelError::Internal(format!(
-            "module blob {sha256} failed sha256 verification"
-        )));
-    }
-    Ok(bytes)
 }
 
 async fn handle_blob(apex: &CentralApex, sha256: &str) -> Response<Body> {
@@ -733,7 +742,7 @@ mod tests {
         let state = HttpState {
             mode: GatewayMode::Central(CentralApex {
                 auth,
-                mq_ws_handler: Arc::new(|_| Box::pin(async {})),
+                internal_zenoh_ws_url: "ws://127.0.0.1:1".into(),
                 read_blob: Arc::new(|_| Ok(Some(b"wasm-bytes".to_vec()))),
             }),
             resolve_http_handler: Arc::new(move |sk| {
@@ -749,7 +758,7 @@ mod tests {
 
         // 1. Every Central endpoint rejects unauthenticated or bad-token requests with 401.
         for (uri, host, mod_hdr) in [
-            ("/mq", "127.0.0.1:17433", None),
+            ("/zenoh", "127.0.0.1:17433", None),
             (
                 "/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "127.0.0.1:17433",
@@ -915,7 +924,7 @@ mod tests {
             central_listeners,
             GatewayMode::Central(CentralApex {
                 auth,
-                mq_ws_handler: Arc::new(|_| Box::pin(async {})),
+                internal_zenoh_ws_url: "ws://127.0.0.1:1".into(),
                 read_blob: Arc::new(|_| Ok(None)),
             }),
             Arc::new(move |sk| {

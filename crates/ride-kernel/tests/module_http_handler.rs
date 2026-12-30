@@ -166,16 +166,16 @@ async fn wasip3_module_captures_arbitrary_http_requests_on_its_own_subdomain_ori
         "data: chunk-1\n\ndata: chunk-2\n\n"
     );
 
-    // 3. Even kernel apex paths (/mq, /blobs/...) belong to the module on its own subdomain.
+    // 3. Even kernel apex paths (/zenoh, /blobs/...) belong to the module on its own subdomain.
     let shadow_resp = client
-        .get(format!("{}/mq", h.mod_origin))
+        .get(format!("{}/zenoh", h.mod_origin))
         .bearer_auth(&h.token)
         .send()
         .await
-        .expect("GET /mq on module subdomain");
+        .expect("GET /zenoh on module subdomain");
     assert_eq!(shadow_resp.status(), reqwest::StatusCode::OK);
     let shadow_body = shadow_resp.text().await.unwrap();
-    assert!(shadow_body.contains("path=/mq\n"), "body={shadow_body}");
+    assert!(shadow_body.contains("path=/zenoh\n"), "body={shadow_body}");
     assert!(shadow_body.contains("seq=3\n"), "body={shadow_body}");
 
     // 4. Remote sslip.io Host header and X-Ride-Module apex routing both work with Bearer auth.

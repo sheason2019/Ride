@@ -13,7 +13,9 @@ use crate::contract::{
     ContentBlock, Effort, Prompt, PromptDelta, Role, ToolCall, ToolResult, ToolResultBlock,
     ToolSpec,
 };
-use crate::ride::kernel::bus::{self, PublishOptions, PublishTarget, RequestNode, RequestOptions};
+use crate::ride::kernel::bus::{
+    self, CongestionControl, Priority, PublishOptions, PublishTarget, RequestNode, RequestOptions,
+};
 use crate::storage::types::{event_agent_id, is_coarse_event};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -179,6 +181,9 @@ pub(crate) async fn notify_event_projected(event: &AgentEvent) {
         PublishOptions {
             target: PublishTarget::Local,
             ordering_key: Some(key),
+            congestion: CongestionControl::Block,
+            priority: Priority::DataHigh,
+            express: false,
             trace_id: None,
         },
     )

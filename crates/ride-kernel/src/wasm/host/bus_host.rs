@@ -1,6 +1,6 @@
 //! Host implementation of `ride:kernel/bus` (`request`, `request-stream`,
-//! `gather`, `publish`, `subscribe`, and liveliness streams), including
-//! unforgeable call-chain propagation via `trace-id`.
+//! `gather`, `publish`, `subscribe`, and direct Zenoh liveliness streams),
+//! including unforgeable call-chain propagation via `trace-id`.
 
 use super::*;
 
@@ -57,16 +57,34 @@ fn convert_req_opts(opts: bindings::ride::kernel::bus::RequestOptions) -> Reques
 }
 
 fn convert_pub_opts(opts: bindings::ride::kernel::bus::PublishOptions) -> PublishOptions {
-    use bindings::ride::kernel::bus::PublishTarget as WitTarget;
+    use bindings::ride::kernel::bus::{
+        CongestionControl as WitCc, Priority as WitPrio, PublishTarget as WitTarget,
+    };
     let target = match opts.target {
         WitTarget::Broadcast => PublishTarget::Broadcast,
         WitTarget::Local => PublishTarget::Local,
         WitTarget::Central => PublishTarget::Central,
         WitTarget::Peer(uid) => PublishTarget::Peer(uid),
     };
+    let congestion = match opts.congestion {
+        WitCc::Drop => BusCongestion::Drop,
+        WitCc::Block => BusCongestion::Block,
+    };
+    let priority = match opts.priority {
+        WitPrio::RealTime => BusPriority::RealTime,
+        WitPrio::InteractiveHigh => BusPriority::InteractiveHigh,
+        WitPrio::InteractiveLow => BusPriority::InteractiveLow,
+        WitPrio::DataHigh => BusPriority::DataHigh,
+        WitPrio::Data => BusPriority::Data,
+        WitPrio::DataLow => BusPriority::DataLow,
+        WitPrio::Background => BusPriority::Background,
+    };
     PublishOptions {
         target,
         ordering_key: opts.ordering_key,
+        congestion,
+        priority,
+        express: opts.express,
         trace_id: opts.trace_id,
     }
 }

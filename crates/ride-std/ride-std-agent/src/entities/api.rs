@@ -10,7 +10,7 @@ use crate::contract::{
 use crate::foundation::{AgentError, failure_with_status};
 use crate::media;
 use crate::model_cache;
-use crate::ride::kernel::bus::{self, PublishOptions, PublishTarget};
+use crate::ride::kernel::bus::{self, CongestionControl, Priority, PublishOptions, PublishTarget};
 use crate::storage;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,9 @@ pub(crate) fn spawn_agents_publisher() {
                     PublishOptions {
                         target: PublishTarget::Broadcast,
                         ordering_key: None,
+                        congestion: CongestionControl::Block,
+                        priority: Priority::InteractiveLow,
+                        express: false,
                         trace_id: None,
                     },
                 )

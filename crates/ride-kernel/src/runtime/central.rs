@@ -1,4 +1,4 @@
-//! Central runtime startup, lock claim, MQ hub serving,
+//! Central runtime startup, lock claim, Zenoh router serving,
 //! embedded central management, and boot-time module isolation.
 
 use std::collections::HashSet;
@@ -13,9 +13,9 @@ use crate::auth::AuthGate;
 use crate::host::lock::{acquire_exclusive_lock, read_holder, record_holder};
 pub(crate) use crate::host::lock::{last_central_port, running_central_url};
 use crate::host::{DEFAULT_PORT, RidePaths};
-use crate::mq::MqCentral;
 use crate::shared_config::write_disk_object_atomic;
 use crate::wasm::{ModuleKey, NodeRole, Orchestrator, WasmRuntime};
+use crate::zenoh_net::ZenohCentral;
 
 static EMBEDDED_RUNTIME: Mutex<Option<KernelRuntime>> = Mutex::new(None);
 
@@ -24,9 +24,9 @@ pub(crate) struct CentralState {
     pub(crate) connectable_url: String,
     /// Periodic 5-second resource sampler aborted on Central shutdown.
     pub(crate) resource_log_abort: AbortGuard,
-    /// Hub handle is declared BEFORE `_claim` so dropping `CentralState`
-    /// shuts down the MQ hub before releasing the `central.lock` file lock.
-    pub(crate) central: Arc<MqCentral>,
+    /// Router handle is declared BEFORE `_claim` so dropping `CentralState`
+    /// shuts down the Zenoh router before releasing the `central.lock` file lock.
+    pub(crate) central: Arc<ZenohCentral>,
     pub(crate) _claim: Option<File>,
 }
 
@@ -158,13 +158,7 @@ pub(crate) async fn start_central(
         AuthGate::open(&config.paths).map_err(|err| KernelBootError::Wasm(err.to_string()))?;
     auth.admit(remote_secret)
         .map_err(|err| KernelBootError::Wasm(err.to_string()))?;
-    let backend = match config.mq_backend.take() {
-        Some(b) => b,
-        None => {
-            crate::mq::default_mq_backend().map_err(|err| KernelBootError::Wasm(err.to_string()))?
-        }
-    };
-    let opened = MqCentral::open_router_with(backend.as_ref(), config.bind, &auth)
+    let opened = ZenohCentral::open_router(config.bind, &auth)
         .await
         .map_err(|message| KernelBootError::Bind {
             addr: config.bind,
@@ -176,15 +170,16 @@ pub(crate) async fn start_central(
     let connect_id = config
         .connect_id
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(crate::mq::fresh_connect_id);
+        .unwrap_or_else(crate::zenoh_net::fresh_connect_id);
     let orchestrator = boot_orchestrator(
         &config.paths,
         NodeRole::Central,
         None,
         BootSession {
-            transport: Some(Arc::clone(&opened.transport)),
-            node_seg: crate::mq::CENTRAL_NODE_SEG.to_string(),
+            session: opened.session.clone(),
+            node_seg: crate::zenoh_proto::CENTRAL_NODE_SEG.to_string(),
             connect_id,
+            network_attached: true,
         },
         config.extensions,
         config.shared_state.clone(),
@@ -194,7 +189,7 @@ pub(crate) async fn start_central(
     .map_err(KernelBootError::Wasm)?;
 
     let blob_orch = orchestrator.clone();
-    let central = MqCentral::attach_with_http(orchestrator.clone(), opened, move |sha| {
+    let central = ZenohCentral::attach_with_http(orchestrator.clone(), opened, move |sha| {
         let Some(loader) = crate::module::bus_loader(&blob_orch.bus()) else {
             return Err("module loader unavailable".into());
         };
@@ -323,90 +318,9 @@ fn acquire_claim(paths: &RidePaths) -> Result<File, KernelBootError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasm::BusModule;
-
-    struct MockInitModule {
-        id: &'static str,
-        fail: Option<&'static str>,
-    }
-
-    impl BusModule for MockInitModule {
-        fn manifest(&self) -> crate::wasm::ModuleManifest {
-            crate::wasm::ModuleManifest::new(self.id)
-        }
-
-        fn start(
-            &self,
-            _bus: &crate::wasm::Bus,
-        ) -> futures::future::BoxFuture<'_, Result<(), String>> {
-            let fail = self.fail;
-            Box::pin(async move { fail.map_or(Ok(()), |err| Err(err.to_string())) })
-        }
-    }
-
-    #[tokio::test]
-    async fn init_boot_modules_isolates_failing_installed_module_and_keeps_healthy_modules() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RidePaths::new(dir.path());
-
-        let healthy_dirs = crate::module::ModuleDirs::new(&paths, "local/healthy-module");
-        let mut healthy_state = crate::module::ModuleState::new("local/healthy-module", "0.1.0");
-        healthy_state.last_error = Some("stale error".into());
-        healthy_state
-            .save(&healthy_dirs.state())
-            .expect("save healthy state");
-
-        let broken_dirs = crate::module::ModuleDirs::new(&paths, "local/broken-module");
-        let broken_state = crate::module::ModuleState::new("local/broken-module", "0.1.0");
-        broken_state
-            .save(&broken_dirs.state())
-            .expect("save broken state");
-
-        let wasm = global_wasm_runtime().expect("wasm runtime").clone();
-        let loader = Arc::new(crate::module::ModuleLoader::new(
-            crate::module::LoaderContext::new(wasm, paths.clone(), NodeRole::Central),
-        ));
-        let orchestrator = Orchestrator::new();
-        crate::module::mount_module_loader(&orchestrator, loader);
-        let bus = orchestrator.bus();
-
-        bus.mount_local(Arc::new(MockInitModule {
-            id: "local/healthy-module",
-            fail: None,
-        }))
-        .expect("mount healthy");
-        bus.mount_local(Arc::new(MockInitModule {
-            id: "local/broken-module",
-            fail: Some("acl denied"),
-        }))
-        .expect("mount broken fail");
-
-        init_boot_modules(&orchestrator, true)
-            .await
-            .expect("failing installed module is isolated rather than aborting boot");
-
-        assert!(bus.is_mounted("local/healthy-module"));
-        assert!(!bus.is_mounted("local/broken-module"));
-
-        let healthy_after = crate::module::ModuleState::load(&healthy_dirs.state())
-            .expect("load healthy")
-            .expect("healthy state");
-        assert_eq!(healthy_after.last_error, None);
-
-        let broken_after = crate::module::ModuleState::load(&broken_dirs.state())
-            .expect("load broken")
-            .expect("broken state");
-        let recorded = broken_after.last_error.expect("broken last_error recorded");
-        assert!(recorded.contains("local/broken-module"), "{recorded}");
-        assert!(recorded.contains("acl denied"), "{recorded}");
-    }
-}
-
-#[cfg(all(test, feature = "mq-zenoh"))]
-mod mq_tests {
-    use super::*;
     use crate::auth::PeerCredential;
     use crate::module::ModuleRpcExt;
+    use crate::wasm::BusModule;
     use std::net::SocketAddr;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -420,7 +334,7 @@ mod mq_tests {
         .expect("empty central starts");
         assert!(
             server.orchestrator().bus().central_link().is_some(),
-            "central MQ transport must be open even with zero modules installed"
+            "central Zenoh router must be open even with zero modules installed"
         );
         let peer = KernelRuntime::start(
             KernelConfig::peer(format!("http://127.0.0.1:{}", server.port().unwrap()))
@@ -519,13 +433,13 @@ mod mq_tests {
         assert_eq!(entry.wasm_sha256, expected_sha);
         assert_eq!(entry.wasm_size, wasm_bytes.len() as u64);
 
-        let fetched = crate::mq::MqClient::new(h.base_url.clone(), h.cred.clone())
+        let fetched = crate::zenoh_net::ZenohRpc::new(h.base_url.clone(), h.cred.clone())
             .fetch_blob(&expected_sha)
             .await
             .expect("authenticated http blob fetch");
         assert_eq!(fetched, wasm_bytes);
 
-        let unauth = crate::mq::MqClient::new(
+        let unauth = crate::zenoh_net::ZenohRpc::new(
             h.base_url.clone(),
             crate::auth::PeerCredential::Token("invalid-token".into()),
         )
@@ -535,7 +449,7 @@ mod mq_tests {
         assert!(unauth.is_unauthorized(), "expected 401, got {unauth:?}");
 
         let wrong_token = crate::auth::derive_remote_token("wrong-secret").unwrap();
-        let unauth_valid_fmt = crate::mq::MqClient::new(
+        let unauth_valid_fmt = crate::zenoh_net::ZenohRpc::new(
             h.base_url.clone(),
             crate::auth::PeerCredential::Token(Arc::from(wrong_token)),
         )
@@ -548,13 +462,13 @@ mod mq_tests {
         );
 
         let unknown_sha = "0".repeat(64);
-        let missing = crate::mq::MqClient::new(h.base_url.clone(), h.cred.clone())
+        let missing = crate::zenoh_net::ZenohRpc::new(h.base_url.clone(), h.cred.clone())
             .fetch_blob(&unknown_sha)
             .await
             .expect_err("missing blob returns 404");
         assert_eq!(missing.code(), "not_found");
 
-        let bad_sha = crate::mq::MqClient::new(h.base_url.clone(), h.cred.clone())
+        let bad_sha = crate::zenoh_net::ZenohRpc::new(h.base_url.clone(), h.cred.clone())
             .fetch_blob("not-a-sha")
             .await
             .expect_err("bad sha returns invalid_request");
@@ -645,6 +559,25 @@ mod mq_tests {
         assert_eq!(peer_resp.text().await.unwrap(), "hello-mod");
     }
 
+    struct MockInitModule {
+        id: &'static str,
+        fail: Option<&'static str>,
+    }
+
+    impl BusModule for MockInitModule {
+        fn manifest(&self) -> crate::wasm::ModuleManifest {
+            crate::wasm::ModuleManifest::new(self.id)
+        }
+
+        fn start(
+            &self,
+            _bus: &crate::wasm::Bus,
+        ) -> futures::future::BoxFuture<'_, Result<(), String>> {
+            let fail = self.fail;
+            Box::pin(async move { fail.map_or(Ok(()), |err| Err(err.to_string())) })
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn central_boots_and_accepts_peer_link_when_installed_module_is_corrupt() {
         let dir = tempfile::tempdir().unwrap();
@@ -682,6 +615,63 @@ mod mq_tests {
 
         drop(peer);
         drop(server);
+    }
+
+    #[tokio::test]
+    async fn init_boot_modules_isolates_failing_installed_module_and_keeps_healthy_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RidePaths::new(dir.path());
+
+        let healthy_dirs = crate::module::ModuleDirs::new(&paths, "local/healthy-module");
+        let mut healthy_state = crate::module::ModuleState::new("local/healthy-module", "0.1.0");
+        healthy_state.last_error = Some("stale error".into());
+        healthy_state
+            .save(&healthy_dirs.state())
+            .expect("save healthy state");
+
+        let broken_dirs = crate::module::ModuleDirs::new(&paths, "local/broken-module");
+        let broken_state = crate::module::ModuleState::new("local/broken-module", "0.1.0");
+        broken_state
+            .save(&broken_dirs.state())
+            .expect("save broken state");
+
+        let wasm = global_wasm_runtime().expect("wasm runtime").clone();
+        let loader = Arc::new(crate::module::ModuleLoader::new(
+            crate::module::LoaderContext::new(wasm, paths.clone(), NodeRole::Central),
+        ));
+        let orchestrator = Orchestrator::new();
+        crate::module::mount_module_loader(&orchestrator, loader);
+        let bus = orchestrator.bus();
+
+        bus.mount_local(Arc::new(MockInitModule {
+            id: "local/healthy-module",
+            fail: None,
+        }))
+        .expect("mount healthy");
+        bus.mount_local(Arc::new(MockInitModule {
+            id: "local/broken-module",
+            fail: Some("acl denied"),
+        }))
+        .expect("mount broken fail");
+
+        init_boot_modules(&orchestrator, true)
+            .await
+            .expect("failing installed module is isolated rather than aborting boot");
+
+        assert!(bus.is_mounted("local/healthy-module"));
+        assert!(!bus.is_mounted("local/broken-module"));
+
+        let healthy_after = crate::module::ModuleState::load(&healthy_dirs.state())
+            .expect("load healthy")
+            .expect("healthy state");
+        assert_eq!(healthy_after.last_error, None);
+
+        let broken_after = crate::module::ModuleState::load(&broken_dirs.state())
+            .expect("load broken")
+            .expect("broken state");
+        let recorded = broken_after.last_error.expect("broken last_error recorded");
+        assert!(recorded.contains("local/broken-module"), "{recorded}");
+        assert!(recorded.contains("acl denied"), "{recorded}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -742,8 +732,8 @@ mod mq_tests {
             Ok(&b"caller=host/host;seed=cold-boot"[..])
         );
 
-        if let Some(mq_peer) = h.peer.peer_mq() {
-            mq_peer
+        if let Some(zpeer) = h.peer.peer_zpeer() {
+            zpeer
                 .wait_linked(std::time::Duration::from_secs(5))
                 .await
                 .expect("peer linked");

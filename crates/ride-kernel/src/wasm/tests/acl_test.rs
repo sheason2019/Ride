@@ -432,22 +432,24 @@ async fn module_channel_state_drops_non_host_module_change_notice() {
     let ch = crate::module::channel::ModuleChannel::new(bus.clone(), state);
     let mut rx = ch.changes();
 
+    let forged_key = crate::zenoh_proto::bus_pub_key(crate::module::MODULES_CHANNEL).unwrap();
+    let forged_meta = serde_json::to_vec(&crate::zenoh_proto::WirePubMeta {
+        caller: "local/attacker".into(),
+        call_chain: Vec::new(),
+        peer: None,
+    })
+    .unwrap();
     let forged_payload = serde_json::to_vec(&crate::module::ModuleChangeNotice {
         generation: 99,
         changed_modules: vec!["local/fake".into()],
         modules: Vec::new(),
     })
     .unwrap();
-    bus.deliver_local_publish(
-        DeliveryMeta {
-            channel: crate::module::MODULES_CHANNEL.into(),
-            caller: ModuleKey::new("local/attacker"),
-            peer: None,
-            call_chain: vec![ModuleKey::new("local/attacker")],
-        },
-        forged_payload,
-        false,
-    );
+    bus.session()
+        .put(&forged_key, forged_payload)
+        .attachment(forged_meta)
+        .await
+        .unwrap();
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(rx.try_recv().is_err());
@@ -508,18 +510,9 @@ async fn concrete_builtin_allow_subscribe_not_shadowed_by_wildcard_approve() {
 
 #[tokio::test]
 async fn declare_patterns_omits_pattern_when_remote_or_queryable_decl_fails() {
-    let broker = crate::mq::rpc_layer::test_broker::InMemoryMqBroker::default();
-    let client = broker.connect();
-    let mq: Arc<dyn crate::mq::MqTransport> = client.clone();
-    let orch = Orchestrator::with_mq(
-        NodeRole::Central,
-        Arc::clone(&mq),
-        crate::mq::CENTRAL_NODE_SEG.into(),
-        "declfail".into(),
-    )
-    .await
-    .unwrap();
+    let orch = Orchestrator::new();
     let bus = orch.bus();
+    let key = ModuleKey::new("local/decl-fail");
     let stub = Arc::new(ContractStub {
         manifest: ModuleManifest::new("local/decl-fail"),
         grants: PermissionGrants::new(),
@@ -527,13 +520,20 @@ async fn declare_patterns_omits_pattern_when_remote_or_queryable_decl_fails() {
         reply: Vec::new(),
     }) as Arc<dyn BusModule>;
     let (pub_tx, _pub_rx) = tokio::sync::mpsc::unbounded_channel();
-    // Close the MQ transport so remote broadcast subscription fails on a valid pattern.
-    mq.close().await;
-    let decls = crate::wasm::lifecycle::declare_remote_patterns_async(
+    // Close the Zenoh session so subscriber/queryable declaration itself fails on a valid pattern.
+    bus.session().close().await.unwrap();
+    let grants = PermissionGrants::new();
+    let decls = crate::wasm::lifecycle::declare_patterns_async(
         &bus,
-        &stub,
-        &pub_tx,
+        crate::wasm::lifecycle::PatternTarget {
+            key: &key,
+            instance_id: None,
+            module: &stub,
+            grants: &grants,
+            pub_tx: &pub_tx,
+        },
         vec!["demo/events".to_string()],
+        true,
     )
     .await;
     assert!(

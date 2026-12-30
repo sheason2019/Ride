@@ -1,12 +1,13 @@
-//! Host-owned application authentication tokens (`<ride_home>/secret` and
-//! derived remote tokens `rc1_...`) used for Central Bearer authentication
-//! and MQ backend credentials.
+//! Native Zenoh `auth_usrpwd` application credentials owned by the host.
 //!
-//! Transport encryption (TLS) is terminated at the gateway / tunnel layer
-//! rather than by self-signed central certificates.
+//! Each home keeps a private 32-byte random token in `<ride_home>/secret`.
+//! Remote access derives a deterministic token (`rc1_...`) from `remote_secret`
+//! and derives the Zenoh `auth_usrpwd` password from it. Transport encryption
+//! (TLS) is terminated at the gateway / tunnel layer rather than by self-signed
+//! central certificates.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use base64::engine::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -18,6 +19,7 @@ use crate::host::RidePaths;
 
 pub const TOKEN_PREFIX: &str = "rc1_";
 const CRED_CONTEXT: &[u8] = b"ride-cred-v1|";
+const USRPWD_CONTEXT: &[u8] = b"ride-usrpwd-v1|";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
@@ -31,13 +33,31 @@ pub enum CredentialError {
     Secret(String),
 }
 
-type AdmitHook = Arc<dyn Fn(&AuthGate) -> Result<(), CredentialError> + Send + Sync>;
+#[derive(Clone, Debug)]
+pub struct RouterAuth {
+    pub dict_path: PathBuf,
+}
+
+#[derive(Clone)]
+pub struct PeerAuth {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for PeerAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerAuth")
+            .field("user", &self.user)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
 
 fn format_token(bytes: &[u8; 32]) -> String {
     format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
-pub(crate) fn parse_token_bytes(token: &str) -> Result<[u8; 32], CredentialError> {
+fn parse_token_bytes(token: &str) -> Result<[u8; 32], CredentialError> {
     let encoded = token
         .trim()
         .strip_prefix(TOKEN_PREFIX)
@@ -50,7 +70,7 @@ pub(crate) fn parse_token_bytes(token: &str) -> Result<[u8; 32], CredentialError
         .map_err(|_| CredentialError::Secret("invalid session token length".into()))
 }
 
-pub(crate) fn sha256_tagged(context: &[u8], data: &[u8]) -> [u8; 32] {
+fn sha256_tagged(context: &[u8], data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(context);
     hasher.update(data);
@@ -65,7 +85,12 @@ pub fn derive_remote_token(secret: &str) -> Result<String, CredentialError> {
     Ok(format_token(&digest))
 }
 
-pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), std::io::Error> {
+pub fn usrpwd_password_for_token(token: &str) -> Result<String, CredentialError> {
+    let raw = parse_token_bytes(token)?;
+    Ok(URL_SAFE_NO_PAD.encode(sha256_tagged(USRPWD_CONTEXT, &raw)))
+}
+
+fn write_private_file(path: &Path, contents: &[u8]) -> Result<(), std::io::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -115,14 +140,13 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// The central's application-authentication authority (unified HTTP Bearer
-/// token verification and backend credential sync).
+/// The central's application-authentication authority (Zenoh `auth_usrpwd`
+/// and unified HTTP Bearer token verification for all Central endpoints).
 #[derive(Clone)]
 pub struct AuthGate {
     paths: RidePaths,
     home_token: Arc<str>,
     remote_token: Arc<RwLock<Option<Arc<str>>>>,
-    admit_hooks: Arc<Mutex<Vec<AdmitHook>>>,
 }
 
 impl AuthGate {
@@ -132,39 +156,11 @@ impl AuthGate {
             paths: paths.clone(),
             home_token: Arc::from(home_token),
             remote_token: Arc::default(),
-            admit_hooks: Arc::default(),
         })
-    }
-
-    pub fn paths(&self) -> &RidePaths {
-        &self.paths
     }
 
     pub fn home_token(&self) -> &str {
         &self.home_token
-    }
-
-    pub fn remote_token(&self) -> Option<Arc<str>> {
-        self.remote_token
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    /// Registers a backend synchronization hook invoked immediately and on every
-    /// subsequent [`Self::admit`] update (used by MQ backends that persist an
-    /// auxiliary credential dictionary).
-    pub fn register_admit_hook(
-        &self,
-        hook: impl Fn(&AuthGate) -> Result<(), CredentialError> + Send + Sync + 'static,
-    ) -> Result<(), CredentialError> {
-        let hook: AdmitHook = Arc::new(hook);
-        hook(self)?;
-        self.admit_hooks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(hook);
-        Ok(())
     }
 
     pub fn verify_bearer(&self, token: &str) -> bool {
@@ -175,7 +171,12 @@ impl AuthGate {
         if ct_eq(trimmed.as_bytes(), self.home_token.as_bytes()) {
             return true;
         }
-        self.remote_token()
+        let remote = self
+            .remote_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        remote
             .as_deref()
             .is_some_and(|rt| ct_eq(trimmed.as_bytes(), rt.as_bytes()))
     }
@@ -187,20 +188,33 @@ impl AuthGate {
             None => None,
         };
         *self.remote_token.write().unwrap_or_else(|e| e.into_inner()) = next;
-        let hooks = self
-            .admit_hooks
-            .lock()
+        let _ = self.router_auth()?;
+        Ok(())
+    }
+
+    pub fn router_auth(&self) -> Result<RouterAuth, CredentialError> {
+        let remote = self
+            .remote_token
+            .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        for hook in hooks {
-            hook(self)?;
+
+        let local_pwd = usrpwd_password_for_token(&self.home_token)?;
+        let mut dict = format!("local:{local_pwd}\n");
+        if let Some(rt) = remote.as_deref() {
+            let remote_pwd = usrpwd_password_for_token(rt)?;
+            dict.push_str(&format!("remote:{remote_pwd}\n"));
         }
-        Ok(())
+
+        let dict_path = self.paths.auth_usrpwd_dict();
+        write_private_file(&dict_path, dict.as_bytes())?;
+
+        Ok(RouterAuth { dict_path })
     }
 }
 
-/// The credential a peer or CLI client presents when connecting to Central
-/// (`/mq` WebSocket and `/blobs/*` downloads).
+/// The credential a peer dialer presents during Zenoh `auth_usrpwd` handshake
+/// and authenticated HTTP `/blobs/*` downloads.
 #[derive(Clone)]
 pub enum PeerCredential {
     /// Local home secret (`<ride_home>/secret`).
@@ -224,10 +238,6 @@ impl PeerCredential {
         Ok(Self::Home(paths.clone()))
     }
 
-    pub fn is_home(&self) -> bool {
-        matches!(self, Self::Home(_))
-    }
-
     pub fn bearer_token(&self) -> Result<String, KernelError> {
         match self {
             Self::Home(paths) => read_or_create_home_token(&paths.auth_secret())
@@ -236,6 +246,29 @@ impl PeerCredential {
                 let _ = parse_token_bytes(raw)
                     .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
                 Ok(raw.trim().to_string())
+            }
+        }
+    }
+
+    pub fn peer_auth(&self) -> Result<PeerAuth, KernelError> {
+        match self {
+            Self::Home(paths) => {
+                let home_token = read_or_create_home_token(&paths.auth_secret())
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                let password = usrpwd_password_for_token(&home_token)
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                Ok(PeerAuth {
+                    user: "local".to_string(),
+                    password,
+                })
+            }
+            Self::Token(raw) => {
+                let password = usrpwd_password_for_token(raw)
+                    .map_err(|err| KernelError::Unauthorized(err.to_string()))?;
+                Ok(PeerAuth {
+                    user: "remote".to_string(),
+                    password,
+                })
             }
         }
     }
@@ -251,7 +284,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_token_is_deterministic_and_rejects_invalid_inputs() {
+    fn remote_token_and_password_are_deterministic_and_reject_invalid_inputs() {
         assert!(derive_remote_token("").is_err());
         let t1 = derive_remote_token("s3cr3t").unwrap();
         let t2 = derive_remote_token("s3cr3t").unwrap();
@@ -259,35 +292,36 @@ mod tests {
         assert_eq!(t1, t2);
         assert_ne!(t1, other);
         assert!(t1.starts_with(TOKEN_PREFIX));
+
+        let p1 = usrpwd_password_for_token(&t1).unwrap();
+        let p2 = usrpwd_password_for_token(&t2).unwrap();
+        let p_other = usrpwd_password_for_token(&other).unwrap();
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p_other);
+
+        assert!(usrpwd_password_for_token("").is_err());
+        assert!(usrpwd_password_for_token("bad-token").is_err());
         assert!(
             PeerCredential::Token("bad-token".into())
-                .bearer_token()
+                .peer_auth()
                 .unwrap_err()
                 .is_unauthorized()
         );
     }
 
     #[test]
-    fn auth_gate_verifies_home_and_remote_tokens_and_invokes_admit_hooks() {
+    fn auth_gate_writes_private_secret_and_usrpwd_dict() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RidePaths::new(dir.path());
         let gate = AuthGate::open(&paths).unwrap();
-        assert!(gate.verify_bearer(gate.home_token()));
-        assert!(!gate.verify_bearer("bad-token"));
-
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let calls_c = Arc::clone(&calls);
-        gate.register_admit_hook(move |_| {
-            calls_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        gate.admit(None).unwrap();
+        let dict_local = std::fs::read_to_string(paths.auth_usrpwd_dict()).unwrap();
+        assert!(dict_local.contains("local:"));
+        assert!(!dict_local.contains("remote:"));
 
         gate.admit(Some("secret-pass".into())).unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        let remote = derive_remote_token("secret-pass").unwrap();
-        assert!(gate.verify_bearer(&remote));
-        assert_eq!(gate.remote_token().as_deref(), Some(remote.as_str()));
+        let dict_remote = std::fs::read_to_string(paths.auth_usrpwd_dict()).unwrap();
+        assert!(dict_remote.contains("local:"));
+        assert!(dict_remote.contains("remote:"));
     }
 }

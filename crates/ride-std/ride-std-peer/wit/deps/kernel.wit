@@ -102,10 +102,30 @@ interface bus {
         peer(string),
     }
 
+    /// Zenoh transport congestion-control policy.
+    enum congestion-control {
+        drop,
+        block,
+    }
+
+    /// Zenoh traffic priority class.
+    enum priority {
+        real-time,
+        interactive-high,
+        interactive-low,
+        data-high,
+        data,
+        data-low,
+        background,
+    }
+
     /// Options governing `publish`.
     record publish-options {
         target: publish-target,
         ordering-key: option<string>,
+        congestion: congestion-control,
+        priority: priority,
+        express: bool,
         trace-id: option<u64>,
     }
 
@@ -163,10 +183,10 @@ interface bus {
     /// 3. Scatter-gather across all matching subscribers within `opts.scope`.
     gather: async func(channel: string, payload: list<u8>, opts: gather-options) -> result<list<contribution>, string>;
 
-    /// 4. Pub/Sub message emission with explicit routing scope.
+    /// 4. Pub/Sub message emission with explicit routing scope and Zenoh QoS.
     publish: async func(channel: string, payload: list<u8>, opts: publish-options) -> result<_, string>;
 
-    /// 5. Dynamic topic channel subscription (`*` single-segment, trailing `**` multi-segment).
+    /// 5. Dynamic KeyExpr channel subscription (`*` single-segment, `**` multi-segment).
     /// Dropping the returned `stream<delivery>` unsubscribes immediately.
     subscribe: async func(channel: string) -> result<stream<delivery>, string>;
 

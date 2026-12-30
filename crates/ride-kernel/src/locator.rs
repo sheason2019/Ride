@@ -81,14 +81,14 @@ pub fn normalize_locator(typed: &str) -> Result<String, String> {
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
-/// Derives the central's `/mq` WebSocket URL (`ws://.../mq` or `wss://.../mq`)
+/// Derives the central's `/zenoh` WebSocket URL (`ws://.../zenoh` or `wss://.../zenoh`)
 /// from a normalized HTTP(S) base URL.
-pub fn mq_ws_url(base_http_url: &str) -> Result<String, String> {
+pub fn zenoh_ws_url(base_http_url: &str) -> Result<String, String> {
     let normalized = normalize_locator(base_http_url)?;
     let ws = if let Some(rest) = normalized.strip_prefix("https://") {
-        format!("wss://{rest}/mq")
+        format!("wss://{rest}/zenoh")
     } else if let Some(rest) = normalized.strip_prefix("http://") {
-        format!("ws://{rest}/mq")
+        format!("ws://{rest}/zenoh")
     } else {
         return Err(format!("invalid central HTTP URL `{base_http_url}`"));
     };

@@ -2,7 +2,7 @@
 
 use clap::ValueEnum;
 use ride_kernel::{
-    ModuleRpcExt, MqClient, PermissionDecision, PermissionRpcExt, RuntimeApprovalDecision,
+    ModuleRpcExt, PermissionDecision, PermissionRpcExt, RuntimeApprovalDecision, ZenohRpc,
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -42,7 +42,7 @@ impl From<RuntimeDecisionArg> for RuntimeApprovalDecision {
 }
 
 pub(super) async fn run_permissions(
-    peer: &MqClient,
+    peer: &ZenohRpc,
     filter_id: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let pending = peer.list_pending().await?;

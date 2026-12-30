@@ -14,7 +14,6 @@ pub mod host;
 pub mod identity;
 pub mod locator;
 pub mod module;
-pub mod mq;
 pub mod permission_broker;
 pub mod permissions;
 pub mod runtime;
@@ -23,6 +22,8 @@ pub mod shared_state;
 mod standard_licenses;
 pub mod storage;
 pub mod wasm;
+pub mod zenoh_net;
+pub mod zenoh_proto;
 
 pub use asyncapi::{
     AsyncApiChannel, AsyncApiComponents, AsyncApiInfo, AsyncApiOperation, AsyncApiReply,
@@ -30,9 +31,9 @@ pub use asyncapi::{
     OperationMode, PayloadValidator,
 };
 pub use auth::{
-    AuthGate, CentralEntry, CentralPrefsSnapshot, CredentialError, PeerCredential,
-    derive_remote_token, forget_central, list_centrals, load_central_prefs, peer_connect_id,
-    remember_central, remember_token, set_current_central, stored_token,
+    AuthGate, CentralEntry, CentralPrefsSnapshot, CredentialError, PeerAuth, PeerCredential,
+    RouterAuth, derive_remote_token, forget_central, list_centrals, load_central_prefs,
+    peer_connect_id, remember_central, remember_token, set_current_central, stored_token,
 };
 pub use build_info::{BUILD_INFO, BUILD_VERSION_LONG, BuildInfo, REPO_URL};
 
@@ -45,12 +46,6 @@ pub use module::{
     RemoteModulePreview, SemVer, bus_loader, mount_module_loader, storage_key, version_satisfies,
 };
 
-pub use mq::{
-    CentralPresence, CentralPresenceWatcher, MqBackend, MqCentral, MqClient, MqLivelinessToken,
-    MqPeer, MqSubscription, MqTransport, OpenedCentralMq, OpenedPeerMq, PeerTransportEvent,
-    PeerTransportWatcher, ProbeReply, default_mq_backend, local_locator, locator_is_loopback,
-    login, login_with_backend, mq_ws_url, normalize_locator, probe, probe_with_backend,
-};
 pub use permission_broker::{
     ApprovalBroker, DEFAULT_PROMPT_TIMEOUT, PermissionChannel, PermissionOp, PermissionRpcExt,
     mount_permission_control,
@@ -61,6 +56,10 @@ pub use permissions::{
     RuntimeApprovalDecision, VIRTUAL_CLIPBOARD_READ, VIRTUAL_CLIPBOARD_WRITE, VIRTUAL_HOST_ENV,
     VIRTUAL_HOST_EXEC, VIRTUAL_HOST_FS, builtin_kernel_definitions, grants_allow,
     is_channel_allowed, lookup_grant, requires_wasi_reinstantiate, resolve_channel_definition,
+};
+pub use zenoh_net::{
+    CentralPresence, CentralPresenceWatcher, ProbeReply, ZenohRpc, local_locator,
+    locator_is_loopback, login, normalize_locator, probe,
 };
 
 pub use runtime::{
@@ -93,7 +92,7 @@ pub use about::{
     AggregatedDependency, CentralAboutInfo, DeclaredDependency, InstalledModuleLicense,
     LicenseGroup, LicenseManifest,
 };
-/// Install the `ring` provider as the process-wide rustls default. TLS
+/// Install the `ring` provider as the process-wide rustls default. Zenoh TLS/QUIC
 /// transports and OCI clients read it via `CryptoProvider::get_default()`;
 /// idempotent across calls.
 pub use foundation::ensure_rustls_provider;
