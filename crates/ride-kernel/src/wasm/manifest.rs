@@ -2,11 +2,13 @@
 //! `1 OCI Package = 1 Module` declaration of canonical identity, optional WASM/
 //! assets, meta-package `packages` preset list, and embedded AsyncAPI 3.0 contract.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::asyncapi::{AsyncApiSpec, CompiledAsyncApi};
 use crate::foundation::{NodeRole, PROTOCOL_VERSION, default_protocol};
-use crate::identity::{CanonicalId, PackageDependency};
+use crate::identity::{CanonicalId, PackageDependency, version_satisfies};
 use crate::permissions::PermissionGrants;
 
 /// Unified declarative manifest of one OCI module package or kernel-native module,
@@ -18,6 +20,10 @@ pub struct ModuleManifest {
     pub version: String,
     #[serde(default = "default_protocol")]
     pub protocol: String,
+    /// Optional declarative shell compatibility constraints (`shell_id -> SemVerReq`),
+    /// e.g. `{ "tauri": "^0.1.0", "ratatui": "^0.1.0" }`. Used for gentle warnings only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shells: BTreeMap<String, String>,
     /// Essential platform packages stay enabled and shells refuse disable/remove.
     #[serde(default)]
     pub essential: bool,
@@ -44,14 +50,17 @@ impl<'de> Deserialize<'de> for ModuleManifest {
     where
         D: serde::Deserializer<'de>,
     {
+        // Intentionally omits `deny_unknown_fields` so older hosts stay forward-compatible
+        // when future manifests add additive top-level metadata (see `docs/compatibility.md`).
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct RawManifest {
             id: String,
             #[serde(default = "default_protocol")]
             version: String,
             #[serde(default = "default_protocol")]
             protocol: String,
+            #[serde(default)]
+            shells: BTreeMap<String, String>,
             #[serde(default)]
             essential: bool,
             #[serde(default)]
@@ -74,6 +83,7 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             id: raw.id,
             version: raw.version,
             protocol: raw.protocol,
+            shells: raw.shells,
             essential: raw.essential,
             wasm: raw.wasm,
             assets: raw.assets,
@@ -89,6 +99,7 @@ impl PartialEq for ModuleManifest {
         self.id == other.id
             && self.version == other.version
             && self.protocol == other.protocol
+            && self.shells == other.shells
             && self.essential == other.essential
             && self.wasm == other.wasm
             && self.assets == other.assets
@@ -99,12 +110,28 @@ impl PartialEq for ModuleManifest {
 
 impl Eq for ModuleManifest {}
 
+/// Known top-level JSON fields recognized by `ModuleManifest`.
+/// Runtime parsing intentionally ignores unknown keys for forward compatibility,
+/// while authoring tools (`ride module check`) warn on keys outside this list.
+const KNOWN_TOP_LEVEL_FIELDS: &[&str] = &[
+    "id",
+    "version",
+    "protocol",
+    "shells",
+    "essential",
+    "wasm",
+    "assets",
+    "packages",
+    "asyncapi",
+];
+
 impl ModuleManifest {
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             version: PROTOCOL_VERSION.to_string(),
             protocol: PROTOCOL_VERSION.to_string(),
+            shells: BTreeMap::new(),
             essential: false,
             wasm: None,
             assets: None,
@@ -117,6 +144,31 @@ impl ModuleManifest {
     pub fn with_version(mut self, version: impl Into<String>) -> Self {
         self.version = version.into();
         self
+    }
+
+    /// Returns sorted non-blocking warnings for top-level JSON keys in `raw_json`
+    /// that are not recognized by this kernel version (catching typos in authoring
+    /// tools without rejecting future additive metadata at runtime).
+    pub fn unknown_top_level_field_warnings(raw_json: &str) -> Vec<String> {
+        let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(raw_json)
+        else {
+            return Vec::new();
+        };
+        let mut unknown: Vec<&str> = map
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !KNOWN_TOP_LEVEL_FIELDS.contains(k))
+            .collect();
+        unknown.sort_unstable();
+        unknown
+            .into_iter()
+            .map(|key| {
+                format!(
+                    "unknown top-level field `{key}` in module.json (ignored at runtime for forward compatibility)"
+                )
+            })
+            .collect()
     }
 
     pub fn with_wasm(mut self, wasm: impl Into<String>) -> Self {
@@ -202,12 +254,15 @@ impl ModuleManifest {
         let mut manifest: Self = serde_json::from_str(raw).map_err(|err| err.to_string())?;
         let canonical = CanonicalId::parse(&manifest.id)?;
         manifest.id = canonical.into_string();
-        if manifest.protocol != PROTOCOL_VERSION {
+        manifest.protocol = manifest.protocol.trim().to_string();
+        validate_protocol_requirement(&manifest.id, &manifest.protocol)?;
+        if !version_satisfies(PROTOCOL_VERSION, &manifest.protocol) {
             return Err(format!(
-                "module `{}` targets kernel protocol `{}`, expected `{PROTOCOL_VERSION}`",
+                "module `{}` targets kernel protocol `{}`, incompatible with `{PROTOCOL_VERSION}`",
                 manifest.id, manifest.protocol
             ));
         }
+        validate_shell_requirements(&manifest.id, &mut manifest.shells)?;
         if manifest.version.trim().is_empty() {
             return Err(format!("module `{}` has an empty version", manifest.id));
         }
@@ -278,29 +333,118 @@ fn is_safe_manifest_rel(raw: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'))
 }
 
-/// Whether two WIT interface names are Semver-compatible.
-pub fn wit_interface_matches(a: &str, b: &str) -> bool {
-    if a == b {
+pub(crate) fn validate_protocol_requirement(module_id: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("module `{module_id}` has an empty `protocol`"));
+    }
+    let req = semver::VersionReq::parse(trimmed).map_err(|err| {
+        format!("module `{module_id}` has invalid `protocol` requirement `{raw}`: {err}")
+    })?;
+    if req.comparators.iter().any(|c| !c.pre.is_empty()) {
+        return Err(format!(
+            "module `{module_id}` `protocol` `{raw}` must not contain pre-release tags"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_shell_requirements(
+    module_id: &str,
+    shells: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let mut normalized = BTreeMap::new();
+    for (raw_id, raw_req) in std::mem::take(shells) {
+        let shell_id = raw_id.trim().to_ascii_lowercase();
+        if shell_id.is_empty()
+            || !shell_id.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            })
+        {
+            return Err(format!(
+                "module `{module_id}` has invalid shell id `{raw_id}` in `shells`"
+            ));
+        }
+        let req = raw_req.trim().to_string();
+        if req.is_empty() {
+            return Err(format!(
+                "module `{module_id}` has an empty version constraint for shell `{shell_id}`"
+            ));
+        }
+        if req != "*" {
+            semver::VersionReq::parse(&req).map_err(|err| {
+                format!(
+                    "module `{module_id}` has invalid SemVer requirement `{raw_req}` for shell `{shell_id}`: {err}"
+                )
+            })?;
+        }
+        normalized.insert(shell_id, req);
+    }
+    *shells = normalized;
+    Ok(())
+}
+
+/// Returns a human-readable warning when a remote kernel's `PROTOCOL_VERSION`
+/// differs from `local_protocol`.
+pub fn kernel_protocol_mismatch_warning(
+    remote_protocol: &str,
+    local_protocol: &str,
+) -> Option<String> {
+    let remote = remote_protocol.trim();
+    let local = local_protocol.trim();
+    (remote != local).then(|| format!("local kernel speaks {local}"))
+}
+
+/// Evaluates a module's declared `protocol` requirement and `shells` map against
+/// `local_protocol` and `local_version` for the given `shell_ids`, returning
+/// non-blocking compatibility warnings (empty when satisfied).
+pub fn module_compatibility_warnings<'a>(
+    protocol: Option<&str>,
+    shells: impl IntoIterator<Item = (&'a str, &'a str)>,
+    local_protocol: &str,
+    shell_ids: &[&str],
+    local_version: &str,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Some(mod_proto) = protocol.map(str::trim).filter(|s| !s.is_empty())
+        && !version_satisfies(local_protocol, mod_proto)
+    {
+        warnings.push(format!(
+            "declares protocol `{mod_proto}`, current kernel is `{local_protocol}`"
+        ));
+    }
+    for (shell_id, req) in shells {
+        if shell_ids.contains(&shell_id) && !version_satisfies(local_version, req) {
+            warnings.push(format!(
+                "declares shell `{shell_id}` `{req}`, current `{shell_id}` is `{local_version}`"
+            ));
+        }
+    }
+    warnings
+}
+
+/// Whether a `provided` WIT interface satisfies a `required` WIT interface
+/// under directional SemVer compatibility (`provided >= required` on the same
+/// `0.x` minor track or `>=1.x` major track).
+pub fn wit_interface_matches(provided: &str, required: &str) -> bool {
+    if provided == required {
         return true;
     }
-    let (Some((base_a, version_a)), Some((base_b, version_b))) =
-        (a.split_once('@'), b.split_once('@'))
+    let (Some((base_p, ver_p)), Some((base_r, ver_r))) =
+        (provided.split_once('@'), required.split_once('@'))
     else {
         return false;
     };
-    if base_a != base_b {
+    if base_p != base_r {
         return false;
     }
-    let (Ok(va), Ok(vb)) = (
-        semver::Version::parse(version_a),
-        semver::Version::parse(version_b),
-    ) else {
+    let (Ok(vp), Ok(vr)) = (semver::Version::parse(ver_p), semver::Version::parse(ver_r)) else {
         return false;
     };
-    if va.major == 0 || vb.major == 0 {
-        va.major == 0 && vb.major == 0 && va.minor == vb.minor
+    if vp.major == 0 || vr.major == 0 {
+        vp.major == 0 && vr.major == 0 && vp.minor == vr.minor && vp >= vr
     } else {
-        va.major == vb.major
+        vp.major == vr.major && vp >= vr
     }
 }
 
@@ -528,24 +672,106 @@ mod tests {
     }
 
     #[test]
-    fn raw_manifest_rejects_legacy_unknown_fields() {
-        let with_perms = r#"{
-            "id": "ghcr.io/alice/old",
-            "version": "0.1.0",
-            "protocol": "0.1.2",
-            "wasm": "old.wasm",
-            "permissions": { "uses": [] }
+    fn manifest_accepts_semver_protocol_range_shells_and_future_top_level_fields() {
+        let raw = r#"{
+            "id": "ghcr.io/alice/future-mod",
+            "version": "0.2.0",
+            "protocol": ">=0.1.0, <0.2.0",
+            "shells": {
+                "tauri": "^0.1.0",
+                "ratatui": "^0.1.2"
+            },
+            "homepage": "https://example.com/future-mod",
+            "wasm": "mod.wasm"
         }"#;
-        assert!(ModuleManifest::parse(with_perms).is_err());
+        let parsed = ModuleManifest::parse(raw).expect("forward-compatible manifest parses");
+        assert_eq!(parsed.protocol, ">=0.1.0, <0.2.0");
+        assert_eq!(
+            parsed.shells.get("tauri").map(String::as_str),
+            Some("^0.1.0")
+        );
+        let shells_iter = || parsed.shells.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        assert!(
+            module_compatibility_warnings(
+                Some(&parsed.protocol),
+                shells_iter(),
+                "0.1.2",
+                &["tauri"],
+                "0.1.2-rc.2",
+            )
+            .is_empty()
+        );
+        assert!(
+            module_compatibility_warnings(
+                Some(&parsed.protocol),
+                shells_iter(),
+                "0.1.2",
+                &["ratatui"],
+                "0.1.2",
+            )
+            .is_empty()
+        );
+        // Strict Cargo SemVer: pre-release 0.1.2-rc.2 precedes release 0.1.2.
+        let ratatui_warns = module_compatibility_warnings(
+            Some(&parsed.protocol),
+            shells_iter(),
+            "0.1.2",
+            &["ratatui"],
+            "0.1.2-rc.2",
+        );
+        assert_eq!(ratatui_warns.len(), 1);
+        assert!(ratatui_warns[0].contains("ratatui") && ratatui_warns[0].contains("^0.1.2"));
+        assert!(
+            module_compatibility_warnings(
+                Some(&parsed.protocol),
+                shells_iter(),
+                "0.1.2",
+                &["cli"],
+                "0.1.2-rc.2",
+            )
+            .is_empty()
+        );
+        assert!(kernel_protocol_mismatch_warning("0.1.2", "0.1.2").is_none());
+        assert!(
+            kernel_protocol_mismatch_warning("0.2.0", "0.1.2").is_some_and(|w| w.contains("0.1.2"))
+        );
+        let unknown = ModuleManifest::unknown_top_level_field_warnings(raw);
+        assert_eq!(unknown.len(), 1);
+        assert!(unknown[0].contains("`homepage`"));
 
-        let with_listens = r#"{
-            "id": "ghcr.io/alice/old",
-            "version": "0.1.0",
-            "protocol": "0.1.2",
-            "wasm": "old.wasm",
-            "listens": ["old/rpc"]
+        let bad_proto = r#"{
+            "id": "ghcr.io/alice/too-new",
+            "version": "0.2.0",
+            "protocol": "^0.2.0",
+            "wasm": "mod.wasm"
         }"#;
-        assert!(ModuleManifest::parse(with_listens).is_err());
+        assert!(ModuleManifest::parse(bad_proto).is_err());
+
+        let pre_proto = r#"{
+            "id": "ghcr.io/alice/bad-pre",
+            "version": "0.2.0",
+            "protocol": "0.1.2-rc.2",
+            "wasm": "mod.wasm"
+        }"#;
+        assert!(ModuleManifest::parse(pre_proto).is_err());
+
+        let bad_shell = r#"{
+            "id": "ghcr.io/alice/bad-shell",
+            "version": "0.2.0",
+            "protocol": "0.1.2",
+            "shells": { "tauri": "not-semver" },
+            "wasm": "mod.wasm"
+        }"#;
+        assert!(ModuleManifest::parse(bad_shell).is_err());
+
+        // Serializing a manifest with no `shells` omits the `"shells"` key so
+        // pre-cutover (`<= v0.1.2-rc.2`) hosts with `deny_unknown_fields` stay wire-compatible.
+        let minimal = ModuleManifest::new("local/wire-safe").with_wasm("mod.wasm");
+        let serialized = serde_json::to_value(&minimal).unwrap();
+        assert!(
+            serialized.get("shells").is_none(),
+            "empty shells must be omitted on the wire: {serialized}"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! Guest persistent sandbox data lives separately at `<home>/sandboxes/<storage_key>/`
 //! and outlives uninstalls unless `--purge`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -101,6 +102,10 @@ pub struct ModuleView {
     pub id: String,
     pub storage_key: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shells: BTreeMap<String, String>,
     pub enabled: bool,
     #[serde(default)]
     pub disabled: bool,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   detectPlatform,
   normalizeSystemInsets,
+  type HostBridgeShellInfo,
   type HostToModuleMessage,
   type LocalePreference,
   type ModuleToHostMessage,
@@ -45,6 +46,7 @@ export interface ModuleFrameProps {
   locale: string;
   navigationState?: NavigationStateSnapshot;
   preferences?: RideShellPreferences;
+  shellInfo?: HostBridgeShellInfo;
   windowChromeTopPx?: number;
   allowedCentralUrl?: string | null;
   className?: string;
@@ -114,6 +116,7 @@ export function ModuleFrame({
   locale,
   navigationState,
   preferences,
+  shellInfo,
   windowChromeTopPx,
   allowedCentralUrl,
   className,
@@ -140,6 +143,8 @@ export function ModuleFrame({
   navRef.current = navigationState;
   const prefsRef = useRef(preferences);
   prefsRef.current = preferences;
+  const shellInfoRef = useRef(shellInfo);
+  shellInfoRef.current = shellInfo;
   const chromeTopRef = useRef(windowChromeTopPx);
   chromeTopRef.current = windowChromeTopPx;
   const targetOriginRef = useRef(targetOrigin);
@@ -191,6 +196,7 @@ export function ModuleFrame({
       },
       locale: localeRef.current,
       platform,
+      ...(shellInfoRef.current ? { shell: { ...shellInfoRef.current } } : {}),
       insets,
       windowChromeTop: chromeTop,
       keyboardAnimating: animating,

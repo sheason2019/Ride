@@ -274,13 +274,14 @@ pub fn check_local_dir(
     } else {
         Some(pack_module_dir_to_oci_tar_with_digest_and_cache(dir, Some(&cache_dir))?.1)
     };
-    let warnings: Vec<String> = Vec::new();
+    let warnings = ModuleManifest::unknown_top_level_field_warnings(&bundled.json);
     Ok((
         json!({
             "ok": true,
             "id": manifest.id,
             "version": manifest.version,
             "protocol": manifest.protocol,
+            "shells": manifest.shells,
             "is_meta": manifest.is_meta_package(),
             "has_license_file": license_info.is_some(),
             "license": license_info.as_ref().and_then(|l| l.license.as_deref()),
@@ -878,6 +879,68 @@ mod tests {
         .await
         .expect("reads cached oci:// manifest offline");
         assert_eq!(std::fs::read_to_string(&out_oci).unwrap(), text);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn check_local_dir_warns_on_unknown_top_level_manifest_keys_without_failing() {
+        let base = std::env::temp_dir().join(format!(
+            "ride-cli-check-unknown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let typo_dir = base.join("typo");
+        let clean_dir = base.join("clean");
+        std::fs::create_dir_all(&typo_dir).unwrap();
+        std::fs::create_dir_all(&clean_dir).unwrap();
+        let paths = RidePaths::new(base.join("home"));
+
+        std::fs::write(
+            typo_dir.join("module.json"),
+            serde_json::to_string_pretty(&json!({
+                "id": "local/typo-mod",
+                "version": "0.1.0",
+                "protocol": ride_kernel::PROTOCOL_VERSION,
+                "shell": { "tauri": "^0.1.0" },
+                "permissions": { "uses": [] },
+                "wasm": "mod.wasm"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (report, _) = check_local_dir(&paths, &typo_dir, true).expect("manifest-only check");
+        assert_eq!(report["ok"], json!(true));
+        let warnings: Vec<&str> = report["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("`permissions`"), "{warnings:?}");
+        assert!(warnings[1].contains("`shell`"), "{warnings:?}");
+
+        std::fs::write(
+            clean_dir.join("module.json"),
+            serde_json::to_string_pretty(&json!({
+                "id": "local/clean-mod",
+                "version": "0.1.0",
+                "protocol": ride_kernel::PROTOCOL_VERSION,
+                "shells": { "tauri": "^0.1.0" },
+                "wasm": "mod.wasm"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (clean_report, _) =
+            check_local_dir(&paths, &clean_dir, true).expect("clean manifest check");
+        assert_eq!(clean_report["ok"], json!(true));
+        assert_eq!(clean_report["shells"]["tauri"], json!("^0.1.0"));
+        assert!(clean_report["warnings"].as_array().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
     }

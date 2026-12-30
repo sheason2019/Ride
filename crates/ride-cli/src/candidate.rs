@@ -299,6 +299,7 @@ mod tests {
                     summary: String::new(),
                     version: "0.1.2".into(),
                     protocol: PROTOCOL_VERSION.into(),
+                    shells: Default::default(),
                     category: None,
                     tags: Vec::new(),
                     permissions: Vec::new(),

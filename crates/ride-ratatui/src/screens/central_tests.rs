@@ -82,24 +82,37 @@ pub(super) fn assert_cjk_invariants(buf: &Buffer) {
     }
 }
 
+fn base_module_view(id: &str, version: &str) -> ModuleView {
+    ModuleView {
+        id: id.to_string(),
+        storage_key: ride_kernel::storage_key(id),
+        version: version.to_string(),
+        protocol: ride_kernel::PROTOCOL_VERSION.to_string(),
+        shells: Default::default(),
+        enabled: true,
+        disabled: false,
+        explicit: true,
+        is_meta: false,
+        dependencies: vec![],
+        defined_permissions: vec![],
+        required_permissions: vec![],
+        pending_permissions: vec![],
+        has_wasm: true,
+        has_assets: false,
+        essential: false,
+        order: 0,
+        source: ModuleSource::Binary,
+        installed_at: String::new(),
+        warnings: vec![],
+        last_error: None,
+    }
+}
+
 pub(super) fn sample_modules() -> Vec<ModuleView> {
     vec![
         ModuleView {
-            id: "ghcr.io/acme/tool-runner".to_string(),
-            storage_key: ride_kernel::storage_key("ghcr.io/acme/tool-runner"),
-            version: "1.2.0".to_string(),
             enabled: false,
-            disabled: false,
-            explicit: true,
-            is_meta: false,
-            dependencies: vec![],
-            defined_permissions: vec![],
-            required_permissions: vec![],
             pending_permissions: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
-            has_wasm: true,
-            has_assets: false,
-            essential: false,
-            order: 0,
             source: ModuleSource::Oci {
                 reference: "ghcr.io/acme/tool-runner:1.2.0".to_string(),
                 digest: format!("sha256:{}", &"9f84a123bcdef01234567890".repeat(3)[..64]),
@@ -108,29 +121,13 @@ pub(super) fn sample_modules() -> Vec<ModuleView> {
                 last_good_digest: None,
             },
             installed_at: "2026-12-09".to_string(),
-            warnings: vec![],
             last_error: Some("wasm init trapped: missing kernel/host/exec permission".to_string()),
+            ..base_module_view("ghcr.io/acme/tool-runner", "1.2.0")
         },
         ModuleView {
-            id: "local/中文扩展包".to_string(),
-            storage_key: ride_kernel::storage_key("local/中文扩展包"),
-            version: "0.4.2".to_string(),
-            enabled: true,
-            disabled: false,
-            explicit: true,
-            is_meta: false,
-            dependencies: vec![],
-            defined_permissions: vec![],
-            required_permissions: vec![],
-            pending_permissions: vec![],
-            has_wasm: true,
-            has_assets: false,
             essential: true,
             order: 1,
-            source: ModuleSource::Binary,
-            installed_at: String::new(),
-            warnings: vec![],
-            last_error: None,
+            ..base_module_view("local/中文扩展包", "0.4.2")
         },
     ]
 }
@@ -582,25 +579,9 @@ fn enabled_module_with_last_error_renders_error_badge_instead_of_enabled() {
     let mut screen = CentralScreen::default();
     connect_local(&mut screen);
     screen.set_modules(vec![ModuleView {
-        id: "ghcr.io/sheason2019/ride-std-sources".to_string(),
-        storage_key: ride_kernel::storage_key("ghcr.io/sheason2019/ride-std-sources"),
-        version: "0.1.0".to_string(),
-        enabled: true,
-        disabled: false,
-        explicit: true,
-        is_meta: false,
-        dependencies: vec![],
-        defined_permissions: vec![],
-        required_permissions: vec![],
-        pending_permissions: vec![],
-        has_wasm: true,
-        has_assets: false,
         essential: true,
-        order: 0,
-        source: ModuleSource::Binary,
-        installed_at: String::new(),
-        warnings: vec![],
         last_error: Some("module init failed: acl denied".to_string()),
+        ..base_module_view("ghcr.io/sheason2019/ride-std-sources", "0.1.0")
     }]);
     screen.sub_view = super::central::CentralSubView::Detail;
 
@@ -615,25 +596,9 @@ fn approve_modal_allows_selecting_subset_of_permissions_and_inspect_approves_inl
     let mut screen = CentralScreen::default();
     connect_local(&mut screen);
     screen.set_modules(vec![ModuleView {
-        id: "local/risky-mod".to_string(),
-        storage_key: ride_kernel::storage_key("local/risky-mod"),
-        version: "1.0.0".to_string(),
         enabled: false,
-        disabled: false,
-        explicit: true,
-        is_meta: false,
-        dependencies: vec![],
-        defined_permissions: vec![],
-        required_permissions: vec![],
         pending_permissions: vec!["kernel/host/fs".to_string(), "kernel/host/exec".to_string()],
-        has_wasm: true,
-        has_assets: false,
-        essential: false,
-        order: 0,
-        source: ModuleSource::Binary,
-        installed_at: String::new(),
-        warnings: vec![],
-        last_error: None,
+        ..base_module_view("local/risky-mod", "1.0.0")
     }]);
     screen.sub_view = super::central::CentralSubView::Detail;
     screen.detail_zone = super::central::DetailZone::Modules;

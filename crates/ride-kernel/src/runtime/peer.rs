@@ -53,6 +53,7 @@ pub(crate) struct PeerState {
     pub(crate) modules_tx: watch::Sender<Vec<SyncedModule>>,
     pub(crate) applied_generation: AtomicU64,
     pub(crate) modules_updated_tx: broadcast::Sender<ModulesUpdated>,
+    pub(crate) last_sync_warning: watch::Sender<Option<String>>,
     pub(crate) sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) zpeer: OnceLock<Arc<crate::zenoh_net::ZenohPeer>>,
     pub(crate) sync_abort: OnceLock<AbortGuard>,
@@ -60,6 +61,7 @@ pub(crate) struct PeerState {
     pub(crate) http_base_url: String,
     pub(crate) http_gate: crate::zenoh_net::http_server::PeerHttpGate,
     pub(crate) http_server: Mutex<Option<crate::zenoh_net::http_server::KernelHttpServer>>,
+    pub(crate) shell_name: Option<String>,
 }
 
 pub(crate) struct PreparedPeerModule {
@@ -74,6 +76,7 @@ impl PeerState {
         http_listeners: Vec<tokio::net::TcpListener>,
         http_base_url: String,
         central_proxy: Option<crate::zenoh_net::http_server::CentralProxy>,
+        shell_name: Option<String>,
     ) -> Self {
         let mounted: Arc<Mutex<HashMap<String, MountedModule>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -93,6 +96,7 @@ impl PeerState {
         let (sync_state, _) = watch::channel(ModuleSyncState::Connecting);
         let (modules_tx, modules) = watch::channel(Vec::new());
         let (modules_updated_tx, _) = broadcast::channel(32);
+        let (last_sync_warning, _) = watch::channel(None);
         Self {
             mounted,
             module_state,
@@ -103,6 +107,7 @@ impl PeerState {
             modules_tx,
             applied_generation: AtomicU64::new(0),
             modules_updated_tx,
+            last_sync_warning,
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             zpeer: OnceLock::new(),
             sync_abort: OnceLock::new(),
@@ -110,6 +115,7 @@ impl PeerState {
             http_base_url,
             http_gate,
             http_server: Mutex::new(Some(http_server)),
+            shell_name,
         }
     }
 
@@ -410,6 +416,7 @@ pub(crate) async fn start_peer(
             http_listeners,
             http_base_url,
             Some(central_proxy),
+            shell_name.clone(),
         )),
     });
     if let RuntimeMode::Peer(peer) = &inner.mode {
@@ -512,6 +519,7 @@ mod tests {
             &orch.bus(),
             listeners,
             crate::locator::local_locator(addr.port()),
+            None,
             None,
         );
 

@@ -76,7 +76,7 @@
   ```
   涉及 Rust crate 改动时同步运行变更 crate 的 `cargo test`，涉及 UI 改动时同步构建 `@ride/shell` 与 `ride-std/ui`。
 - **阶段 B — 独立只读 Subagent 对抗评审（仅在阶段 A 后、发 PR 前执行一次，详见 `.agents/skills/ride-agent-review/SKILL.md`）**：
-  - **严禁写代码的 Agent 自己审自己放行！** 仅当用户确认提审 / 发 PR 并完成阶段 A 后，拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`origin/main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff origin/main..HEAD` 与源码文件，按 **D1–D7 七维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（凡触及 UI 文件必审 `D7` 视觉一致性）。
+  - **严禁写代码的 Agent 自己审自己放行！** 仅当用户确认提审 / 发 PR 并完成阶段 A 后，拉起**零上下文包袱的独立只读 Reviewer Subagent**（`EnableWriteTools: false`），**只传入**用户原始需求（及确认选项）、worktree 路径、`origin/main..HEAD`、本地验证结果与 `version.mjs status` 原始输出（严禁传入作者自辩摘要），由其直接审查 `git diff origin/main..HEAD` 与源码文件，按 **D1–D8 八维红线**给出二元裁决 `VERDICT: APPROVE | REJECT`（触及 UI 文件必审 `D7` 视觉一致性；触及 WIT / `module.json` / AsyncAPI / Web Bridge / Control Plane / 持久化格式必审 `D8` 前向与后向兼容性并向用户披露风险）。
   - 若裁决为 `REJECT`：在当前 worktree 内一次性修完所有 Blocker → 原子提交（可 amend 保持单提交整洁）并重跑受影响测试 → 交同一 Reviewer Subagent 复核（最多 3 轮；超限或遇设计分歧立即停下请示用户）。
 - **阶段 C — 远端版本锚定、`《Agent 评审裁决单》`与 GitHub PR 交付（严禁本地合入 `main`）**：
   - 核对 `node scripts/version.mjs status`（本地 `version`、`protocol`、远端 Tag 锚定结论）；若用户要求改版，必须在当前 worktree 分支内执行 `node scripts/version.mjs set <semver>` 并重新过评审，严禁手改清单或修改 `"protocol"`。
@@ -135,6 +135,10 @@
 - **零生成脚本、按需声明**：每个宿主产物（`crates/ride-cli/license.json`、`crates/ride-tauri/license.json`）及模块包目录（与 `module.json` 同级的 `license.json`，可选）直接维护静态声明式 `license.json`，格式为 `{ "license"?: "<SPDX>", "dependencies"?: [{ "name", "license", "ecosystem"?, "repository"?, "version"?, "authors"?, "notice"? }] }`。
 - **Agent 维护规范**：不引入依赖自动扫描脚本或锁步构建期采集器；当你在本仓新增、替换或移除宿主/模块的**直接第三方开源依赖或打包第三方资源**时，顺手同步更新对应目录的 `license.json` 即可，表达对上游开源协议与作者的尊重。
 
+### 6. 纯声明式版本兼容性约定 (`docs/compatibility.md`)
+- **约定优于重型程序化门禁**：模块仅通过 `module.json` 的 `protocol`（支持 Cargo-style SemVer 范围，指向 `ride:kernel` 协议）与可选 `shells`（`{ "<shell-id>": "<semver-req>" }`，如 `"tauri"` / `"ratatui"`）声明兼容性；运行期忽略未知顶层字段以保持描述文件前向兼容。壳与模块错位时优先做温和提示（如 `ride doctor` / UI 警告），不在内核里堆叠复杂的运行时能力矩阵或强制断连拦截器。
+- **维护者自觉遵守 + AI Review (`D8`) 暴露风险 + 用户确认**：任何涉及 WIT、`module.json` / AsyncAPI、Control Plane RPC、GUI Web Bridge 或持久化格式的改动，必须对照 `docs/compatibility.md` 自查前向与后向兼容影响；提审期由独立 Reviewer Subagent 按 `D8` 维度审查并在《Agent 评审裁决单》中向用户显式披露兼容性风险，由用户拍板确认。
+
 ---
 
 ## 三、反劣化与防呆对照表 (Do's & Don'ts for AI Agents)
@@ -156,6 +160,7 @@
 | **旧版本数据格式变更** | 保留几百行 `migrate_sequence`、`old_shape`、`backup_before_xxx` 或多字段回退读取 | 除非用户明确要求兼容迁移，否则直接删除旧 Schema 迁移代码与废弃常量 |
 | **UI 视图与视觉一致性** | 手搓 `border-dashed` 虚线空状态、裸 `<hr>`、`border-border`、卡片外孤立灰色 `+` 按钮、双层嵌套 `glass-pane-*` 或厚重阴影悬浮目录卡片 | 动笔前先读 `docs/ui-guidelines.md`，复用 `@ride/ui` 的 `GlassSection`（`variant="card"` / `"inset"`）、`GlassSectionHeader`（`variant="cobalt"` 主操作收入 Header 右侧）、`GlassSectionEmpty` 与无框 `GlassOutlineNav`；技术标识用 `font-mono`，中英文混排用 `formatCjkSpacing` |
 | **版本号维护与 PR 合入** | 凭上下文印象猜测已发版本、手改部分 `module.json` / `package.json`、误把 `"protocol"` 改成 `-dev.x`，或在未推送打 Tag 期间每次 PR 都递增版本号导致版本膨胀 | 发 PR 前必跑 `node scripts/version.mjs status` 对比远端 Tag 并向用户汇报；已超前远端未发版时默认不重复 bump；确需改版时统一用 `node scripts/version.mjs set <semver>` |
+| **跨版本兼容性治理** | 在内核里堆叠重型运行时能力矩阵/硬断连门禁，或静默修改 WIT / AsyncAPI / Web Bridge / Control Plane 而不评估前向/后向影响 | 遵守 `docs/compatibility.md`：在 `module.json` 用极简 `protocol` + 可选 `shells` 范围诚实声明，运行期温和提示不硬锁死；提审时通过 Reviewer `D8` 向用户披露兼容性风险并确认 |
 
 ---
 

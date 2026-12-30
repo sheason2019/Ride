@@ -934,6 +934,9 @@ export function buildCandidateCatalog(root, moduleNames, { rawTag, builtAt, cata
       summary: modCfg.description,
       version: manifest.version,
       protocol: manifest.protocol,
+      ...(manifest.shells && Object.keys(manifest.shells).length > 0
+        ? { shells: manifest.shells }
+        : {}),
       category: modCfg.category,
       tags: modCfg.tags ?? [],
       permissions,

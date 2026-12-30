@@ -108,6 +108,8 @@ fn sample_screen() -> CentralScreen {
         id: "local/demo".into(),
         storage_key: ride_kernel::storage_key("local/demo"),
         version: "1.0.0".into(),
+        protocol: ride_kernel::PROTOCOL_VERSION.into(),
+        shells: Default::default(),
         enabled: true,
         disabled: false,
         explicit: true,

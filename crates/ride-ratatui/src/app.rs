@@ -124,6 +124,8 @@ impl TuiAppHost {
         host.central_screen.set_saved_centrals(saved);
         host.sync_tui_routes();
         host.enqueue_probe_centrals();
+        let retained = host.peer.last_sync_warning();
+        host.surface_retained_sync_warning(retained);
         Ok(host)
     }
 
@@ -242,16 +244,30 @@ impl TuiAppHost {
         }
     }
 
+    pub(crate) fn push_sync_warning(&mut self, reason: SyncReason, warn: &str) {
+        let prefix = if reason == SyncReason::HotReload {
+            "热更新部分异常"
+        } else {
+            "模块同步提示"
+        };
+        self.toast
+            .push(LogLevel::Warn, format!("{prefix}：{warn}"), Instant::now());
+    }
+
+    pub(crate) fn surface_retained_sync_warning(&mut self, warning: Option<String>) {
+        if self.modules_updated_rx.is_empty()
+            && let Some(warn) = warning
+        {
+            self.push_sync_warning(SyncReason::InitialConnect, &warn);
+        }
+    }
+
     pub(crate) fn handle_modules_updated_toast(&mut self, update: &ModulesUpdated) {
-        if update.reason != SyncReason::HotReload {
+        if let Some(warn) = update.warning.as_deref() {
+            self.push_sync_warning(update.reason, warn);
             return;
         }
-        if let Some(warn) = update.warning.as_deref() {
-            self.toast.push(
-                LogLevel::Warn,
-                format!("热更新部分异常：{warn}"),
-                Instant::now(),
-            );
+        if update.reason != SyncReason::HotReload {
             return;
         }
         for module in &update.changed_modules {
@@ -636,6 +652,61 @@ mod tests {
         assert!(host.router.tabs.is_empty());
         assert!(host.is_layer1_active());
         assert!(good_sess.closed.load(Ordering::Acquire));
+        peer.shutdown();
+    }
+
+    #[test]
+    fn sync_warning_toast_surfaces_retained_warning_and_distinguishes_hot_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let peer = rt
+            .block_on(KernelRuntime::start(
+                KernelConfig::peer("http://127.0.0.1:1")
+                    .with_paths(RidePaths::new(tmp.path().to_path_buf())),
+            ))
+            .expect("start peer");
+        let registry = Arc::new(TuiRouteRegistry::new());
+        let clipboard = Arc::new(MemoryClipboard::default());
+        let mut host = TuiAppHost::new(
+            peer.clone(),
+            registry,
+            clipboard,
+            SandboxLimits {
+                call_timeout: std::time::Duration::from_secs(5),
+            },
+        )
+        .unwrap();
+        assert!(host.toast.current().is_none());
+
+        // Retained warning produced before subscription is surfaced once.
+        host.surface_retained_sync_warning(Some(
+            "module `local/demo` declares shell `ratatui` `^0.2.0`".into(),
+        ));
+        let (level, text) = host.toast.current().expect("retained warning toast");
+        assert_eq!(level, LogLevel::Warn);
+        assert!(
+            text.contains("模块同步提示") && text.contains("ratatui"),
+            "{text}"
+        );
+
+        // Hot-reload warning keeps hot-reload framing.
+        host.handle_modules_updated_toast(&ModulesUpdated {
+            generation: 2,
+            reason: SyncReason::HotReload,
+            changed_modules: Vec::new(),
+            modules: Vec::new(),
+            warning: Some("partial fault".into()),
+        });
+        let (level, text) = host.toast.current().expect("hot reload warning toast");
+        assert_eq!(level, LogLevel::Warn);
+        assert!(
+            text.contains("热更新部分异常") && text.contains("partial fault"),
+            "{text}"
+        );
         peer.shutdown();
     }
 }

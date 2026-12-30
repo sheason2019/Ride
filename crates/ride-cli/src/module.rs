@@ -787,6 +787,14 @@ async fn finish_approval(
     Ok(())
 }
 
+fn format_shells(shells: &std::collections::BTreeMap<String, String>) -> String {
+    shells
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn print_preview(preview: &RemoteModulePreview, defs: &[PermissionDefinitionView]) {
     println!(
         "{} {} (protocol {}, {}{})",
@@ -807,6 +815,9 @@ fn print_preview(preview: &RemoteModulePreview, defs: &[PermissionDefinitionView
         preview.missing_layer_count,
         preview.missing_layer_bytes
     );
+    if !preview.shells.is_empty() {
+        println!("  shells: {}", format_shells(&preview.shells));
+    }
     if !preview.defines.is_empty() {
         println!("  defines channels:");
         for def in &preview.defines {
@@ -890,6 +901,9 @@ fn print_modules(modules: &[ModuleView]) {
             "disabled"
         };
         println!("{:<40} {:<10} {status}", module.id, module.version);
+        if !module.shells.is_empty() {
+            println!("  shells: {}", format_shells(&module.shells));
+        }
         if !module.dependencies.is_empty() {
             let deps: Vec<String> = module.dependencies.iter().map(format_dep).collect();
             println!("  dependencies: {}", deps.join(", "));

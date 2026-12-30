@@ -228,6 +228,7 @@ export function ModuleDetailView({
   const isIncompatible = incompatibleModules.has(module.id);
   const pendingApproval = hasPendingApprovals(module);
   const pendingDeps = findPendingDependencies(module, allModules);
+  const shellEntries = Object.entries(module.shells ?? {});
   const status = getModuleStatus(t, module, isIncompatible);
   const flatDependencies = collectFlatDependencies(module, allModules);
   const hasRollback = Boolean(
@@ -283,7 +284,7 @@ export function ModuleDetailView({
               data-testid="module-detail-meta"
               className="mt-0.5 font-mono text-[12px] text-muted-foreground tabular-nums select-text"
             >
-              {module.version}
+              {module.protocol ? `${module.version} · protocol ${module.protocol}` : module.version}
             </div>
           </div>
         </header>
@@ -312,6 +313,22 @@ export function ModuleDetailView({
               <Badge variant="secondary">{t('moduleDependencyTag')}</Badge>
             )}
           </div>
+
+          {shellEntries.length > 0 && (
+            <div
+              data-testid="module-detail-shells"
+              className="flex flex-wrap items-center gap-1.5 text-xs"
+            >
+              <span className="text-[11.5px] text-muted-foreground">
+                {t('moduleShellCompatLabel')}
+              </span>
+              {shellEntries.map(([shellId, req]) => (
+                <Badge key={shellId} variant="secondary" className="font-mono tabular-nums">
+                  {shellId} {req}
+                </Badge>
+              ))}
+            </div>
+          )}
 
           {module.last_error && (
             <div className="text-xs text-destructive select-text">{module.last_error}</div>

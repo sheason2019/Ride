@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ride_kernel::module::ModuleView;
-use ride_kernel::{KernelRuntime, SharedStateStore};
+use ride_kernel::{KernelRuntime, SharedStateStore, SyncReason};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tokio::sync::broadcast::error::RecvError;
@@ -167,13 +167,60 @@ fn spawn_ui_modules_forwarder(
     })
 }
 
+fn modules_updated_frame(
+    generation: u64,
+    reason: SyncReason,
+    changed_modules: Vec<String>,
+    ui_modules: Vec<crate::ext_host::TauriUiModuleDto>,
+    warning: Option<String>,
+) -> Value {
+    json!({
+        "type": "modules_updated",
+        "data": {
+            "generation": generation,
+            "reason": reason,
+            "changed_modules": changed_modules,
+            "ui_modules": ui_modules,
+            "warning": warning,
+        }
+    })
+}
+
 fn spawn_modules_updated_forwarder(
     peer: KernelRuntime,
     tx: mpsc::UnboundedSender<Value>,
+    stopped: watch::Receiver<bool>,
+) -> tauri::async_runtime::JoinHandle<()> {
+    let rx = peer.modules_updated();
+    let retained_warning = rx.is_empty().then(|| peer.last_sync_warning()).flatten();
+    spawn_modules_updated_forwarder_from(peer, rx, retained_warning, tx, stopped)
+}
+
+fn spawn_modules_updated_forwarder_from(
+    peer: KernelRuntime,
+    mut rx: tokio::sync::broadcast::Receiver<ride_kernel::ModulesUpdated>,
+    retained_warning: Option<String>,
+    tx: mpsc::UnboundedSender<Value>,
     mut stopped: watch::Receiver<bool>,
 ) -> tauri::async_runtime::JoinHandle<()> {
-    let mut rx = peer.modules_updated();
     tauri::async_runtime::spawn(async move {
+        if let Some(warning) = retained_warning {
+            if *stopped.borrow() {
+                return;
+            }
+            let synced = peer.current_modules();
+            let ui_modules = gather_tauri_ui_modules(&peer, &synced).await;
+            let frame = modules_updated_frame(
+                peer.applied_generation(),
+                SyncReason::InitialConnect,
+                Vec::new(),
+                ui_modules,
+                Some(warning),
+            );
+            if tx.send(frame).is_err() {
+                return;
+            }
+        }
         loop {
             if *stopped.borrow() {
                 break;
@@ -184,16 +231,13 @@ fn spawn_modules_updated_forwarder(
                     match msg {
                         Ok(update) => {
                             let ui_modules = gather_tauri_ui_modules(&peer, &update.modules).await;
-                            let frame = json!({
-                                "type": "modules_updated",
-                                "data": {
-                                    "generation": update.generation,
-                                    "reason": update.reason,
-                                    "changed_modules": update.changed_modules,
-                                    "ui_modules": ui_modules,
-                                    "warning": update.warning,
-                                }
-                            });
+                            let frame = modules_updated_frame(
+                                update.generation,
+                                update.reason,
+                                update.changed_modules,
+                                ui_modules,
+                                update.warning,
+                            );
                             if tx.send(frame).is_err() {
                                 break;
                             }
@@ -279,5 +323,51 @@ mod tests {
         assert!(out1_rx.try_recv().is_err());
 
         h2.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn modules_updated_forwarder_emits_retained_warning_once_for_late_subscriber() {
+        let dir = std::env::temp_dir().join(format!(
+            "ride-tauri-events-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let peer = KernelRuntime::start(
+            ride_kernel::KernelConfig::peer("http://127.0.0.1:1")
+                .with_paths(ride_kernel::RidePaths::new(dir.clone())),
+        )
+        .await
+        .expect("start peer");
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+        let rx = peer.modules_updated();
+        let handle = spawn_modules_updated_forwarder_from(
+            peer.clone(),
+            rx,
+            Some("module `local/demo` declares shell `tauri` `^0.2.0`".into()),
+            out_tx,
+            stop_rx,
+        );
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), out_rx.recv())
+            .await
+            .expect("retained frame arrives")
+            .expect("frame present");
+        assert_eq!(frame["type"], json!("modules_updated"));
+        assert_eq!(frame["data"]["reason"], json!("initial_connect"));
+        assert_eq!(
+            frame["data"]["warning"],
+            json!("module `local/demo` declares shell `tauri` `^0.2.0`")
+        );
+        assert!(out_rx.try_recv().is_err(), "retained warning emits once");
+
+        let _ = stop_tx.send(true);
+        let _ = handle.await;
+        peer.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

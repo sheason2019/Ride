@@ -43,6 +43,8 @@ pub struct CandidateModuleEntry {
     pub summary: String,
     pub version: String,
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shells: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -130,12 +132,8 @@ impl CandidateCatalog {
                 ));
             }
             entry.protocol = entry.protocol.trim().to_string();
-            if entry.protocol.is_empty() {
-                return Err(format!(
-                    "candidate module `{}` has an empty `protocol`",
-                    entry.id
-                ));
-            }
+            crate::wasm::manifest::validate_protocol_requirement(&entry.id, &entry.protocol)?;
+            crate::wasm::manifest::validate_shell_requirements(&entry.id, &mut entry.shells)?;
             entry.category = entry
                 .category
                 .take()
@@ -602,7 +600,7 @@ fn compute_install_status(
     has_own_error: bool,
 ) -> (CandidateInstallStatus, Option<String>) {
     let installed_version = installed.map(|b| b.version.clone());
-    if entry.protocol != PROTOCOL_VERSION {
+    if !crate::identity::version_satisfies(PROTOCOL_VERSION, &entry.protocol) {
         return (CandidateInstallStatus::Incompatible, installed_version);
     }
     let Some(module) = installed else {
@@ -1093,6 +1091,7 @@ mod tests {
             summary: String::new(),
             version: version.into(),
             protocol: protocol.into(),
+            shells: BTreeMap::new(),
             category: None,
             tags: Vec::new(),
             permissions: Vec::new(),
@@ -1103,6 +1102,8 @@ mod tests {
             id: "ghcr.io/acme/demo".into(),
             storage_key: "demo".into(),
             version: version.into(),
+            protocol: PROTOCOL_VERSION.into(),
+            shells: BTreeMap::new(),
             enabled: true,
             disabled: false,
             explicit: true,
@@ -1124,6 +1125,10 @@ mod tests {
         assert_eq!(
             compute_install_status(&make_entry("0.2.0", "9.9.9"), None, false).0,
             CandidateInstallStatus::Incompatible
+        );
+        assert_eq!(
+            compute_install_status(&make_entry("0.2.0", ">=0.1.0, <0.2.0"), None, false).0,
+            CandidateInstallStatus::NotInstalled
         );
         assert_eq!(
             compute_install_status(&make_entry("0.2.0", PROTOCOL_VERSION), None, false).0,

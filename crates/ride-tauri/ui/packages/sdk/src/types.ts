@@ -35,6 +35,11 @@ export interface HostLayoutMeta {
   keyboardAnimating: boolean;
 }
 
+export interface HostBridgeShellInfo {
+  id: string;
+  version: string;
+}
+
 export interface SubscribeInsetsOptions {
   includeAnimationFrames?: boolean;
 }
@@ -124,6 +129,8 @@ export interface RideModuleSdk {
     getPlatform(): PlatformName;
     getLocale(): string;
     onLocaleChange?(cb: (locale: string) => void): () => void;
+    /** Optional host shell identity & version advertised in `ride:env` (additive). */
+    getShellInfo?(): HostBridgeShellInfo | null;
   };
   dispose?(): void;
 }
