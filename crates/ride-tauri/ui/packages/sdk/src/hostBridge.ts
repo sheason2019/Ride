@@ -1,7 +1,9 @@
+import sdkPkg from '../package.json';
 import { normalizeSystemInsets, sameSystemInsets, ZERO_SYSTEM_INSETS } from './insets';
 import {
   detectPlatform,
   resolveSystemLocale,
+  type HostBridgeShellInfo,
   type HostLayoutMeta,
   type LocalePreference,
   type NavigationStateSnapshot,
@@ -26,6 +28,7 @@ export interface HostBridgeEnvPayload {
   theme: RideThemeSnapshot;
   locale: string;
   platform: PlatformName;
+  shell?: HostBridgeShellInfo;
   insets?: SystemInsets;
   windowChromeTop?: number;
   keyboardAnimating?: boolean;
@@ -55,7 +58,7 @@ export type HostToModuleMessage =
     };
 
 export type ModuleToHostMessage =
-  | { type: 'ride:ready' }
+  | { type: 'ride:ready'; sdkVersion?: string }
   | { type: 'ride:back-state'; canHandleBack: boolean }
   | {
       type: 'ride:rpc';
@@ -120,6 +123,7 @@ export function connectHostBridge(): RideModuleSdk {
     typeof window !== 'undefined' && window.parent !== window ? window.parent : null;
   let hostOrigin: string | null = null;
   let currentPlatform: PlatformName = detectPlatform();
+  let currentShellInfo: HostBridgeShellInfo | null = null;
   let currentTheme: RideThemeSnapshot = detectInitialTheme();
   let currentLocale: string = resolveSystemLocale();
   let currentNavState: NavigationStateSnapshot | null = null;
@@ -254,6 +258,9 @@ export function connectHostBridge(): RideModuleSdk {
           syncBackState(true);
         }
         currentPlatform = data.platform;
+        if (data.shell && typeof data.shell.id === 'string' && typeof data.shell.version === 'string') {
+          currentShellInfo = { id: data.shell.id, version: data.shell.version };
+        }
         commitTheme(data.theme);
         commitLocale(data.locale);
         commitInsets(data.insets, data.keyboardAnimating ?? false, data.windowChromeTop);
@@ -335,7 +342,10 @@ export function connectHostBridge(): RideModuleSdk {
 
   if (typeof window !== 'undefined' && hostSource) {
     window.addEventListener('message', onMessage);
-    hostSource.postMessage({ type: 'ride:ready' } satisfies ModuleToHostMessage, '*');
+    hostSource.postMessage(
+      { type: 'ride:ready', sdkVersion: sdkPkg.version } satisfies ModuleToHostMessage,
+      '*',
+    );
   }
 
   return {
@@ -427,6 +437,7 @@ export function connectHostBridge(): RideModuleSdk {
         localeListeners.add(cb);
         return () => localeListeners.delete(cb);
       },
+      getShellInfo: () => (currentShellInfo ? { ...currentShellInfo } : null),
     },
     dispose: () => {
       if (typeof window !== 'undefined') {

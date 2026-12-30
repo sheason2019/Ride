@@ -69,6 +69,7 @@ describe('Cross-Origin ModuleFrame & Thin @ride/sdk postMessage Bridge', () => {
         themeSnapshot={{ mode: 'light', nativeVibrancy: true }}
         locale="en"
         preferences={{ theme: 'system', locale: 'system' }}
+        shellInfo={{ id: 'tauri', version: '0.1.2-rc.2' }}
       />,
     );
 
@@ -127,6 +128,7 @@ describe('Cross-Origin ModuleFrame & Thin @ride/sdk postMessage Bridge', () => {
         'http://esm-notes.localhost:17433',
       );
       expect(guestSdk.theme.getSnapshot()).toMatchObject({ mode: 'light', nativeVibrancy: true });
+      expect(guestSdk.layout.getShellInfo?.()).toEqual({ id: 'tauri', version: '0.1.2-rc.2' });
 
       // Sequential setTheme + setLocale keep authoritative latest preference state.
       await expect(guestSdk.preferences?.setTheme('dark')).resolves.toEqual({

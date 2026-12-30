@@ -233,6 +233,14 @@ impl KernelRuntime {
             .unwrap_or_default()
     }
 
+    pub(crate) fn publish_modules_updated(&self, update: ModulesUpdated) {
+        let Ok(peer) = self.peer_state() else {
+            return;
+        };
+        let _ = peer.last_sync_warning.send_replace(update.warning.clone());
+        let _ = peer.modules_updated_tx.send(update);
+    }
+
     fn emit_hot_sync_warning(&self, message: &str) {
         let Ok(peer) = self.peer_state() else {
             return;
@@ -240,7 +248,7 @@ impl KernelRuntime {
         let _ = peer.sync_state.send_replace(ModuleSyncState::Error {
             message: message.to_string(),
         });
-        let _ = peer.modules_updated_tx.send(ModulesUpdated {
+        self.publish_modules_updated(ModulesUpdated {
             generation: self.applied_generation(),
             reason: SyncReason::HotReload,
             changed_modules: Vec::new(),
@@ -343,7 +351,7 @@ impl KernelRuntime {
             .connection_state
             .send_replace(ConnectionState::Connected { module_count });
         let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
-        let _ = peer.modules_updated_tx.send(ModulesUpdated {
+        self.publish_modules_updated(ModulesUpdated {
             generation: manifest.generation,
             reason,
             changed_modules: effective_changed,
@@ -613,7 +621,12 @@ impl KernelRuntime {
         let total = pending.len();
         let mut mounted_sandboxes: HashMap<String, PathBuf> = HashMap::new();
         let mut failed_modules: HashMap<String, Option<SyncedModule>> = HashMap::new();
-        let mut warnings = Vec::new();
+        let mut warnings = collect_peer_compatibility_warnings(
+            modules,
+            peer.shell_name.as_deref(),
+            crate::foundation::PROTOCOL_VERSION,
+            crate::build_info::BUILD_INFO.version,
+        );
         if total > 0 {
             let _ = peer.sync_state.send_replace(ModuleSyncState::Mounting {
                 completed: 0,
@@ -751,6 +764,32 @@ impl KernelRuntime {
     }
 }
 
+fn collect_peer_compatibility_warnings(
+    modules: &[PeerModuleEntry],
+    shell_name: Option<&str>,
+    peer_protocol: &str,
+    shell_version: &str,
+) -> Vec<String> {
+    let shell_ids: &[&str] = shell_name.as_slice();
+    let mut warnings = Vec::new();
+    for entry in modules {
+        for warn in crate::wasm::module_compatibility_warnings(
+            Some(entry.manifest.protocol.as_str()),
+            entry
+                .manifest
+                .shells
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+            peer_protocol,
+            shell_ids,
+            shell_version,
+        ) {
+            warnings.push(format!("{}: {warn}", entry.id));
+        }
+    }
+    warnings
+}
+
 fn find_failed_upstream_dep<'a>(
     entry: &PeerModuleEntry,
     modules: &'a [PeerModuleEntry],
@@ -869,5 +908,89 @@ mod tests {
         .expect_err("slow timeout must not retry");
         assert!(matches!(err, KernelError::Timeout(_)));
         assert_eq!(slow_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn peer_compatibility_warnings_report_protocol_and_shell_mismatches_without_blocking() {
+        let mut ok_manifest = crate::wasm::ModuleManifest::new("local/ok").with_wasm("ok.wasm");
+        ok_manifest.shells.insert("tauri".into(), "^0.1.0".into());
+        let ok_entry = PeerModuleEntry {
+            id: "local/ok".into(),
+            storage_key: storage_key("local/ok"),
+            version: "0.1.0".into(),
+            wasm_sha256: "aa".into(),
+            wasm_size: 1,
+            assets_sha256: None,
+            assets_size: 0,
+            grants: Default::default(),
+            manifest: ok_manifest,
+        };
+        let mut mismatch_manifest =
+            crate::wasm::ModuleManifest::new("local/newer").with_wasm("newer.wasm");
+        mismatch_manifest
+            .shells
+            .insert("tauri".into(), "^0.2.0".into());
+        mismatch_manifest.protocol = "^0.2.0".into();
+        let mismatch_entry = PeerModuleEntry {
+            id: "local/newer".into(),
+            storage_key: storage_key("local/newer"),
+            version: "0.2.0".into(),
+            wasm_sha256: "bb".into(),
+            wasm_size: 1,
+            assets_sha256: None,
+            assets_size: 0,
+            grants: Default::default(),
+            manifest: mismatch_manifest,
+        };
+
+        let warnings = collect_peer_compatibility_warnings(
+            &[ok_entry, mismatch_entry],
+            Some("tauri"),
+            "0.1.2",
+            "0.1.2-rc.2",
+        );
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("local/newer") && warnings[0].contains("protocol `^0.2.0`"));
+        assert!(
+            warnings[1].contains("local/newer") && warnings[1].contains("shell `tauri` `^0.2.0`")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retained_sync_warning_survives_late_subscription_and_clears_on_clean_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::host::RidePaths::new(tmp.path());
+        let peer = KernelRuntime::start(
+            super::super::KernelConfig::peer("http://127.0.0.1:1").with_paths(paths),
+        )
+        .await
+        .expect("start peer");
+        assert_eq!(peer.last_sync_warning(), None);
+
+        peer.publish_modules_updated(ModulesUpdated {
+            generation: 1,
+            reason: SyncReason::InitialConnect,
+            changed_modules: Vec::new(),
+            modules: Vec::new(),
+            warning: Some("module `local/newer` declares shell `tauri` `^0.2.0`".into()),
+        });
+        // Late subscriber misses the past broadcast, but still reads the retained warning.
+        let rx = peer.modules_updated();
+        assert!(rx.is_empty());
+        assert_eq!(
+            peer.last_sync_warning().as_deref(),
+            Some("module `local/newer` declares shell `tauri` `^0.2.0`")
+        );
+
+        // Subsequent clean sync clears the retained warning.
+        peer.publish_modules_updated(ModulesUpdated {
+            generation: 2,
+            reason: SyncReason::HotReload,
+            changed_modules: Vec::new(),
+            modules: Vec::new(),
+            warning: None,
+        });
+        assert_eq!(peer.last_sync_warning(), None);
+        peer.shutdown();
     }
 }

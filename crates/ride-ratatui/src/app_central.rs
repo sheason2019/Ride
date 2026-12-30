@@ -353,6 +353,7 @@ impl TuiAppHost {
         self.pending_permissions_rx = new_peer.permission_channel().expect("peer").watch_pending();
         self.pending_permissions = self.pending_permissions_rx.borrow().clone();
         self.modules_updated_rx = new_peer.modules_updated();
+        self.surface_retained_sync_warning(new_peer.last_sync_warning());
         self.stats_refresh_in_flight = false;
         self.last_stats_refresh = None;
         self.central_screen.clear_resource_stats();
@@ -689,6 +690,7 @@ mod tests {
                     summary: String::new(),
                     version: "1.0.0".into(),
                     protocol: "0.1.2".into(),
+                    shells: Default::default(),
                     category: None,
                     tags: Vec::new(),
                     permissions: Vec::new(),

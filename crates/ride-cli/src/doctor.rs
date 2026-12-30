@@ -178,6 +178,10 @@ async fn diagnose(peer: &ZenohRpc, paths: &RidePaths) -> Value {
 /// The kernel's protocol version and the modules it currently mounts: the
 /// two halves of a healthy kernel answer, with no special module among them.
 fn protocol_checks(version: &Value) -> Vec<Check> {
+    protocol_checks_for(version, ride_kernel::PROTOCOL_VERSION)
+}
+
+fn protocol_checks_for(version: &Value, local_protocol: &str) -> Vec<Check> {
     let mut checks = Vec::new();
     match version["protocol"].as_str() {
         Some(protocol) => {
@@ -191,7 +195,14 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
                 }
                 None => format!("kernel {protocol}"),
             };
-            checks.push(Check::ok("protocol", detail));
+            match ride_kernel::kernel_protocol_mismatch_warning(protocol, local_protocol) {
+                None => checks.push(Check::ok("protocol", detail)),
+                Some(mismatch) => checks.push(Check::warn(
+                    "protocol",
+                    format!("{detail}; {mismatch}"),
+                    "upgrade local CLI or Central so both speak the same kernel protocol",
+                )),
+            }
         }
         None => checks.push(Check::warn(
             "protocol",
@@ -223,6 +234,14 @@ fn protocol_checks(version: &Value) -> Vec<Check> {
 /// the table before it answers, so a record that says one thing and a listing
 /// that says another is the sign of a module that never mounted.
 fn module_checks(version: &Value) -> Vec<Check> {
+    module_checks_for(
+        version,
+        ride_kernel::PROTOCOL_VERSION,
+        ride_kernel::BUILD_INFO.version,
+    )
+}
+
+fn module_checks_for(version: &Value, local_protocol: &str, local_version: &str) -> Vec<Check> {
     let Some(modules) = version["modules"].as_array() else {
         return vec![Check::warn(
             "modules",
@@ -240,13 +259,30 @@ fn module_checks(version: &Value) -> Vec<Check> {
         // a user's choice — it is the central running at all — so reporting it
         // as a switchable module would invite a switch that cannot happen.
         let essential = module["essential"].as_bool().unwrap_or(false);
-        let warnings: Vec<String> = module["warnings"]
+        let enabled = module["enabled"].as_bool().unwrap_or(false);
+        let contract_warnings: Vec<String> = module["warnings"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
+        let compat_warnings = if essential || enabled {
+            let shells = module["shells"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| v.as_str().map(|req| (k.as_str(), req)));
+            ride_kernel::module_compatibility_warnings(
+                module["protocol"].as_str(),
+                shells,
+                local_protocol,
+                &["cli", "ratatui"],
+                local_version,
+            )
+        } else {
+            Vec::new()
+        };
         if essential {
             // An essential module is part of the platform, but it can still
             // fail to start or drift in contract: report that instead of skipping.
@@ -256,17 +292,10 @@ fn module_checks(version: &Value) -> Vec<Check> {
                     format!("essential module {name}: {error}"),
                     "reinstall the platform module or check the central log",
                 ));
-            } else if !warnings.is_empty() {
-                checks.push(Check::warn(
-                    "modules",
-                    format!(
-                        "{name}: running with contract warning(s): {}",
-                        warnings.join("; ")
-                    ),
-                    format!(
-                        "upgrade `{name}` or its channel authority so their AsyncAPI schemas match"
-                    ),
-                ));
+            } else if let Some(warn_check) =
+                module_warning_check(name, true, &contract_warnings, &compat_warnings)
+            {
+                checks.push(warn_check);
             } else {
                 let version = module["version"].as_str().unwrap_or("");
                 checks.push(Check::ok(
@@ -305,20 +334,12 @@ fn module_checks(version: &Value) -> Vec<Check> {
             ));
             continue;
         }
-        if !warnings.is_empty() {
-            checks.push(Check::warn(
-                "modules",
-                format!(
-                    "{name}: running with contract warning(s): {}",
-                    warnings.join("; ")
-                ),
-                format!(
-                    "upgrade `{name}` or its channel authority so their AsyncAPI schemas match"
-                ),
-            ));
+        if let Some(warn_check) =
+            module_warning_check(name, enabled, &contract_warnings, &compat_warnings)
+        {
+            checks.push(warn_check);
             continue;
         }
-        let enabled = module["enabled"].as_bool().unwrap_or(false);
         let oci_tag = (module["source"]["kind"].as_str() == Some("oci"))
             .then(|| {
                 module["source"]["digest"]
@@ -338,6 +359,54 @@ fn module_checks(version: &Value) -> Vec<Check> {
         ));
     }
     checks
+}
+
+fn module_warning_check(
+    name: &str,
+    running: bool,
+    contract_warnings: &[String],
+    compat_warnings: &[String],
+) -> Option<Check> {
+    if contract_warnings.is_empty() && compat_warnings.is_empty() {
+        return None;
+    }
+    let state = if running { "running" } else { "installed, off" };
+    match (contract_warnings.is_empty(), compat_warnings.is_empty()) {
+        (false, true) => Some(Check::warn(
+            "modules",
+            format!(
+                "{name}: {state} with contract warning(s): {}",
+                contract_warnings.join("; ")
+            ),
+            format!("upgrade `{name}` or its channel authority so their AsyncAPI schemas match"),
+        )),
+        (true, false) => Some(Check::warn(
+            "modules",
+            format!(
+                "{name}: {state} with compatibility warning(s): {}",
+                compat_warnings.join("; ")
+            ),
+            format!("upgrade local CLI/TUI or align `{name}` with your shell/kernel version"),
+        )),
+        (false, false) => {
+            let combined: Vec<&str> = contract_warnings
+                .iter()
+                .chain(compat_warnings.iter())
+                .map(String::as_str)
+                .collect();
+            Some(Check::warn(
+                "modules",
+                format!(
+                    "{name}: {state} with contract and compatibility warning(s): {}",
+                    combined.join("; ")
+                ),
+                format!(
+                    "upgrade `{name}`, its channel authority, or local CLI/TUI so schemas and versions align"
+                ),
+            ))
+        }
+        (true, true) => None,
+    }
 }
 
 /// Can `<home>/config.json` be read as JSON, and does its `providers` section
@@ -425,8 +494,8 @@ mod tests {
     #[test]
     fn a_kernel_that_reports_its_protocol_and_modules_is_healthy() {
         let version = json!({
-            "protocol": "0.1.0",
-            "version": "0.1.0",
+            "protocol": ride_kernel::PROTOCOL_VERSION,
+            "version": "0.1.2",
             "git_sha": "abc12345",
             "build_time": "2026-12-06T00:00:00Z",
             "mounted": ["ride-std-workspace", "ride-std-peer"],
@@ -435,7 +504,72 @@ mod tests {
         let checks = protocol_checks(&version);
         assert!(checks.iter().all(|check| check.level == Level::Ok));
         assert!(
-            checks[0].detail.contains("v0.1.0 abc12345"),
+            checks[0].detail.contains("v0.1.2 abc12345"),
+            "{}",
+            checks[0].detail
+        );
+    }
+
+    #[test]
+    fn a_protocol_mismatch_between_central_and_local_warns() {
+        let version = json!({
+            "protocol": "0.2.0",
+            "version": "0.2.0",
+            "git_sha": "deadbeef",
+            "mounted": ["ride-std-agent"],
+            "modules": [],
+        });
+        let checks = protocol_checks_for(&version, "0.1.2");
+        let proto = checks.iter().find(|c| c.id == "protocol").unwrap();
+        assert_eq!(proto.level, Level::Warn);
+        assert!(proto.detail.contains("0.2.0") && proto.detail.contains("0.1.2"));
+    }
+
+    #[test]
+    fn a_module_with_unsatisfied_shell_requirement_warns_without_failing() {
+        let version = json!({
+            "modules": [{
+                "id": "ghcr.io/sheason2019/ride-std-chat",
+                "version": "0.2.0",
+                "protocol": "0.1.2",
+                "shells": { "ratatui": "^0.2.0" },
+                "enabled": true
+            }],
+        });
+        let checks = module_checks_for(&version, "0.1.2", "0.1.2-rc.2");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, Level::Warn);
+        assert!(
+            checks[0].detail.contains("compatibility warning")
+                && !checks[0].detail.contains("contract warning")
+                && checks[0].detail.contains("ratatui")
+                && checks[0].detail.contains("^0.2.0"),
+            "{}",
+            checks[0].detail
+        );
+        let next = checks[0].next.as_deref().unwrap_or("");
+        assert!(
+            !next.contains("AsyncAPI") && next.contains("shell/kernel version"),
+            "{next}"
+        );
+    }
+
+    #[test]
+    fn a_disabled_module_with_unsatisfied_shell_requirement_is_not_reported_as_running() {
+        let version = json!({
+            "modules": [{
+                "id": "ghcr.io/acme/optional-ui",
+                "version": "0.2.0",
+                "protocol": "0.1.2",
+                "shells": { "ratatui": "^0.2.0" },
+                "enabled": false
+            }],
+        });
+        let checks = module_checks_for(&version, "0.1.2", "0.1.2-rc.2");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].level, Level::Ok);
+        assert!(
+            checks[0].detail.contains("installed, off") && !checks[0].detail.contains("running"),
             "{}",
             checks[0].detail
         );

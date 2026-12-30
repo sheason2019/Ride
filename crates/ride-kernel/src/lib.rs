@@ -82,8 +82,9 @@ pub use wasm::{
     ModuleContext, ModuleKey, ModuleManifest, ModuleResourceStats, NodeResourceSnapshot, NodeRole,
     Orchestrator, PROTOCOL_VERSION, ProcessResourceStats, RESOURCE_LOG_INTERVAL,
     RESOURCE_LOG_RETENTION_MS, RequestOptions, ResourceLogEntry, ResourceLogStore,
-    ShellProcessOverlay, WasmModule, WasmRuntime, bindings, sample_process_stats,
-    sample_self_process_stats, wit_interface_matches,
+    ShellProcessOverlay, WasmModule, WasmRuntime, bindings, kernel_protocol_mismatch_warning,
+    module_compatibility_warnings, sample_process_stats, sample_self_process_stats,
+    wit_interface_matches,
 };
 
 pub use about::{

@@ -26,6 +26,8 @@ pub(super) struct ManifestInspection {
     pub id: String,
     pub version: String,
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shells: BTreeMap<String, String>,
     pub essential: bool,
     pub is_meta: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +621,7 @@ pub(super) fn inspect_manifest(
         id: manifest.id.clone(),
         version: manifest.version.clone(),
         protocol: manifest.protocol.clone(),
+        shells: manifest.shells.clone(),
         essential: manifest.essential,
         is_meta: manifest.is_meta_package(),
         wasm: manifest.wasm.clone(),

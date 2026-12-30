@@ -20,6 +20,7 @@ import {
   type NavigationStateSnapshot,
   type RideThemeSnapshot,
 } from '@ride/sdk';
+import shellPkg from '../package.json';
 import { ModuleFrame, type ModuleFrameHostActions } from './components/ModuleFrame';
 import { PermissionApprovalDialog } from './components/PermissionApprovalDialog';
 import { DesktopTabStrip } from './layout/DesktopTabStrip';
@@ -59,6 +60,8 @@ import {
   resolveWorkspaceTabTitle,
   useWorkspaceTabs,
 } from './state/useWorkspaceTabs';
+
+const SHELL_INFO = { id: 'tauri', version: shellPkg.version } as const;
 
 function parseAppPathLocation(appPath: string) {
   const qIdx = appPath.indexOf('?');
@@ -470,11 +473,16 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
     const update = shell.lastModulesUpdate;
     if (!update || update.seq <= lastToastedSeqRef.current) return;
     lastToastedSeqRef.current = update.seq;
-    if (update.reason !== 'hot_reload') return;
     if (update.warning) {
-      showToast(t('moduleHotReloadWarning', { message: update.warning }), 'warning');
+      showToast(
+        t(update.reason === 'hot_reload' ? 'moduleHotReloadWarning' : 'moduleSyncWarning', {
+          message: update.warning,
+        }),
+        'warning',
+      );
       return;
     }
+    if (update.reason !== 'hot_reload') return;
     for (const modId of update.changed_modules) {
       const uiMod = update.ui_modules.find((m) => m.id === modId);
       const openMod = workspace.findOpenModule(modId);
@@ -678,6 +686,7 @@ function ShellInner({ bridge }: { bridge?: HostBridge }) {
                 locale={i18n.language}
                 navigationState={navigationState}
                 preferences={shellPreferences}
+                shellInfo={SHELL_INFO}
                 windowChromeTopPx={guestWindowChromeTopPx}
                 allowedCentralUrl={shell.url}
               />

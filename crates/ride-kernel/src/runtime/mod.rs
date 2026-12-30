@@ -531,6 +531,15 @@ impl KernelRuntime {
             .subscribe()
     }
 
+    /// Returns the most recent non-blocking sync warning retained by this peer
+    /// (e.g. `protocol`/`shells` mismatch or partial hot-reload fault), allowing
+    /// late-attaching UIs to surface warnings produced before subscription.
+    pub fn last_sync_warning(&self) -> Option<String> {
+        self.peer_state()
+            .ok()
+            .and_then(|p| p.last_sync_warning.borrow().clone())
+    }
+
     pub fn connection_state(&self) -> watch::Receiver<ConnectionState> {
         self.peer_state()
             .expect("connection_state is only available on peer runtime")

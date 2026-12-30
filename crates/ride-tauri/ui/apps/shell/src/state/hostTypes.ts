@@ -146,6 +146,8 @@ export interface ModuleView {
   id: string;
   storage_key: string;
   version: string;
+  protocol?: string;
+  shells?: Record<string, string>;
   /** Whether the module package is currently running (not disabled and no pending approvals). */
   enabled: boolean;
   /** Whether the user switched this module package off. */
@@ -267,6 +269,7 @@ export interface CandidateModuleView {
   summary?: string;
   version: string;
   protocol: string;
+  shells?: Record<string, string>;
   category?: string | null;
   tags?: string[];
   permissions?: string[];
@@ -287,6 +290,7 @@ export interface RemoteModulePreview {
   id: string;
   version: string;
   protocol: string;
+  shells?: Record<string, string>;
   reference: string;
   digest: string;
   config_digest: string;

@@ -210,7 +210,10 @@ pub mod manifest;
 
 pub(crate) use bus::Lifecycle;
 pub use bus::{Bus, Orchestrator, WeakBus};
-pub use manifest::{ModuleContext, ModuleManifest, wit_interface_matches};
+pub use manifest::{
+    ModuleContext, ModuleManifest, kernel_protocol_mismatch_warning, module_compatibility_warnings,
+    wit_interface_matches,
+};
 
 pub(crate) fn until_retired(
     stream: DeliveryStream,

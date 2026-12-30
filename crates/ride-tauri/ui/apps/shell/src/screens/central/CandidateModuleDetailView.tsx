@@ -65,6 +65,7 @@ export function CandidateModuleDetailView({
     canRemove && isInstalled && !(installedModule?.essential ?? false);
   const permissions = module.permissions ?? [];
   const tags = module.tags ?? [];
+  const shellEntries = Object.entries(module.shells ?? {});
 
   const statusMeta =
     module.status === 'installed'
@@ -191,6 +192,30 @@ export function CandidateModuleDetailView({
           </div>
 
           <div className="flex min-w-0 flex-col gap-3 px-4 py-3.5 text-xs">
+            <div className="flex flex-col gap-1">
+              <div className="text-[11.5px] font-medium text-muted-foreground">
+                {t('moduleProtocolLabel')}
+              </div>
+              <div className="font-mono text-[12px] text-foreground tabular-nums select-text">
+                {module.protocol}
+              </div>
+            </div>
+
+            {shellEntries.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <div className="text-[11.5px] font-medium text-muted-foreground">
+                  {t('moduleShellCompatLabel')}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {shellEntries.map(([shellId, req]) => (
+                    <Badge key={shellId} variant="secondary" className="font-mono tabular-nums">
+                      {shellId} {req}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col gap-1">
               <div className="text-[11.5px] font-medium text-muted-foreground">
                 {t('candidateSourceReference')}

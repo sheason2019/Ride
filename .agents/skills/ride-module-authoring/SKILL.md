@@ -141,13 +141,16 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
 
 ## 3. `module.json` & AsyncAPI 3.0 Contract
 
-`module.json` is parsed with strict `deny_unknown_fields`:
+`module.json` ignores unknown top-level metadata fields at runtime for forward compatibility (see `docs/compatibility.md`):
 
 ```json
 {
   "id": "local/my-module",
   "version": "0.1.0",
   "protocol": "0.1.2",
+  "shells": {
+    "tauri": "^0.1.0"
+  },
   "essential": false,
   "wasm": "my_module.wasm",
   "assets": "ui",
@@ -223,7 +226,8 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
 
 - `id` — canonical module identity (`local/<name>` or `<registry>/<owner>/<repo>`).
 - `version` — SemVer string (also published as the OCI tag `org.opencontainers.image.ref.name`).
-- `protocol` — must be exactly `"0.1.2"`; the kernel rejects any other value at parse time.
+- `protocol` — Cargo-style SemVer requirement for `ride:kernel` (e.g. `"0.1.2"` or `"^0.1.2"`, evaluated via `version_satisfies` against the host's `PROTOCOL_VERSION`; pure `MAJOR.MINOR.PATCH` only, never `-dev`/`-rc` suffixes).
+- `shells` — optional declarative shell compatibility map `{ "<shell-id>": "<semver-req>" }` (e.g. `{ "tauri": "^0.1.0", "ratatui": "^0.1.0" }`). Omit for headless/backend-only modules or when targeting `<= v0.1.2-rc.2` hosts (which rejected unknown top-level keys); mismatched shells surface gentle warnings rather than hard-blocking execution.
 - `essential` — platform modules only. Third-party modules must not declare `"essential": true`.
 - `wasm` — module-relative `.wasm` path (omitted only on zero-WASM meta-packages declaring `packages`).
 - `assets` — optional relative directory unpacked read-only to `/assets` in the sandbox.
@@ -324,7 +328,7 @@ Advertise MiniApp entries inside Chat's MiniApp panel:
   - `ride module logs` reports Central mount state (`mounted_on_central`, `active_http_on_central`, `last_error`) and tails `/module/.ride-js.log` (automatically written by `console.*` in Foundry JS modules; native Rust WASM modules can optionally append UTF-8 lines to `/module/.ride-js.log` if they want `ride module logs` to display runtime log lines alongside mount status).
   - `ride module probe` supports `request` and `gather` receive channels (and loopback `--http`) on non-`essential` modules.
 - **Shell iframe `postMessage` bridge (zero-bundler compatible)**:
-  - Embedded Web UI pages announce readiness via `window.parent.postMessage({ type: "ride:ready" }, "*")` and receive `window.addEventListener("message", (e) => ...)` events with `e.data.type` in `"ride:env"` (`{ theme: { mode }, locale, platform, insets }`), `"ride:theme"`, `"ride:locale"`, `"ride:insets"`, `"ride:nav-state"`, `"ride:back"`. (In-repo UI packages wrap this via `@ride/sdk`'s `connectHostBridge()`.)
+  - Embedded Web UI pages announce readiness via `window.parent.postMessage({ type: "ride:ready", sdkVersion: "..." }, "*")` and receive `window.addEventListener("message", (e) => ...)` events with `e.data.type` in `"ride:env"` (`{ theme: { mode }, locale, platform, insets, shell?: { id, version } }`), `"ride:theme"`, `"ride:locale"`, `"ride:insets"`, `"ride:nav-state"`, `"ride:back"`. (In-repo UI packages wrap this via `@ride/sdk`'s `connectHostBridge()`.)
 - **Strict per-module CSP**: inline `<script>` blocks and inline DOM event handlers (`onclick=...`) are blocked. Load external scripts with `<script type="module" src="./app.js"></script>` and bind listeners via `addEventListener`. If using Vite, set `build.modulePreload: { polyfill: false }`.
 
 ## 6. Deterministic Packing, Toggles & GHCR Publishing
@@ -355,7 +359,8 @@ For reproducible installs, share `ghcr.io/<owner>/<repo>@sha256:<manifestDigest>
 
 ## 7. Pre-flight Checklist
 
-- [ ] `id` is canonical (`local/<name>` or `<registry>/<owner>/<repo>`); `protocol` is `"0.1.2"`; `essential` is omitted/`false`.
+- [ ] `id` is canonical (`local/<name>` or `<registry>/<owner>/<repo>`); `protocol` is a valid SemVer requirement matching `0.1.2` (pure `X.Y.Z`, no prerelease); optional `shells` declares any shell-specific version requirement honestly; `essential` is omitted/`false`.
+- [ ] Follow `docs/compatibility.md`: additive schema evolution, `"x-open": true` on extensible subscriber enums, graceful degradation on optional shell capabilities.
 - [ ] Every subscribed and outbound channel is declared under `asyncapi.operations` with accurate `x-mode` and `x-locality`; least-privilege `kernel/host/*` grants only.
 - [ ] If distributing a module or bundling third-party open-source dependencies, include a valid package-root `license.json` declaring the module's license and crediting upstream open-source dependencies per their license terms.
 - [ ] Web UI uses relative `./api/...` URLs, zero inline `<script>`, and zero inline `on*=` attributes.

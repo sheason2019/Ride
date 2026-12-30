@@ -1,6 +1,7 @@
 //! Remote OCI Registry v2 pull, manifest/metadata inspection, Origin Binding,
 //! mirror rewriting, and CAS staging.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ pub struct RemoteModulePreview {
     pub id: String,
     pub version: String,
     pub protocol: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shells: BTreeMap<String, String>,
     pub reference: String,
     pub digest: String,
     pub config_digest: String,
@@ -319,6 +322,7 @@ pub async fn inspect_remote(
         id: fetched.manifest.id.clone(),
         version: fetched.manifest.version.clone(),
         protocol: fetched.manifest.protocol.clone(),
+        shells: fetched.manifest.shells.clone(),
         reference: session.parsed.canonical,
         digest: format!("sha256:{}", fetched.validated.manifest_digest),
         config_digest: format!("sha256:{}", fetched.validated.config_digest),

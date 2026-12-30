@@ -100,12 +100,24 @@ fn wit_protocol_is_purely_typed_without_shell_bloat() {
 }
 
 #[test]
-fn wit_interface_names_match_with_semver_rules() {
+fn wit_interface_names_match_with_directional_semver_rules() {
     assert!(wit_interface_matches(
-        "test:pkg/api@0.1.0",
-        "test:pkg/api@0.1.9"
+        "test:pkg/api@0.1.9",
+        "test:pkg/api@0.1.0"
+    ));
+    assert!(!wit_interface_matches(
+        "test:pkg/api@0.1.2",
+        "test:pkg/api@0.1.3"
+    ));
+    assert!(!wit_interface_matches(
+        "test:pkg/api@0.1.2-rc.1",
+        "test:pkg/api@0.1.2"
     ));
     assert!(wit_interface_matches(
+        "test:pkg/api@1.4.2",
+        "test:pkg/api@1.0.0"
+    ));
+    assert!(!wit_interface_matches(
         "test:pkg/api@1.0.0",
         "test:pkg/api@1.4.2"
     ));
