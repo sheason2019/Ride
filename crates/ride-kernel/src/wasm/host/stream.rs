@@ -30,6 +30,7 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
             }
             Poll::Ready(Some(Err(_))) => match this.on_error.take() {
                 Some(item) => {
+                    this.stream = futures::stream::empty().boxed();
                     dst.set_buffer(Some(item));
                     Poll::Ready(Ok(StreamResult::Completed))
                 }
@@ -46,7 +47,8 @@ impl<D, T: Send + Sync + Unpin + 'static> StreamProducer<D> for TypedProducer<T>
         buffer: Self::Buffer,
         ty: TypeId,
     ) -> Result<Box<dyn Any>, (Pin<Box<Self>>, Self::Buffer)> {
-        if ty != TypeId::of::<BoxStream<'static, Result<T, KernelError>>>() {
+        if ty != TypeId::of::<BoxStream<'static, Result<T, KernelError>>>() || me.on_error.is_some()
+        {
             return Err((me, buffer));
         }
         let inner = Pin::into_inner(me);
@@ -225,9 +227,13 @@ pub fn pipe_stream<
         reader.try_into::<BoxStream<'static, Result<T, KernelError>>>(&mut access)
     }) {
         Ok(inner) => {
-            return Ok(inner
-                .filter_map(|item| std::future::ready(item.ok()))
-                .boxed());
+            return Ok(futures::stream::unfold(inner, |mut s| async move {
+                match s.next().await {
+                    Some(Ok(v)) => Some((v, s)),
+                    Some(Err(_)) | None => None,
+                }
+            })
+            .boxed());
         }
         Err(reader) => reader,
     };
@@ -238,4 +244,63 @@ pub fn pipe_stream<
         rx.recv().await.map(|item| (item, rx))
     })
     .boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::component::StreamReader;
+
+    #[tokio::test]
+    async fn pipe_stream_terminates_on_err_and_preserves_on_error_sentinel() {
+        let mut config = wasmtime::Config::new();
+        config.wasm_component_model(true);
+        config.wasm_component_model_async(true);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+
+        let (without_sentinel, with_sentinel) = store
+            .run_concurrent(async |accessor| {
+                let s1: BoxStream<'static, Result<u32, KernelError>> =
+                    futures::stream::iter(vec![Ok(1), Err(KernelError::internal("boom")), Ok(2)])
+                        .boxed();
+                let r1 = accessor
+                    .with(|mut access| {
+                        StreamReader::new(
+                            &mut access,
+                            TypedProducer {
+                                stream: s1,
+                                on_error: None,
+                            },
+                        )
+                    })
+                    .unwrap();
+                let piped1 = pipe_stream(accessor, r1).unwrap();
+
+                let s2: BoxStream<'static, Result<u32, KernelError>> =
+                    futures::stream::iter(vec![Ok(10), Err(KernelError::internal("boom")), Ok(20)])
+                        .boxed();
+                let r2 = accessor
+                    .with(|mut access| {
+                        StreamReader::new(
+                            &mut access,
+                            TypedProducer {
+                                stream: s2,
+                                on_error: Some(99),
+                            },
+                        )
+                    })
+                    .unwrap();
+                let piped2 = pipe_stream(accessor, r2).unwrap();
+
+                let out1: Vec<u32> = piped1.collect().await;
+                let out2: Vec<u32> = piped2.collect().await;
+                (out1, out2)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(without_sentinel, vec![1]);
+        assert_eq!(with_sentinel, vec![10, 99]);
+    }
 }

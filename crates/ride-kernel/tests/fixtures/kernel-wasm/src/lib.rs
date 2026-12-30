@@ -172,7 +172,26 @@ fn caller_info(instance_id: u64) -> Result<(String, bool), String> {
     })
 }
 
-fn fanout_local(topic: &str, payload: &[u8]) {
+fn encode_b64url(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn fanout_local(topic: &str, payload: &[u8]) -> usize {
     let senders: Vec<mpsc::UnboundedSender<Message>> = KERNEL.with(|k| {
         let mut st = k.borrow_mut();
         st.local_subs.retain(|s| !s.tx.is_closed());
@@ -182,19 +201,27 @@ fn fanout_local(topic: &str, payload: &[u8]) {
             .map(|s| s.tx.clone())
             .collect()
     });
+    let mut delivered = 0;
     for tx in senders {
-        let _ = tx.unbounded_send(Message {
-            topic: topic.to_string(),
-            payload: payload.to_vec(),
-        });
+        if tx
+            .unbounded_send(Message {
+                topic: topic.to_string(),
+                payload: payload.to_vec(),
+            })
+            .is_ok()
+        {
+            delivered += 1;
+        }
     }
+    delivered
 }
 
-async fn emit_topic(topic: &str, payload: Vec<u8>) {
+async fn emit_topic(topic: &str, payload: Vec<u8>) -> Result<(), String> {
     if topic.starts_with("remote/") {
-        let _ = mq::publish(topic.to_string(), payload).await;
+        mq::publish(topic.to_string(), payload).await
     } else {
         fanout_local(topic, &payload);
+        Ok(())
     }
 }
 
@@ -296,7 +323,7 @@ async fn handle_control_publish(
             fanout_local("kernel/events/exited", &ev);
         }));
         let reply = serde_json::to_vec(&serde_json::json!({ "ok": new_id })).unwrap();
-        emit_topic(&req.reply_to, reply).await;
+        emit_topic(&req.reply_to, reply).await?;
         return Ok(true);
     }
 
@@ -312,9 +339,11 @@ async fn handle_control_publish(
                 .retain(|_, (owner, _)| *owner != req.instance_id);
             st.instances.remove(&req.instance_id)
         });
-        // Dropping `removed` drops `Rc<Instance>`, immediately terminating its Store.
+        if let Some(inst) = removed.as_ref().and_then(|m| m.instance.as_ref()) {
+            inst.kill();
+        }
         let reply = serde_json::to_vec(&serde_json::json!({ "ok": removed.is_some() })).unwrap();
-        emit_topic(&req.reply_to, reply).await;
+        emit_topic(&req.reply_to, reply).await?;
         return Ok(true);
     }
 
@@ -351,7 +380,7 @@ async fn handle_control_publish(
             "instances": instances,
         }))
         .unwrap();
-        emit_topic(&req.reply_to, reply).await;
+        emit_topic(&req.reply_to, reply).await?;
         return Ok(true);
     }
 
@@ -362,7 +391,7 @@ async fn handle_control_publish(
                 "error": format!("forbidden: `{caller}` lacks host_exec"),
             }))
             .unwrap();
-            emit_topic(&req.reply_to, reply).await;
+            emit_topic(&req.reply_to, reply).await?;
             return Ok(true);
         }
         let mut events = match host_process::spawn(
@@ -379,7 +408,7 @@ async fn handle_control_publish(
             Ok(s) => s,
             Err(err) => {
                 let reply = serde_json::to_vec(&serde_json::json!({ "error": err })).unwrap();
-                emit_topic(&req.reply_to, reply).await;
+                emit_topic(&req.reply_to, reply).await?;
                 return Ok(true);
             }
         };
@@ -398,7 +427,7 @@ async fn handle_control_publish(
                         // Dropping `events` immediately kills the native OS ProcessGroup.
                         drop(events);
                         let msg = serde_json::to_vec(&serde_json::json!({ "error": "cancelled" })).unwrap();
-                        emit_topic(&reply_to, msg).await;
+                        let _ = emit_topic(&reply_to, msg).await;
                         break;
                     }
                     ev = events.next().fuse() => {
@@ -408,7 +437,9 @@ async fn handle_control_publish(
                             ProcessEvent::Stderr(s) => serde_json::json!({ "stderr": s }),
                             ProcessEvent::Exit(code) => serde_json::json!({ "exit": code }),
                         };
-                        emit_topic(&reply_to, serde_json::to_vec(&msg).unwrap()).await;
+                        if emit_topic(&reply_to, serde_json::to_vec(&msg).unwrap()).await.is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -474,14 +505,19 @@ impl BootGuest for Component {
     }
 
     async fn shutdown() {
-        let tx = KERNEL.with(|k| {
+        let (instances, tx) = KERNEL.with(|k| {
             let mut st = k.borrow_mut();
             st.liveliness_tokens.clear();
             st.proc_cancels.clear();
             st.local_subs.clear();
-            st.instances.clear();
-            st.shutdown_tx.take()
+            let drained: Vec<MountedInstance> = st.instances.drain().map(|(_, m)| m).collect();
+            (drained, st.shutdown_tx.take())
         });
+        for m in instances {
+            if let Some(inst) = m.instance {
+                inst.kill();
+            }
+        }
         if let Some(tx) = tx {
             let _ = tx.send(());
         }
@@ -499,8 +535,7 @@ impl MqInterceptorGuest for Component {
         if handle_control_publish(instance_id, &caller, allow_host_exec, &topic, &payload).await? {
             return Ok(());
         }
-        emit_topic(&topic, payload).await;
-        Ok(())
+        emit_topic(&topic, payload).await
     }
 
     async fn subscribe(instance_id: u64, pattern: String) -> Result<StreamReader<Message>, String> {
@@ -511,8 +546,9 @@ impl MqInterceptorGuest for Component {
     async fn declare_liveliness(instance_id: u64, key: String) -> Result<u64, String> {
         let (caller, _) = caller_info(instance_id)?;
         let node = KERNEL.with(|k| k.borrow().my_node.clone());
-        let caller_seg = caller.replace('/', "~");
-        let full_key = format!("ride/v1/liveliness/{node}/{caller_seg}/{key}");
+        let node_seg = encode_b64url(node.as_bytes());
+        let caller_seg = encode_b64url(caller.as_bytes());
+        let full_key = format!("ride/v1/liveliness/{node_seg}/{caller_seg}/{key}");
         let tok = mq::declare_liveliness(full_key).await?;
         let id = KERNEL.with(|k| {
             let mut st = k.borrow_mut();
@@ -599,7 +635,16 @@ impl HttpGuest for Component {
             "reply_to": reply_topic,
         }))
         .unwrap();
-        fanout_local(&format!("mod/http/{module_id}"), &mq_req);
+        if fanout_local(&format!("mod/http/{module_id}"), &mq_req) == 0 {
+            KERNEL.with(|k| {
+                k.borrow_mut().local_subs.retain(|s| s.sub_id != sub_id);
+            });
+            return HttpResponse {
+                status: 502,
+                headers: vec![csp, hub],
+                body: b"bad gateway".to_vec(),
+            };
+        }
         let reply = rx.next().await;
         KERNEL.with(|k| {
             k.borrow_mut().local_subs.retain(|s| s.sub_id != sub_id);

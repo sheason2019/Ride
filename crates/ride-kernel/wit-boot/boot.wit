@@ -73,10 +73,11 @@ interface host-wasm {
         memory-limit-bytes: u64,
     }
 
-    /// Running local WASM instance handle. Dropping terminates and reclaims it.
+    /// Running local WASM instance handle. Dropping or calling `kill` terminates it.
     resource instance {
         wait-exit: async func() -> result<_, string>;
         metrics: func() -> instance-metrics;
+        kill: func();
     }
 
     spawn: async func(wasm: list<u8>, config: spawn-config) -> result<instance, string>;

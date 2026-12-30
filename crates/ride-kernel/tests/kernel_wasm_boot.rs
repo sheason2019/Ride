@@ -29,6 +29,7 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use ride_kernel::identity::channel_pattern_matches;
+use ride_kernel::mq::protocol::decode_guest_liveliness_key;
 use ride_kernel::mq::{
     LivelinessEventData, MqLivelinessToken, MqMessageHandler, MqSubscription, MqTransport,
 };
@@ -38,8 +39,10 @@ use ride_kernel::wasm::{ModuleKey, WasmRuntime};
 fn build_fixture(dir_name: &str, artifact_name: &str) -> Vec<u8> {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = manifest_dir.join("tests/fixtures").join(dir_name);
-    let out = Command::new("cargo")
+    let target_dir = dir.join("target");
+    let out = Command::new(env!("CARGO"))
         .args(["build", "--target", "wasm32-wasip3"])
+        .env("CARGO_TARGET_DIR", &target_dir)
         .current_dir(&dir)
         .output()
         .expect("cargo builds wasm fixture");
@@ -48,7 +51,7 @@ fn build_fixture(dir_name: &str, artifact_name: &str) -> Vec<u8> {
         "{dir_name} build failed:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let artifact = dir.join("target/wasm32-wasip3/debug").join(artifact_name);
+    let artifact = target_dir.join("wasm32-wasip3/debug").join(artifact_name);
     std::fs::read(&artifact).expect("read compiled wasm fixture")
 }
 
@@ -141,17 +144,11 @@ impl Drop for LiveGuard {
 }
 
 fn parse_live_key(key: &str) -> Result<LivelinessEventData, String> {
-    let rest = key
-        .strip_prefix("ride/v1/liveliness/")
-        .ok_or_else(|| format!("bad liveliness key `{key}`"))?;
-    let mut parts = rest.splitn(3, '/');
-    let node_id = parts.next().ok_or("missing node")?;
-    let caller = parts.next().ok_or("missing caller")?;
-    let channel = parts.next().ok_or("missing channel")?;
+    let (node_id, caller, channel) = decode_guest_liveliness_key(key)?;
     Ok(LivelinessEventData {
-        channel: channel.to_string(),
+        channel,
         caller: ModuleKey::new(caller),
-        peer: (node_id != "central").then(|| node_id.to_string()),
+        peer: (node_id != "central").then_some(node_id),
         alive: true,
     })
 }
@@ -308,13 +305,16 @@ async fn spawn_mq_module(
     .await;
     let instance_id = resp["ok"].as_u64().expect("spawn returns instance_id");
 
-    // Wait for module readiness strictly via MQ liveliness (native host knows nothing about ready).
+    // Wait for module readiness strictly via MQ liveliness decoded with canonical protocol format.
     let ev = tokio::time::timeout(Duration::from_secs(5), ready_sub.next())
         .await
         .expect("module announces readiness over MQ")
         .expect("liveliness event arrives");
     assert!(ev.alive, "expected alive readiness event, got: {ev:?}");
-    assert!(ev.key.ends_with(&format!("/{module_id}/ready/{module_id}")));
+    let (_node, caller, channel) =
+        decode_guest_liveliness_key(&ev.key).expect("canonical base64url liveliness key");
+    assert_eq!(caller, module_id);
+    assert_eq!(channel, format!("ready/{module_id}"));
     instance_id
 }
 
@@ -330,34 +330,35 @@ async fn hub_scheduler_mq_acl_metrics_and_graceful_teardown() {
         .await
         .expect("kernel-wasm boots");
 
+    // Use slash-containing module ID (`local/alpha`) to exercise base64url liveliness encoding.
     let sandbox = tmp.path().join("sandbox-alpha");
-    let inst_id = spawn_mq_module(&kernel, "alpha", &sandbox, false).await;
+    let inst_id = spawn_mq_module(&kernel, "local/alpha", &sandbox, false).await;
     assert_eq!(
         std::fs::read_to_string(sandbox.join("started")).unwrap(),
-        "alpha"
+        "local/alpha"
     );
 
     // 1. Pure-MQ RPC to local sub-module through Kernel hub.
     let rpc = mq_rpc(
         &kernel,
-        "demo/rpc/alpha",
+        "demo/rpc/local/alpha",
         serde_json::json!({ "body": "ping" }),
     )
     .await;
-    assert_eq!(rpc["module_id"], "alpha");
+    assert_eq!(rpc["module_id"], "local/alpha");
     assert_eq!(rpc["echo"], "ping");
 
-    // 2. MQ interceptor ACL stamps caller `"alpha"` and rejects `forbidden/secret`.
+    // 2. MQ interceptor ACL stamps caller `"local/alpha"` and rejects `forbidden/secret`.
     let forb = mq_rpc(
         &kernel,
-        "demo/try-forbidden/alpha",
+        "demo/try-forbidden/local/alpha",
         serde_json::json!({ "body": "" }),
     )
     .await;
     let err_text = forb["result"].as_str().unwrap();
     assert!(
-        err_text.contains("forbidden") && err_text.contains("alpha"),
-        "expected ACL rejection stamped with alpha, got: {err_text}"
+        err_text.contains("forbidden") && err_text.contains("local/alpha"),
+        "expected ACL rejection stamped with local/alpha, got: {err_text}"
     );
 
     // 3. Real host OS + Wasmtime linear-memory metrics via `host-monitor` & `instance.metrics()`.
@@ -366,7 +367,7 @@ async fn hub_scheduler_mq_acl_metrics_and_graceful_teardown() {
     let inst_list = metrics["instances"].as_array().unwrap();
     assert_eq!(inst_list.len(), 1);
     assert_eq!(inst_list[0]["instance_id"], inst_id);
-    assert_eq!(inst_list[0]["module_id"], "alpha");
+    assert_eq!(inst_list[0]["module_id"], "local/alpha");
     assert!(
         inst_list[0]["memory_bytes"].as_u64().unwrap() > 0,
         "expected real non-zero WASM linear memory metric, got: {}",
@@ -376,7 +377,7 @@ async fn hub_scheduler_mq_acl_metrics_and_graceful_teardown() {
     // 4. Graceful teardown strictly over MQ -> `instance.wait_exit()` fires `kernel/events/exited`.
     let mut exit_sub = kernel.subscribe("kernel/events/exited").await.unwrap();
     kernel
-        .publish("kernel/teardown/alpha", Vec::new())
+        .publish("kernel/teardown/local/alpha", Vec::new())
         .await
         .unwrap();
     let exited_msg = tokio::time::timeout(Duration::from_secs(5), exit_sub.next())
@@ -388,7 +389,7 @@ async fn hub_scheduler_mq_acl_metrics_and_graceful_teardown() {
     assert_eq!(exited["ok"], true);
     assert_eq!(
         std::fs::read_to_string(sandbox.join("torndown")).unwrap(),
-        "alpha"
+        "local/alpha"
     );
 
     kernel.shutdown().await;
@@ -434,7 +435,19 @@ async fn sub_module_requests_host_process_over_mq_with_acl_and_kill() {
     assert_eq!(ok["exit"], 0);
     assert_eq!(ok["stdout"].as_str().unwrap().trim(), "hello-via-mq");
 
-    // 3. Hard-kill via `kernel/modules/kill` drops `host-wasm::instance` resource immediately.
+    // 3. Hard-kill via `kernel/modules/kill` must truly terminate the Store, resolve `wait_exit`,
+    //    retract its liveliness token, and evict it from `kernel/metrics`.
+    let mut exit_sub = kernel.subscribe("kernel/events/exited").await.unwrap();
+    let mut live_sub = kernel
+        .subscribe_liveliness("ready/unpriv-mod", true)
+        .await
+        .unwrap();
+    let initial_live = tokio::time::timeout(Duration::from_secs(3), live_sub.next())
+        .await
+        .expect("initial liveliness snapshot")
+        .unwrap();
+    assert!(initial_live.alive);
+
     let killed = mq_rpc(
         &kernel,
         "kernel/modules/kill",
@@ -442,13 +455,32 @@ async fn sub_module_requests_host_process_over_mq_with_acl_and_kill() {
     )
     .await;
     assert_eq!(killed["ok"], true);
-    let killed_priv = mq_rpc(
-        &kernel,
-        "kernel/modules/kill",
-        serde_json::json!({ "instance_id": priv_id }),
-    )
-    .await;
-    assert_eq!(killed_priv["ok"], true);
+
+    let exited_msg = tokio::time::timeout(Duration::from_secs(3), exit_sub.next())
+        .await
+        .expect("killed instance wait_exit must resolve promptly")
+        .unwrap();
+    let exited: serde_json::Value = serde_json::from_slice(&exited_msg.payload).unwrap();
+    assert_eq!(exited["instance_id"], unpriv_id);
+    assert_eq!(exited["ok"], false);
+
+    let gone_live = tokio::time::timeout(Duration::from_secs(3), live_sub.next())
+        .await
+        .expect("killed instance must drop liveliness")
+        .unwrap();
+    assert!(!gone_live.alive);
+    let (_, gone_caller, gone_ch) = decode_guest_liveliness_key(&gone_live.key).unwrap();
+    assert_eq!(gone_caller, "unpriv-mod");
+    assert_eq!(gone_ch, "ready/unpriv-mod");
+
+    let metrics = mq_rpc(&kernel, "kernel/metrics", serde_json::json!({})).await;
+    let remaining: Vec<u64> = metrics["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["instance_id"].as_u64())
+        .collect();
+    assert_eq!(remaining, vec![priv_id]);
 
     kernel.shutdown().await;
 }
@@ -507,6 +539,21 @@ async fn http_interceptor_enforces_auth_csp_and_routes_over_mq() {
             .any(|(k, v)| k == "x-intercepted-by" && v == "ride-kernel")
     );
 
+    // 3. Authenticated request to unmounted module returns `502` promptly (never hangs).
+    let missing = tokio::time::timeout(
+        Duration::from_millis(200),
+        kernel.handle_http(HttpRequest {
+            method: "GET".into(),
+            path: "/api/missing/ping".into(),
+            headers: vec![("x-ride-token".into(), "secret".into())],
+            body: Vec::new(),
+        }),
+    )
+    .await
+    .expect("unmounted module HTTP route must fail fast")
+    .unwrap();
+    assert_eq!(missing.status, 502);
+
     kernel.shutdown().await;
 }
 
@@ -557,7 +604,7 @@ async fn two_wasm_kernels_bridge_sub_module_mq_and_liveliness() {
     assert_eq!(json["module_id"], "alpha");
     assert_eq!(json["echo"], "hello-across-kernels");
 
-    // 2. Cross-kernel liveliness over 4-primitive external MQ.
+    // 2. Cross-kernel liveliness over 4-primitive external MQ using canonical base64url keys.
     let mut live = central
         .subscribe_liveliness("demo/*", true)
         .await
@@ -571,8 +618,14 @@ async fn two_wasm_kernels_bridge_sub_module_mq_and_liveliness() {
         .unwrap()
         .unwrap();
     assert!(born.alive);
-    assert!(born.key.contains("/peer-1/"));
-    assert!(born.key.ends_with("/demo/worker"));
+    assert_eq!(
+        decode_guest_liveliness_key(&born.key).unwrap(),
+        (
+            "peer-1".to_string(),
+            "host/shell".to_string(),
+            "demo/worker".to_string()
+        )
+    );
 
     peer.drop_liveliness(tok);
     let gone = tokio::time::timeout(Duration::from_secs(3), live.next())
@@ -580,7 +633,14 @@ async fn two_wasm_kernels_bridge_sub_module_mq_and_liveliness() {
         .unwrap()
         .unwrap();
     assert!(!gone.alive);
-    assert!(gone.key.ends_with("/demo/worker"));
+    assert_eq!(
+        decode_guest_liveliness_key(&gone.key).unwrap(),
+        (
+            "peer-1".to_string(),
+            "host/shell".to_string(),
+            "demo/worker".to_string()
+        )
+    );
 
     peer.shutdown().await;
     central.shutdown().await;

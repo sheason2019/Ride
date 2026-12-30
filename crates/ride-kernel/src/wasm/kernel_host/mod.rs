@@ -16,7 +16,10 @@ use wasmtime::component::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-use crate::host::{HostProcessEvent, HostSpawnRequest, host_machine_code, spawn_process};
+use crate::host::{
+    HostProcessEvent, HostSpawnRequest, host_machine_code, host_working_dir, spawn_process,
+};
+use crate::mq::protocol::guest_liveliness_key;
 use crate::mq::{MqLivelinessToken, MqTransport, wasm_executor};
 use crate::wasm::KernelError;
 use crate::wasm::host::{TypedProducer, WasmRuntime, pipe_stream, sample_self_process_stats};
@@ -50,9 +53,15 @@ pub struct HostMqLivelinessToken {
 }
 
 /// Host resource backing `ride:kernel-boot/host-wasm.instance`.
-/// Dropping terminates the underlying sub-module Store.
+/// Dropping terminates the underlying sub-module Store immediately.
 pub struct HostWasmInstance {
     instance: Arc<WasmInstance>,
+}
+
+impl Drop for HostWasmInstance {
+    fn drop(&mut self) {
+        self.instance.kill();
+    }
 }
 
 pub(super) type KernelOp =
@@ -286,12 +295,17 @@ impl boot_bindings::ride::kernel_boot::mq::HostWithStore<KernelHostState>
         let stream: BoxStream<'static, Result<LivelinessEvent, KernelError>> = mq
             .subscribe_liveliness(&pattern, history)
             .await?
-            .map(|ev| {
+            .filter_map(|ev| {
                 let node = ev.peer.as_deref().unwrap_or("central");
-                Ok(LivelinessEvent {
-                    key: format!("ride/v1/liveliness/{node}/{}/{}", ev.caller.0, ev.channel),
-                    alive: ev.alive,
-                })
+                let res = guest_liveliness_key(node, ev.caller.as_str(), &ev.channel)
+                    .ok()
+                    .map(|key| {
+                        Ok(LivelinessEvent {
+                            key,
+                            alive: ev.alive,
+                        })
+                    });
+                std::future::ready(res)
             })
             .boxed();
         accessor
@@ -381,7 +395,7 @@ impl boot_bindings::ride::kernel_boot::host_wasm::HostWithStore<KernelHostState>
             let st = access.get();
             (st.runtime.clone(), st.op_tx.clone())
         });
-        let instance = WasmInstance::spawn(&runtime, &wasm, config, op_tx)?;
+        let instance = WasmInstance::spawn(&runtime, wasm, config, op_tx).await?;
         accessor
             .with(|mut access| access.get().table.push(HostWasmInstance { instance }))
             .map_err(|err| err.to_string())
@@ -395,6 +409,14 @@ impl boot_bindings::ride::kernel_boot::host_wasm::HostInstance for KernelHostSta
             .expect("valid wasm instance")
             .instance
             .metrics()
+    }
+
+    fn kill(&mut self, self_: Resource<HostWasmInstance>) {
+        self.table
+            .get(&self_)
+            .expect("valid wasm instance")
+            .instance
+            .kill();
     }
 
     fn drop(&mut self, rep: Resource<HostWasmInstance>) -> wasmtime::Result<()> {
@@ -448,7 +470,12 @@ impl WasmKernelHandle {
         config_json: Vec<u8>,
     ) -> Result<Self, String> {
         runtime.ensure_epoch_ticker();
-        let component: Component = runtime.compile_bytes(kernel_wasm_bytes)?;
+        let runtime_c = runtime.clone();
+        let kernel_bytes = kernel_wasm_bytes.to_vec();
+        let component: Component = wasm_executor()
+            .spawn_blocking(move || runtime_c.compile_bytes(&kernel_bytes))
+            .await
+            .map_err(|err| format!("compile kernel-wasm task failed: {err}"))??;
         let engine = runtime.engine().clone();
         let (op_tx, mut op_rx) = mpsc::unbounded_channel::<KernelOp>();
         let (init_tx, init_rx) = oneshot::channel();
@@ -456,10 +483,7 @@ impl WasmKernelHandle {
         let sys_info = SysInfo {
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
-            cwd: std::env::current_dir()
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            cwd: host_working_dir(),
             machine_code: host_machine_code(),
         };
 

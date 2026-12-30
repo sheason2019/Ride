@@ -193,32 +193,84 @@ impl Drop for WasmInstance {
 }
 
 impl WasmInstance {
-    pub(super) fn spawn(
+    pub(super) async fn spawn(
         runtime: &WasmRuntime,
-        wasm: &[u8],
+        wasm: Vec<u8>,
         config: SpawnConfig,
         op_tx: mpsc::UnboundedSender<KernelOp>,
     ) -> Result<Arc<Self>, String> {
+        if config.instance_id == 0 {
+            return Err("instance_id 0 is reserved for native shell".to_string());
+        }
         runtime.ensure_epoch_ticker();
-        let component: Component = runtime.compile_bytes(wasm)?;
+        let runtime_c = runtime.clone();
+        let component: Component = wasm_executor()
+            .spawn_blocking(move || runtime_c.compile_bytes(&wasm))
+            .await
+            .map_err(|err| format!("compile sub-module task failed: {err}"))??;
         let engine = runtime.engine().clone();
         let telemetry = Arc::new(ModuleTelemetry::new());
         telemetry.mark_started();
 
+        let (init_tx, init_rx) = tokio::sync::oneshot::channel();
         let (exit_tx, exit_rx) = watch::channel(None);
         let telemetry_c = Arc::clone(&telemetry);
         let abort = wasm_executor()
             .spawn(async move {
-                let res = run_instance(&engine, component, config, op_tx, telemetry_c).await;
-                let _ = exit_tx.send(Some(res));
+                match init_instance(&engine, component, config, op_tx, Arc::clone(&telemetry_c))
+                    .await
+                {
+                    Ok((mut store, bindings)) => {
+                        let _ = init_tx.send(Ok(()));
+                        let outcome = PollTimedFuture::new(
+                            async move {
+                                store
+                                    .run_concurrent(async move |accessor| {
+                                        bindings
+                                            .ride_kernel_boot_module_entry()
+                                            .call_run(accessor)
+                                            .await
+                                    })
+                                    .await
+                            },
+                            telemetry_c,
+                        )
+                        .await
+                        .map_err(|err| format!("sub-module run_concurrent: {err}"));
+                        let final_res = match outcome {
+                            Ok(Ok(Ok(()))) => Ok(()),
+                            Ok(Ok(Err(guest_err))) => Err(guest_err),
+                            Ok(Err(trap)) => Err(format!("sub-module trap: {trap}")),
+                            Err(err) => Err(err),
+                        };
+                        let _ = exit_tx.send(Some(final_res));
+                    }
+                    Err(err) => {
+                        let _ = init_tx.send(Err(err));
+                    }
+                }
             })
             .abort_handle();
 
-        Ok(Arc::new(Self {
-            telemetry,
-            exit_rx,
-            abort,
-        }))
+        match init_rx.await {
+            Ok(Ok(())) => Ok(Arc::new(Self {
+                telemetry,
+                exit_rx,
+                abort,
+            })),
+            Ok(Err(err)) => {
+                abort.abort();
+                Err(err)
+            }
+            Err(_) => {
+                abort.abort();
+                Err("sub-module terminated during instantiation".to_string())
+            }
+        }
+    }
+
+    pub(super) fn kill(&self) {
+        self.abort.abort();
     }
 
     pub(super) async fn wait_exit(&self) -> Result<(), String> {
@@ -243,13 +295,13 @@ impl WasmInstance {
     }
 }
 
-async fn run_instance(
+async fn init_instance(
     engine: &wasmtime::Engine,
     component: Component,
     config: SpawnConfig,
     op_tx: mpsc::UnboundedSender<KernelOp>,
     telemetry: Arc<ModuleTelemetry>,
-) -> Result<(), String> {
+) -> Result<(Store<SubWasmState>, sub_bindings::RideModule), String> {
     let mut wasi_builder = WasiCtxBuilder::new();
     for (k, v) in &config.env {
         wasi_builder.env(k, v);
@@ -275,7 +327,7 @@ async fn run_instance(
     let store_limits = wasmtime::StoreLimitsBuilder::new()
         .memory_size(mem_limit)
         .build();
-    let limiter = TrackedResourceLimiter::new(store_limits, Arc::clone(&telemetry));
+    let limiter = TrackedResourceLimiter::new(store_limits, telemetry);
 
     let state = SubWasmState {
         instance_id: config.instance_id,
@@ -299,25 +351,76 @@ async fn run_instance(
         .await
         .map_err(|err| format!("instantiate sub-module #{}: {err}", config.instance_id))?;
 
-    let outcome = PollTimedFuture::new(
-        async move {
-            store
-                .run_concurrent(async move |accessor| {
-                    bindings
-                        .ride_kernel_boot_module_entry()
-                        .call_run(accessor)
-                        .await
-                })
-                .await
-        },
-        telemetry,
-    )
-    .await
-    .map_err(|err| format!("sub-module run_concurrent: {err}"))?;
+    Ok((store, bindings))
+}
 
-    match outcome {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(guest_err)) => Err(guest_err),
-        Err(trap) => Err(format!("sub-module trap: {trap}")),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasm::kernel_host::boot_bindings::ride::kernel_boot::host_wasm::Preopen;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_rejects_reserved_id_zero_invalid_component_and_missing_readonly_preopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = WasmRuntime::with_cache_dir(tmp.path().join("cwasm")).unwrap();
+        let (op_tx, _op_rx) = mpsc::unbounded_channel();
+
+        let empty_component = b"\0asm\x0d\0\x01\0".to_vec();
+
+        // 1. Reserved Shell ID 0 must be rejected immediately.
+        let err_zero = WasmInstance::spawn(
+            &runtime,
+            empty_component.clone(),
+            SpawnConfig {
+                instance_id: 0,
+                preopens: Vec::new(),
+                env: Vec::new(),
+                memory_limit_bytes: 0,
+            },
+            op_tx.clone(),
+        )
+        .await
+        .err()
+        .expect("instance_id 0 must fail");
+        assert!(err_zero.contains("reserved"), "{err_zero}");
+
+        // 2. Non-ride-module component must fail directly during spawn.
+        let err_comp = WasmInstance::spawn(
+            &runtime,
+            empty_component.clone(),
+            SpawnConfig {
+                instance_id: 1,
+                preopens: Vec::new(),
+                env: Vec::new(),
+                memory_limit_bytes: 0,
+            },
+            op_tx.clone(),
+        )
+        .await
+        .err()
+        .expect("empty component must fail instantiation during spawn");
+        assert!(err_comp.contains("instantiate"), "{err_comp}");
+
+        // 3. Missing read-only preopen path must fail directly during spawn.
+        let missing = tmp.path().join("does-not-exist");
+        let err_preopen = WasmInstance::spawn(
+            &runtime,
+            empty_component,
+            SpawnConfig {
+                instance_id: 2,
+                preopens: vec![Preopen {
+                    host_path: missing.to_string_lossy().into_owned(),
+                    guest_path: "/ro".to_string(),
+                    read_only: true,
+                }],
+                env: Vec::new(),
+                memory_limit_bytes: 0,
+            },
+            op_tx,
+        )
+        .await
+        .err()
+        .expect("missing read-only preopen must fail during spawn");
+        assert!(err_preopen.contains("preopen"), "{err_preopen}");
     }
 }
