@@ -5,17 +5,27 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Pure WASIp3 microkernel host and Zenoh/OCI module runtime for Ride."
-keywords = ["ride", "wasm", "wasip3", "zenoh", "oci"]
+description = "Pure WASIp3 microkernel host and pluggable MQ/OCI module runtime for Ride."
+keywords = ["ride", "wasm", "wasip3", "mq", "oci"]
 categories = ["wasm", "network-programming"]
 exclude = ["tests/"]
+
+[features]
+default = ["mq-zenoh"]
+mq-zenoh = [
+    "dep:flume",
+    "dep:tokio-rustls",
+    "dep:tokio-tungstenite",
+    "dep:webpki-roots",
+    "dep:zenoh",
+]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23"
 chrono = { workspace = true }
 flate2 = "1"
-flume = "0.11"
+flume = { version = "0.11", optional = true }
 futures = "0.3"
 http = "1"
 http-body-util = "0.1"
@@ -31,21 +41,21 @@ sha2 = "0.11"
 tar = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "time", "sync", "process", "io-util", "net"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-tokio-tungstenite = "0.30"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+tokio-tungstenite = { version = "0.30", optional = true }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 wasmparser = "0.264"
 wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "parallel-compilation", "async", "wat", "component-model", "component-model-async", "component-model-bytes", "std"] }
 wasmtime-wasi = { version = "52", default-features = false, features = ["p3"] }
 wasmtime-wasi-http = { version = "52", default-features = false, features = ["p3", "default-send-request", "component-model-async"] }
-webpki-roots = "1"
+webpki-roots = { version = "1", optional = true }
 zenoh = { version = "1.10.2", default-features = false, features = [
     "auth_usrpwd",
     "transport_compression",
     "transport_ws",
     "unstable",
-] }
+], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

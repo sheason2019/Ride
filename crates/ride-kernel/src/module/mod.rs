@@ -490,7 +490,7 @@ pub fn bus_loader(bus: &crate::wasm::Bus) -> Option<std::sync::Arc<ModuleLoader>
     bus.loader_any()?.downcast::<ModuleLoader>().ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mq-zenoh"))]
 fn build_test_fixture_wasm(fixture_dir: &str, artifact_name: &str) -> Vec<u8> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -528,7 +528,7 @@ fn build_test_fixture_wasm(fixture_dir: &str, artifact_name: &str) -> Vec<u8> {
     std::fs::read(&artifact).unwrap_or_else(|e| panic!("{artifact_name} reads: {e}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mq-zenoh"))]
 pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
     static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     BYTES
@@ -536,7 +536,7 @@ pub(crate) fn test_network_listener_wasm() -> Vec<u8> {
         .clone()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mq-zenoh"))]
 pub(crate) fn test_http_echo_wasm() -> Vec<u8> {
     static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     BYTES

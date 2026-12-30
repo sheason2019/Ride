@@ -1,5 +1,5 @@
 //! AsyncAPI 3.0 contract model and compiled runtime policy table for Ride's
-//! Zenoh message bus.
+//! message bus.
 
 pub mod bundle;
 pub mod kernel_spec;

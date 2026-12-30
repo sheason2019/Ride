@@ -68,7 +68,7 @@ pub(crate) fn spawn_sync_loop(weak: Weak<KernelRuntimeInner>) -> AbortGuard {
             let Ok(channel) = runtime.module_channel() else {
                 return;
             };
-            let Some(zpeer) = runtime.peer_zpeer() else {
+            let Some(zpeer) = runtime.peer_mq() else {
                 return;
             };
             let mut linked = zpeer.linked_watch();
@@ -279,7 +279,7 @@ impl KernelRuntime {
             return Ok(peer.sync_state.borrow().clone());
         }
         let channel = self.module_channel()?;
-        if !self.peer_zpeer().is_some_and(|p| p.is_linked()) {
+        if !self.peer_mq().is_some_and(|p| p.is_linked()) {
             self.reconnect();
         }
         let _ = peer
@@ -381,7 +381,7 @@ impl KernelRuntime {
         &self,
         channel: &crate::module::channel::ModuleChannel,
     ) -> Result<crate::module::PeerModuleManifest, KernelError> {
-        let zpeer = self.peer_zpeer();
+        let zpeer = self.peer_mq();
         retry_manifest_on_fast_timeout(
             std::time::Duration::from_secs(5),
             || channel.peer_manifest(),
@@ -445,7 +445,7 @@ impl KernelRuntime {
             return Ok(());
         }
         let zpeer = self
-            .peer_zpeer()
+            .peer_mq()
             .ok_or_else(|| KernelError::Unavailable("peer central link not connected".into()))?;
         let bytes_total: u64 = missing.iter().map(|(_, _, _, size)| *size).sum();
         let completed = AtomicUsize::new(0);
@@ -536,7 +536,7 @@ impl KernelRuntime {
                     || error_message(&err).contains("cached assets blob") =>
             {
                 let zpeer = self
-                    .peer_zpeer()
+                    .peer_mq()
                     .ok_or_else(|| "peer central link not connected".to_string())?;
                 let mut prefetched = None;
                 if !entry.wasm_sha256.is_empty()

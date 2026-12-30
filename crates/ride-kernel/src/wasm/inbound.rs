@@ -1,51 +1,75 @@
-//! Unified inbound Zenoh query handler for every node's `ride/v1/q/<node_seg>/**` queryable.
+//! Unified inbound MQ RPC handler serving `Probe`, `Unary`, `Stream`, and `Gather`
+//! requests arriving on `ride/v1/req/<node_seg>`.
 
-use crate::zenoh_proto::{
-    decode_pub_channel, reply_kernel_err, reply_ok_bytes, sanitize_remote_call_chain,
-    sanitize_remote_caller_for_role, serve_delivery_stream, try_read_attachment,
+use crate::build_info::BUILD_INFO;
+use crate::foundation::PROTOCOL_VERSION;
+use crate::mq::protocol::{
+    ProbeReply, RpcRequestKind, sanitize_remote_call_chain, sanitize_remote_caller_for_role,
 };
+use crate::mq::rpc_layer::{RpcInboundReply, RpcInboundRequest};
 
 use super::{Bus, DeliveryMeta, KernelError, ModuleKey, NodeRole, RequestNode, RequestOptions};
 
-pub(super) async fn handle_inbound_node_query(
-    bus: Bus,
-    prefix: String,
-    query: zenoh::query::Query,
-) {
-    let att = match try_read_attachment(&query) {
-        Ok(att) => att,
-        Err(err) => {
-            reply_kernel_err(&query, &KernelError::invalid(err)).await;
-            return;
-        }
-    };
-    let caller = sanitize_remote_caller_for_role(bus.role(), att.caller.clone());
-    let call_chain = sanitize_remote_call_chain(att.call_chain.clone(), &caller);
-    let (peer_uid, unary_node) = match bus.role() {
-        NodeRole::Central => (att.peer_uid.clone(), RequestNode::Auto),
-        NodeRole::Peer => (None, RequestNode::Local),
-    };
-    let key_expr = query.key_expr().as_str();
-    let channel = match decode_pub_channel(&prefix, key_expr) {
+pub(super) async fn handle_inbound_rpc(bus: Bus, req: RpcInboundRequest) -> RpcInboundReply {
+    if req.kind == RpcRequestKind::Probe {
+        let reply = ProbeReply {
+            protocol: PROTOCOL_VERSION.to_string(),
+            version: BUILD_INFO.version.to_string(),
+            authenticated: true,
+        };
+        return match serde_json::to_vec(&reply) {
+            Ok(bytes) => RpcInboundReply::Unary(Ok(bytes)),
+            Err(err) => RpcInboundReply::Unary(Err(KernelError::internal(err.to_string()))),
+        };
+    }
+
+    let channel = match crate::identity::canonicalize_channel(&req.channel) {
         Ok(ch) => ch,
         Err(err) => {
-            reply_kernel_err(&query, &KernelError::invalid(err)).await;
-            return;
+            let kerr = KernelError::invalid(err);
+            return match req.kind {
+                RpcRequestKind::Stream => RpcInboundReply::Stream(Err(kerr)),
+                RpcRequestKind::Gather => RpcInboundReply::Gather(Err(kerr)),
+                RpcRequestKind::Unary | RpcRequestKind::Probe => RpcInboundReply::Unary(Err(kerr)),
+            };
         }
     };
-    let payload = query
-        .payload()
-        .map(|p| p.to_bytes().into_owned())
-        .unwrap_or_default();
+
+    let caller = sanitize_remote_caller_for_role(bus.role(), req.meta.caller.clone());
+    let call_chain = sanitize_remote_call_chain(req.meta.call_chain.clone(), &caller);
+    let (peer_uid, unary_node) = match bus.role() {
+        NodeRole::Central => (req.meta.peer_uid.clone(), RequestNode::Auto),
+        NodeRole::Peer => (None, RequestNode::Local),
+    };
+
+    if req.kind == RpcRequestKind::Gather {
+        if bus.role() != NodeRole::Central {
+            return RpcInboundReply::Gather(Err(KernelError::Forbidden(
+                "only central nodes accept remote gather requests".into(),
+            )));
+        }
+        let res = bus
+            .gather_from_network(
+                caller,
+                call_chain,
+                peer_uid,
+                &channel,
+                req.payload,
+                req.meta.timeout_ms,
+            )
+            .await;
+        return RpcInboundReply::Gather(res);
+    }
+
     let opts = RequestOptions {
-        node: if att.stream {
+        node: if req.kind == RpcRequestKind::Stream {
             RequestNode::Local
         } else {
             unary_node
         },
-        allow_draining: att.allow_draining,
-        target: att.target.map(ModuleKey::new),
-        timeout_ms: att.timeout_ms,
+        allow_draining: req.meta.allow_draining,
+        target: req.meta.target.map(ModuleKey::new),
+        timeout_ms: req.meta.timeout_ms,
         trace_id: None,
     };
     let meta = DeliveryMeta {
@@ -54,20 +78,14 @@ pub(super) async fn handle_inbound_node_query(
         peer: peer_uid,
         call_chain,
     };
-    if att.stream {
-        match bus
-            .request_stream_with_chain(meta, payload, opts, true)
-            .await
-        {
-            Ok((responder, stream)) => {
-                serve_delivery_stream(&query, &responder, stream).await;
-            }
-            Err(err) => reply_kernel_err(&query, &err).await,
+    match req.kind {
+        RpcRequestKind::Stream => RpcInboundReply::Stream(
+            bus.request_stream_with_chain(meta, req.payload, opts, true)
+                .await,
+        ),
+        RpcRequestKind::Unary | RpcRequestKind::Probe => {
+            RpcInboundReply::Unary(bus.request_with_chain(meta, req.payload, opts, true).await)
         }
-    } else {
-        match bus.request_with_chain(meta, payload, opts, true).await {
-            Ok(bytes) => reply_ok_bytes(&query, bytes).await,
-            Err(err) => reply_kernel_err(&query, &err).await,
-        }
+        RpcRequestKind::Gather => unreachable!("handled above"),
     }
 }

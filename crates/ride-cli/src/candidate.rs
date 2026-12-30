@@ -9,7 +9,7 @@ use ride_kernel::module::{
     BatchInstallReport, CandidateCatalogSnapshot, CandidateInstallStatus, CandidateSourceView,
     pack_candidate_catalog_to_oci_tar_with_digest,
 };
-use ride_kernel::{ModuleRpcExt, ZenohRpc};
+use ride_kernel::{ModuleRpcExt, MqClient};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CandidateCommand {
@@ -77,7 +77,7 @@ pub(crate) fn run_local_if_offline(
 
 pub(crate) async fn run_central_candidate(
     action: CandidateCommand,
-    peer: &ZenohRpc,
+    peer: &MqClient,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match action {
         CandidateCommand::Subscribe { reference } => {

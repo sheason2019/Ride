@@ -203,7 +203,7 @@ All `payload` args accept `string | Uint8Array | ArrayBuffer | JSON object` (obj
 - `await ride.bus.gather(ch, payload, opts?) -> Array<{ source: string, ok: true, dataBase64: string } | { source: string, ok: false, error: string }>`
   `opts = { scope?: "all"|"local"|"central", timeoutMs?: number, traceId?: number }`.
 - `await ride.bus.publish(ch, payload, opts?) -> void`
-  `opts = { target?: "broadcast"|"local"|"central"|"peer", peer?, orderingKey?, congestion?: "drop"|"block", priority?: "real-time"|"interactive-high"|"interactive-low"|"data-high"|"data"|"data-low"|"background", express?: boolean, traceId? }`.
+  `opts = { target?: "broadcast"|"local"|"central"|"peer", peer?, orderingKey?, traceId? }`.
 - `const sub = await ride.bus.subscribe(ch)` (identical to `ctx.subscribe(ch)`) → async iterable of deliveries `d`. For `publish` subscriptions, simply consume `d.json()` / `d.text()` and call `d.close()` (do not call `d.reply()`).
 - `const tok = await ride.bus.declareLiveliness(ch)` → `{ close() }`; `const evs = await ride.bus.subscribeLiveliness(pattern, history = true)` → async iterable of `{ channel, caller, peer, alive: boolean }`.
 

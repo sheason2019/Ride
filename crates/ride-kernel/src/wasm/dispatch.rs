@@ -1,24 +1,19 @@
-//! Native Zenoh message bus dispatch (`request`, `request_stream`, `gather`,
-//! `publish`) with explicit node routing and Zenoh QoS.
+//! Point-to-point message bus dispatch (`request`, `request_stream`) combining
+//! in-memory local routing with backend-agnostic cross-node MQ RPC.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-use zenoh::sample::Locality;
 
 use crate::asyncapi::{ChannelLocality, OperationAction, OperationMode};
 use crate::identity::{channel_pattern_matches, is_wildcard_channel, pattern_specificity_key};
-use crate::zenoh_proto::{
-    CENTRAL_NODE_SEG, DEFAULT_RPC_TIMEOUT, NetworkLink, RemoteQuery, WirePubMeta, WireQueryMeta,
-    bus_pub_key, collect_gather, gather_selector, map_congestion, map_priority, node_pub_key,
-    node_query_key, peer_node_seg, query_remote_stream, query_remote_unary,
-};
+use crate::mq::MqLink;
+use crate::mq::protocol::{CENTRAL_NODE_SEG, DEFAULT_RPC_TIMEOUT, WireQueryMeta, peer_node_seg};
+use crate::mq::rpc_layer::MqRpcEndpoint;
 
+use super::authz::check_call_chain_depth;
 use super::{
-    Bus, BusModule, ContributionData, Delivery, DeliveryMeta, DeliveryStream, GatherOptions,
-    GatherScope, KernelError, ModuleKey, NodeRole, PublishOptions, PublishTarget, RequestNode,
-    RequestOptions, guard_peer_stream, until_retired,
+    Bus, BusModule, Delivery, DeliveryMeta, DeliveryStream, KernelError, ModuleKey, NodeRole,
+    RequestNode, RequestOptions, guard_peer_stream, until_retired,
 };
 
 const LINK_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -33,15 +28,12 @@ type MatchedHandler = (
 
 enum DispatchTarget {
     RemotePeer {
-        central: Arc<dyn NetworkLink>,
-        key_expr: String,
+        target_node_seg: String,
         opts: RequestOptions,
     },
     RemoteCentral,
     Local(MatchedHandler),
 }
-
-use super::authz::check_call_chain_depth;
 
 fn matching_subs(module: &dyn BusModule, channel: &str) -> Vec<String> {
     let mut matched: Vec<String> = module
@@ -113,11 +105,35 @@ fn delivery_meta(
     }
 }
 
-fn normalize_call_chain(caller: &ModuleKey, mut chain: Vec<ModuleKey>) -> Vec<ModuleKey> {
+pub(super) fn normalize_call_chain(
+    caller: &ModuleKey,
+    mut chain: Vec<ModuleKey>,
+) -> Vec<ModuleKey> {
     if chain.last() != Some(caller) {
         chain.push(caller.clone());
     }
     chain
+}
+
+fn build_query_meta(
+    peer_uid: Option<String>,
+    caller: &ModuleKey,
+    call_chain: &[ModuleKey],
+    opts: &RequestOptions,
+) -> (WireQueryMeta, Duration) {
+    let meta = WireQueryMeta {
+        peer_uid,
+        caller: Some(caller.as_str().to_string()),
+        call_chain: call_chain.iter().map(|k| k.0.clone()).collect(),
+        target: opts.target.as_ref().map(|t| t.as_str().to_string()),
+        allow_draining: opts.allow_draining,
+        timeout_ms: opts.timeout_ms,
+    };
+    let timeout = opts
+        .timeout_ms
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_RPC_TIMEOUT);
+    (meta, timeout)
 }
 
 impl Bus {
@@ -184,26 +200,23 @@ impl Bus {
         opts: &RequestOptions,
     ) -> Result<
         (
-            zenoh::Session,
-            String,
+            Arc<MqRpcEndpoint>,
             String,
             tokio::sync::watch::Receiver<bool>,
         ),
         KernelError,
     > {
-        let Some(zpeer) = self.peer_link() else {
+        let Some(peer_link) = self.peer_link() else {
             return Err(missing_handler_error(opts.target.as_ref(), channel));
         };
-        zpeer.wait_linked(LINK_WAIT_TIMEOUT).await?;
-        let session = zpeer
-            .session()
+        peer_link.wait_linked(LINK_WAIT_TIMEOUT).await?;
+        let rpc = self
+            .rpc_endpoint()
             .ok_or_else(|| KernelError::Unavailable("peer link is offline".into()))?;
-        let key_expr = node_query_key(CENTRAL_NODE_SEG, channel).map_err(KernelError::invalid)?;
         Ok((
-            session,
-            zpeer.peer_uid().unwrap_or_default().to_string(),
-            key_expr,
-            zpeer.linked_watch().expect("peer link provides watch"),
+            rpc,
+            peer_link.peer_uid().unwrap_or_default().to_string(),
+            peer_link.linked_watch().expect("peer link provides watch"),
         ))
     }
 
@@ -212,20 +225,13 @@ impl Bus {
         caller: &ModuleKey,
         call_chain: &[ModuleKey],
         channel: &str,
-        payload: &[u8],
+        payload: Vec<u8>,
         opts: &RequestOptions,
     ) -> Result<Vec<u8>, KernelError> {
-        let (session, peer_uid, key_expr, _) = self.prepare_central_remote(channel, opts).await?;
-        query_remote_unary(RemoteQuery {
-            session: &session,
-            peer_uid: Some(peer_uid),
-            key_expr: &key_expr,
-            caller,
-            call_chain,
-            payload,
-            opts,
-        })
-        .await
+        let (rpc, peer_uid, _) = self.prepare_central_remote(channel, opts).await?;
+        let (meta, timeout) = build_query_meta(Some(peer_uid), caller, call_chain, opts);
+        rpc.request_unary(CENTRAL_NODE_SEG, channel, payload, meta, timeout)
+            .await
     }
 
     async fn call_central_stream(
@@ -233,21 +239,14 @@ impl Bus {
         caller: &ModuleKey,
         call_chain: &[ModuleKey],
         channel: &str,
-        payload: &[u8],
+        payload: Vec<u8>,
         opts: &RequestOptions,
     ) -> Result<(ModuleKey, DeliveryStream), KernelError> {
-        let (session, peer_uid, key_expr, linked) =
-            self.prepare_central_remote(channel, opts).await?;
-        let (responder, inner) = query_remote_stream(RemoteQuery {
-            session: &session,
-            peer_uid: Some(peer_uid),
-            key_expr: &key_expr,
-            caller,
-            call_chain,
-            payload,
-            opts,
-        })
-        .await?;
+        let (rpc, peer_uid, linked) = self.prepare_central_remote(channel, opts).await?;
+        let (meta, timeout) = build_query_meta(Some(peer_uid), caller, call_chain, opts);
+        let (responder, inner) = rpc
+            .request_stream(CENTRAL_NODE_SEG, channel, payload, meta, timeout)
+            .await?;
         Ok((responder, guard_peer_stream(inner, linked)))
     }
 
@@ -270,14 +269,11 @@ impl Bus {
                         "channel `{channel}` cannot be dispatched to a peer node"
                     )));
                 }
-                let central = self.central_link().ok_or_else(|| {
+                let _: Arc<dyn MqLink> = self.central_link().ok_or_else(|| {
                     KernelError::Unavailable(format!("peer `{target_peer}` is unreachable"))
                 })?;
-                let key_expr = node_query_key(&peer_node_seg(target_peer), channel)
-                    .map_err(KernelError::invalid)?;
                 return Ok(DispatchTarget::RemotePeer {
-                    central,
-                    key_expr,
+                    target_node_seg: peer_node_seg(target_peer),
                     opts: RequestOptions {
                         node: RequestNode::Local,
                         ..opts.clone()
@@ -388,8 +384,7 @@ impl Bus {
         let timeout = opts.timeout_ms.map(Duration::from_millis);
         match self.prepare_dispatch(&meta.channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
-                central,
-                key_expr,
+                target_node_seg,
                 opts: inner_opts,
             } => {
                 let auth = self
@@ -404,18 +399,14 @@ impl Bus {
                         from_network,
                     })
                     .await?;
-                let reply = query_remote_unary(RemoteQuery {
-                    session: &central
-                        .session()
-                        .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?,
-                    peer_uid: None,
-                    key_expr: &key_expr,
-                    caller: &meta.caller,
-                    call_chain: &meta.call_chain,
-                    payload: &payload,
-                    opts: &inner_opts,
-                })
-                .await?;
+                let rpc = self
+                    .rpc_endpoint()
+                    .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?;
+                let (qmeta, qtimeout) =
+                    build_query_meta(None, &meta.caller, &meta.call_chain, &inner_opts);
+                let reply = rpc
+                    .request_unary(&target_node_seg, &meta.channel, payload, qmeta, qtimeout)
+                    .await?;
                 Bus::validate_reply_payload(&auth, &meta.channel, &reply)?;
                 Ok(reply)
             }
@@ -437,7 +428,7 @@ impl Bus {
                         &meta.caller,
                         &meta.call_chain,
                         &meta.channel,
-                        &payload,
+                        payload,
                         &opts,
                     )
                     .await?;
@@ -555,8 +546,7 @@ impl Bus {
         let timeout = opts.timeout_ms.map(Duration::from_millis);
         match self.prepare_dispatch(&meta.channel, &opts, from_network)? {
             DispatchTarget::RemotePeer {
-                central,
-                key_expr,
+                target_node_seg,
                 opts: inner_opts,
             } => {
                 self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
@@ -570,18 +560,13 @@ impl Bus {
                     from_network,
                 })
                 .await?;
-                query_remote_stream(RemoteQuery {
-                    session: &central
-                        .session()
-                        .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?,
-                    peer_uid: None,
-                    key_expr: &key_expr,
-                    caller: &meta.caller,
-                    call_chain: &meta.call_chain,
-                    payload: &payload,
-                    opts: &inner_opts,
-                })
-                .await
+                let rpc = self
+                    .rpc_endpoint()
+                    .ok_or_else(|| KernelError::Unavailable("central session closed".into()))?;
+                let (qmeta, qtimeout) =
+                    build_query_meta(None, &meta.caller, &meta.call_chain, &inner_opts);
+                rpc.request_stream(&target_node_seg, &meta.channel, payload, qmeta, qtimeout)
+                    .await
             }
             DispatchTarget::RemoteCentral => {
                 self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
@@ -599,7 +584,7 @@ impl Bus {
                     &meta.caller,
                     &meta.call_chain,
                     &meta.channel,
-                    &payload,
+                    payload,
                     &opts,
                 )
                 .await
@@ -634,292 +619,6 @@ impl Bus {
                 Ok((key, until_retired(stream, retired)))
             }
         }
-    }
-
-    pub async fn gather(
-        &self,
-        channel: &str,
-        payload: Vec<u8>,
-        opts: GatherOptions,
-    ) -> Result<Vec<ContributionData>, String> {
-        self.gather_from(ModuleKey::host("host"), None, channel, payload, opts)
-            .await
-    }
-
-    pub(crate) async fn gather_from(
-        &self,
-        caller: ModuleKey,
-        peer: Option<String>,
-        channel: &str,
-        payload: Vec<u8>,
-        opts: GatherOptions,
-    ) -> Result<Vec<ContributionData>, String> {
-        let chain = vec![caller.clone()];
-        self.gather_from_chain(caller, chain, peer, channel, payload, opts)
-            .await
-    }
-
-    pub(crate) async fn gather_from_chain(
-        &self,
-        caller: ModuleKey,
-        call_chain: Vec<ModuleKey>,
-        peer: Option<String>,
-        channel: &str,
-        payload: Vec<u8>,
-        opts: GatherOptions,
-    ) -> Result<Vec<ContributionData>, String> {
-        let call_chain = normalize_call_chain(&caller, call_chain);
-        let auth = self
-            .authorize_and_validate_outbound(super::authz::OutboundCallCtx {
-                caller: &caller,
-                action: OperationAction::Send,
-                mode: OperationMode::Gather,
-                channel,
-                payload: &payload,
-                call_chain: &call_chain,
-                timeout: opts.timeout_ms.map(Duration::from_millis),
-                from_network: false,
-            })
-            .await
-            .map_err(|err| err.guest_error())?;
-        let local_only = self.effective_channel_locality(channel) == ChannelLocality::Local;
-        let (want_local, want_remote) = match opts.scope {
-            GatherScope::Local => (true, false),
-            GatherScope::Central if self.role() == NodeRole::Central => (true, false),
-            GatherScope::Central => {
-                if local_only {
-                    return Err(format!("channel `{channel}` is local-only"));
-                }
-                (false, true)
-            }
-            GatherScope::All => (true, self.role() == NodeRole::Peer && !local_only),
-        };
-        let call_chain_raw: Vec<String> = call_chain.iter().map(|k| k.0.clone()).collect();
-        let (session, node_seg) = self.session_and_node();
-        let query_timeout = opts
-            .timeout_ms
-            .map(|ms| Duration::from_millis(ms.saturating_add(500)))
-            .unwrap_or(DEFAULT_RPC_TIMEOUT);
-        let remote_peer = if want_remote {
-            match self.peer_link().filter(|p| p.is_linked()) {
-                Some(zpeer) => Some(zpeer),
-                None if !want_local => return Err("peer link is offline".to_string()),
-                None => None,
-            }
-        } else {
-            None
-        };
-        let make_att = |peer_uid: Option<String>| -> Result<Vec<u8>, String> {
-            serde_json::to_vec(&WireQueryMeta {
-                peer_uid,
-                caller: Some(caller.as_str().to_string()),
-                call_chain: call_chain_raw.clone(),
-                timeout_ms: opts.timeout_ms,
-                ..Default::default()
-            })
-            .map_err(|err| err.to_string())
-        };
-        let mut items = match (want_local, remote_peer) {
-            (true, Some(zpeer)) => {
-                let (sel, remote_sel) = (
-                    gather_selector(node_seg, channel)?,
-                    gather_selector(CENTRAL_NODE_SEG, channel)?,
-                );
-                let (local_att, remote_att) = (
-                    make_att(peer)?,
-                    make_att(zpeer.peer_uid().map(str::to_string))?,
-                );
-                let (local_res, remote_res) = futures::join!(
-                    collect_gather(
-                        session,
-                        &sel,
-                        Locality::SessionLocal,
-                        query_timeout,
-                        local_att,
-                        payload.clone(),
-                    ),
-                    collect_gather(
-                        session,
-                        &remote_sel,
-                        Locality::Remote,
-                        query_timeout,
-                        remote_att,
-                        payload,
-                    ),
-                );
-                let mut merged = local_res?;
-                merged.extend(remote_res?);
-                merged
-            }
-            (true, None) => {
-                let sel = gather_selector(node_seg, channel)?;
-                collect_gather(
-                    session,
-                    &sel,
-                    Locality::SessionLocal,
-                    query_timeout,
-                    make_att(peer)?,
-                    payload,
-                )
-                .await?
-            }
-            (false, Some(zpeer)) => {
-                let sel = gather_selector(CENTRAL_NODE_SEG, channel)?;
-                collect_gather(
-                    session,
-                    &sel,
-                    Locality::Remote,
-                    query_timeout,
-                    make_att(zpeer.peer_uid().map(str::to_string))?,
-                    payload,
-                )
-                .await?
-            }
-            (false, None) => Vec::new(),
-        };
-        if let Some(a) = &auth {
-            for item in &mut items {
-                if let Ok(bytes) = &item.outcome
-                    && let Err(err) = a.reply_validator.validate_bytes(bytes)
-                {
-                    item.outcome = Err(format!("invalid gather reply on `{channel}`: {err}"));
-                }
-            }
-        }
-        items.sort_by(|a, b| a.source.cmp(&b.source));
-        items.dedup_by(|a, b| a.source == b.source);
-        Ok(items)
-    }
-
-    pub(crate) async fn publish_from(
-        &self,
-        caller: ModuleKey,
-        peer: Option<String>,
-        channel: &str,
-        payload: Vec<u8>,
-        opts: PublishOptions,
-    ) -> Result<(), String> {
-        let chain = vec![caller.clone()];
-        self.publish_from_chain(caller, chain, peer, channel, payload, opts)
-            .await
-    }
-
-    pub(crate) async fn publish_from_chain(
-        &self,
-        caller: ModuleKey,
-        call_chain: Vec<ModuleKey>,
-        peer: Option<String>,
-        channel: &str,
-        payload: Vec<u8>,
-        opts: PublishOptions,
-    ) -> Result<(), String> {
-        let call_chain = normalize_call_chain(&caller, call_chain);
-        self.authorize_and_validate_outbound(super::authz::OutboundCallCtx {
-            caller: &caller,
-            action: OperationAction::Send,
-            mode: OperationMode::Publish,
-            channel,
-            payload: &payload,
-            call_chain: &call_chain,
-            timeout: None,
-            from_network: false,
-        })
-        .await
-        .map_err(|err| err.guest_error())?;
-        let locality_rule = self.effective_channel_locality(channel);
-        let (session, node_seg) = self.session_and_node();
-        let (key_expr, locality) = match opts.target {
-            PublishTarget::Local => (node_pub_key(node_seg, channel)?, Locality::SessionLocal),
-            PublishTarget::Central => {
-                if self.role() == NodeRole::Central {
-                    (
-                        node_pub_key(CENTRAL_NODE_SEG, channel)?,
-                        Locality::SessionLocal,
-                    )
-                } else {
-                    if locality_rule == ChannelLocality::Local {
-                        return Err(format!("channel `{channel}` is local-only"));
-                    }
-                    if !self.peer_link().is_some_and(|p| p.is_linked()) {
-                        return Err("peer link is offline".to_string());
-                    }
-                    (node_pub_key(CENTRAL_NODE_SEG, channel)?, Locality::Remote)
-                }
-            }
-            PublishTarget::Peer(target_peer) => {
-                if self.role() != NodeRole::Central {
-                    return Err("only central nodes can publish directly to a peer".into());
-                }
-                if matches!(
-                    locality_rule,
-                    ChannelLocality::Local | ChannelLocality::Central
-                ) {
-                    return Err(format!("channel `{channel}` cannot be published to a peer"));
-                }
-                if self.central_link().is_none() {
-                    return Err(format!("peer `{target_peer}` is unreachable"));
-                }
-                (
-                    node_pub_key(&peer_node_seg(&target_peer), channel)?,
-                    Locality::Remote,
-                )
-            }
-            PublishTarget::Broadcast => {
-                let key = bus_pub_key(channel)?;
-                if locality_rule != ChannelLocality::Local {
-                    (key, Locality::Any)
-                } else {
-                    (key, Locality::SessionLocal)
-                }
-            }
-        };
-        let meta = WirePubMeta {
-            caller: caller.as_str().to_string(),
-            call_chain: call_chain.into_iter().map(|k| k.0).collect(),
-            peer,
-        };
-        let meta_bytes = serde_json::to_vec(&meta).map_err(|err| err.to_string())?;
-        session
-            .put(&key_expr, payload)
-            .attachment(meta_bytes)
-            .allowed_destination(locality)
-            .congestion_control(map_congestion(opts.congestion))
-            .priority(map_priority(opts.priority))
-            .express(opts.express)
-            .await
-            .map_err(|err| err.to_string())
-    }
-
-    /// Awaits completion of all in-flight asynchronous `publish` deliveries.
-    pub async fn flush_observers(&self) {
-        loop {
-            let wait = self.0.observers_drained.notified();
-            if self.0.observers_in_flight.load(Ordering::Acquire) == 0 {
-                return;
-            }
-            wait.await;
-        }
-    }
-
-    pub async fn publish(
-        &self,
-        channel: &str,
-        peer: Option<&str>,
-        payload: Vec<u8>,
-        ordering_key: Option<&str>,
-    ) -> Result<(), String> {
-        self.publish_from(
-            ModuleKey::host("host"),
-            peer.map(str::to_string),
-            channel,
-            payload,
-            PublishOptions {
-                target: PublishTarget::Broadcast,
-                ordering_key: ordering_key.map(str::to_string),
-                ..PublishOptions::default()
-            },
-        )
-        .await
     }
 }
 

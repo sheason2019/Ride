@@ -223,7 +223,7 @@ async fn external_install_reaches_online_peer_via_hot_reload_event() {
     let mut updates = peer.modules_updated();
 
     let installer =
-        ride_kernel::ZenohRpc::for_home(Some(url), &peer_paths).expect("installer builds");
+        ride_kernel::MqClient::for_home(Some(url), &peer_paths).expect("installer builds");
     write_plain_module(
         &plain_dir,
         "local/pushed",
@@ -359,7 +359,7 @@ async fn disabling_one_ui_module_hot_syncs_removal_and_return_without_restart() 
     let mut updates = peer.modules_updated();
     let mut modules_watch = peer.module_channel().expect("peer").watch();
     let installer =
-        ride_kernel::ZenohRpc::for_home(Some(url), &peer_paths).expect("installer builds");
+        ride_kernel::MqClient::for_home(Some(url), &peer_paths).expect("installer builds");
 
     write_plain_module(
         &dir_a,
@@ -471,7 +471,7 @@ async fn zero_perm_module_syncs_while_risky_sibling_waits_and_approves_inline() 
     peer.sync_modules().await.expect("initial sync");
     let mut updates = peer.modules_updated();
     let installer =
-        ride_kernel::ZenohRpc::for_home(Some(url), &peer_paths).expect("installer builds");
+        ride_kernel::MqClient::for_home(Some(url), &peer_paths).expect("installer builds");
 
     write_plain_module(
         &safe_dir,

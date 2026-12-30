@@ -26,7 +26,6 @@ mod sys_env;
 pub(crate) mod telemetry;
 
 pub use actor::WasmModule;
-pub(crate) use actor::drop_zenoh_safe;
 use bindings::ride::kernel::{process, sys};
 pub use process_stats::{ProcessResourceStats, sample_process_stats, sample_self_process_stats};
 pub use resource_log::{
@@ -130,14 +129,12 @@ impl HostDelivery {
 
 /// Backing host resource for `ride:kernel/bus.liveliness-token`.
 pub struct HostLivelinessToken {
-    token: Option<zenoh::liveliness::LivelinessToken>,
+    token: Option<super::pubsub::BusLivelinessToken>,
 }
 
 impl Drop for HostLivelinessToken {
     fn drop(&mut self) {
-        if let Some(token) = self.token.take() {
-            drop_zenoh_safe(token);
-        }
+        let _ = self.token.take();
     }
 }
 

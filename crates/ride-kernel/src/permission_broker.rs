@@ -1,5 +1,5 @@
 //! Central-owned runtime permission approval broker and `host/kernel#permissions`
-//! control plane (single Zenoh bus, zero polling).
+//! control plane (single message bus, zero polling).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -8,8 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
-use zenoh::pubsub::Subscriber;
-use zenoh::sample::Locality;
 
 use crate::foundation::KernelError;
 use crate::identity::parse_channel_pattern;
@@ -18,12 +16,11 @@ use crate::permissions::{
     PERMISSIONS_CHANNEL, PERMISSIONS_PENDING_CHANNEL, PendingApprovalRequest, PermissionDecision,
     PermissionDefinitionView, RuntimeApprovalDecision, resolve_channel_definition,
 };
+use crate::wasm::bus::HostPublishGuard;
 use crate::wasm::{
-    Bus, BusCongestion, BusModule, BusPriority, Delivery, ModuleKey, ModuleManifest, NodeRole,
-    PublishOptions, RequestNode, RequestOptions, WeakBus, ZenohGuard, run_zenoh_sync,
-    wasm_executor,
+    Bus, BusModule, Delivery, ModuleKey, ModuleManifest, NodeRole, PublishOptions, RequestNode,
+    RequestOptions, WeakBus, wasm_executor,
 };
-use crate::zenoh_proto::{WirePubMeta, bus_pub_key};
 
 /// Default timeout for an interactive runtime permission prompt (2 minutes).
 pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -256,11 +253,7 @@ impl ApprovalBroker {
                     None,
                     PERMISSIONS_PENDING_CHANNEL,
                     payload,
-                    PublishOptions {
-                        congestion: BusCongestion::Block,
-                        priority: BusPriority::InteractiveHigh,
-                        ..Default::default()
-                    },
+                    PublishOptions::default(),
                 )
                 .await;
         });
@@ -424,48 +417,28 @@ pub fn mount_permission_control(orch: &crate::wasm::Orchestrator) {
 /// Peer-side live watch state for pending runtime approval prompts.
 pub(crate) struct PermissionChannelState {
     pending: watch::Sender<Vec<PendingApprovalRequest>>,
-    _sub: Option<ZenohGuard<Subscriber<()>>>,
+    _sub: HostPublishGuard,
 }
 
 impl PermissionChannelState {
     pub(crate) fn new(bus: &Bus) -> Self {
         let (pending, _) = watch::channel(Vec::new());
-        let sub = bus_pub_key(PERMISSIONS_PENDING_CHANNEL)
-            .ok()
-            .and_then(|key| {
-                let session = bus.session().clone();
-                let allowed_origin = match bus.role() {
-                    NodeRole::Central => Locality::SessionLocal,
-                    NodeRole::Peer => Locality::Any,
+        let accept_remote = matches!(bus.role(), NodeRole::Peer);
+        let pending_tx = pending.clone();
+        let sub = bus.subscribe_host_publish(
+            PERMISSIONS_PENDING_CHANNEL,
+            accept_remote,
+            Arc::new(move |meta, payload| {
+                if !meta.caller.is_host() {
+                    return;
+                }
+                let Ok(items) = serde_json::from_slice::<Vec<PendingApprovalRequest>>(payload)
+                else {
+                    return;
                 };
-                let pending_tx = pending.clone();
-                run_zenoh_sync(async move {
-                    session
-                        .declare_subscriber(&key)
-                        .allowed_origin(allowed_origin)
-                        .callback(move |sample| {
-                            let Some(att) = sample.attachment() else {
-                                return;
-                            };
-                            let Ok(meta) = serde_json::from_slice::<WirePubMeta>(&att.to_bytes())
-                            else {
-                                return;
-                            };
-                            if !ModuleKey::new(&meta.caller).is_host() {
-                                return;
-                            }
-                            let Ok(items) = serde_json::from_slice::<Vec<PendingApprovalRequest>>(
-                                &sample.payload().to_bytes(),
-                            ) else {
-                                return;
-                            };
-                            pending_tx.send_replace(items);
-                        })
-                        .await
-                        .ok()
-                        .map(ZenohGuard::new)
-                })
-            });
+                pending_tx.send_replace(items);
+            }),
+        );
         Self { pending, _sub: sub }
     }
 }
@@ -516,7 +489,7 @@ impl PermissionRpcExt for PermissionChannel {
     }
 }
 
-impl PermissionRpcExt for crate::zenoh_net::ZenohRpc {
+impl PermissionRpcExt for crate::mq::MqClient {
     async fn call_permission_raw(&self, payload: Vec<u8>) -> Result<Vec<u8>, KernelError> {
         self.request(PERMISSIONS_CHANNEL, payload, PERMISSION_RPC_TIMEOUT)
             .await
@@ -612,7 +585,7 @@ mod tests {
     use crate::host::RidePaths;
     use crate::module::{LoaderContext, ModuleLoader, mount_module_loader};
     use crate::permissions::PermissionGrants;
-    use crate::wasm::{AsyncApiSpec, Orchestrator, WasmRuntime};
+    use crate::wasm::{AsyncApiSpec, DeliveryMeta, Orchestrator, WasmRuntime};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn permission_channel_state_drops_non_host_pending_publication() {
@@ -635,35 +608,32 @@ mod tests {
             expires_at_ms: 0,
         }];
         let payload = serde_json::to_vec(&forged).unwrap();
-        let key = bus_pub_key(PERMISSIONS_PENDING_CHANNEL).unwrap();
-        let bad_att = serde_json::to_vec(&WirePubMeta {
-            caller: "local/evil".into(),
-            call_chain: vec!["local/evil".into()],
-            peer: None,
-        })
-        .unwrap();
-        bus.session()
-            .put(&key, payload.clone())
-            .attachment(bad_att)
-            .await
-            .unwrap();
+        bus.deliver_local_publish(
+            DeliveryMeta {
+                channel: PERMISSIONS_PENDING_CHANNEL.into(),
+                caller: ModuleKey::new("local/evil"),
+                peer: None,
+                call_chain: vec![ModuleKey::new("local/evil")],
+            },
+            payload.clone(),
+            false,
+        );
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert!(
             rx.borrow().is_empty(),
             "non-host publication on PERMISSIONS_PENDING_CHANNEL must be dropped"
         );
 
-        let host_att = serde_json::to_vec(&WirePubMeta {
-            caller: "host/kernel".into(),
-            call_chain: vec!["host/kernel".into()],
-            peer: None,
-        })
-        .unwrap();
-        bus.session()
-            .put(&key, payload)
-            .attachment(host_att)
-            .await
-            .unwrap();
+        bus.deliver_local_publish(
+            DeliveryMeta {
+                channel: PERMISSIONS_PENDING_CHANNEL.into(),
+                caller: ModuleKey::host("kernel"),
+                peer: None,
+                call_chain: vec![ModuleKey::host("kernel")],
+            },
+            payload,
+            false,
+        );
         tokio::time::timeout(Duration::from_secs(2), async {
             let mut watch = rx.clone();
             loop {

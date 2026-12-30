@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use ride_kernel::mq::{GatherOptions, GatherScope};
 use ride_kernel::wasm::ContributionData;
-use ride_kernel::zenoh_proto::{GatherOptions, GatherScope};
 use ride_kernel::{KernelRuntime, NodeRole, SyncedModule};
 use serde::{Deserialize, Serialize};
 

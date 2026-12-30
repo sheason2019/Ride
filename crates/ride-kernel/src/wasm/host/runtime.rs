@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::foundation::sha256_hex;
-use crate::zenoh_proto::wasm_executor;
+use crate::mq::wasm_executor;
 use std::collections::HashSet;
 use std::sync::{OnceLock, RwLock};
 use wasmtime::component::InstancePre;

@@ -17,16 +17,14 @@ pub use crate::asyncapi::{
 pub use crate::foundation::{
     KernelError, LINK_UP_CHANNEL, MODULE_GUEST_IFACE, ModuleKey, NodeRole, PROTOCOL_VERSION,
 };
+pub use crate::mq::{
+    ContributionData, DeliveryStream, GatherOptions, GatherScope, LivelinessEventData,
+    PublishTarget, RequestNode, RequestOptions, wasm_executor,
+};
 pub use crate::permissions::{
     PermissionDecision, PermissionDefinitionView, PermissionGrantView, PermissionGrants,
     RuntimeApprovalDecision,
 };
-pub use crate::zenoh_proto::wasm_executor;
-pub use crate::zenoh_proto::{
-    BusCongestion, BusPriority, ContributionData, DeliveryStream, GatherOptions, GatherScope,
-    LivelinessEventData, PublishTarget, RequestNode, RequestOptions,
-};
-pub(crate) use crate::zenoh_proto::{ZenohGuard, run_zenoh_sync};
 pub use bindings::ride::kernel::{process, sys};
 pub use host::HostState;
 #[cfg(test)]
@@ -78,9 +76,6 @@ pub struct Delivery {
 pub struct PublishOptions {
     pub target: PublishTarget,
     pub ordering_key: Option<String>,
-    pub congestion: BusCongestion,
-    pub priority: BusPriority,
-    pub express: bool,
     pub trace_id: Option<u64>,
 }
 
@@ -207,6 +202,7 @@ mod host;
 mod inbound;
 pub(crate) mod lifecycle;
 pub mod manifest;
+pub(crate) mod pubsub;
 
 pub(crate) use bus::Lifecycle;
 pub use bus::{Bus, Orchestrator, WeakBus};
@@ -214,6 +210,7 @@ pub use manifest::{
     ModuleContext, ModuleManifest, kernel_protocol_mismatch_warning, module_compatibility_warnings,
     wit_interface_matches,
 };
+pub use pubsub::BusLivelinessToken;
 
 pub(crate) fn until_retired(
     stream: DeliveryStream,

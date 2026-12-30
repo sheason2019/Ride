@@ -46,7 +46,7 @@ pub type ShellStatsHook = Arc<
 /// Configuration for booting a [`KernelRuntime`].
 ///
 /// `remote_url` is the sole determinant of node role:
-/// - `None` => [`NodeRole::Central`] (serves Zenoh router, manages disk modules)
+/// - `None` => [`NodeRole::Central`] (serves MQ broker & HTTP gateway, manages disk modules)
 /// - `Some(url)` => [`NodeRole::Peer`] (connects to central, syncs modules into partitioned caches)
 #[derive(Clone)]
 pub struct KernelConfig {
@@ -63,6 +63,7 @@ pub struct KernelConfig {
     pub shared_state: Option<Arc<crate::shared_state::SharedStateStore>>,
     pub shell_name: Option<String>,
     pub shell_stats_hook: Option<ShellStatsHook>,
+    pub mq_backend: Option<Arc<dyn crate::mq::MqBackend>>,
 }
 
 impl Default for KernelConfig {
@@ -88,6 +89,7 @@ impl KernelConfig {
             shared_state: None,
             shell_name: None,
             shell_stats_hook: None,
+            mq_backend: None,
         }
     }
 
@@ -127,6 +129,7 @@ impl KernelConfig {
             shared_state: None,
             shell_name: None,
             shell_stats_hook: None,
+            mq_backend: None,
         }
     }
 
@@ -222,6 +225,11 @@ impl KernelConfig {
         self.shell_stats_hook = Some(hook);
         self
     }
+
+    pub fn with_mq_backend(mut self, backend: Arc<dyn crate::mq::MqBackend>) -> Self {
+        self.mq_backend = Some(backend);
+        self
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -303,7 +311,7 @@ impl Drop for KernelRuntimeInner {
                 }
             }
             RuntimeMode::Peer(peer_state) => {
-                if let Some(peer) = peer_state.zpeer.get().cloned()
+                if let Some(peer) = peer_state.mq_peer.get().cloned()
                     && let Ok(runtime) = tokio::runtime::Handle::try_current()
                 {
                     runtime.spawn(async move {
@@ -322,10 +330,9 @@ pub struct KernelRuntime {
 }
 
 pub(crate) struct BootSession {
-    pub(crate) session: zenoh::Session,
+    pub(crate) transport: Option<Arc<dyn crate::mq::MqTransport>>,
     pub(crate) node_seg: String,
     pub(crate) connect_id: String,
-    pub(crate) network_attached: bool,
 }
 
 pub(crate) async fn boot_orchestrator(
@@ -343,13 +350,12 @@ pub(crate) async fn boot_orchestrator(
         .with_extensions(extensions);
     let loader_ctx = LoaderContext::new(wasm, paths.clone(), role);
     let loader = Arc::new(ModuleLoader::new(loader_ctx));
-    let orchestrator = Orchestrator::with_session(
-        role,
-        boot_session.session,
-        boot_session.node_seg,
-        boot_session.connect_id,
-        boot_session.network_attached,
-    );
+    let orchestrator = match boot_session.transport {
+        Some(mq) => {
+            Orchestrator::with_mq(role, mq, boot_session.node_seg, boot_session.connect_id).await?
+        }
+        None => Orchestrator::for_role(role),
+    };
     crate::module::mount_module_loader(&orchestrator, loader.clone());
     match peer_auth {
         Some(_) => {
@@ -475,7 +481,7 @@ impl KernelRuntime {
                 central.resource_log_abort.0.abort();
             }
         }
-        let zpeer = self.peer_zpeer();
+        let mq_peer = self.peer_mq();
         let central = match &self.inner.mode {
             RuntimeMode::Central(c) => Some(Arc::clone(&c.central)),
             RuntimeMode::Peer(_) => None,
@@ -488,7 +494,7 @@ impl KernelRuntime {
                         let _ = orch.unmount(&id).await;
                     }
                 }
-                if let Some(p) = zpeer {
+                if let Some(p) = mq_peer {
                     p.shutdown().await;
                 }
                 if let Some(c) = central {
@@ -502,9 +508,9 @@ impl KernelRuntime {
         &self.inner.paths
     }
 
-    pub(crate) fn peer_zpeer(&self) -> Option<Arc<crate::zenoh_net::ZenohPeer>> {
+    pub(crate) fn peer_mq(&self) -> Option<Arc<crate::mq::MqPeer>> {
         match &self.inner.mode {
-            RuntimeMode::Peer(peer) => peer.zpeer.get().cloned(),
+            RuntimeMode::Peer(peer) => peer.mq_peer.get().cloned(),
             RuntimeMode::Central(_) => None,
         }
     }
@@ -592,7 +598,7 @@ impl KernelRuntime {
     }
 
     pub fn reconnect(&self) {
-        if let Some(peer) = self.peer_zpeer() {
+        if let Some(peer) = self.peer_mq() {
             peer.reconnect();
         }
     }
@@ -787,7 +793,7 @@ impl KernelRuntime {
     /// Collects a unified Central + local Peer resource trace snapshot.
     ///
     /// When connected to a remote Central (`!locator_is_loopback(url)`), the
-    /// Central snapshot is fetched over the Zenoh network (`ride-network`) via
+    /// Central snapshot is fetched over the MQ transport via
     /// `kernel/modules#resource_stats`, cleanly separated from local Peer usage.
     pub async fn collect_resource_stats(&self) -> crate::wasm::ClusterResourceSnapshot {
         let runtime = self.clone();
@@ -852,6 +858,19 @@ async fn flush_bus(bus: &crate::wasm::Bus) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_config_role_depends_solely_on_remote_url() {
+        let central = KernelConfig::central("/tmp/central");
+        assert_eq!(central.role(), NodeRole::Central);
+        let peer = KernelConfig::peer("http://127.0.0.1:17433");
+        assert_eq!(peer.role(), NodeRole::Peer);
+    }
+}
+
+#[cfg(all(test, feature = "mq-zenoh"))]
+mod mq_tests {
     use super::*;
     use crate::permissions::PermissionGrants;
     use crate::wasm::{AsyncApiSpec, ModuleContext, ModuleManifest, WasmModule, WasmRuntime};
@@ -920,14 +939,6 @@ mod tests {
                 .prepare_module(manifest, ctx, hello_fixture_wasm())
                 .expect("prepare central notes-central"),
         )
-    }
-
-    #[test]
-    fn kernel_config_role_depends_solely_on_remote_url() {
-        let central = KernelConfig::central("/tmp/central");
-        assert_eq!(central.role(), NodeRole::Central);
-        let peer = KernelConfig::peer("http://127.0.0.1:17433");
-        assert_eq!(peer.role(), NodeRole::Peer);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1226,7 +1237,7 @@ mod tests {
             "peer-notes-id"
         );
 
-        // Targeted bus request -> central module directly over the Zenoh bus.
+        // Targeted bus request -> central module directly over the MQ bus.
         let caller = crate::wasm::ModuleKey::new("local/notes-peer");
         let central_target = crate::wasm::ModuleKey::new("local/notes-central");
         let opts = |target: crate::wasm::ModuleKey| crate::wasm::RequestOptions {
@@ -1267,7 +1278,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(denied.code(), "forbidden");
-        // Targeted bus request_stream receives chunk directly over Zenoh.
+        // Targeted bus request_stream receives chunk directly over MQ.
         let (responder, mut stream) = peer
             .bus()
             .request_stream_typed(
@@ -1323,28 +1334,28 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn peer_drop_triggers_zenoh_shutdown() {
+    async fn peer_drop_triggers_mq_shutdown() {
         let (_central_home, _peer_home, _server, peer) = start_empty_central_and_peer().await;
 
-        let zpeer = match &peer.inner.mode {
-            RuntimeMode::Peer(state) => state.zpeer.get().cloned().expect("peer has zpeer"),
+        let mq_peer = match &peer.inner.mode {
+            RuntimeMode::Peer(state) => state.mq_peer.get().cloned().expect("peer has mq_peer"),
             RuntimeMode::Central(_) => unreachable!("expected peer runtime"),
         };
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !zpeer.is_linked() && tokio::time::Instant::now() < deadline {
+        while !mq_peer.is_linked() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert!(zpeer.is_linked(), "peer should link before drop");
+        assert!(mq_peer.is_linked(), "peer should link before drop");
 
         drop(peer);
 
         let shutdown_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-        while zpeer.is_linked() && tokio::time::Instant::now() < shutdown_deadline {
+        while mq_peer.is_linked() && tokio::time::Instant::now() < shutdown_deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(
-            !zpeer.is_linked(),
-            "dropping peer runtime should trigger ZenohPeer shutdown"
+            !mq_peer.is_linked(),
+            "dropping peer runtime should trigger MqPeer shutdown"
         );
     }
 

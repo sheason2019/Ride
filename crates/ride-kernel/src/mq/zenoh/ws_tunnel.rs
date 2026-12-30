@@ -1,10 +1,11 @@
-//! Peer-side `/zenoh` WebSocket tunnel (supporting both `ws://` and `wss://`
-//! via rustls) and authenticated HTTP `/blobs/{sha256}` download helper.
+//! Peer-side `/mq` WebSocket tunnel (supporting `ws://` and `wss://` via rustls)
+//! and Central-side Axum <-> internal Zenoh WS bridge.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::ws::{Message as AxumWsMessage, WebSocket};
 use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -12,28 +13,14 @@ use tokio::task::AbortHandle;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
-use tokio_tungstenite::tungstenite::{Error as TungsteniteError, Message};
+use tokio_tungstenite::tungstenite::{Error as TungsteniteError, Message as TungMessage};
 use tokio_tungstenite::{WebSocketStream, accept_async, client_async, connect_async};
 use url::Url;
 
-use crate::foundation::{KernelError, ensure_rustls_provider, is_valid_sha256_hex, sha256_hex};
-use crate::locator::zenoh_ws_url;
+use crate::foundation::{KernelError, ensure_rustls_provider};
+use crate::locator::mq_ws_url;
 
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-fn http_client() -> Result<&'static reqwest::Client, KernelError> {
-    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            ensure_rustls_provider();
-            reqwest::Client::builder()
-                .pool_max_idle_per_host(8)
-                .build()
-                .map_err(|err| err.to_string())
-        })
-        .as_ref()
-        .map_err(|err| KernelError::Transport(format!("http client init failed: {err}")))
-}
 
 fn tls_connector() -> Result<TlsConnector, String> {
     ensure_rustls_provider();
@@ -45,89 +32,36 @@ fn tls_connector() -> Result<TlsConnector, String> {
     Ok(TlsConnector::from(Arc::new(cfg)))
 }
 
-/// Fetches a content-addressed `.wasm` blob from `GET <base_url>/blobs/<sha256>`
-/// using `Authorization: Bearer <token>` and verifies its SHA-256 digest.
-pub async fn fetch_verified_http_blob(
-    base_url: &str,
-    bearer_token: &str,
-    sha256: &str,
-    timeout: Duration,
-) -> Result<Vec<u8>, KernelError> {
-    if !is_valid_sha256_hex(sha256) {
-        return Err(KernelError::invalid("invalid sha256 digest"));
-    }
-    let url = format!("{}/blobs/{sha256}", base_url.trim_end_matches('/'));
-    let resp = http_client()?
-        .get(&url)
-        .bearer_auth(bearer_token)
-        .timeout(timeout)
-        .send()
-        .await
-        .map_err(|err| KernelError::Transport(format!("GET {url}: {err}")))?;
-    match resp.status() {
-        reqwest::StatusCode::OK => {}
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
-            return Err(KernelError::Unauthorized(format!(
-                "central rejected blob request for {sha256}"
-            )));
-        }
-        reqwest::StatusCode::NOT_FOUND => {
-            return Err(KernelError::NotFound(format!("blob {sha256}")));
-        }
-        reqwest::StatusCode::BAD_REQUEST => {
-            return Err(KernelError::Invalid(format!(
-                "invalid blob request {sha256}"
-            )));
-        }
-        status => {
-            return Err(KernelError::Transport(format!(
-                "GET {url} returned HTTP {status}"
-            )));
-        }
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|err| KernelError::Transport(format!("reading {url}: {err}")))?
-        .to_vec();
-    if sha256_hex(&bytes) != sha256 {
-        return Err(KernelError::Internal(format!(
-            "module blob {sha256} failed sha256 verification"
-        )));
-    }
-    Ok(bytes)
-}
-
 /// Process-local loopback WebSocket bridge allowing Zenoh's built-in `ws/`
 /// transport (which only dials plaintext root `ws://host:port/`) to connect
-/// to `ws://.../zenoh` or TLS-protected `wss://.../zenoh` endpoints.
+/// to `ws://.../mq` or TLS-protected `wss://.../mq` endpoints.
 #[derive(Debug)]
-pub struct WsZenohTunnel {
+pub struct WsMqTunnel {
     local_locator: String,
     dial_tx: tokio::sync::watch::Sender<Option<u16>>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
     accept_task: AbortHandle,
 }
 
-impl Drop for WsZenohTunnel {
+impl Drop for WsMqTunnel {
     fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
         self.accept_task.abort();
     }
 }
 
-impl WsZenohTunnel {
+impl WsMqTunnel {
     pub async fn start(base_http_url: &str, bearer_token: String) -> Result<Self, String> {
-        let remote_ws_url = zenoh_ws_url(base_http_url)?;
+        let remote_ws_url = mq_ws_url(base_http_url)?;
         let bearer_token: Arc<str> = Arc::from(bearer_token);
         let (dial_tx, _) = tokio::sync::watch::channel(None);
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
-            .map_err(|err| format!("bind local zenoh ws tunnel: {err}"))?;
+            .map_err(|err| format!("bind local mq ws tunnel: {err}"))?;
         let local_addr = listener
             .local_addr()
-            .map_err(|err| format!("local zenoh ws tunnel addr: {err}"))?;
+            .map_err(|err| format!("local mq ws tunnel addr: {err}"))?;
         let local_locator = format!("ws/{local_addr}");
         let status_sink = dial_tx.clone();
         let accept_task = tokio::spawn(async move {
@@ -167,6 +101,113 @@ impl WsZenohTunnel {
     pub fn dial_status_watch(&self) -> tokio::sync::watch::Receiver<Option<u16>> {
         self.dial_tx.subscribe()
     }
+}
+
+/// Bridges an authenticated Axum `/mq` WebSocket upgrade into Central's
+/// loopback internal Zenoh WebSocket listener.
+pub(crate) async fn bridge_axum_to_internal_ws(peer_ws: WebSocket, internal_url: String) {
+    let Ok((zenoh_ws, _)) = connect_async(&internal_url).await else {
+        return;
+    };
+    let (mut peer_tx, mut peer_rx) = peer_ws.split();
+    let (mut zenoh_tx, mut zenoh_rx) = zenoh_ws.split();
+
+    let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+
+    let c2z = async {
+        while let Some(msg) = peer_rx.next().await {
+            match msg {
+                Ok(AxumWsMessage::Binary(data)) => {
+                    if zenoh_tx.send(TungMessage::Binary(data)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(AxumWsMessage::Ping(payload)) => {
+                    let _ = pong_tx.try_send(payload.to_vec());
+                }
+                Ok(AxumWsMessage::Pong(_) | AxumWsMessage::Text(_)) => {}
+                Ok(AxumWsMessage::Close(_)) => {
+                    let _ = zenoh_tx.send(TungMessage::Close(None)).await;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = zenoh_tx.close().await;
+    };
+
+    let z2c = async {
+        loop {
+            tokio::select! {
+                Some(payload) = pong_rx.recv() => {
+                    if peer_tx.send(AxumWsMessage::Pong(payload.into())).await.is_err() {
+                        break;
+                    }
+                }
+                next = zenoh_rx.next() => match next {
+                    Some(Ok(TungMessage::Binary(data))) => {
+                        if peer_tx.send(AxumWsMessage::Binary(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(TungMessage::Close(_))) => {
+                        let _ = peer_tx.send(AxumWsMessage::Close(None)).await;
+                        break;
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => break,
+                }
+            }
+        }
+        let _ = peer_tx.close().await;
+    };
+
+    tokio::select! {
+        _ = c2z => {}
+        _ = z2c => {}
+    }
+}
+
+pub(crate) async fn classify_zenoh_connect_error(
+    locator: &str,
+    err_msg: &str,
+    http_status: Option<u16>,
+) -> KernelError {
+    if let Some(status) = http_status {
+        return if matches!(status, 401 | 403) {
+            KernelError::Unauthorized(format!(
+                "central on {locator} rejected credentials (HTTP {status}): {err_msg}"
+            ))
+        } else {
+            KernelError::Transport(format!(
+                "central on {locator} returned HTTP {status} on /mq: {err_msg}"
+            ))
+        };
+    }
+    let lower = err_msg.to_ascii_lowercase();
+    let explicit_auth = [
+        "usrpwd",
+        "invalid user",
+        "invalid password",
+        "expected extension",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if explicit_auth || (lower.contains("unable to connect") && endpoint_reachable(locator).await) {
+        KernelError::Unauthorized(format!(
+            "central on {locator} rejected credentials: {err_msg}"
+        ))
+    } else {
+        KernelError::Transport(format!("no central answered on {locator}: {err_msg}"))
+    }
+}
+
+async fn endpoint_reachable(locator: &str) -> bool {
+    let probe_timeout = Duration::from_millis(250);
+    let Ok(parsed) = Url::parse(locator) else {
+        return false;
+    };
+    connect_url_tcp(&parsed, probe_timeout).await.is_ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,7 +361,7 @@ async fn handle_local_conn(
 }
 
 /// Forwards strictly binary frames between local `zenoh-link-ws` and the remote
-/// central `/zenoh` WebSocket. `Ping`/`Pong` frames from proxies or peers are
+/// central `/mq` WebSocket. `Ping`/`Pong` frames from proxies or peers are
 /// answered locally and never forwarded into `zenoh-link-ws`, which rejects
 /// non-binary frames.
 async fn bridge_ws_streams<R>(local_ws: WebSocketStream<TcpStream>, remote_ws: WebSocketStream<R>)
@@ -336,18 +377,18 @@ where
         loop {
             tokio::select! {
                 Some(payload) = pong_rx.recv() => {
-                    if remote_tx.send(Message::Pong(payload)).await.is_err() {
+                    if remote_tx.send(TungMessage::Pong(payload)).await.is_err() {
                         break;
                     }
                 }
                 next = local_rx.next() => match next {
-                    Some(Ok(Message::Binary(data))) => {
-                        if remote_tx.send(Message::Binary(data)).await.is_err() {
+                    Some(Ok(TungMessage::Binary(data))) => {
+                        if remote_tx.send(TungMessage::Binary(data)).await.is_err() {
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(frame))) => {
-                        let _ = remote_tx.send(Message::Close(frame)).await;
+                    Some(Ok(TungMessage::Close(frame))) => {
+                        let _ = remote_tx.send(TungMessage::Close(frame)).await;
                         break;
                     }
                     Some(Ok(_)) => {}
@@ -361,16 +402,16 @@ where
     let r2l = async {
         while let Some(msg) = remote_rx.next().await {
             match msg {
-                Ok(Message::Binary(data)) => {
-                    if local_tx.send(Message::Binary(data)).await.is_err() {
+                Ok(TungMessage::Binary(data)) => {
+                    if local_tx.send(TungMessage::Binary(data)).await.is_err() {
                         break;
                     }
                 }
-                Ok(Message::Ping(payload)) => {
+                Ok(TungMessage::Ping(payload)) => {
                     let _ = pong_tx.try_send(payload);
                 }
-                Ok(Message::Close(frame)) => {
-                    let _ = local_tx.send(Message::Close(frame)).await;
+                Ok(TungMessage::Close(frame)) => {
+                    let _ = local_tx.send(TungMessage::Close(frame)).await;
                     break;
                 }
                 Ok(_) => {}
@@ -389,10 +430,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mq::MqBackend;
 
     #[test]
     fn tcp_target_and_tls_server_name_handle_ipv6_ipv4_and_domain() {
-        let v6 = Url::parse("wss://[::1]:8443/zenoh").unwrap();
+        let v6 = Url::parse("wss://[::1]:8443/mq").unwrap();
         assert_eq!(
             resolve_url_tcp_target(&v6).unwrap(),
             TcpTarget::Addr("[::1]:8443".parse().unwrap())
@@ -410,7 +452,7 @@ mod tests {
             TcpTarget::Addr("[::1]:17433".parse().unwrap())
         );
 
-        let v4 = Url::parse("wss://127.0.0.1:8443/zenoh").unwrap();
+        let v4 = Url::parse("wss://127.0.0.1:8443/mq").unwrap();
         assert_eq!(
             resolve_url_tcp_target(&v4).unwrap(),
             TcpTarget::Addr("127.0.0.1:8443".parse().unwrap())
@@ -422,7 +464,7 @@ mod tests {
             )
         );
 
-        let domain = Url::parse("wss://ride.example.com/zenoh").unwrap();
+        let domain = Url::parse("wss://ride.example.com/mq").unwrap();
         assert_eq!(
             resolve_url_tcp_target(&domain).unwrap(),
             TcpTarget::Domain("ride.example.com".to_string(), 443)
@@ -452,12 +494,13 @@ mod tests {
         let paths = crate::host::RidePaths::new(tmp.path());
         let cred = crate::auth::PeerCredential::key(&paths).unwrap();
         let token = cred.bearer_token().unwrap();
+        let backend = super::super::ZenohMqBackend;
 
-        // 1. Upstream /zenoh returning 503 Service Unavailable must classify as Transport (retryable),
+        // 1. Upstream /mq returning 503 Service Unavailable must classify as Transport (retryable),
         // NOT Unauthorized, even though TCP is immediately reachable on localhost.
         let (url_503, srv_503) =
             spawn_status_server(axum::http::StatusCode::SERVICE_UNAVAILABLE).await;
-        let tunnel_503 = WsZenohTunnel::start(&url_503, token.clone()).await.unwrap();
+        let tunnel_503 = WsMqTunnel::start(&url_503, token.clone()).await.unwrap();
         let local_addr: SocketAddr = tunnel_503
             .local_locator()
             .strip_prefix("ws/")
@@ -467,19 +510,20 @@ mod tests {
         let _ = connect_async(format!("ws://{local_addr}/")).await;
         assert_eq!(tunnel_503.last_http_status(), Some(503));
 
-        let err_503 =
-            crate::zenoh_net::rpc::open_oneshot_peer(&url_503, &cred, Duration::from_secs(3))
-                .await
-                .expect_err("503 fails oneshot connect");
+        let err_503 = backend
+            .open_oneshot(&url_503, &cred, Duration::from_secs(3))
+            .await
+            .err()
+            .expect("503 fails oneshot connect");
         assert!(
             matches!(err_503, KernelError::Transport(_)),
-            "503 on reachable /zenoh must classify as Transport, got {err_503:?}"
+            "503 on reachable /mq must classify as Transport, got {err_503:?}"
         );
         srv_503.abort();
 
-        // 2. Upstream /zenoh returning 401 Unauthorized must classify as Unauthorized.
+        // 2. Upstream /mq returning 401 Unauthorized must classify as Unauthorized.
         let (url_401, srv_401) = spawn_status_server(axum::http::StatusCode::UNAUTHORIZED).await;
-        let tunnel_401 = WsZenohTunnel::start(&url_401, token).await.unwrap();
+        let tunnel_401 = WsMqTunnel::start(&url_401, token).await.unwrap();
         let local_addr: SocketAddr = tunnel_401
             .local_locator()
             .strip_prefix("ws/")
@@ -489,13 +533,14 @@ mod tests {
         let _ = connect_async(format!("ws://{local_addr}/")).await;
         assert_eq!(tunnel_401.last_http_status(), Some(401));
 
-        let err_401 =
-            crate::zenoh_net::rpc::open_oneshot_peer(&url_401, &cred, Duration::from_secs(3))
-                .await
-                .expect_err("401 fails oneshot connect");
+        let err_401 = backend
+            .open_oneshot(&url_401, &cred, Duration::from_secs(3))
+            .await
+            .err()
+            .expect("401 fails oneshot connect");
         assert!(
             err_401.is_unauthorized(),
-            "401 on /zenoh must classify as Unauthorized, got {err_401:?}"
+            "401 on /mq must classify as Unauthorized, got {err_401:?}"
         );
         srv_401.abort();
     }
