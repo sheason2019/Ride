@@ -522,12 +522,16 @@ async fn declare_patterns_omits_pattern_when_remote_or_queryable_decl_fails() {
     let (pub_tx, _pub_rx) = tokio::sync::mpsc::unbounded_channel();
     // Close the Zenoh session so subscriber/queryable declaration itself fails on a valid pattern.
     bus.session().close().await.unwrap();
+    let grants = PermissionGrants::new();
     let decls = crate::wasm::lifecycle::declare_patterns_async(
         &bus,
-        &key,
-        None,
-        &stub,
-        &pub_tx,
+        crate::wasm::lifecycle::PatternTarget {
+            key: &key,
+            instance_id: None,
+            module: &stub,
+            grants: &grants,
+            pub_tx: &pub_tx,
+        },
         vec!["demo/events".to_string()],
         true,
     )

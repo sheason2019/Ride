@@ -21,7 +21,6 @@ mod bus_host;
 pub(crate) mod process_stats;
 pub(crate) mod resource_log;
 mod runtime;
-mod sqlite;
 mod stream;
 mod sys_env;
 pub(crate) mod telemetry;
@@ -63,7 +62,6 @@ pub mod bindings {
             "ride:kernel/bus.delivery": crate::wasm::host::HostDelivery,
             "ride:kernel/bus.liveliness-token": crate::wasm::host::HostLivelinessToken,
             "ride:kernel/bus.module-context": crate::wasm::host::HostModuleContext,
-            "ride:kernel/sqlite.connection": crate::wasm::host::sqlite::HostSqliteConn,
         },
     });
 }

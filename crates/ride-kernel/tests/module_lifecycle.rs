@@ -12,8 +12,32 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use ride_kernel::wasm::{Bus, BusModule, Delivery, ModuleKey, RequestOptions};
 use ride_kernel::{
-    ModuleContext, ModuleManifest, Orchestrator, PermissionGrants, WasmModule, WasmRuntime,
+    AsyncApiSpec, ModuleContext, ModuleManifest, Orchestrator, PermissionGrants, WasmModule,
+    WasmRuntime,
 };
+
+fn spec_json(value: serde_json::Value) -> AsyncApiSpec {
+    serde_json::from_value(value).expect("valid AsyncApiSpec")
+}
+
+fn worker_manifest(name: &str) -> ModuleManifest {
+    ModuleManifest::new(name)
+        .with_asyncapi(spec_json(serde_json::json!({
+            "asyncapi": "3.0.0",
+            "info": { "title": name, "version": "0.1.0" },
+            "channels": {
+                "proof": { "address": "test/ext/proof" },
+                "work": { "address": "test/ext/work" },
+                "slow": { "address": "test/ext/slow" }
+            },
+            "operations": {
+                "sProof": { "action": "send", "channel": { "$ref": "#/channels/proof" }, "x-mode": "request" },
+                "rWork": { "action": "receive", "channel": { "$ref": "#/channels/work" }, "x-mode": "request" },
+                "rSlow": { "action": "receive", "channel": { "$ref": "#/channels/slow" }, "x-mode": "request" }
+            }
+        })))
+        .expect("worker asyncapi")
+}
 
 fn fixture_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lifecycle-module")
@@ -71,7 +95,7 @@ struct Instance {
 fn instance(runtime: &WasmRuntime, name: &str, identity: &str) -> Instance {
     let sandbox = tempfile::tempdir().expect("sandbox dir");
     std::fs::write(sandbox.path().join("identity"), identity).expect("identity file");
-    let manifest = ModuleManifest::new(name);
+    let manifest = worker_manifest(name);
     let ctx = ModuleContext::new(
         name,
         sandbox.path().to_path_buf(),
@@ -96,6 +120,20 @@ struct ProofObserver {
 impl BusModule for ProofObserver {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest::new("local/proof-observer")
+            .with_asyncapi(spec_json(serde_json::json!({
+                "asyncapi": "3.0.0",
+                "info": { "title": "proof-observer", "version": "0.1.0" },
+                "channels": {
+                    "proof": {
+                        "address": "test/ext/proof",
+                        "x-default-permissions": "allow"
+                    }
+                },
+                "operations": {
+                    "rProof": { "action": "receive", "channel": { "$ref": "#/channels/proof" }, "x-mode": "request" }
+                }
+            })))
+            .expect("proof-observer asyncapi")
     }
 
     fn subscriptions(&self) -> Vec<String> {
@@ -154,11 +192,14 @@ async fn a_swap_routes_new_calls_to_the_new_instance() {
     orch.swap("local/worker", new.module.clone())
         .await
         .expect("swap succeeds");
+    assert!(
+        old.module.is_finished(),
+        "old instance must finish tearing down before swap exposes replacement"
+    );
 
     let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
     assert_eq!(json_field(&reply, "who").as_deref(), Some("new"));
     assert_eq!(json_field(&reply, "done:new").as_deref(), Some("yes"));
-    eventually("old instance retired", || old.module.is_finished()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -241,13 +282,17 @@ async fn init_and_teardown_run_and_leave_proof() {
     eventually("old instance retired", || old.module.is_finished()).await;
 
     let seen = sink.lock().unwrap();
+    let old_pos = seen
+        .iter()
+        .position(|kv| kv == "old")
+        .unwrap_or_else(|| panic!("teardown proof missing, saw: {seen:?}"));
+    let new_pos = seen
+        .iter()
+        .position(|kv| kv == "new")
+        .unwrap_or_else(|| panic!("init proof missing or wrong, saw: {seen:?}"));
     assert!(
-        seen.iter().any(|kv| kv == "new"),
-        "init proof missing or wrong, saw: {seen:?}"
-    );
-    assert!(
-        seen.iter().any(|kv| kv == "old"),
-        "teardown proof missing, saw: {seen:?}"
+        old_pos < new_pos,
+        "old instance must finish teardown before new instance runs start(), saw: {seen:?}"
     );
 }
 
@@ -375,7 +420,18 @@ async fn a_module_without_hooks_swaps_as_before() {
         Arc::new(
             runtime
                 .prepare_module(
-                    ModuleManifest::new(name),
+                    ModuleManifest::new(name)
+                        .with_asyncapi(spec_json(serde_json::json!({
+                            "asyncapi": "3.0.0",
+                            "info": { "title": name, "version": "0.1.0" },
+                            "channels": {
+                                "probe": { "address": "test/ext/probe" }
+                            },
+                            "operations": {
+                                "rProbe": { "action": "receive", "channel": { "$ref": "#/channels/probe" }, "x-mode": "request" }
+                            }
+                        })))
+                        .expect("hookless asyncapi"),
                     ModuleContext::new(
                         "local/hookless",
                         std::env::temp_dir(),
@@ -400,4 +456,140 @@ async fn a_module_without_hooks_swaps_as_before() {
     let reply = call(&bus, "test/ext/probe", "again").await.unwrap();
     assert!(String::from_utf8_lossy(&reply).contains("seed=again"));
     eventually("hookless old retired", || old.is_finished()).await;
+}
+
+/// Wraps a real `WasmModule` so both `drain()` and `teardown()` hang forever,
+/// forcing `retire_instance` to hit `DRAIN_TIMEOUT` + `TEARDOWN_TIMEOUT` and
+/// invoke `abort_actor().await` before starting the replacement.
+struct HangingRetire {
+    inner: Arc<WasmModule>,
+}
+
+impl BusModule for HangingRetire {
+    fn manifest(&self) -> ModuleManifest {
+        self.inner.manifest()
+    }
+    fn subscriptions(&self) -> Vec<String> {
+        self.inner.subscriptions()
+    }
+    fn grants(&self) -> PermissionGrants {
+        self.inner.grants()
+    }
+    fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
+        self.inner.start(bus)
+    }
+    fn deliver(&self, bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        self.inner.deliver(bus, delivery)
+    }
+    fn drain(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+    fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
+        Box::pin(std::future::pending())
+    }
+    fn abort_actor(&self) -> BoxFuture<'_, ()> {
+        self.inner.abort_actor()
+    }
+}
+
+/// Asserts that `old` has already finished (Store dropped) before `inner.start()` runs.
+struct AssertRetiredBeforeStart {
+    inner: Arc<WasmModule>,
+    old: Arc<WasmModule>,
+    observed_old_finished: Arc<Mutex<Option<bool>>>,
+}
+
+impl BusModule for AssertRetiredBeforeStart {
+    fn manifest(&self) -> ModuleManifest {
+        self.inner.manifest()
+    }
+    fn subscriptions(&self) -> Vec<String> {
+        self.inner.subscriptions()
+    }
+    fn grants(&self) -> PermissionGrants {
+        self.inner.grants()
+    }
+    fn start(&self, bus: &Bus) -> BoxFuture<'_, Result<(), String>> {
+        *self.observed_old_finished.lock().unwrap() = Some(self.old.is_finished());
+        self.inner.start(bus)
+    }
+    fn deliver(&self, bus: &Bus, delivery: Delivery) -> BoxFuture<'_, Result<Vec<u8>, String>> {
+        self.inner.deliver(bus, delivery)
+    }
+    fn drain(&self) -> BoxFuture<'_, ()> {
+        self.inner.drain()
+    }
+    fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
+        self.inner.teardown()
+    }
+    fn abort_actor(&self) -> BoxFuture<'_, ()> {
+        self.inner.abort_actor()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swap_aborts_stuck_outgoing_actor_and_drops_store_before_starting_replacement() {
+    let runtime = WasmRuntime::new().unwrap();
+    let old = instance(&runtime, "local/worker", "old");
+    let orch = Orchestrator::new();
+    let hanging = Arc::new(HangingRetire {
+        inner: old.module.clone(),
+    });
+    orch.mount(hanging).await.unwrap();
+    let bus = orch.bus();
+
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
+    assert_eq!(json_field(&reply, "who").as_deref(), Some("old"));
+
+    let new = instance(&runtime, "local/worker", "new");
+    let observed_old_finished = Arc::new(Mutex::new(None));
+    let guarded_new = Arc::new(AssertRetiredBeforeStart {
+        inner: new.module.clone(),
+        old: old.module.clone(),
+        observed_old_finished: observed_old_finished.clone(),
+    });
+    orch.swap("local/worker", guarded_new)
+        .await
+        .expect("swap aborts stuck actor and mounts replacement");
+
+    assert_eq!(
+        *observed_old_finished.lock().unwrap(),
+        Some(true),
+        "old Store must be fully dropped before replacement start() runs even after drain+teardown timeout"
+    );
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
+    assert_eq!(json_field(&reply, "who").as_deref(), Some("new"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_swap_rollback_preserves_dynamic_grants_and_keeps_old_serving() {
+    let runtime = WasmRuntime::new().unwrap();
+    let old = instance(&runtime, "local/worker", "old");
+    let orch = Orchestrator::new();
+    orch.mount(old.module.clone()).await.unwrap();
+    let bus = orch.bus();
+    let key = ModuleKey::new("local/worker");
+
+    let mut updated_grants = PermissionGrants::new();
+    updated_grants.insert(
+        "kernel/host/fs".to_string(),
+        ride_kernel::PermissionDecision::Allow,
+    );
+    bus.replace_module_grants(&key, updated_grants.clone());
+
+    let bad = instance(&runtime, "local/worker", "fail-init");
+    let _ = orch
+        .swap("local/worker", bad.module.clone())
+        .await
+        .expect_err("failed replacement rolls back");
+
+    let (_, restored_grants) = bus
+        .module_contract_snapshot(&key)
+        .expect("old module remains mounted after rollback");
+    assert_eq!(
+        restored_grants, updated_grants,
+        "rollback must preserve dynamically updated grants"
+    );
+    let reply = call(&bus, "test/ext/work", Vec::new()).await.unwrap();
+    assert_eq!(json_field(&reply, "who").as_deref(), Some("old"));
 }

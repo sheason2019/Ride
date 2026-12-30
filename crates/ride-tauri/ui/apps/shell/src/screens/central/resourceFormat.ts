@@ -18,8 +18,6 @@ export interface NodeResourceTotals {
   activeSubscriptions: number;
   activeDeliveries: number;
   httpRequests: number;
-  sqliteOpenConns: number;
-  sqliteQueries: number;
   processActive: number;
   processSpawns: number;
   sandboxDiskBytes: number;
@@ -149,8 +147,6 @@ export function summarizeNodeStats(
     activeSubscriptions: 0,
     activeDeliveries: 0,
     httpRequests: 0,
-    sqliteOpenConns: 0,
-    sqliteQueries: 0,
     processActive: 0,
     processSpawns: 0,
     sandboxDiskBytes: 0,
@@ -168,8 +164,6 @@ export function summarizeNodeStats(
     totals.activeSubscriptions += m.active_subscriptions;
     totals.activeDeliveries += m.active_deliveries;
     totals.httpRequests += m.http_in_requests + m.http_out_requests;
-    totals.sqliteOpenConns += m.sqlite_open_conns;
-    totals.sqliteQueries += m.sqlite_queries;
     totals.processActive += m.process_active;
     totals.processSpawns += m.process_spawns;
     totals.sandboxDiskBytes += m.sandbox_disk_bytes;

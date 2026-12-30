@@ -191,7 +191,9 @@ pub trait BusModule: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
-    fn abort_actor(&self) {}
+    fn abort_actor(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 
     fn resource_stats(&self) -> Option<ModuleResourceStats> {
         None

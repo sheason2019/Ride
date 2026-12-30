@@ -129,8 +129,14 @@ function buildWasmCrates(root, crates) {
   for (const crate of crates) {
     args.push("-p", crate);
   }
+  const env = { ...process.env };
+  const wasiSdk = env.WASI_SDK || env.WASI_SDK_PATH;
+  if (wasiSdk) {
+    env.WASI_SDK = env.WASI_SDK || wasiSdk;
+    env.WASI_SDK_PATH = env.WASI_SDK_PATH || wasiSdk;
+  }
   console.log(`[dev-ride-std] rebuilding wasm: ${crates.join(", ")}`);
-  execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
+  execFileSync("cargo", args, { cwd: root, env, stdio: "inherit" });
 }
 
 function main() {

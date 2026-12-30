@@ -12,7 +12,9 @@ use zenoh::liveliness::LivelinessToken;
 use zenoh::pubsub::Subscriber;
 use zenoh::query::Queryable;
 
-use super::lifecycle::{declare_node_queryable, declare_patterns, declare_patterns_async};
+use super::lifecycle::{
+    PatternTarget, declare_node_queryable, declare_patterns, declare_patterns_async,
+};
 use super::*;
 use crate::asyncapi::CompiledAsyncApi;
 use crate::identity::{canonicalize_channel, decode_channel_tail};
@@ -134,6 +136,7 @@ pub(super) fn spawn_observer_queue(
     key: ModuleKey,
     instance_id: Option<u64>,
     module: Arc<dyn BusModule>,
+    grants: &PermissionGrants,
 ) -> mpsc::UnboundedSender<Delivery> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Delivery>();
     let bus_w = if key.is_host() {
@@ -143,7 +146,7 @@ pub(super) fn spawn_observer_queue(
             &key,
             instance_id,
             module.manifest().compiled_asyncapi(),
-            &module.grants(),
+            grants,
         )
     };
     let in_flight = Arc::clone(&bus.0.observers_in_flight);
@@ -405,9 +408,14 @@ impl Bus {
         self.fits(&key)?;
         let instance_id = next_instance_id();
         let grants = module.grants();
-        let pub_tx =
-            spawn_observer_queue(self, key.clone(), Some(instance_id), Arc::clone(&module));
-        let zenoh_subs = self.build_decls_for(&key, Some(instance_id), &module, &pub_tx);
+        let pub_tx = spawn_observer_queue(
+            self,
+            key.clone(),
+            Some(instance_id),
+            Arc::clone(&module),
+            &grants,
+        );
+        let zenoh_subs = self.build_decls_for(&key, Some(instance_id), &module, &grants, &pub_tx);
         let (retired, _) = tokio::sync::watch::channel(false);
         let mut table = self.0.table.write().expect("orchestrator lock");
         if table.modules.iter().any(|entry| entry.key == key) {
@@ -431,29 +439,9 @@ impl Bus {
         lifecycle::mount(self, module).await
     }
 
-    pub(crate) async fn probe(&self, module: &Arc<dyn BusModule>) -> Result<(), String> {
-        lifecycle::probe(self, module).await
-    }
-
-    pub(crate) async fn mount_probed(
-        &self,
-        module: Arc<dyn BusModule>,
-    ) -> Result<ModuleKey, String> {
-        lifecycle::mount_probed(self, module).await
-    }
-
     pub async fn swap(&self, id: &str, module: Arc<dyn BusModule>) -> Result<(), String> {
         let key = ModuleKey::new(id);
         lifecycle::swap(self, &key, module).await
-    }
-
-    pub(crate) async fn swap_probed(
-        &self,
-        id: &str,
-        module: Arc<dyn BusModule>,
-    ) -> Result<(), String> {
-        let key = ModuleKey::new(id);
-        lifecycle::swap_probed(self, &key, module).await
     }
 
     pub async fn unmount(&self, id: &str) -> Result<(), String> {
@@ -594,14 +582,18 @@ impl Bus {
         key: &ModuleKey,
         instance_id: Option<u64>,
         module: &Arc<dyn BusModule>,
+        grants: &PermissionGrants,
         pub_tx: &mpsc::UnboundedSender<Delivery>,
     ) -> HashMap<String, PatternDecl> {
         declare_patterns(
             self,
-            key,
-            instance_id,
-            module,
-            pub_tx,
+            PatternTarget {
+                key,
+                instance_id,
+                module,
+                grants,
+                pub_tx,
+            },
             module.subscriptions(),
             true,
         )
@@ -612,14 +604,18 @@ impl Bus {
         key: &ModuleKey,
         instance_id: Option<u64>,
         module: &Arc<dyn BusModule>,
+        grants: &PermissionGrants,
         pub_tx: &mpsc::UnboundedSender<Delivery>,
     ) -> HashMap<String, PatternDecl> {
         declare_patterns_async(
             self,
-            key,
-            instance_id,
-            module,
-            pub_tx,
+            PatternTarget {
+                key,
+                instance_id,
+                module,
+                grants,
+                pub_tx,
+            },
             module.subscriptions(),
             true,
         )
@@ -629,13 +625,17 @@ impl Bus {
     #[cfg(test)]
     pub(crate) fn stage_draining(&self, module: Arc<dyn BusModule>) {
         let key = module_key_of(module.as_ref());
-        let pub_tx = spawn_observer_queue(self, key.clone(), None, Arc::clone(&module));
+        let grants = module.grants();
+        let pub_tx = spawn_observer_queue(self, key.clone(), None, Arc::clone(&module), &grants);
         let decls = declare_patterns(
             self,
-            &key,
-            None,
-            &module,
-            &pub_tx,
+            PatternTarget {
+                key: &key,
+                instance_id: None,
+                module: &module,
+                grants: &grants,
+                pub_tx: &pub_tx,
+            },
             module.subscriptions(),
             false,
         );
@@ -652,7 +652,7 @@ impl Bus {
     }
 
     fn subscription_diff(&self, key: &ModuleKey) -> Option<SubscriptionDiff> {
-        let (instance_id, module, pub_tx, wanted, existing) = self
+        let (instance_id, module, grants, pub_tx, wanted, existing) = self
             .0
             .table
             .read()
@@ -664,6 +664,7 @@ impl Bus {
                 (
                     e.instance_id,
                     Arc::clone(&e.module),
+                    e.grants.clone(),
                     e.pub_tx.clone(),
                     e.module.subscriptions(),
                     e.zenoh_subs.keys().cloned().collect::<HashSet<_>>(),
@@ -678,6 +679,7 @@ impl Bus {
         Some(SubscriptionDiff {
             instance_id,
             module,
+            grants,
             pub_tx,
             to_add,
         })
@@ -705,10 +707,13 @@ impl Bus {
         };
         let added = declare_patterns(
             self,
-            key,
-            Some(diff.instance_id),
-            &diff.module,
-            &diff.pub_tx,
+            PatternTarget {
+                key,
+                instance_id: Some(diff.instance_id),
+                module: &diff.module,
+                grants: &diff.grants,
+                pub_tx: &diff.pub_tx,
+            },
             diff.to_add,
             true,
         );
@@ -721,10 +726,13 @@ impl Bus {
         };
         let added = declare_patterns_async(
             self,
-            key,
-            Some(diff.instance_id),
-            &diff.module,
-            &diff.pub_tx,
+            PatternTarget {
+                key,
+                instance_id: Some(diff.instance_id),
+                module: &diff.module,
+                grants: &diff.grants,
+                pub_tx: &diff.pub_tx,
+            },
             diff.to_add,
             true,
         )
@@ -799,6 +807,7 @@ impl Bus {
 struct SubscriptionDiff {
     instance_id: u64,
     module: Arc<dyn BusModule>,
+    grants: PermissionGrants,
     pub_tx: mpsc::UnboundedSender<Delivery>,
     to_add: Vec<String>,
 }
@@ -859,10 +868,13 @@ mod tests {
         assert_eq!(diff.to_add, vec!["dyn/sub/b".to_string()]);
         let added = declare_patterns_async(
             &bus,
-            &key,
-            Some(diff.instance_id),
-            &diff.module,
-            &diff.pub_tx,
+            PatternTarget {
+                key: &key,
+                instance_id: Some(diff.instance_id),
+                module: &diff.module,
+                grants: &diff.grants,
+                pub_tx: &diff.pub_tx,
+            },
             diff.to_add,
             true,
         )

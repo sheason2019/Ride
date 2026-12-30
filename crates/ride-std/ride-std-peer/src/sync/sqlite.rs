@@ -2,10 +2,11 @@
 //! Keeps only cached viewport records and metadata; search, recovery,
 //! and extension state stay solely on the Central agent microservice.
 
-use crate::contract::Role;
-use crate::contract::{InboxEntry, RecordEntry, Spent, Status};
+use crate::contract::{InboxEntry, RecordEntry, Role, Spent, Status};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReplicaMeta {
@@ -17,19 +18,39 @@ pub(crate) struct ReplicaMeta {
     pub spent: Spent,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum PeerSqlVal {
-    Int(i64),
-    Text(String),
-}
-
 pub(crate) struct PeerDb {
-    inner: std::sync::Mutex<Option<conn_impl::RawConn>>,
+    inner: std::sync::Mutex<Option<Connection>>,
 }
 
 impl PeerDb {
-    pub fn open_path(path: &std::path::Path) -> Result<Self, String> {
-        let conn = conn_impl::raw_open(path)?;
+    pub fn open_path(path: &Path) -> Result<Self, String> {
+        let conn = if path.as_os_str() == ":memory:" {
+            Connection::open_in_memory().map_err(|e| e.to_string())?
+        } else {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+            #[cfg(target_arch = "wasm32")]
+            let c = Connection::open_with_flags_and_vfs(path, flags, "unix-none")
+                .map_err(|e| e.to_string())?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let c = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
+            #[cfg(target_arch = "wasm32")]
+            c.execute_batch(
+                "PRAGMA locking_mode = EXCLUSIVE;
+                 PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA cache_size = -1000;",
+            )
+            .map_err(|e| e.to_string())?;
+            #[cfg(not(target_arch = "wasm32"))]
+            c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .map_err(|e| e.to_string())?;
+            c
+        };
+        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;")
+            .map_err(|e| e.to_string())?;
         let db = Self {
             inner: std::sync::Mutex::new(Some(conn)),
         };
@@ -41,320 +62,150 @@ impl PeerDb {
         let _ = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    pub fn query(&self, sql: &str, params: &[PeerSqlVal]) -> Result<Vec<Vec<PeerSqlVal>>, String> {
+    fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.as_ref().ok_or("peer sqlite connection closed")?;
-        conn_impl::raw_query(conn, sql, params)
+        f(conn)
     }
 
-    pub fn exec_batch(&self, sql: &str) -> Result<(), String> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let conn = guard.as_ref().ok_or("peer sqlite connection closed")?;
-        conn_impl::raw_batch(conn, sql)
-    }
-
-    pub fn exec_tx(&self, stmts: Vec<(String, Vec<PeerSqlVal>)>) -> Result<(), String> {
-        if stmts.is_empty() {
-            return Ok(());
-        }
+    fn with_conn_mut<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let conn = guard.as_mut().ok_or("peer sqlite connection closed")?;
-        conn_impl::raw_tx(conn, stmts)
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod conn_impl {
-    use super::PeerSqlVal;
-    use crate::ride::kernel::sqlite::{Connection, SqlStmt, SqlValue};
-    use std::path::Path;
-
-    pub(super) type RawConn = Connection;
-
-    pub(super) fn raw_open(path: &Path) -> Result<RawConn, String> {
-        let s = path.to_string_lossy().replace('\\', "/");
-        Connection::open(&s)
+        f(conn)
     }
 
-    pub(super) fn raw_query(
-        conn: &RawConn,
-        sql: &str,
-        params: &[PeerSqlVal],
-    ) -> Result<Vec<Vec<PeerSqlVal>>, String> {
-        let wit: Vec<SqlValue> = params
-            .iter()
-            .map(|p| match p {
-                PeerSqlVal::Int(n) => SqlValue::Integer(*n),
-                PeerSqlVal::Text(s) => SqlValue::Text(s.clone()),
-            })
-            .collect();
-        let res = conn.execute(sql, &wit)?;
-        Ok(res
-            .rows
-            .into_iter()
-            .map(|row| {
-                row.values
-                    .into_iter()
-                    .filter_map(|v| match v {
-                        SqlValue::Integer(n) => Some(PeerSqlVal::Int(n)),
-                        SqlValue::Text(s) => Some(PeerSqlVal::Text(s)),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .collect())
-    }
-
-    pub(super) fn raw_batch(conn: &RawConn, sql: &str) -> Result<(), String> {
-        conn.execute_batch(sql)
-    }
-
-    pub(super) fn raw_tx(
-        conn: &mut RawConn,
-        stmts: Vec<(String, Vec<PeerSqlVal>)>,
-    ) -> Result<(), String> {
-        let wit: Vec<SqlStmt> = stmts
-            .into_iter()
-            .map(|(sql, params)| SqlStmt {
-                sql,
-                params: params
-                    .into_iter()
-                    .map(|p| match p {
-                        PeerSqlVal::Int(n) => SqlValue::Integer(n),
-                        PeerSqlVal::Text(s) => SqlValue::Text(s),
-                    })
-                    .collect(),
-            })
-            .collect();
-        conn.transaction(&wit)?;
-        Ok(())
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod conn_impl {
-    use super::PeerSqlVal;
-    use rusqlite::types::{Value as SqliteValue, ValueRef};
-    use rusqlite::{Connection, params_from_iter};
-    use std::path::Path;
-
-    pub(super) type RawConn = Connection;
-
-    pub(super) fn raw_open(path: &Path) -> Result<RawConn, String> {
-        let conn = if path.as_os_str() == ":memory:" {
-            Connection::open_in_memory().map_err(|e| e.to_string())?
-        } else {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let c = Connection::open(path).map_err(|e| e.to_string())?;
-            c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-                .map_err(|e| e.to_string())?;
-            c
-        };
-        conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;")
-            .map_err(|e| e.to_string())?;
-        Ok(conn)
-    }
-
-    pub(super) fn raw_query(
-        conn: &Connection,
-        sql: &str,
-        params: &[PeerSqlVal],
-    ) -> Result<Vec<Vec<PeerSqlVal>>, String> {
-        let args: Vec<SqliteValue> = params
-            .iter()
-            .map(|p| match p {
-                PeerSqlVal::Int(n) => SqliteValue::Integer(*n),
-                PeerSqlVal::Text(s) => SqliteValue::Text(s.clone()),
-            })
-            .collect();
-        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-        let cols = stmt.column_count();
-        if cols == 0 {
-            stmt.execute(params_from_iter(args.iter()))
-                .map_err(|e| e.to_string())?;
-            return Ok(Vec::new());
-        }
-        let mut rows_cur = stmt
-            .query(params_from_iter(args.iter()))
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        while let Some(r) = rows_cur.next().map_err(|e| e.to_string())? {
-            let mut row = Vec::with_capacity(cols);
-            for i in 0..cols {
-                match r.get_ref(i).map_err(|e| e.to_string())? {
-                    ValueRef::Integer(n) => row.push(PeerSqlVal::Int(n)),
-                    ValueRef::Text(b) => {
-                        row.push(PeerSqlVal::Text(String::from_utf8_lossy(b).into_owned()))
-                    }
-                    _ => {}
-                }
-            }
-            out.push(row);
-        }
-        Ok(out)
-    }
-
-    pub(super) fn raw_batch(conn: &RawConn, sql: &str) -> Result<(), String> {
-        conn.execute_batch(sql).map_err(|e| e.to_string())
-    }
-
-    pub(super) fn raw_tx(
-        conn: &mut RawConn,
-        stmts: Vec<(String, Vec<PeerSqlVal>)>,
-    ) -> Result<(), String> {
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        for (sql, params) in stmts {
-            raw_query(&tx, &sql, &params)?;
-        }
-        tx.commit().map_err(|e| e.to_string())
-    }
-}
-
-impl PeerSqlVal {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Text(s) => Some(s.as_str()),
-            Self::Int(_) => None,
-        }
-    }
-
-    fn as_int(&self) -> Option<i64> {
-        match self {
-            Self::Int(n) => Some(*n),
-            Self::Text(_) => None,
-        }
-    }
-}
-
-fn role_num(role: Role) -> i64 {
-    match role {
-        Role::User => 0,
-        Role::Assistant => 1,
-        Role::ToolResult => 2,
-        Role::System => 3,
-    }
-}
-
-impl PeerDb {
     fn ensure_schema(&self) -> Result<(), String> {
-        self.exec_batch(
-            "CREATE TABLE IF NOT EXISTS peer_meta (
-                k TEXT PRIMARY KEY,
-                v TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS peer_rows (
-                idx INTEGER PRIMARY KEY,
-                id TEXT NOT NULL UNIQUE,
-                role INTEGER NOT NULL,
-                payload TEXT NOT NULL
-            );",
-        )
+        self.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS peer_meta (
+                    k TEXT PRIMARY KEY,
+                    v TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS peer_rows (
+                    idx INTEGER PRIMARY KEY,
+                    id TEXT NOT NULL UNIQUE,
+                    role INTEGER NOT NULL,
+                    payload TEXT NOT NULL
+                );",
+            )
+            .map_err(|e| e.to_string())
+        })
     }
 
     pub fn read_meta(&self) -> Result<ReplicaMeta, String> {
-        let rows = self.query("SELECT k, v FROM peer_meta", &[])?;
-        let mut meta = ReplicaMeta::default();
-        for row in rows {
-            let (Some(k), Some(v)) = (
-                row.first().and_then(PeerSqlVal::as_str),
-                row.get(1).and_then(PeerSqlVal::as_str),
-            ) else {
-                continue;
-            };
-            match k {
-                "epoch" => meta.epoch = v.to_string(),
-                "seq" => meta.seq = v.parse().unwrap_or(0),
-                "row_count" => meta.row_count = v.parse().unwrap_or(0),
-                "inbox" => meta.inbox = from_json(v)?,
-                "state" => meta.state = from_json(v)?,
-                "spent" => meta.spent = from_json(v)?,
-                _ => {}
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT k, v FROM peer_meta")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            let mut meta = ReplicaMeta::default();
+            for row in rows {
+                let (k, v) = row.map_err(|e| e.to_string())?;
+                match k.as_str() {
+                    "epoch" => meta.epoch = v,
+                    "seq" => meta.seq = v.parse().unwrap_or(0),
+                    "row_count" => meta.row_count = v.parse().unwrap_or(0),
+                    "inbox" => meta.inbox = from_json(&v)?,
+                    "state" => meta.state = from_json(&v)?,
+                    "spent" => meta.spent = from_json(&v)?,
+                    _ => {}
+                }
             }
-        }
-        Ok(meta)
+            Ok(meta)
+        })
     }
 
     pub fn get_row(&self, idx: u64) -> Option<RecordEntry> {
         let i = i64::try_from(idx).ok()?;
-        let rows = self
-            .query(
-                "SELECT payload FROM peer_rows WHERE idx = ?1",
-                &[PeerSqlVal::Int(i)],
-            )
-            .ok()?;
-        let raw = rows.first()?.first()?.as_str()?;
-        serde_json::from_str(raw).ok()
+        let raw = self
+            .with_conn(|conn| {
+                conn.query_row("SELECT payload FROM peer_rows WHERE idx = ?1", [i], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(|e| e.to_string())
+            })
+            .ok()??;
+        serde_json::from_str(&raw).ok()
     }
 
     pub fn index_of(&self, id: &str) -> Option<u64> {
-        let rows = self
-            .query(
-                "SELECT idx FROM peer_rows WHERE id = ?1",
-                &[PeerSqlVal::Text(id.to_string())],
-            )
-            .ok()?;
-        rows.first()?
-            .first()?
-            .as_int()
-            .and_then(|n| u64::try_from(n).ok())
+        let idx = self
+            .with_conn(|conn| {
+                conn.query_row("SELECT idx FROM peer_rows WHERE id = ?1", [id], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()
+                .map_err(|e| e.to_string())
+            })
+            .ok()??;
+        u64::try_from(idx).ok()
     }
 
     pub fn visible_owner(&self, idx: u64) -> Option<u64> {
         let i = i64::try_from(idx).ok()?;
-        let rows = self
-            .query(
-                "SELECT MAX(idx) FROM peer_rows WHERE idx <= ?1 AND role != 2",
-                &[PeerSqlVal::Int(i)],
-            )
-            .ok()?;
-        rows.first()?
-            .first()?
-            .as_int()
-            .and_then(|n| u64::try_from(n).ok())
+        let found = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT MAX(idx) FROM peer_rows WHERE idx <= ?1 AND role != 2",
+                    [i],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .ok()??;
+        u64::try_from(found).ok()
     }
 
     pub fn attached_results(&self, idx: u64) -> Vec<RecordEntry> {
         let Ok(start_i) = i64::try_from(idx) else {
             return Vec::new();
         };
-        let Ok(next_rows) = self.query(
-            "SELECT MIN(idx) FROM peer_rows WHERE idx > ?1 AND role != 2",
-            &[PeerSqlVal::Int(start_i)],
-        ) else {
-            return Vec::new();
-        };
-        let bound = next_rows
-            .first()
-            .and_then(|r| r.first())
-            .and_then(PeerSqlVal::as_int);
-        let rows = match bound {
-            Some(end_i) => self
-                .query(
-                    "SELECT idx, payload FROM peer_rows WHERE idx > ?1 AND idx < ?2 AND role = 2 ORDER BY idx ASC",
-                    &[PeerSqlVal::Int(start_i), PeerSqlVal::Int(end_i)],
+        self.with_conn(|conn| {
+            let bound: Option<i64> = conn
+                .query_row(
+                    "SELECT MIN(idx) FROM peer_rows WHERE idx > ?1 AND role != 2",
+                    [start_i],
+                    |r| r.get(0),
                 )
-                .unwrap_or_default(),
-            None => self
-                .query(
-                    "SELECT idx, payload FROM peer_rows WHERE idx > ?1 AND role = 2 ORDER BY idx ASC",
-                    &[PeerSqlVal::Int(start_i)],
-                )
-                .unwrap_or_default(),
-        };
-        let mut results = Vec::with_capacity(rows.len());
-        for (expected, row) in (start_i + 1..).zip(rows) {
-            if row.first().and_then(PeerSqlVal::as_int) != Some(expected) {
-                break;
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<(i64, String)> = match bound {
+                Some(end_i) => {
+                    let mut stmt = conn
+                        .prepare("SELECT idx, payload FROM peer_rows WHERE idx > ?1 AND idx < ?2 AND role = 2 ORDER BY idx ASC")
+                        .map_err(|e| e.to_string())?;
+                    stmt.query_map([start_i, end_i], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|e| e.to_string())?
+                        .filter_map(Result::ok)
+                        .collect()
+                }
+                None => {
+                    let mut stmt = conn
+                        .prepare("SELECT idx, payload FROM peer_rows WHERE idx > ?1 AND role = 2 ORDER BY idx ASC")
+                        .map_err(|e| e.to_string())?;
+                    stmt.query_map([start_i], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|e| e.to_string())?
+                        .filter_map(Result::ok)
+                        .collect()
+                }
+            };
+            let mut results = Vec::with_capacity(rows.len());
+            for (expected, (row_idx, raw)) in (start_i + 1..).zip(rows) {
+                if row_idx != expected {
+                    break;
+                }
+                if let Ok(entry) = serde_json::from_str(&raw) {
+                    results.push(entry);
+                }
             }
-            if let Some(raw) = row.get(1).and_then(PeerSqlVal::as_str)
-                && let Ok(entry) = serde_json::from_str(raw)
-            {
-                results.push(entry);
-            }
-        }
-        results
+            Ok(results)
+        })
+        .unwrap_or_default()
     }
 
     pub fn commit_delta(
@@ -367,46 +218,55 @@ impl PeerDb {
         if !replace_all && truncate_from.is_none() && dirty_rows.is_empty() && meta.is_none() {
             return Ok(());
         }
-        let mut batch: Vec<(String, Vec<PeerSqlVal>)> = Vec::new();
-        if replace_all {
-            batch.push(("DELETE FROM peer_rows".into(), Vec::new()));
-        } else if let Some(cut) = truncate_from {
-            let cut_i = i64::try_from(cut).unwrap_or(i64::MAX);
-            batch.push((
-                "DELETE FROM peer_rows WHERE idx >= ?1".into(),
-                vec![PeerSqlVal::Int(cut_i)],
-            ));
-        }
-        for (&idx, rec) in dirty_rows {
-            let idx_i = i64::try_from(idx).map_err(|_| "row index overflow".to_string())?;
-            let payload = to_json(rec)?;
-            batch.push((
-                "INSERT OR REPLACE INTO peer_rows(idx, id, role, payload) VALUES(?1, ?2, ?3, ?4)"
-                    .into(),
-                vec![
-                    PeerSqlVal::Int(idx_i),
-                    PeerSqlVal::Text(rec.id.clone()),
-                    PeerSqlVal::Int(role_num(rec.prompt.role)),
-                    PeerSqlVal::Text(payload),
-                ],
-            ));
-        }
-        if let Some(m) = meta {
-            for (k, v) in [
-                ("epoch", m.epoch.clone()),
-                ("seq", m.seq.to_string()),
-                ("row_count", m.row_count.to_string()),
-                ("inbox", to_json(&m.inbox)?),
-                ("state", to_json(&m.state)?),
-                ("spent", to_json(&m.spent)?),
-            ] {
-                batch.push((
-                    "INSERT OR REPLACE INTO peer_meta(k, v) VALUES(?1, ?2)".into(),
-                    vec![PeerSqlVal::Text(k.into()), PeerSqlVal::Text(v)],
-                ));
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            if replace_all {
+                tx.execute("DELETE FROM peer_rows", [])
+                    .map_err(|e| e.to_string())?;
+            } else if let Some(cut) = truncate_from {
+                let cut_i = i64::try_from(cut).unwrap_or(i64::MAX);
+                tx.execute("DELETE FROM peer_rows WHERE idx >= ?1", [cut_i])
+                    .map_err(|e| e.to_string())?;
             }
-        }
-        self.exec_tx(batch)
+            if !dirty_rows.is_empty() {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT OR REPLACE INTO peer_rows(idx, id, role, payload) VALUES(?1, ?2, ?3, ?4)",
+                    )
+                    .map_err(|e| e.to_string())?;
+                for (&idx, rec) in dirty_rows {
+                    let idx_i = i64::try_from(idx).map_err(|_| "row index overflow".to_string())?;
+                    let payload = to_json(rec)?;
+                    stmt.execute(params![idx_i, rec.id, role_num(rec.prompt.role), payload])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            if let Some(m) = meta {
+                let mut stmt = tx
+                    .prepare("INSERT OR REPLACE INTO peer_meta(k, v) VALUES(?1, ?2)")
+                    .map_err(|e| e.to_string())?;
+                for (k, v) in [
+                    ("epoch", m.epoch.clone()),
+                    ("seq", m.seq.to_string()),
+                    ("row_count", m.row_count.to_string()),
+                    ("inbox", to_json(&m.inbox)?),
+                    ("state", to_json(&m.state)?),
+                    ("spent", to_json(&m.spent)?),
+                ] {
+                    stmt.execute(params![k, v]).map_err(|e| e.to_string())?;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())
+        })
+    }
+}
+
+fn role_num(role: Role) -> i64 {
+    match role {
+        Role::User => 0,
+        Role::Assistant => 1,
+        Role::ToolResult => 2,
+        Role::System => 3,
     }
 }
 

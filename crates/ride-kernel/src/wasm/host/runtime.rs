@@ -197,6 +197,16 @@ impl WasmRuntime {
             let comp = self.load_or_compile_component(&key, || Ok(raw))?;
             (key, comp)
         };
+        if let Some((removed_iface, _)) = component
+            .component_type()
+            .imports(&self.engine)
+            .find(|(name, _)| is_removed_host_interface(name))
+        {
+            return Err(format!(
+                "module `{}` imports removed host interface `{removed_iface}` (SQLite now runs embedded inside guest wasm modules; rebuild or upgrade this module package)",
+                manifest.id
+            ));
+        }
         let start_index = component
             .get_export_index(None, MODULE_GUEST_IFACE)
             .and_then(|iface| component.get_export_index(Some(&iface), "start"));
@@ -479,6 +489,10 @@ impl WasmRuntime {
     }
 }
 
+fn is_removed_host_interface(name: &str) -> bool {
+    name == "ride:kernel/sqlite" || name.starts_with("ride:kernel/sqlite@")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,5 +702,32 @@ mod tests {
         assert!(!stale_tmp.exists());
         assert!(!legacy_path.exists());
         assert!(!other_arch.exists());
+    }
+
+    #[test]
+    fn prepare_module_rejects_removed_host_sqlite_interface() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = WasmRuntime::with_cache_dir(dir.path().to_path_buf()).expect("runtime");
+        let wat = r#"
+            (component
+                (import "ride:kernel/sqlite@0.1.2" (instance))
+                (core module $m)
+                (core instance $i (instantiate $m))
+            )
+        "#;
+        let manifest = ModuleManifest::new("local/legacy-sqlite");
+        let ctx = ModuleContext::new(
+            "local/legacy-sqlite",
+            dir.path().to_path_buf(),
+            crate::wasm::PermissionGrants::default(),
+        );
+        let err = match runtime.prepare_module(manifest, ctx, wat.as_bytes()) {
+            Ok(_) => panic!("removed host sqlite import must fail fast"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("ride:kernel/sqlite@0.1.2") && err.contains("removed host interface"),
+            "unexpected error: {err}"
+        );
     }
 }

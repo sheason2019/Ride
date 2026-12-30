@@ -1,13 +1,13 @@
 //! Lock-free Tier-1 per-module resource tracing for WASIp3 components:
 //! - WASM linear memory & table tracking via [`TrackedResourceLimiter`]
 //! - Poll-level CPU execution time & max stall tracking via [`PollTimedFuture`]
-//! - Bus, HTTP, SQLite, child-process, and on-demand disk footprint snapshots.
+//! - Bus, HTTP, child-process, and on-demand disk footprint snapshots.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,11 +42,6 @@ pub struct ModuleResourceStats {
     pub active_subscriptions: u64,
     pub http_in_requests: u64,
     pub http_out_requests: u64,
-    // Host-backed SQLite
-    pub sqlite_open_conns: u64,
-    pub sqlite_queries: u64,
-    pub sqlite_time_us: u64,
-    pub sqlite_cache_bytes: u64,
     // Host child processes (`host_exec`)
     pub process_spawns: u64,
     pub process_active: u64,
@@ -110,10 +105,6 @@ pub struct ModuleTelemetry {
     bus_tx_bytes: AtomicU64,
     http_in_requests: AtomicU64,
     http_out_requests: AtomicU64,
-    sqlite_open_conns: AtomicU64,
-    sqlite_queries: AtomicU64,
-    sqlite_time_ns: AtomicU64,
-    sqlite_cache_bytes: AtomicI64,
     process_spawns: AtomicU64,
     process_active: AtomicU64,
     process_stdio_bytes: AtomicU64,
@@ -207,29 +198,6 @@ impl ModuleTelemetry {
         self.http_out_requests.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn inc_sqlite_conn(&self) {
-        self.sqlite_open_conns.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn dec_sqlite_conn(&self) {
-        let _ = self
-            .sqlite_open_conns
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                Some(cur.saturating_sub(1))
-            });
-    }
-
-    pub fn record_sqlite_queries(&self, count: u64, elapsed_ns: u64) {
-        self.sqlite_queries.fetch_add(count, Ordering::Relaxed);
-        self.sqlite_time_ns.fetch_add(elapsed_ns, Ordering::Relaxed);
-    }
-
-    pub fn adjust_sqlite_cache_bytes(&self, delta: i64) {
-        if delta != 0 {
-            self.sqlite_cache_bytes.fetch_add(delta, Ordering::Relaxed);
-        }
-    }
-
     pub fn inc_process(&self) {
         self.process_spawns.fetch_add(1, Ordering::Relaxed);
         self.process_active.fetch_add(1, Ordering::Relaxed);
@@ -262,7 +230,6 @@ impl ModuleTelemetry {
             .get()
             .and_then(|start| u64::try_from(start.elapsed().as_millis()).ok())
             .unwrap_or(0);
-        let sqlite_cache_raw = self.sqlite_cache_bytes.load(Ordering::Relaxed);
         ModuleResourceStats {
             id: id.to_string(),
             active,
@@ -282,10 +249,6 @@ impl ModuleTelemetry {
             active_subscriptions: u64::try_from(active_subscriptions).unwrap_or(u64::MAX),
             http_in_requests: self.http_in_requests.load(Ordering::Relaxed),
             http_out_requests: self.http_out_requests.load(Ordering::Relaxed),
-            sqlite_open_conns: self.sqlite_open_conns.load(Ordering::Relaxed),
-            sqlite_queries: self.sqlite_queries.load(Ordering::Relaxed),
-            sqlite_time_us: self.sqlite_time_ns.load(Ordering::Relaxed) / 1_000,
-            sqlite_cache_bytes: u64::try_from(sqlite_cache_raw.max(0)).unwrap_or(0),
             process_spawns: self.process_spawns.load(Ordering::Relaxed),
             process_active: self.process_active.load(Ordering::Relaxed),
             process_stdio_bytes: self.process_stdio_bytes.load(Ordering::Relaxed),

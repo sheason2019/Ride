@@ -5025,6 +5025,7 @@ version = "0.1.2-rc.2"
 dependencies = [
  "base64 0.23.1",
  "rquickjs",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -5049,7 +5050,6 @@ dependencies = [
  "oci-spec",
  "rand 0.10.2",
  "reqwest",
- "rusqlite",
  "rustls",
  "semver",
  "serde",

@@ -45,6 +45,18 @@ impl Drop for AbortOnDrop {
     }
 }
 
+struct FinishActorGuard {
+    active_subs: Arc<RwLock<SubMap>>,
+    finished: Arc<AtomicBool>,
+    finished_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for FinishActorGuard {
+    fn drop(&mut self) {
+        finish_actor(&self.active_subs, &self.finished, &self.finished_notify);
+    }
+}
+
 /// A compiled WASIp3 isomorphic component implementing `ride:kernel/module-guest@0.1.2`
 /// and/or `wasi:http/handler@0.3.0`.
 pub struct WasmModule {
@@ -113,6 +125,15 @@ impl WasmModule {
         {
             return Ok((handle.tx.clone(), None));
         }
+        self.draining.store(false, Ordering::Release);
+        self.active_deliveries.store(0, Ordering::Release);
+        self.teardown_flag.store(false, Ordering::Release);
+        self.finished.store(false, Ordering::Release);
+        *self.start_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.active_subs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let (tx, rx) = mpsc::unbounded_channel::<WasmCommand>();
         let (startup_tx, startup_rx) = tokio::sync::oneshot::channel();
         let channels = Arc::new(ActorChannels {
@@ -141,10 +162,16 @@ impl WasmModule {
         let start_result = Arc::clone(&self.start_result);
         let active_subs = Arc::clone(&self.active_subs);
         let telemetry = Arc::clone(&self.telemetry);
+        let finish_guard = FinishActorGuard {
+            active_subs,
+            finished,
+            finished_notify,
+        };
         let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
         let loop_tx = tx.clone();
         let abort = wasm_executor()
             .spawn(async move {
+                let _finish = finish_guard;
                 let _abort = abort_rx.await.ok().map(AbortOnDrop);
                 telemetry.mark_started();
                 let (mut store, instance) = match runtime
@@ -161,7 +188,6 @@ impl WasmModule {
                     Ok(value) => value,
                     Err(err) => {
                         fail_startup(&channels, err.clone());
-                        finish_actor(&active_subs, &finished, &finished_notify);
                         return;
                     }
                 };
@@ -175,7 +201,6 @@ impl WasmModule {
                     Ok(handles) => handles,
                     Err(err) => {
                         fail_startup(&channels, err);
-                        finish_actor(&active_subs, &finished, &finished_notify);
                         return;
                     }
                 };
@@ -202,7 +227,6 @@ impl WasmModule {
                 )
                 .await;
                 drop(_abort);
-                finish_actor(&active_subs, &finished, &finished_notify);
             })
             .abort_handle();
         let abort_for_handle = abort.clone();
@@ -668,13 +692,10 @@ impl BusModule for WasmModule {
             if self.actor.lock().expect("wasm actor lock").is_none() {
                 return;
             }
-            loop {
-                let wait = self.retired.notified();
-                if self.active_deliveries.load(Ordering::SeqCst) == 0 {
-                    break;
-                }
-                wait.await;
-            }
+            wait_for_flag(&self.retired, || {
+                self.active_deliveries.load(Ordering::SeqCst) == 0
+            })
+            .await;
             self.active_subs
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
@@ -686,20 +707,36 @@ impl BusModule for WasmModule {
             {
                 let _ = handle.tx.send(WasmCommand::Shutdown);
             }
-            loop {
-                let wait = self.finished_notify.notified();
-                if self.finished.load(Ordering::Acquire) {
-                    break;
-                }
-                wait.await;
-            }
+            wait_for_flag(&self.finished_notify, || {
+                self.finished.load(Ordering::Acquire)
+            })
+            .await;
         })
     }
 
     fn teardown(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
         Box::pin(async move {
-            if let Some(handle) = self.actor.lock().expect("wasm actor lock").as_ref() {
-                let _ = handle.tx.send(WasmCommand::Shutdown);
+            self.draining.store(true, Ordering::SeqCst);
+            self.active_subs
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            self.teardown_flag.store(true, Ordering::Release);
+            self.teardown_notify.notify_waiters();
+            let has_actor = {
+                let guard = self.actor.lock().expect("wasm actor lock");
+                if let Some(handle) = guard.as_ref() {
+                    let _ = handle.tx.send(WasmCommand::Shutdown);
+                    true
+                } else {
+                    false
+                }
+            };
+            if has_actor {
+                wait_for_flag(&self.finished_notify, || {
+                    self.finished.load(Ordering::Acquire)
+                })
+                .await;
             }
             self.start_result
                 .lock()
@@ -708,10 +745,17 @@ impl BusModule for WasmModule {
         })
     }
 
-    fn abort_actor(&self) {
-        if let Some(handle) = self.actor.lock().expect("wasm actor lock").take() {
-            handle.abort.abort();
-        }
+    fn abort_actor(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let handle = self.actor.lock().expect("wasm actor lock").take();
+            if let Some(handle) = handle {
+                handle.abort.abort();
+                wait_for_flag(&self.finished_notify, || {
+                    self.finished.load(Ordering::Acquire)
+                })
+                .await;
+            }
+        })
     }
 
     fn resource_stats(&self) -> Option<ModuleResourceStats> {
@@ -721,5 +765,72 @@ impl BusModule for WasmModule {
             self.active_deliveries.load(Ordering::Relaxed),
             self.subscriptions().len(),
         ))
+    }
+}
+
+async fn wait_for_flag(notify: &tokio::sync::Notify, ready: impl Fn() -> bool) {
+    loop {
+        let wait = notify.notified();
+        tokio::pin!(wait);
+        wait.as_mut().enable();
+        if ready() {
+            break;
+        }
+        wait.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_for_flag;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn wait_for_flag_catches_notify_waiters_fired_before_await() {
+        let notify = tokio::sync::Notify::new();
+        let flag = AtomicBool::new(false);
+        let fired = AtomicBool::new(false);
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_flag(&notify, || {
+                if flag.load(Ordering::Acquire) {
+                    return true;
+                }
+                // Simulate the notifier firing `notify_waiters()` between the
+                // atomic check returning `false` and `wait.await`. Without
+                // `wait.as_mut().enable()`, this deterministically deadlocks.
+                if !fired.swap(true, Ordering::AcqRel) {
+                    flag.store(true, Ordering::Release);
+                    notify.notify_waiters();
+                }
+                false
+            }),
+        )
+        .await
+        .expect("wait_for_flag must not lose notify_waiters() fired before await");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wait_for_flag_survives_concurrent_notify_waiters_stress() {
+        for _ in 0..200 {
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let flag = Arc::new(AtomicBool::new(false));
+            let n2 = Arc::clone(&notify);
+            let f2 = Arc::clone(&flag);
+            let h = tokio::spawn(async move {
+                f2.store(true, Ordering::Release);
+                n2.notify_waiters();
+            });
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                wait_for_flag(&notify, || flag.load(Ordering::Acquire)),
+            )
+            .await
+            .expect("concurrent notify_waiters must never deadlock wait_for_flag");
+            h.await.unwrap();
+        }
     }
 }

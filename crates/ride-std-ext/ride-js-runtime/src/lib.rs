@@ -358,6 +358,14 @@ impl Loader for AssetsLoader {
     }
 }
 
+struct SlabResetGuard;
+
+impl Drop for SlabResetGuard {
+    fn drop(&mut self) {
+        handles::reset_slab();
+    }
+}
+
 pub struct JsRuntimeComponent;
 
 impl ModuleGuest for JsRuntimeComponent {
@@ -373,6 +381,7 @@ impl ModuleGuest for JsRuntimeComponent {
         let driver = spawn_local(drive_runtime_loop(drive_rt));
 
         handles::set_module_context(ctx);
+        let _slab_guard = SlabResetGuard;
         let _http_guard = open_http_queue();
         let http_js_ctx = js_ctx.clone();
         let http_worker = spawn_local(async move {
@@ -443,7 +452,6 @@ impl ModuleGuest for JsRuntimeComponent {
             }
         };
         if !has_timers && !handles::should_stay_alive() {
-            handles::reset_slab();
             drop(_http_guard);
             drop(http_worker);
             drop(driver);
@@ -452,7 +460,6 @@ impl ModuleGuest for JsRuntimeComponent {
 
         handles::mark_ready_if_needed();
         handles::wait_teardown().await;
-        handles::reset_slab();
         drop(_http_guard);
         drop(http_worker);
         drop(driver);

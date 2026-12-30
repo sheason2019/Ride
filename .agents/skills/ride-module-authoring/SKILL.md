@@ -78,7 +78,7 @@ Inside your module directory (containing `module.json`), run steps 1–4 verbati
    world my-guest {
        import ride:kernel/bus@0.1.2;
        import ride:kernel/sys@0.1.2;
-       // Optional: import ride:kernel/sqlite@0.1.2; import ride:kernel/process@0.1.2;
+       // Optional: import ride:kernel/process@0.1.2;
        export ride:kernel/module-guest@0.1.2;
        // Optional (Web UI / HTTP — requires wit/deps/{http,clocks}.wit and impl exports::wasi::http::handler::Guest):
        // export wasi:http/handler@0.3.0;
